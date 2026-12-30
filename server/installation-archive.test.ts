@@ -10,6 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { inspectInstallationArchive, portableArchivePath, writeInstallationArchive } from "./installation-archive.ts";
 import { prepareInstallationRestore, RESTORE_UNRECOGNISED } from "./installation-restore-preparation.ts";
+import { encodeRow, ensureThreadKey } from "./branch-index.ts";
+import { openFixtureApproval, settleFixtureApproval } from "./testing/approval-card.ts";
 import { initializeMessageTables } from "./message-tables.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -40,6 +42,75 @@ async function crafted(f: ReturnType<typeof fixture>, files: Array<{ path: strin
   zip.end({ forceZip64Format: zip64, comment: "" });
   await output;
 }
+
+it.each([
+  ["legacy approval", { held: null, approvalScope: null }, true],
+  ["missing title", { title: null }, false],
+  ["invalid choice", { options: [null] }, false],
+  ["invalid hold", { held: false }, false],
+  ["unknown scope", { approvalScope: "remote" }, false],
+  ["nested null", { publish: { action: "publish", host: "netlify", url: "", siteName: null } }, false],
+] as const)("restores a raw card only with valid fields (%s)", async (_, fields, valid) => {
+  const f = fixture(), path = join(f.parent, "external.db");
+  const db = new DatabaseSync(path);
+  const card = { title: "Review", options: ["Allow", "Deny"], requestId: "ask", answered: "Allowed", ...fields };
+  try {
+    initializeMessageTables(db);
+    db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES('t','m',1,'bot','options',?)")
+      .run(JSON.stringify({ id: "m", at: 1, role: "bot", kind: "options", card }));
+    db.exec("INSERT INTO thread_state VALUES('t','m')");
+  } finally { db.close(); }
+  const bytes = readFileSync(path);
+  await crafted(f, [{ path: "messages.db", text: bytes }], manifest => {
+    manifest.database = { status: "copied", messages: 1, threads: 1, bytes: bytes.length, sha256: sha(bytes) };
+  });
+  const result = await prepareInstallationRestore(f.archive, f.parent).catch(error => error.code as string);
+  if (!valid) return expect(result).toBe("INVALID_RESTORE_MESSAGE");
+  expect(typeof result === "string" ? result : "restored").toBe("restored");
+  if (typeof result !== "string") {
+    const restored = new DatabaseSync(join(result.stateDirectory, "messages.db"), { readOnly: true });
+    try { expect(JSON.parse(String(restored.prepare("SELECT json FROM messages WHERE id='m'").get()?.json)).card).toMatchObject({ title: "Review", answered: "Allowed" }); }
+    finally { restored.close(); }
+  }
+});
+
+it("restores the recorded branch over an approval omitted by an older backup", async () => {
+  const f = fixture(), path = join(f.parent, "external.db");
+  const db = new DatabaseSync(path);
+  try {
+    initializeMessageTables(db);
+    const key = ensureThreadKey(db, "t", () => false);
+    const insert = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json,seq) VALUES('t',?,?,'bot',?,?,?)");
+    const add = (id: string, at: number, parentId: string | null, parent: number | null, approval = false) => {
+      const row = { id, at, role: "bot", parentId, kind: approval ? "options" : "text" };
+      const message = approval ? openFixtureApproval(db, "t", { ...row, card: { requestId: id, title: "Check", options: ["Allow", "Deny"], held: null, approvalScope: null } }) : row;
+      const mrow = Number(insert.run(id, at, row.kind, JSON.stringify(message), at).lastInsertRowid);
+      encodeRow(db, key, mrow, parent);
+      if (approval) settleFixtureApproval(db, "t", id);
+      return mrow;
+    };
+    const first = add("first", 1, null, null);
+    const old = add("old", 2, "first", first, true);
+    add("reply", 3, "old", old);
+    const other = add("other", 4, "first", first);
+    const unlisted = add("unlisted", 5, "other", other, true);
+    add("unlinked", 6, "unlisted", unlisted);
+    db.exec("INSERT INTO thread_state VALUES('t','reply'); DELETE FROM messages WHERE id IN ('old','unlisted')");
+  } finally { db.close(); }
+  const bytes = readFileSync(path);
+  await crafted(f, [{ path: "messages.db", text: bytes }], manifest => {
+    manifest.database = { status: "copied", messages: 4, threads: 1, bytes: bytes.length, sha256: sha(bytes) };
+    manifest.skipped = [{ path: "messages.db/conversation t/message old", reason: "unreadable" }];
+    manifest.skippedCount = 1;
+  });
+  const result = await prepareInstallationRestore(f.archive, f.parent);
+  const restored = new DatabaseSync(join(result.stateDirectory, "messages.db"), { readOnly: true });
+  try {
+    const parent = restored.prepare("SELECT json_extract(json,'$.parentId') AS id FROM messages WHERE id=?");
+    expect(parent.get("unlinked")?.id).toBe("unlisted");
+    expect(parent.get("reply")?.id).toBe("first");
+  } finally { restored.close(); }
+});
 
 it.each(["trigger", "counts", "cycle"])("rejects a hash-valid external database archive with invalid %s before restore publication", async kind => {
   const f = fixture(), path = join(f.parent, "external.db");
@@ -133,11 +204,51 @@ it("supports ZIP64 metadata without requiring a giant in-memory fixture", async 
   expect(readFileSync(join(result.directory, "state", "attachments/file.txt"), "utf8")).toBe("ZIP64 receipt");
 });
 
+it.each(["filesystem", "database"])("saves and inspects a ZIP when only Murage's temporary names would be too long for the %s", async limit => {
+  const { installationRecoveryCommand: run } = await import("./installation-recovery-command.ts");
+  const { parent, data } = fixture();
+  const length = limit === "database" ? 520 : process.platform === "linux" ? 4076 : process.platform === "darwin" ? 1004 : 320;
+  if (limit === "database") {
+    const db = new DatabaseSync(join(data, "messages.db"));
+    try { initializeMessageTables(db); } finally { db.close(); }
+  }
+  let folder = parent;
+  while (folder.length < length) folder = join(folder, "d".repeat(Math.min(180, length - folder.length)));
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, "save.zip");
+  const saved = await run(["backup", "--data-dir", data, "--output", file]).catch(error => error.code);
+  expect(saved).toMatchObject({ ok: true });
+  expect(saved.sha256).toBe(sha(readFileSync(file)));
+  expect(await run(["inspect", "--archive", file])).toMatchObject({ ok: true, sha256: saved.sha256 });
+  expect(readdirSync(folder)).toEqual(["save.zip"]);
+});
+
+it("names an overlong ZIP destination before opening the installation", async () => {
+  const { installationRecoveryCommand: run } = await import("./installation-recovery-command.ts");
+  const { parent } = fixture();
+  const file = join(parent, "d".repeat(256), "save.zip");
+  await expect(run(["backup", "--data-dir", join(parent, "absent"), "--output", file]))
+    .rejects.toMatchObject({ code: "BACKUP_PATH_TOO_LONG" });
+});
+
 it("refuses to replace a backup file that already exists", async () => {
   const f = fixture();
   writeFileSync(f.archive, "existing-backup-sentinel");
   await expect(writeInstallationArchive(f.data, f.archive)).rejects.toMatchObject({ code: "DESTINATION_EXISTS" });
   expect(readFileSync(f.archive, "utf8")).toBe("existing-backup-sentinel");
+});
+
+it("discards private records when the ZIP destination appears during capture", async () => {
+  const f = fixture();
+  const options = {
+    maxFiles: 100,
+    onProgress(step: string) {
+      if (step === "ledger") writeFileSync(f.archive, "other file", { flag: "wx" });
+    },
+  };
+  await expect(writeInstallationArchive(f.data, f.archive, options)).rejects.toMatchObject({ code: "DESTINATION_EXISTS" });
+  expect(readFileSync(f.archive, "utf8")).toBe("other file");
+  expect(readdirSync(f.parent).filter(name => name.startsWith(".murage-state-snapshot-"))).toEqual([]);
 });
 
 it.each(["duplicate", "case-collision", "file-parent"])("rejects %s paths before exposing a extracted stage", async kind => {

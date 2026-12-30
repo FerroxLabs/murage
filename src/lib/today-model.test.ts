@@ -126,6 +126,9 @@ describe("the engine Today names", () => {
     expect(primaryEngine([{ instanceId: "fuigo", displayName: "Fuigo", driverKind: "fuigoAgent", snapshot: { state: "available", authenticated: false } }], ["fuigo"])).toMatchObject({ id: "fuigo", state: "ready" });
     expect(engineState({ instanceId: "a", displayName: "A", snapshot: { state: "available" } })).toBe("ready");
   });
+  it("keeps an unanswered Codex version out of missing engines", () => {
+    expect(engineState({ instanceId: "codex", displayName: "Codex", snapshot: { state: "unavailable", authUnverified: true } })).toBe("checking");
+  });
   it("reads a sign-in check that did not answer as checking, and Today never says signed in for it", () => {
     expect(engineState({ instanceId: "a", displayName: "A", snapshot: { state: "available", authUnverified: true } })).toBe("checking");
     const tags = texts(base({ engine: { id: "codex", label: "Codex", state: "checking", line: "" } }));
@@ -198,8 +201,8 @@ describe("Today slice 1.0.18: head and Done today", () => {
 
   it("the head's all-clear needs a fresh 0 count and no Worth a look line, as NeedsBlock does (H6)", () => {
     const tag = (count: number | undefined, needsState: TodayInput["needsState"]) => todayModel(base({ needsCount: count, needsState })).tags.find((t) => t.key === "needs");
-    // a stale zero: the checking words, never green
-    expect(tag(0, { stale: true, lines: 0, reads: true })).toMatchObject({ tone: "info", text: "Checking what needs you." });
+    // a stale zero: the old-data warning, never green
+    expect(tag(0, { stale: true, lines: 0, reads: true })).toMatchObject({ tone: "info", text: "Needs you, may be out of date" });
     // a stale count above 0: never green either
     expect(tag(2, { stale: true, lines: 2, reads: true })?.tone).not.toBe("ok");
     // unknown on a surface that reads Needs you: checking, not silence and not green
@@ -211,18 +214,19 @@ describe("Today slice 1.0.18: head and Done today", () => {
     // "Nothing to decide", and opens Needs you; the lines themselves have the card and its title (was "Worth a look").
     expect(tag(0, { stale: false, lines: 1, reads: true })).toMatchObject({ tone: "ok", text: "Nothing to decide" });
     expect(tag(0, { stale: false, lines: 3, reads: true })).toMatchObject({ tone: "ok", text: "Nothing to decide" });
-    expect(tag(0, { stale: true, lines: 3, reads: true })?.text).toBe("Checking what needs you.");
+    expect(tag(0, { stale: true, lines: 3, reads: true })).toMatchObject({ tone: "info", text: "Needs you, may be out of date" });
     expect(tag(0, { stale: false, lines: 5, reads: true })?.text).not.toMatch(/need you/);
     // the count above 0 keeps the badge truth
     expect(tag(4, { stale: false, lines: 1, reads: true })).toMatchObject({ tone: "info", text: "4 things need you" });
     // where the card itself is on the page, it says the count and the tag does not repeat it (1.0.27)
     expect(tag(4, { stale: false, lines: 1, reads: true, block: true })).toBeUndefined();
-    expect(tag(4, { stale: true, lines: 1, reads: true, block: true })?.text).toBe("Checking what needs you.");
+    expect(tag(4, { stale: true, lines: 1, reads: true, block: true })).toBeUndefined();
+    expect(tag(0, { stale: true, lines: 0, reads: true, block: true })).toMatchObject({ tone: "info", text: "Needs you, may be out of date" });
     // only a fresh 0 with no line is the green all-clear
     expect(tag(0, { stale: false, lines: 0, reads: true })).toMatchObject({ tone: "ok", text: "Nothing needs you" });
   });
 
-  it("puts Fuigo first when any visible bot runs on Fuigo, and says Fuigo on Flux Router", () => {
+  it("puts Fuigo first when any visible bot runs on Fuigo, and says Flux connected only when it is", () => {
     const engines = [
       { instanceId: "claude", displayName: "Claude", snapshot: { state: "available" as const, authenticated: true } },
       { instanceId: "fuigo", displayName: "Fuigo", driverKind: "fuigoAgent", snapshot: { state: "available" as const, authenticated: false } },
@@ -231,8 +235,10 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(most).toMatchObject({ id: "claude" });
     const engine = todayEngine(most, engines, ["claude", "claude", "fuigo"]);
     expect(engine).toMatchObject({ id: "fuigo", state: "ready", fuigo: true });
-    const tags = todayModel(base({ engine })).tags;
-    expect(tags[0]).toMatchObject({ key: "engine", tone: "ok", text: "Fuigo on Flux Router", action: "engines" });
+    const tags = todayModel(base({ engine, flux: "ok" })).tags;
+    expect(tags[0]).toMatchObject({ key: "engine", tone: "ok", text: "Flux connected", action: "engines" });
+    // A Fuigo that starts proves nothing about Flux: no Flux key, no word about it.
+    expect(engineTag({ engine: engine!, flux: "none", connectivity: "online" })).toBeNull();
     // The server's own row keeps the server's state.
     expect(todayEngine({ id: "claude", label: "Claude", state: "ready", line: "" }, engines, ["fuigo"], [{ id: "fuigo", label: "Fuigo", state: "missing", line: "Not found" }])).toMatchObject({ id: "fuigo", state: "missing", fuigo: true });
     expect(engineTag({ engine: { id: "fuigo", label: "Fuigo", state: "missing", line: "", fuigo: true }, flux: "ok", connectivity: "online" })?.text).toBe("Fuigo is not on this computer");
@@ -254,7 +260,7 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(leadLine({ ...input, quiet: true })).toEqual([{ key: "ux.l2a.today.lead.quiet" }]);
     expect(leadLine(input)).toEqual([]);
     // a run that failed ran; one that was missed did not, and neither finished. Yesterday's are not today's.
-    expect(routinesRanToday([run({ id: "a" }), run({ id: "b", status: "failed" }), run({ id: "m", status: "missed" }), run({ id: "s", status: "cancelled" }), run({ id: "c", finishedAt: at(8) - 86_400_000, scheduledFor: at(8) - 86_400_000 })], now)).toEqual({ ran: 2, failed: 2 });
+    expect(routinesRanToday([run({ id: "a" }), run({ id: "b", routineId: "r2", status: "failed" }), run({ id: "m", routineId: "r3", status: "missed" }), run({ id: "s", status: "cancelled" }), run({ id: "c", finishedAt: at(8) - 86_400_000, scheduledFor: at(8) - 86_400_000 })], now)).toEqual({ ran: 2, failed: 2 });
   });
 
   it("an engine that stops the bots is a notice with a button; one that is only slow or offline stays a chip (1.0.27)", () => {
@@ -336,4 +342,8 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(line("2 ** 3 = 8")).toEqual({ raw: "2 ** 3 = 8" });
     expect(line("2 * 3 * 4 = 24")).toEqual({ raw: "2 * 3 * 4 = 24" });
   });
+});
+
+it("DAYFIX13c the fallback health reading names Claude", () => {
+  expect(primaryEngine([{ instanceId: "a", driverKind: "claudeAgent", displayName: "claudeAgent", snapshot: { state: "available" } }], [])?.label).toBe("Claude");
 });

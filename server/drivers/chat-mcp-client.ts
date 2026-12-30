@@ -11,7 +11,9 @@ import { programFolderOrThrow } from "../bot-folder.ts";
 // environment (never process.env stripped), is tracked by a ChildTeardown from the moment it exists, and is stopped by
 // markStopRequested then killCliTree. Nothing a server writes to stderr is ever read, and no server error text or stderr
 // reaches a caller: every failure carries one of the fixed ChatMcpError messages (section 8).
-import { RelayedMount } from "./cli-mount-relay.ts";
+import { MOUNT_LOSS_WORDS, mountLossDrops, mountLossWords, RelayedMount } from "./cli-mount-relay.ts";
+import type { SendTurnInput } from "../contracts.ts";
+import { MCP_START_REASONS, mountLossReason, type McpStartReason } from "./mcp-start-reason.ts";
 import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { admittedMcpMount, type AdmittedMcpMount } from "./mcp-mounts.ts";
@@ -50,10 +52,13 @@ export type ChatMcpErrorKind = keyof typeof MESSAGES;
 /** Every failure of this client. The message is always one of the fixed texts above, never a server's own. */
 export class ChatMcpError extends Error {
   readonly kind: ChatMcpErrorKind;
-  constructor(kind: ChatMcpErrorKind = "failed") {
+  /** The server itself answered with an error (its text is never kept). */
+  readonly answered: boolean;
+  constructor(kind: ChatMcpErrorKind = "failed", answered = false) {
     super(MESSAGES[kind]);
     this.name = "ChatMcpError";
     this.kind = kind;
+    this.answered = answered;
   }
 }
 
@@ -72,6 +77,8 @@ export interface ChatMcpSession {
   /** Retire ingress before intentionally removing a mount mid-turn. */
   retire(): void;
   readonly closed: boolean;
+  /** Why this server was lost during the reply; undefined while it works, and when Murage itself closed it. */
+  readonly lost?: string;
 }
 export interface OpenChatMcpOptions {
   cwd?: string;
@@ -82,6 +89,8 @@ export interface OpenChatMcpOptions {
   onSpawn?(server: string, teardown: ChildTeardown): void;
   /** The owner's own turn (OVERREACH #5): its servers are not under the power block. Absent: wrapped as before. */
   ownerTurn?: boolean;
+  /** The turn these servers serve: it says which of them the reply can go on without. Absent: none. */
+  turn?: Pick<SendTurnInput, "integrations" | "warmIdentity">;
   /** Test hook. Default: spawnCli under engineJob(). */
   spawn?: (command: string, args: string[], env: Record<string, string>, cwd: string) => ChildProcess;
 }
@@ -114,8 +123,8 @@ function parseEntry(entry: unknown): Launch | null {
 
 /** A server with a release instance is one Murage starts from its own files (mcp-mounts.ts mount), admitted before this is asked, so it starts as
  *  the server's own child (cli-mount-relay.ts spawnMount); spawnCli refuses it any other way. One of those files, wipeMcp, runs the owner's own
- *  server command inside it: that one keeps the power block. On Windows it starts under it; on Mac and Linux spawnCli has no wrapped route for a
- *  release instance, so in a turn that is not the owner's own it is refused, never started without the block. */
+ *  server command inside it: that one keeps the power block, so in a turn that is not the owner's own the wrapper and the server in it start under
+ *  it, and never start when it cannot be applied. */
 const defaultSpawn = (command: string, args: string[], env: Record<string, string>, cwd: string, ownerTurn = false): ChildProcess =>
   !env.MURAGE_RELEASE_INSTANCE
     ? spawnCli(command, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env }, engineJob({ ownerTurn }))
@@ -404,19 +413,38 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
   readonly #transport: RelayedMount;
 
   readonly #descendants: ChatMcpDescendants;
+  /** The first thing that ended this connection; `{}` when it was one of Murage's own checks, which the turn reports itself. */
+  #ended: { reason?: McpStartReason } | undefined;
+  #lost?: string;
 
-  constructor(server: string, child: ChildProcess, teardown: ChildTeardown, descendants: ChatMcpDescendants, mount: AdmittedMcpMount) {
+  constructor(server: string, child: ChildProcess, teardown: ChildTeardown, descendants: ChatMcpDescendants, mount: AdmittedMcpMount,
+    drops: (...loss: Parameters<RelayedMount["drop"]>) => boolean = () => false) {
     this.#mount = mount;
     this.server = server;
     this.#child = child;
     this.teardown = teardown;
     this.#descendants = descendants;
-    this.#transport = new RelayedMount(child, mount, frame => this.#acceptFrame(frame), error => { if (error !== undefined) this.retire(); this.close(); });
+    this.#transport = new RelayedMount(child, mount, frame => this.#acceptFrame(frame), (error, refusal) => {
+      this.endedBy(refusal !== undefined ? undefined : error !== undefined ? "lost" : "unreadable");
+      if (error !== undefined) this.retire();
+      this.close();
+    }, undefined, undefined, (cause, reason) => {
+      if (this.#closed) return true;
+      this.endedBy(mountLossReason(cause, reason));
+      if (!drops(cause, reason)) return false;
+      this.lose(mountLossWords(cause, reason));
+      return true;
+    });
   }
 
   get tools(): ChatMcpToolDef[] { return this.#tools; }
   set tools(tools: ChatMcpToolDef[]) { this.#tools = tools; }
   get closed(): boolean { return this.#closed; }
+  endedBy(reason: McpStartReason | undefined): void { if (!this.#closed) this.#ended ??= reason ? { reason } : {}; }
+  get startReason(): McpStartReason | undefined { return this.#ended?.reason; }
+  get lost(): string | undefined { return this.#lost; }
+  /** This server is gone and the reply goes on without it: only the calls waiting for it fail. */
+  lose(why: string): void { if (this.#closed) return; this.#lost = why; this.retire(); this.close(); }
 
   /** Remember the server's current descendants (H6); called after startup and after each answered call. */
   trackDescendants(): void { this.#descendants.track(); }
@@ -508,7 +536,7 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
       const stop = (kind: "aborted" | "timeout") => {
         if (!this.#pending.delete(id)) return;
         cleanup();
-        try { this.#mount.ingress.cancel(id, frame => { NotModelRequest("Local MCP protocol for capability-bound chat tools and cancellation.", this.#child.stdin?.write(frame + "\n")); }); }
+        try { this.#mount.ingress.cancel(id, frame => { NotModelRequest("Local MCP protocol for capability-bound chat tools and cancellation.", this.#child.stdin?.write(frame + "\n")); }, kind); }
         catch { this.#mount.ingress.seal(); }
         this.#shutdown(CHAT_MCP_CANCEL_GRACE_MS);
         reject(new ChatMcpError(kind));
@@ -531,17 +559,19 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
     return callResultOf(result, opts.scrub);
   }
 
+  #unreadable(): void { this.endedBy("unreadable"); this.close(); }
+
   #acceptFrame(text: string): void {
     const line = text.trim();
     if (!line) return;
     let message: unknown;
-    try { message = registerBusyloopPayloadSite("read", JSON.parse(line)); } catch { this.close(); return; }
-    if (!isRecord(message) || message.jsonrpc !== "2.0") { this.close(); return; }
+    try { message = registerBusyloopPayloadSite("read", JSON.parse(line)); } catch { this.#unreadable(); return; }
+    if (!isRecord(message) || message.jsonrpc !== "2.0") { this.#unreadable(); return; }
     const { id, method } = message;
     if (method !== undefined) {
-      if (typeof method !== "string") { this.close(); return; }
+      if (typeof method !== "string") { this.#unreadable(); return; }
       if (id === undefined) return; // a notification: nothing this client acts on
-      if (!validId(id)) { this.close(); return; }
+      if (!validId(id)) { this.#unreadable(); return; }
       // This client serves no server-initiated request (sampling, roots, elicitation, ping).
       // Ingress acceptance currently owns the SQLite writer. This reply is a
       // distinct release: enqueue its fresh admission after that owner exits.
@@ -550,13 +580,13 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
       });
       return;
     }
-    if (id === undefined || !validId(id) || ("result" in message) === ("error" in message)) { this.close(); return; }
+    if (id === undefined || !validId(id) || ("result" in message) === ("error" in message)) { this.#unreadable(); return; }
     if (typeof id !== "number") return;
     const waiter = this.#pending.get(id);
     if (!waiter) return;
     this.#pending.delete(id);
     // The server's error object is never surfaced (section 8): one fixed message.
-    if ("error" in message) waiter.reject(new ChatMcpError("failed"));
+    if ("error" in message) waiter.reject(new ChatMcpError("failed", true));
     else waiter.resolve(message.result);
   }
 }
@@ -617,11 +647,12 @@ async function startSession(connection: ChatMcpConnection): Promise<ChatMcpToolD
 
 /** Start every configured server concurrently and return the ones that came up, in config order. `failed` names the rest
  *  (no command, spawn refused, startup error or budget); their children are already closed. An abort during startup
- *  closes everything spawned and resolves with no sessions and nothing failed. */
+ *  closes everything spawned and resolves with no sessions and nothing failed. `why` names the reason of a failed one in fixed words
+ *  (mcp-start-reason.ts), where it is known. */
 export async function openChatMcpServers(
   servers: Record<string, unknown>,
   options: OpenChatMcpOptions = {},
-): Promise<{ sessions: ChatMcpSession[]; failed: string[] }> {
+): Promise<{ sessions: ChatMcpSession[]; failed: string[]; why?: ReadonlyMap<string, string> }> {
   const { signal } = options;
   if (signal?.aborted) return { sessions: [], failed: [] };
   const admitted = new Map<string, AdmittedMcpMount>();
@@ -630,12 +661,12 @@ export async function openChatMcpServers(
   const cwd = programFolderOrThrow(options);
   const launchMcp = options.spawn ?? ((command, args, env, cwd) => defaultSpawn(command, args, env, cwd, options.ownerTurn === true));
   const startupMs = typeof options.startupMs === "number" && options.startupMs > 0 ? options.startupMs : CHAT_MCP_STARTUP_MS;
-  const slots: Array<{ name: string; connection?: ChatMcpConnection }> = [];
+  const slots: Array<{ name: string; connection?: ChatMcpConnection; reason?: McpStartReason }> = [];
   // Everything is spawned and reported synchronously, before the first await.
   for (const [name, entry] of Object.entries(servers ?? {})) {
     const mount = admitted.get(name)!;
     const launch = parseEntry(entry);
-    if (!launch) { mount.close(); slots.push({ name }); continue; }
+    if (!launch) { mount.close(); slots.push({ name, reason: "not-started" }); continue; }
     let child: ChildProcess;
     try {
       child = launchMcp(launch.command, launch.args, chatMcpChildEnv(launch.env), cwd);
@@ -644,12 +675,15 @@ export async function openChatMcpServers(
       console.warn(`[chat-mcp] ${JSON.stringify(name.slice(0, 64))} was not started: ${/^[A-Z][A-Z_]+$/.test((error as Error)?.message ?? "") ? (error as Error).message : (error as { code?: unknown })?.code ?? "refused"}`);
       mount.ingress.retire();
       mount.close();
-      slots.push({ name });
+      // procs.ts does not start the owner's own server without a power block, on Mac and Linux, in a turn the owner did not send
+      const ownerOnly = options.ownerTurn !== true && process.platform !== "win32" && (error as Error)?.message === "MEMORY_CONTEXT_REVOKED";
+      slots.push({ name, reason: ownerOnly ? "owner-only" : (error as { code?: unknown })?.code === "ENOENT" ? "not-found" : "not-started" });
       continue;
     }
     const descendants = new ChatMcpDescendants(child);
     const teardown = chatMcpTeardown(child, descendants);
-    const connection = new ChatMcpConnection(name, child, teardown, descendants, mount);
+    const connection = new ChatMcpConnection(name, child, teardown, descendants, mount,
+      cause => options.turn !== undefined && mountLossDrops(options.turn, name, entry as Record<string, unknown>, cause));
     try {
       options.onSpawn?.(name, teardown);
     } catch {
@@ -667,12 +701,13 @@ export async function openChatMcpServers(
     const started = await Promise.all(slots.map(async (slot) => {
       const connection = slot.connection;
       if (!connection) return false;
-      const timer = setTimeout(() => connection.close(), startupMs);
+      const timer = setTimeout(() => { connection.endedBy("silent"); connection.lose(MOUNT_LOSS_WORDS.silent); }, startupMs);
       try {
         connection.tools = await startSession(connection);
         connection.trackDescendants();
         return !connection.closed;
-      } catch {
+      } catch (error) {
+        connection.endedBy(error instanceof ChatMcpError && error.answered ? "refused" : "unreadable");
         connection.close();
         return false;
       } finally {
@@ -685,11 +720,15 @@ export async function openChatMcpServers(
     }
     const sessions: ChatMcpSession[] = [];
     const failed: string[] = [];
+    const why = new Map<string, string>();
     slots.forEach((slot, index) => {
-      if (started[index] && slot.connection) sessions.push(slot.connection);
-      else failed.push(slot.name);
+      if (started[index] && slot.connection) { sessions.push(slot.connection); return; }
+      failed.push(slot.name);
+      const reason = slot.connection ? slot.connection.startReason : slot.reason;
+      const said = reason ? MCP_START_REASONS[reason] : slot.connection?.lost;
+      if (said) why.set(slot.name, said);
     });
-    return { sessions, failed };
+    return { sessions, failed, why };
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }

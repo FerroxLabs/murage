@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-scope. Consumer owner: salv-tri-b.
 import { mkdirSync } from 'node:fs';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { StatementSync } from 'node:sqlite';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { ensureScope, memoryAccess, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
 import { RecallWorkBudget } from './recall-view-index.ts';
-import { recentMemoryHits, recentMemoryHitsSliced, RECENT_VIEW_SLICE } from './recent.ts';
+import { pendingMemoryHitsSliced, recentMemoryHits, recentMemoryHitsSliced, RECENT_VIEW_SLICE } from './recent.ts';
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
 afterEach(() => { closeDatabase(); });
@@ -60,6 +61,45 @@ it('does no candidate work after its monotonic deadline', async () => {
   const { access } = await fixture(), workBudget = new RecallWorkBudget();
   expect(await recentMemoryHitsSliced('zephyr', access, { workBudget, deadlineAt: performance.now() - 1 })).toEqual({ hits: [], complete: false });
   expect(workBudget.raw).toBe(0);
+});
+it.each([
+  ['recent', recentMemoryHitsSliced],
+  ['pending', pendingMemoryHitsSliced],
+] as const)('charges the %s payload returned by SQLite at the deadline', async (_name, walk) => {
+  const { access } = await fixture(), db = database();
+  const text = 'zephyr ' + 'é'.repeat(2044) + '.';
+  db.prepare("UPDATE memory_records SET text=? WHERE id='fixture-0'").run(text);
+  db.exec("DELETE FROM memory_records WHERE id<>'fixture-0'; INSERT INTO memory_projection_receipts VALUES('fixture-0',1,1,'pending','unavailable',NULL)");
+  const budget = new RecallWorkBudget(), workBudget = budget.reserveCandidates(0);
+  const now = performance.now.bind(performance), deadlineAt = now() + 5000;
+  let received = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => received ? deadlineAt : now());
+  const get = StatementSync.prototype.get;
+  const single = vi.spyOn(StatementSync.prototype, 'get').mockImplementation(function (this: StatementSync, ...args) {
+    const row = get.apply(this, args);
+    if (this.sourceSQL === 'SELECT text FROM memory_records WHERE id=? AND version=?' && typeof row?.text === 'string') {
+      received = Buffer.byteLength(row.text);
+    }
+    return row;
+  });
+  const iterate = StatementSync.prototype.iterate;
+  const query = vi.spyOn(StatementSync.prototype, 'iterate').mockImplementation(function (this: StatementSync, ...args) {
+    const rows = iterate.apply(this, args);
+    if (this.sourceSQL.startsWith('WITH sizes AS (')) {
+      const next = rows.next.bind(rows);
+      rows.next = () => {
+        const row = next();
+        if (!row.done && typeof row.value.text === 'string') received = Buffer.byteLength(row.value.text);
+        return row;
+      };
+    }
+    return rows;
+  });
+  try {
+    expect(await walk('zephyr', access, { workBudget, deadlineAt })).toEqual({ hits: [], complete: false });
+    expect(received).toBe(4096);
+    expect(budget.byteRemaining).toBe(new RecallWorkBudget().byteRemaining - received);
+  } finally { query.mockRestore(); single.mockRestore(); clock.mockRestore(); }
 });
 it('refuses all previously collected candidates when authority is revoked between pages', async () => {
   const { access } = await fixture(), workBudget = new RecallWorkBudget();

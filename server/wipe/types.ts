@@ -51,7 +51,10 @@ export type EffectRecord = Readonly<{
 }>;
 /** fault: the reader failed and this is the recovery reading; it never makes a release fingerprint (MAIN-RULING :32736). */
 export type WipeScan = Readonly<{hit:AlwaysAskHit|null;records:readonly EffectRecord[];fault?:true}>;
-export type RootClass = 'fs-root'|'drive-root'|'home'|'homes-parent'|'os-dir'|'murage-data'|'project-root';
+/** 'unknown': no drive, system folder or home, and the project list cannot say whether it is a project. It is never a project folder. */
+export type RootClass = 'fs-root'|'drive-root'|'home'|'homes-parent'|'os-dir'|'murage-data'|'project-root'|'unknown';
+/** The project list's answers. A list that is not built says 'unknown', never yes and never an empty list. */
+export interface ProjectList { protectedSubtreeChildren?(dir:string):string[]|'unknown';protectedChildren?(dir:string):string[]|'unknown';contains(path:string):boolean|'unknown';containsIdentity?(stat:PathStat):boolean|'unknown' }
 export type Verdict = { k: 'run' } | { k: 'card'; rule: AlwaysAskHit['rule'] | 'wipe-check-fault'; what: string; effect?: WipeEffect; root?: RootClass };
 export interface PathStat {dev:number|bigint|string;ino:number|bigint|string;isSymbolicLink?():boolean}
 export interface PathPort { confirmMount?(p:string):boolean|null; mountId?(p:string):string|null;lstat?(p:string):PathStat|null;stat?(p:string):PathStat|null;statfs?(p:string):{type:number|bigint}|null; realpath(p: string): string | null; isBlockDevice(p: string): boolean | null }
@@ -64,7 +67,7 @@ export interface WipeContext {
  sessionEdits?: ReadonlySet<string>; sessionFile?: (path:string)=>{text:string}|'unavailable'; scriptDepth?: number;
  /** Test/host ports are injected once; ordinary callers use the singleton. */
  pathPort?: PathPort; mountInventory?:{contains(path:string):boolean;has?(path:string):boolean;add?(path:string):void;drop?(path:string):void};
- registry?: { protectedChildren?(dir:string):string[];contains(path: string): boolean;containsIdentity?(stat:PathStat):boolean };
+ registry?: ProjectList;
 }
 export const known = (s: string): Extract<Value,{k:'known'}> & MaySet => ({k:'known',s,values:[s],opaque:false,original:s});
 export const opaque = (why: string): Extract<Value,{k:'opaque'}> & MaySet => ({k:'opaque',why,values:[],opaque:true});

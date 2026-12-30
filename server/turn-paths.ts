@@ -82,6 +82,11 @@ export function canonicalUnderRoot(path: string, snapshot: RootSnapshot | undefi
   return join(snapshot.canonical, rel);
 }
 
+class MissingWorkingFolder extends LocalSetupError {
+  readonly code = "working_folder_missing";
+  constructor(cause?: unknown) { super("working-folder", WORKING_FOLDER_MISSING_TEXT, { cause }); }
+}
+
 /** 1c + WT3: the final cwd of a turn. A managed cwd (under DATA_DIR) is walked by ownedPath with the turn's snapshot;
  * any cwd must then exist as a folder, else the working-folder card with the 1c text. Returns the spawn cwd (DR5). */
 export function admitFinalCwd(cwd: string, snapshot: RootSnapshot | undefined): string {
@@ -90,11 +95,11 @@ export function admitFinalCwd(cwd: string, snapshot: RootSnapshot | undefined): 
   let spawnCwd = cwd;
   if (managed) {
     try { spawnCwd = ownedPath(cwd, { create: false, snapshot }).canonical; }
-    catch (error) { if (error instanceof WorkspaceTreeError) throw error; throw new LocalSetupError("working-folder", WORKING_FOLDER_MISSING_TEXT, { cause: error }); }
+    catch (error) { if (error instanceof WorkspaceTreeError) throw error; throw new MissingWorkingFolder(error); }
   }
   let ok = false;
   try { ok = lstatSync(spawnCwd).isDirectory() || (!managed && safeIsDir(spawnCwd)); } catch { ok = false; }
-  if (!ok) throw new LocalSetupError("working-folder", WORKING_FOLDER_MISSING_TEXT);
+  if (!ok) throw new MissingWorkingFolder();
   return spawnCwd;
 }
 function safeIsDir(path: string): boolean {

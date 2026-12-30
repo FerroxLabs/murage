@@ -2804,6 +2804,7 @@ describe("nightly real-engine evidence", () => {
       merged: [seen(rows => rows.flatMap(row => row.text === 'DONE' ? [] : row.text === 'QUEUE_ACK' ? [{ ...row, text: 'DONE QUEUE_ACK' }] : [row])), 'before the running turn'],
       mergedAfterDone: [seen(rows => rows.map(row => row.text === 'QUEUE_ACK' ? { ...row, text: 'DONE QUEUE_ACK' } : row)), 'before the running turn'],
       turnNeverSpoke: [seen(rows => rows.map(row => row.text === 'DONE' ? { ...row, text: 'I will run it.' } : row)), 'before the running turn'],
+      brokenWord: [seen(rows => rows.map(row => row.text === 'DONE' ? { ...row, text: 'DO**NE' } : row)), 'before the running turn'],
       answeredBeforeAsked: [seen(rows => rows.some(row => row.text === 'QUEUE_ACK') ? [...rows.filter(row => row.text !== queueText), rows.find(row => row.text === queueText)] : rows), 'before the running turn'],
       doubledInOneRow: [seen(rows => rows.map(row => row.text === 'QUEUE_ACK' ? { ...row, text: 'QUEUE_ACK QUEUE_ACK' } : row)), 'lost or doubled'],
       earlyAfterTalk: [seen(rows => rows.flatMap(row => row.text === 'DONE' ? [{ ...row, text: 'I will run it, then reply DONE.' }] : row.text === 'QUEUE_ACK' ? [row, { ...row, text: 'DONE' }] : [row])), 'before the running turn'],

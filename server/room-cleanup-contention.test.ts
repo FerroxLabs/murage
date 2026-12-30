@@ -254,9 +254,10 @@ it("W2b the owner Stop wiring on a quarantined thread resolves, interrupts once 
     replyState: state, callSpeech: { invalidate: () => playerStop() }, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
     markSendsStopped: () => {}, botCalls: { cancel }, stopHeldVenuePosts: () => [], settleVenuePostCard: () => {}, routines: { activeBotRunForThread: () => undefined },
     // LLS S0 (8d0b2e0113): Stop first asks whether the thread's generation was refused; none is here, so this is an ordinary owner Stop
-    noteStopPressed: () => {}, refusedTurnOf: () => undefined, directRuns: new Map(), internalTurnOwners: new Map(),
+    noteStopPressed: () => {}, holdFollowUps: () => {}, followUpStopFailed: () => {}, refusedTurnOf: () => undefined, directRuns: new Map(), internalTurnOwners: new Map(),
   });
-  await expect(stop({ id: "bot" }, "t")).resolves.toBeUndefined();
+  // true: no turn runs on this thread, so nothing is left that the engine could still have to close
+  await expect(stop({ id: "bot" }, "t")).resolves.toBe(true);
   expect(interrupt).toHaveBeenCalledTimes(1);
   expect(playerStop).toHaveBeenCalled();
   expect(() => state.revision("t")).toThrow("speech_unavailable");

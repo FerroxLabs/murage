@@ -44,7 +44,7 @@ You brief your Chief of Staff the way you would brief a person. It works out who
 Two rules shape everything we build:
 
 - **Easy to start.** Download it, connect the AI you already have (Claude Code, Codex, Gemini, Hermes, a local model or your own API key) and tell your Chief of Staff what needs doing.
-- **Grows with you.** Start with one bot clearing an inbox. Grow into teams that run whole parts of a business, with routines on a schedule, shared projects, connected apps, your phone and your chat apps.
+- **Grows with you.** Start with one bot clearing an inbox. Grow into teams that run whole parts of a business, with routines on a schedule, shared projects, connected apps, your phone and your chat apps. If a scheduled run starts while its tools are loading, Murage retries the tool check before sending the task. Choosing Retry on a failed routine in chat queues one new run with its saved instructions. Pressing Retry again shows that run.
 
 AI changes every month, so Murage changes with it. New engines, tools and abilities land in each release, and the [changelog](https://murage.ai/changelog) lists every one.
 
@@ -86,6 +86,10 @@ The shipped skill library spans research, writing, engineering, design, operatio
 
 ## Give your agents somewhere to work
 
+On desktop, **New bot** keeps your unfinished job and name if you close the window. Reopen it in the same session to continue, or clear the job to start again. Bot settings open over your work. App preferences have their own page, where both ways to connect Grok are under **Your accounts**.
+
+In **Files**, choose **Restore** on a saved copy to put it back in its original folder. Murage keeps the working version first. If that copy cannot be kept, your working file stays in place.
+
 A plan becomes more useful when the agent can work with the tools and environments the task requires.
 
 | Environment | What it is for |
@@ -115,6 +119,7 @@ Combined with managed memory, this gives the team an evolving working playbook: 
 - **Recall useful context.** Search by keywords and, after the optional local-model download on supported platforms, by meaning. Bounded context keeps a growing history from becoming one ever-larger prompt.
 - **Keep audiences separate.** Bot, conversation, channel, team and project scopes determine what can be recalled. Private notes do not automatically become shared team knowledge.
 - **See where a memory came from.** Inspect source excerpts and versions. Review candidates, correct a record, or pin an important constraint.
+- **Save once.** At Full access or No limits, if your bot saves the same text again during one reply in your own chat, it can reuse the active memory. A tool question closes when its turn ends.
 - **Share deliberately.** Approve knowledge for a different audience instead of silently pooling everything every agent knows.
 - **Forget and recover.** Forgetting excludes affected material from future recall. Authoritative memory is included in installation backups; derived indexes can be rebuilt.
 - **Bring existing notes forward.** Preview and import existing notebooks or team briefs while preserving the original files.
@@ -190,7 +195,7 @@ Murage also includes a local MCP server for other clients to list the team, send
 | Windows browser | See [release notes](https://github.com/FerroxLabs/murage-releases/releases/latest) for Windows verification and known limitations. |
 | Ubuntu desktop control | The app runs on GNOME Xorg and Wayland; local computer control is restricted to Xorg. Linux dictation and ARM64 installers are unavailable. |
 | Intel Mac memory | Smart search uses the same bundled model, run on ONNX Runtime WebAssembly because the native runtime has no Intel Mac build. Building the index is slower and runs in the background, so a turn does not wait for it. Intel builds do not include the GEPA learning worker. |
-| Background work | Murage's host must remain available for routines and Telegram. This release is not an always-on hosted service. |
+| Background work | Murage's host must remain available for routines and Telegram. This release is not an always-on hosted service. Pausing, deleting or stopping a routine while its tools load prevents the task from being sent. |
 | Memory scale | Tested for ordinary interactive use. It has not been tuned for sustained high-volume ingestion or constant searching. |
 | Cross-device memory | No automatic memory synchronization between separate installations or profiles. |
 

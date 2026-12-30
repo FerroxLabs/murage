@@ -24,6 +24,6 @@ export interface SkillFinding {
 }
 export interface SkillScan { verdict: SkillVerdict; findings: SkillFinding[]; contentHash: string; scannerVersion: number; scannedAt: string }
 /** Bump when rules change: stored scans from an older version are redone. */
-export const SKILL_SCANNER_VERSION = 1;
+export const SKILL_SCANNER_VERSION = 2;
 /** Matches below this confidence are not reported at all. */
 export const REPORT_CONFIDENCE = 0.6;

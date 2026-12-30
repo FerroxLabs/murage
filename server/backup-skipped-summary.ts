@@ -15,11 +15,13 @@ export function botNames(file:string):Record<string,string>{
 }
 /** What a backup left out, for the page that reports it: at most 50 items,
  * each a path inside the data folder with its reason, and the names of the
- * bots whose folders they were in. */
-export function skippedSummary(recovery:Pick<StateSnapshotManifest,"skipped"|"skippedCount"|"omitted">,bots:Record<string,string>={}){
+ * bots whose folders they were in. Nothing left out is said too (count 0). */
+export function skippedSummary(recovery:Pick<StateSnapshotManifest,"skipped"|"skippedCount"|"omitted">,bots:Record<string,string>={}):{skipped:{count:number;items:{path:string;reason:string}[];bots:Record<string,string>}}{
   const recovered=recovery.omitted.some(item=>item.reason===RECOVERED_ROWS_NOTICE)?[{path:"messages.db",reason:RECOVERED_ROWS}]:[];
-  const count=(recovery.skippedCount??0)+recovered.length;if(!count)return{};
-  const items=[...recovered,...recovery.skipped??[]].slice(0,50);
+  // Report the excluded workspace without reading a live VM or changing the archive's reasons.
+  const vm=recovery.omitted.some(item=>item.path==="vm-home"||item.path==="vm-homes")?[{path:"Local VM folders",reason:"vm-workspace"}]:[];
+  const count=(recovery.skippedCount??0)+recovered.length+vm.length;if(!count)return{skipped:{count:0,items:[],bots:{}}};
+  const items=[...recovered,...vm,...recovery.skipped??[]].slice(0,50);
   const ids=new Set(items.map(item=>/^workspaces\/([^/]+)\//.exec(item.path)?.[1]).filter((id):id is string=>!!id&&Object.hasOwn(bots,id)));
   return{skipped:{count,items,bots:Object.fromEntries([...ids].map(id=>[id,bots[id]]))}};
 }

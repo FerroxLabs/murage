@@ -29,6 +29,11 @@ export interface ProjectBudget {
   id: string;
   state: "ok" | "warned" | "paused";
   revision: number;
+  active?: boolean;
+  removable?: boolean;
+  workMs?: number;
+  tokens?: number;
+  periodStart?: number;
   maxWorkMinutes?: number;
   maxTokens?: number | null;
   goalId?: string | null;
@@ -36,6 +41,9 @@ export interface ProjectBudget {
   tz?: string;
 }
 export interface ProjectRead {
+  folderTrusted?: boolean;
+  folderWorks?: boolean;
+  workFolders?: Array<{ path: string; identity: string | null }>;
   closing?: boolean;
   closeStep?: number | null;
   /** SR16: a close a restore held; only pressing Close again finishes it (server project-restore-hold.ts) */
@@ -187,10 +195,10 @@ export function createProjectClient(send: Send) {
     settings: (id: string, body: { expectedRevision: number; parts: ProjectSettings["parts"] }) => read<{ settings: ProjectSettings }>(`${group(id)}/project/settings`, body, "PATCH"),
     lead: (id: string, expectedRevision: number, leadBotId: string) => read<{ settings: ProjectSettings }>(`${group(id)}/project/settings`, { expectedRevision, leadBotId }, "PATCH"),
     parallelCards: (id:string,expectedRevision:number,parallelCards:number)=>read<{settings:ProjectSettings}>(`${group(id)}/project/settings`,{expectedRevision,parallelCards},"PATCH"),
-    budget: (id:string,body:{budgetId:string;expectedRevision:number;maxWorkMinutes?:number;maxTokens?:number;tz?:string})=>read<{budget:ProjectBudget}>(`${group(id)}/project/budget`,body,"PATCH"),
+    budget: (id:string,body:{budgetId:string;periodStart:number;expectedRevision:number;maxWorkMinutes?:number;maxTokens?:number;tz?:string})=>read<{budget:ProjectBudget}>(`${group(id)}/project/budget`,body,"PATCH"),
     roots: (id:string,expectedRevision:number,roots:Array<{path:string;label?:string}>)=>read<{settings:ProjectSettings}>(`${group(id)}/project/work-roots`,{expectedRevision,roots},"PUT"),
-    limit: (id:string,choice:"keep"|"remove")=>read<{choice:"kept"|"removed"}>(`${group(id)}/project/limit`,{choice}),
-    ask: (id:string,choice:"keep-asking"|"ok"|"turn-on")=>read<{choice:"keep-asking"|"ok"|"turn-on"}>(`${group(id)}/project/update-ask`,{choice}),
+    limit: (id: string, choice: "keep" | "remove", b: ProjectBudget) => read<{ choice: "kept" | "removed" }>(`${group(id)}/project/limit`, { choice, budgetId: b.id, expectedRevision: b.revision, periodStart: b.periodStart }),
+    ask: (id: string, choice: "keep-asking" | "ok" | "turn-on", folders?: ProjectRead["workFolders"]) => read<{ choice: "keep-asking" | "ok" | "turn-on" }>(`${group(id)}/project/update-ask`, { choice, folders }),
     profile: (id:string,expectedRevision:number,workProfile:"ask"|"auto-in-roots")=>read<{settings:ProjectSettings}>(`${group(id)}/project/work-profile`,{expectedRevision,workProfile},"PATCH"),
     board: (id: string, options: { archived?: boolean; goal?: string; bot?: string } = {}) => read<ProjectBoardRead>(`${group(id)}/board${query({ archived: options.archived ? 1 : undefined, goal: options.goal, bot: options.bot })}`),
     createCard: (id: string, body: ProjectCardCreate) => read<{ card: ProjectCard }>(`${group(id)}/board/cards`, body),
@@ -200,7 +208,7 @@ export function createProjectClient(send: Send) {
     project: (id: string) => read<ProjectRead>(`${group(id)}/project`),
     viewed: (id: string) => read<{ ok: true }>(`${group(id)}/project/viewed`, {}),
     control: <A extends "pause" | "resume" | "stop">(id: string, action: A) =>
-      read<A extends "stop" ? { stopped: { requests: number; turns: number } } : { goal?: ProjectGoal; settings: ProjectSettings }>(`${group(id)}/project/control/${action}`, {}),
+      read<A extends "stop" ? { stopped: { requests: number; turns: number; /** Asked to stop; the engine did not confirm it. */ unconfirmed?: number } } : { goal?: ProjectGoal; settings: ProjectSettings }>(`${group(id)}/project/control/${action}`, {}),
     redirect: (id: string, note: { clientId: string; text: string }) => read<{ requestId: string }>(`${group(id)}/project/control/redirect`, note),
     requests: async (id: string, options: { open?: boolean; before?: string; after?: string; limit?: number } = {}): Promise<ProjectResult<{ lifecycle?: ProjectLifecycle; requests: RoomRequest[]; nextAfter?: string }>> => {
       const limit = options.limit === undefined ? undefined : Math.min(100, Math.max(1, options.limit));

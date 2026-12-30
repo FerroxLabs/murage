@@ -43,7 +43,12 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201 W11: a line a limit f
       const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
       const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-ask-driver.ts")).href)});
       const { makeLateTerminalDriver } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
-      BUILT_IN_DRIVERS.push(makeAskDriver()); BUILT_IN_DRIVERS.push(makeLateTerminalDriver());
+      BUILT_IN_DRIVERS.push(makeAskDriver()); {
+        const late = makeLateTerminalDriver(), create = late.create;
+        // This backup runs on this computer, so Murage can name what its queue waits for.
+        late.create = async input => { const made = await create(input); if (input.instanceId === "approval-p") made.models = { ...made.models, options: made.models.options.map(row => ({ ...row, localPlace: "here" })) }; return made; };
+        BUILT_IN_DRIVERS.push(late);
+      }
       const { OwnerLimitContinuations } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/owner-limit-continuation.ts")).href)});
       const { insertRecord } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/decision/records.ts")).href)});
       const { database } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/database.ts")).href)});
@@ -203,6 +208,32 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201 W11: a line a limit f
       const linked = readFileSync(join(fixture.info.dataDir, "linked-" + holder[0]!.attempt_id), "utf8");
       expect(JSON.parse(linked)).toEqual({ attempt_id: holder[0]!.attempt_id });
     } finally { db.close(); }
+  }, 120000);
+
+  const chat = async (botId: string, threadId: string) => (await api("GET", `/api/bots/${botId}/tasks`)).body.tasks.find((task: any) => task.threadId === threadId);
+  async function movedToBackup(name: string) {
+    const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "src-p", model: "ask-1" } })).body.bot as { id: string; threadId: string };
+    expect((await api("PUT", `/api/bots/${bot.id}/limit-backup`, { selection: { instanceId: "bk-p", model: "ask-1" }, routines: false })).status).toBe(200);
+    for (const file of ["hold", "live", "release", "limit"]) rmSync(join(askDir(), file), { force: true });
+    writeFileSync(join(askDir(), "limit"), "");
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `limit for ${name}`, sendId: `moved-${Date.now()}-padding-padding` })).status).toBeLessThan(300);
+    await expect.poll(async () => (await messages(bot.threadId)).some(m => String(m.tool?.name ?? "").includes("took over until it resets")), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => busy(bot.id), { timeout: 30000 }).toBe(false);
+    await settle();
+    expect((await chat(bot.id, bot.threadId)).modelSelection).toMatchObject({ instanceId: "bk-p" });
+    return bot;
+  }
+
+  it("an idle chat stops naming the backup once the limit has reset", async () => {
+    const moved = await movedToBackup("Idle after reset");
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    try {
+      const row = (db.prepare("SELECT value FROM limit_failover_rows").all() as Array<{ value: string }>).map(r => JSON.parse(r.value)).find(r => r.threadId === moved.threadId);
+      expect(row).toMatchObject({ state: "applied" });
+      db.prepare("UPDATE limit_failover_rows SET value=? WHERE row_id=?").run(JSON.stringify({ ...row, resetsAt: Date.now() - 1 }), row.rowId);
+    } finally { db.close(); }
+    await expect.poll(async () => (await chat(moved.id, moved.threadId)).modelSelection ?? null, { timeout: 45000 }).toBeNull();
+    expect(turns(moved.threadId), "no message was sent to get there").toHaveLength(2);
   }, 120000);
 
   // W9 (failFromLine, steer-queue.ts drain): the failover's re-run K cannot leave waiting (its one transaction fails). Nothing runs, ever: K

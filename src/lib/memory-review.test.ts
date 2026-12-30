@@ -38,6 +38,7 @@ describe("the words", () => {
   it("gives every reason a plain sentence, asks before origins", () => {
     const base = { reasons: [] as ReviewItem["reasons"], origin: "owner-said" as const, at: NOW - 86_400_000 };
     expect(reasonSentence(base, "Sable", NOW)).toMatch(/^You said this on \w+\.$/);
+    expect(reasonSentence({ ...base, origin: "other-said" }, "Sable", NOW)).toMatch(/^Someone else said this on \w+\.$/);
     expect(reasonSentence({ ...base, origin: "bot-worked-out" }, "Sable", NOW)).toMatch(/^Sable worked this out from \w+'s chat\.$/);
     expect(reasonSentence({ ...base, origin: "tool-result" }, "Sable", NOW)).toMatch(/^From a finished action on \w+\.$/);
     expect(reasonSentence({ ...base, reasons: ["sensitive-person"] }, "Sable", NOW)).toBe("About another person, so Sable asks you first.");
@@ -54,6 +55,11 @@ describe("the words", () => {
     expect(errorSentence(new Error("MEMORY_VERSION_CONFLICT"))).toBe("This changed while you were looking. Here is the latest.");
     // 1.0.4: the Pin action's 409 says how much room the pins take and have, as what Murage does.
     expect(errorSentence(Object.assign(new Error("MEMORY_PIN_BUDGET: 2310/2048"), { status: 409 }))).toBe("Murage brings every pinned memory into each reply, and they have 2,048 bytes of room. With this one they would take 2,310. Unpin or shorten a pinned memory first, then pin this one.");
+    // A Forget whose notebook could not be reached: the memory is gone (server/memory/settings.ts forgetInNotebooks runs after the commit).
+    const kept = errorSentence(Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"), { status: 503 }));
+    expect(kept).toBe("Bots no longer get this saved entry, but it may still be in the notebook. Connect the drive that holds your bots' folders if needed, as Murage tries again each time it starts.");
+    expect(errorSentence(new Error("MEMORY_NOT_FOUND"))).toBe("This saved entry was not found.");
+    expect(kept).not.toMatch(/Nothing was changed|MEMORY_/);
     expect(errorSentence(new Error("MEMORY_PIN_BUDGET"))).not.toMatch(/MEMORY_|—|–|\bsafe/i);
     expect(workerSentence("MEMORY_WORKER_UNAVAILABLE")).toBe("Memory is catching up and will try again shortly.");
     expect(workerSentence("MEMORY_SOMETHING_NEW")).not.toMatch(/MEMORY_/);
@@ -133,11 +139,27 @@ describe("the words follow the language in use", () => {
     expect(versionOrigin("learned")).toBe("Gelernt");
     expect(versionOrigin("nonsense")).toBe("Herkunft nicht erfasst");
   });
+  it.each([
+    ["en", /connect.*drive/i, /tries again.*starts/i],
+    ["de", /Laufwerk.*an/, /Start.*erneut/],
+    ["es", /conecta.*disco/i, /intentará.*inici/i],
+    ["fr", /branchez.*disque/i, /réessaiera.*démarrage/],
+    ["hi", /ड्राइव.*जोड़/, /शुरू.*फिर/],
+    ["ja", /ドライブ.*接続/, /起動.*再試行/],
+    ["pt-br", /conecte.*disco/i, /tentará.*inici/i],
+    ["zh", /连接.*硬盘/, /启动.*重试/],
+  ] as const)("shows the disk and retry instructions in %s", async (locale, disk, retry) => {
+    await setLocale(locale);
+    const notice = errorSentence(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"));
+    expect(notice).toMatch(disk);
+    expect(notice).toMatch(retry);
+  });
   it("has every key in every language, with the placeholders intact and none of the banned words", async () => {
     const packs = await allLocalePacks();
     const keys = Object.keys(en).filter(key => key.startsWith("memoryReview.") || key.startsWith("procedureHistory.origin.") || key === "memoryPage.event.retriedNote");
     expect(keys.length).toBeGreaterThan(40);
     for (const [code, pack] of Object.entries(packs)) {
+      expect((pack as Record<string, string>)["memoryReview.error.notebookNotCleaned"]?.match(/[.!?。！？।]/gu), code).toHaveLength(2);
       for (const key of keys) {
         const text = (pack as Record<string, string>)[key];
         expect(text, `${code} ${key}`).toBeTruthy();

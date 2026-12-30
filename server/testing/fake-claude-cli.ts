@@ -115,6 +115,7 @@ const bedrockEnvDump = () => Object.fromEntries(Object.entries(process.env).filt
 const execFileText = () => { try { return process.env.MURAGE_EXEC_ENV_FILE ? readFileSync(process.env.MURAGE_EXEC_ENV_FILE, "utf8") : null; } catch { return null; } };
 import { serveToolMailbox } from "../memory/testing/field-tool-mailbox.ts";
 import { fixtureRequested } from "./fixture-request.ts";
+import { playEngineEnd } from "./fake-engine-end.ts";
 import { yesterdayAnswer, yesterdaySearchInput, yesterdayTopicOf } from "./owner-day-tool-fixture.ts";
 import { fakeReviewReply } from "./fake-review.ts";
 import { callFirstCustomTool, claudeMcpLaunch, customToolReply, customToolServer, lostServerEnv, type CustomToolOutcome } from "./fake-custom-tool.ts";
@@ -572,15 +573,17 @@ const mcpSession = (name: string): PermissionSession | null => {
     deadline.unref();
     const ready = (async () => {
       try {
-        if (discoverFirst.has(name)) await request("server/discover", {}).catch(() => undefined);
-        await request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-claude", version: "1" } });
+        const found = discoverFirst.has(name) ? await request("server/discover", {}).catch(() => undefined) : undefined;
+        // A server that answers the probe is spoken to in the newer protocol: Claude Code subscribes to its list changes and never initializes.
+        if (found?.supportedVersions) void request("subscriptions/listen", { notifications: { toolsListChanged: true } }).catch(() => undefined);
+        else await request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-claude", version: "1" } });
         const lost = lostServerEnv(child.pid, server.env ?? {});
         if (lost.length) {
           child.kill();
           process.stderr.write(`Error: MCP server ${name} not available. Available MCP tools: none (the ${name} server lost ${lost.join(", ")})\n`, () => process.exit(1));
           throw new Error(`the ${name} server lost its environment`);
         }
-        send({ jsonrpc: "2.0", method: "notifications/initialized" });
+        if (!found?.supportedVersions) send({ jsonrpc: "2.0", method: "notifications/initialized" });
         const listed = await request("tools/list", {});
         // Optional fixture observation of the actual native shim response.
         // It never launches another proxy or changes the admitted session.
@@ -755,7 +758,10 @@ const playPermissionSteps = async (file: string): Promise<void> => {
     await mounted?.ready.catch(() => undefined);
   }
   const prefix = plan.mount ? `mcp__${plan.mount}__` : "";
+  let screenView: string | undefined;
   for (const message of plan.messages) {
+    // All tool inputs in one model reply are decided before any of its results.
+    for (const step of message) if (step.input?.screen_view === "$last_screen_view") step.input.screen_view = screenView;
     const blocks = message.map(step => ({ ...step, id: step.id ?? `toolu_fake_step_${process.pid}_${Date.now()}_${n++}` }));
     const meta = (b: (typeof blocks)[number]) => ("toolUseId" in b ? b.toolUseId === null ? undefined : { "claudecode/toolUseId": b.toolUseId } : { "claudecode/toolUseId": b.id });
     const frame = (list: typeof blocks) => out({ type: "assistant", message: { content: list.map(b => ({ type: "tool_use", id: b.id, name: b.tool, input: b.input })) } });
@@ -792,7 +798,11 @@ const playPermissionSteps = async (file: string): Promise<void> => {
           verdict = reply === null ? "ran without asking" : (JSON.parse(reply) as { behavior?: string }).behavior === "allow" ? "allowed" : "denied";
         } catch (error) { verdict = `failed: ${error instanceof Error ? error.message : String(error)}`; }
         if (verdict === "allowed" && mounted && b.tool.startsWith(prefix)) {
-          try { const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b)); verdict = result?.isError ? "allowed, call failed" : "allowed, ran"; }
+          try {
+            const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b));
+            if (b.tool === "mcp__computer__get_window_state") screenView = result?.structuredContent?.screen_view ?? /screen_view ([a-f0-9]+)/.exec(JSON.stringify(result?.content))?.[1];
+            verdict = result?.isError ? "allowed, call failed" : "allowed, ran";
+          }
           catch (error) { verdict = `allowed, call failed: ${error instanceof Error ? error.message : String(error)}`; }
         }
         verdicts.push(verdict);
@@ -892,7 +902,9 @@ const playPermissionTool = async (): Promise<void> => {
         // Its error text goes to <that file>.stderr, a file, so a command left running can still write when this CLI has ended.
         const file = process.env.FAKE_CLAUDE_PERM_RUN_FILE!, stderr = openSync(`${file}.stderr`, "w");
         const command = String((decision.updatedInput ?? input).command), prefix = how === "direct" ? undefined : process.env.CLAUDE_CODE_SHELL_PREFIX;
-        const child = spawn(prefix || "/bin/sh", prefix ? [command] : ["-c", command], { env: process.env, stdio: ["ignore", "ignore", stderr] });
+        // A captured Bash builder frame carries the approved command as one quoted word.
+        const wrapped = how.startsWith("source ") ? how.replace("{command}", () => "'" + command.replaceAll("'", "'\\''") + "'") : command;
+        const child = spawn(prefix || "/bin/sh", prefix ? [wrapped] : ["-c", command], { env: process.env, stdio: ["ignore", "ignore", stderr] });
         closeSync(stderr);
         // 126 and 127 are the shell's (and murage-exec's) "did not run": said in <that file>.failed and, unless in the background, in the reply.
         const ran = new Promise<void>((resolve, reject) => {
@@ -944,6 +956,12 @@ const playCustomTool = async (name: string, prompt: JsonValue): Promise<void> =>
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: toolUseId, name: `mcp__${name}__${outcome.tool ?? "unknown"}`, input: {} }] } });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: outcome.isError, content: outcome.text }] } });
     if (steps > 1) out({ type: "assistant", message: { content: [{ type: "text", text: `Step ${step + 1} of ${steps} done.` }] } });
+  }
+  // FAKE_CLAUDE_REPLY_GATE holds this reply as it holds a slow one: the other servers have their time to list their tools.
+  const replyGate = process.env.FAKE_CLAUDE_REPLY_GATE;
+  while (replyGate && !existsSync(replyGate)) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    if (!turnRunning) return; // interrupted while held
   }
   out({ type: "assistant", message: { content: [{ type: "text", text: customToolReply(outcome) }] } });
   out({ type: "result", is_error: process.env.FAKE_CUSTOM_TOOL_FAIL_TURN === "1" && outcome.isError, stop_reason: "end_turn", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
@@ -1299,6 +1317,24 @@ const playTurn = (prompt: JsonValue) => {
     const timer = setInterval(() => { if (!existsSync(holdGate)) return; clearInterval(timer); playTurn(prompt); }, 10);
     return;
   }
+  // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the CLI ends by itself in the middle of this turn
+  let endBlock = "";
+  // the CLI completes its text block before a tool call; with text alone the block is still open when the process ends
+  const completeEndBlock = () => out({ type: "assistant", message: { content: [{ type: "text", text: endBlock }] } });
+  if (process.env.FAKE_ENGINE_END_DIR && playEngineEnd(promptText(prompt), {
+    text: (text) => {
+      endBlock = text;
+      out({ type: "system", subtype: "init", session_id: sessionId, model });
+      out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+    },
+    tool: () => { completeEndBlock(); out({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu-end", name: "Bash", input: { command: "sleep 45" } }] } }); },
+    card: () => { completeEndBlock(); void playAskUserQuestion(); },
+    finish: () => {
+      out({ type: "assistant", message: { content: [{ type: "text", text: `${endBlock} And the rest.` }] } });
+      out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
+      turnRunning = false; finishIfDone();
+    },
+  })) return;
   if (mode === "big-frame") out({ type: "system", subtype: "fake_big_frame", text: `BIGFRAME-CANARY ${"x".repeat(70_000)}` });
   if (mode === "exit-early") {
     process.stderr.write((process.env.FAKE_CLAUDE_GONE_STDERR ?? "fake-claude: simulated crash before result") + "\n");
@@ -1646,6 +1682,18 @@ const playTurn = (prompt: JsonValue) => {
     out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error" });
     turnRunning = false; finishIfDone(); return;
   }
+  // Claude Code 2.1.310 repeats a 401 by itself, ten times over minutes, and says only this until then.
+  if (mode === "api-retry-401") {
+    const notice = (attempt: number) => out({ type: "system", subtype: "api_retry", attempt, max_retries: 10, retry_delay_ms: 500, error_status: Number(process.env.FAKE_CLAUDE_RETRY_STATUS ?? 401), error: "authentication_failed" });
+    notice(1); notice(2);
+    setTimeout(() => {
+      out({ type: "assistant", error: "authentication_failed", is_api_error_message: true, api_error_status: 401,
+        message: { model: "<synthetic>", content: [{ type: "text", text: "Not logged in · Please run /login" }] } });
+      out({ type: "result", is_error: true, api_error_status: 401, stop_reason: "stop_sequence", terminal_reason: "api_error" });
+      turnRunning = false; finishIfDone();
+    }, Number(process.env.FAKE_CLAUDE_RETRY_MS ?? 1500));
+    return;
+  }
   if (mode === "not-logged-in" || mode === "not-logged-in-success-result") {
     out({ type: "assistant", error: "authentication_failed", is_api_error_message: true,
       message: { model: "<synthetic>", content: [{ type: "text", text: "Not logged in · Please run /login" }] } });
@@ -1667,6 +1715,13 @@ const playTurn = (prompt: JsonValue) => {
   // M9 fixture: an is_error result that carries the provider text (or a runner subtype) and no api-error frame before it
   if (mode === "result-error") {
     out({ type: "result", is_error: true, subtype: process.env.FAKE_CLAUDE_RESULT_SUBTYPE ?? "success", result: process.env.FAKE_CLAUDE_API_ERROR ?? "", stop_reason: "stop_sequence", terminal_reason: "api_error" });
+    turnRunning = false; finishIfDone(); return;
+  }
+  // The same refusal, with a result that names no stop reason at all.
+  if (mode === "api-error-no-reason") {
+    out({ type: "assistant", is_api_error_message: true,
+      message: { model: "<synthetic>", content: [{ type: "text", text: process.env.FAKE_CLAUDE_API_ERROR ?? "API Error: 400 fixture" }] } });
+    out({ type: "result", is_error: true, stop_reason: null, total_cost_usd: 0 });
     turnRunning = false; finishIfDone(); return;
   }
   if (mode === "api-error" || resumedError) {
@@ -1692,8 +1747,10 @@ const playTurn = (prompt: JsonValue) => {
   // FAKE_CLAUDE_SCRIPT (1.0.22 cause B witnesses): a JSON array of turns, each an array of steps played as the real CLI's frames:
   //   ["text", s]  a completed assistant message        ["delta", s]  a streamed partial-message text delta
   //   ["think", s, n]  a streamed thinking delta (s repeated n times, default once, then an optional fourth-element suffix)   ["tool", s]  a tool call and its tool_result text  ["die", stderr, code]  the process writes stderr and exits before a result
+  //   ["stderr", s, n]  the process writes s (repeated n times) to stderr and goes on
   //   ["read", path]  a Read of that file, its bytes as the tool_result   ["quote", prefix]  a reply quoting the read line starting with prefix
   //   ["wait", "", ms]  nothing is written for ms (a model that pauses between chunks)   ["fail", subtype]  an is_error result ends the turn   ["limit429", resetsAtSec]  the rejected-429 usage-limit text and result
+  //   ["call", json]  a call of any tool: {name, input, error?, result?, open?, gate?}
   //   ["compact"]  the CLI compacted the conversation (its system compact_boundary frame, trigger auto)
   //   ["apifail", s]  the turn ends with an api-error result carrying s (no clean end)
   //   ["gate", path]  the turn waits until that file exists (a model still writing while the test changes something)
@@ -1721,12 +1778,21 @@ const playTurn = (prompt: JsonValue) => {
         turnRunning = false; finishIfDone(); return;
       }
       else if (kind === "text") out({ type: "assistant", message: { content: [{ type: "text", text }] } });
+      else if (kind === "raw") out(JSON.parse(text)); // one frame exactly as written (a helper's, with its parent_tool_use_id)
+      else if (kind === "stderr") await new Promise((resolve) => process.stderr.write(text.repeat(code), () => setTimeout(resolve, 300)));
       else if (kind === "delta") out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
       else if (kind === "think") out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: text.repeat(code) + suffix } } });
       else if (kind === "tool") {
         const id = `tu-script-${index}-${tools++}`;
         out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "fixture step" } }] } });
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: false, content: text }] } });
+      } else if (kind === "call") {
+        // any tool call as the CLI sends it: {name, input, error?, result?, open?}; `error` is its failed result's text, `open` leaves it without a result, `gate` holds the result back until that file exists
+        const call = JSON.parse(text) as { name: string; input: unknown; error?: string; result?: string; open?: boolean; gate?: string };
+        const id = `tu-script-${index}-${tools++}`;
+        out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: call.name, input: call.input }] } });
+        if (call.gate) await new Promise((resolve) => { const timer = setInterval(() => { if (existsSync(call.gate!)) { clearInterval(timer); resolve(undefined); } }, 10); });
+        if (!call.open) out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: call.error !== undefined, content: call.error ?? call.result ?? "ok" }] } });
       } else if (kind === "read") {
         // a Read of a real workspace file: the tool_result is the file's bytes as they are on disk now
         const id = `tu-script-${index}-${tools++}`;

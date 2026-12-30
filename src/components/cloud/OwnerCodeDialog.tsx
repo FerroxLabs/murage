@@ -3,9 +3,14 @@
 //
 // "One more step.": the 6-digit code an owner browser on a Cloud home types before a high-risk change (src/lib/owner-code.ts
 // opens it from api()). Always mounted (App.tsx), shows nothing until a flow is running.
-import { imeComposing } from "@/lib/composer-enter";
+import { escapeCancels, imeComposing } from "@/lib/composer-enter";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { t } from "@/lib/i18n";
+import { BOX_FRAME, BoxHead, BoxBody, BoxFoot } from "../ui/BoxShell";
+import { Field } from "../ui/Field";
+import { Button } from "../ui/Button";
+import "../ui/look-more.css";
 import { uxCloud } from "@/lib/cloud-ux-copy";
 import { getOwnerCodeSession, ownerCodeActions, subscribeOwnerCode, type OwnerCodeSession } from "@/lib/owner-code";
 
@@ -52,28 +57,28 @@ export function OwnerCodeDialogView({ session, digits, secondsLeft, onChange, on
   const complete = digits.every((digit) => /^\d$/.test(digit));
   const body = uxCloud("ux.cloud.ownerCode.body").replace("{email}", session.maskedEmail || "your email").replace("{act}", session.act);
   return (
-    <div className="overlay-inset fixed inset-x-0 top-0 z-[60] flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 p-4">
-      <div ref={rootRef} role="dialog" aria-modal="true" data-box-exempt="code card whose own body scrolls inside the viewport" aria-labelledby="owner-code-title" aria-describedby="owner-code-body" onKeyDown={onRootKeyDown}
-        className="max-h-full w-full max-w-sm overflow-y-auto overscroll-contain rounded-xl bg-card p-5 text-[13px] text-ink shadow-2xl">
-        <h2 id="owner-code-title" className="text-[15px] font-semibold">{uxCloud("ux.cloud.ownerCode.title")}</h2>
-        <p id="owner-code-body" className="mt-2 text-ink-secondary">{sending && session.maskedEmail === "" ? uxCloud("ux.cloud.ownerCode.sending") : body}</p>
-        <div role="group" aria-label={uxCloud("ux.cloud.ownerCode.groupLabel")} className="mt-4 flex justify-between gap-2">
-          {digits.map((digit, index) => (
-            <input key={index} ref={inputRef?.(index)} value={digit} onChange={(event) => onChange(index, event.target.value)} onKeyDown={(event) => onKey(index, event)}
-              type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" disabled={(sending && session.maskedEmail === "") || checking}
-              aria-label={uxCloud("ux.cloud.ownerCode.digitLabel").replace("{n}", String(index + 1))}
-              className="h-12 w-10 min-w-0 rounded-md border border-hairline/50 bg-inset text-center text-[18px] font-semibold text-ink focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50" />
-          ))}
-        </div>
-        <p role="alert" className="mt-2 min-h-[1.25rem] text-danger">{session.error}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button type="button" onClick={onConfirm} disabled={!complete || sending || checking} className="rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50">
-            {checking ? uxCloud("ux.cloud.ownerCode.checking") : uxCloud("ux.cloud.ownerCode.confirm")}
-          </button>
-          <button type="button" onClick={onResend} disabled={secondsLeft > 0 || sending || checking} className="rounded-md px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-inset disabled:opacity-50">{uxCloud("ux.cloud.ownerCode.resend")}</button>
-          <button type="button" onClick={onCancel} className="ml-auto rounded-md px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-inset">{uxCloud("ux.cloud.ownerCode.cancel")}</button>
-        </div>
-        {secondsLeft > 0 ? <p className="mt-2 text-[12px] text-ink-secondary">{uxCloud("ux.cloud.ownerCode.resendWait").replace("{seconds}", String(secondsLeft))}</p> : null}
+    <div className="overlay-inset fixed inset-x-0 top-0 z-[60] flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 min-[520px]:p-4">
+      <div ref={rootRef} role="dialog" aria-modal="true" aria-labelledby="owner-code-title" aria-describedby="owner-code-body" onKeyDown={onRootKeyDown}
+        className={`${BOX_FRAME} lk-dialog max-h-full w-full max-w-[440px] max-[520px]:h-full max-[520px]:max-w-none max-[520px]:rounded-none`}>
+        <BoxHead className="lk-dialog-head">
+          <h2 id="owner-code-title" className="lk-dialog-title">{uxCloud("ux.cloud.ownerCode.title")}</h2>
+        </BoxHead>
+        <BoxBody className="lk-dialog-body">
+          <p id="owner-code-body" className="text-ink-secondary">{sending && session.maskedEmail === "" ? uxCloud("ux.cloud.ownerCode.sending") : body}</p>
+          <Field label={uxCloud("ux.cloud.ownerCode.groupLabel")} ref={inputRef?.(0)} value={digits.join("")}
+            className="mt-4 w-full" onChange={event => onChange(0, event.target.value)} onKeyDown={event => onKey(0, event)}
+            type="text" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" disabled={sending || checking}
+            aria-invalid={!!session.error} aria-describedby="owner-code-error" />
+          <p id="owner-code-error" role="alert" className="lk-meta mt-2 text-danger">{session.error}</p>
+          <Button kind="quiet" onClick={onResend} disabled={secondsLeft > 0 || sending || checking}>{uxCloud("ux.cloud.ownerCode.resend")}</Button>
+          {secondsLeft > 0 && <p className="lk-meta">{uxCloud("ux.cloud.ownerCode.resendWait").replace("{seconds}", String(secondsLeft))}</p>}
+        </BoxBody>
+        <BoxFoot className="lk-dialog-foot">
+          <Button kind="quiet" onClick={onCancel}>{uxCloud("ux.cloud.ownerCode.cancel")}</Button>
+          <Button kind="primary" onClick={onConfirm} disabled={!complete || sending || checking}>
+            {checking ? uxCloud("ux.cloud.ownerCode.checking") : t("ux.face-g6c.continue")}
+          </Button>
+        </BoxFoot>
       </div>
     </div>
   );
@@ -94,27 +99,20 @@ function OwnerCodeDialogOpen({ session }: { session: OwnerCodeSession }) {
   const focusBox = (index: number) => { inputs.current[index]?.focus(); inputs.current[index]?.select(); };
 
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 500); return () => window.clearInterval(timer); }, []);
-  // The boxes are ready (and focused) once the code has been sent; a wrong code clears them for the next try.
-  useEffect(() => { if (session.phase === "ready") focusBox(Math.max(0, digits.findIndex((digit) => digit === ""))); }, [session.phase, session.error]);
+  useEffect(() => { if (session.phase === "ready") focusBox(0); }, [session.phase, session.error]);
   useEffect(() => { if (session.error) setDigits(emptyDigits()); }, [session.error]);
 
-  const apply = (next: { digits: string[]; focus: number }) => { setDigits(next.digits); window.requestAnimationFrame(() => focusBox(next.focus)); };
-  const confirm = () => { const code = digits.join(""); if (/^\d{6}$/.test(code)) ownerCodeActions.submit(code); };
-  const onChange = (index: number, text: string) => {
-    // Typing over a filled box arrives as two characters: keep the new one.
-    const typed = digits[index] !== "" && text.length === 2 ? text.replace(digits[index]!, "") : text;
-    apply(applyDigits(digits, index, typed));
+  const confirm = () => {
+    const code = digits.join("");
+    if (session.phase === "ready" && /^\d{6}$/.test(code)) ownerCodeActions.submit(code);
   };
-  const onKey = (index: number, event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (imeComposing(event.nativeEvent)) return;
-    if (event.key === "Backspace") { event.preventDefault(); apply(afterBackspace(digits, index)); }
-    else if (event.key === "ArrowLeft" && index > 0) { event.preventDefault(); focusBox(index - 1); }
-    else if (event.key === "ArrowRight" && index < CODE_LENGTH - 1) { event.preventDefault(); focusBox(index + 1); }
-    else if (event.key === "Enter") { event.preventDefault(); confirm(); }
+  const onChange = (_index: number, text: string) => setDigits(applyDigits(emptyDigits(), 0, text).digits);
+  const onKey = (_index: number, event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !imeComposing(event.nativeEvent)) { event.preventDefault(); confirm(); }
   };
   // Escape cancels. Tab stays inside the dialog.
   const onRootKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); ownerCodeActions.cancel(); return; }
+    if (escapeCancels(event)) { event.preventDefault(); event.stopPropagation(); ownerCodeActions.cancel(); return; }
     if (event.key !== "Tab") return;
     const items = Array.from(root.current?.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])") ?? []);
     if (items.length === 0) { event.preventDefault(); return; }

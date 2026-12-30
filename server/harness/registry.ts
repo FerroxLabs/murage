@@ -33,6 +33,17 @@ import type {
   ProviderSnapshot,
 } from "../contracts.ts";
 
+// These desktop engines can open a session or find local files without an account.
+const localLoginOnly = new Set([
+  "openclawAgent", "ompAgent", "hermesAgent", "piAgent", "customAcp", "copilotAgent",
+  "qwenAgent", "droidAgent", "geminiAgent", "devinAgent", "kiroAgent",
+]);
+
+function loginStatus(instance: ProviderInstance, snapshot: ProviderSnapshot): ProviderSnapshot {
+  if (snapshot.state !== "available" || snapshot.authenticated !== true || snapshot.setUpOnHome || !localLoginOnly.has(instance.driverKind)) return snapshot;
+  return { ...snapshot, authenticated: undefined, signInAnswerIsLocalHint: true, authUnverified: true };
+}
+
 export interface ShadowInstance {
   instanceId: InstanceId;
   driverKind: string;
@@ -71,6 +82,8 @@ const SERVER_PLATFORMS = new Set(["darwin", "win32", "linux"]);
 /** The install descriptor with the server's own OS on it. */
 export function withServerPlatform(install: EngineInstall | undefined, platform: string = process.platform): EngineInstall | undefined {
   if (!install) return undefined;
+  // Only the Terminal recipe has checked this executable for device-code support.
+  if (process.env.MURAGE_CLOUD_ROLE !== "home" && install.signInCommand === "codex login --device-auth") install = { ...install, signInCommand: "codex login" };
   return SERVER_PLATFORMS.has(platform) ? { ...install, platform: platform as "darwin" | "win32" | "linux" } : install;
 }
 
@@ -376,7 +389,7 @@ export class ProviderRegistry {
       if (!entry) return undefined;
       if (entry.shadow) return [instanceId, { state: "unavailable", reason: entry.shadow.reason }];
       try {
-        return [instanceId, withInstanceMark(instanceId, await entry.live.snapshot())];
+        return [instanceId, withInstanceMark(instanceId, loginStatus(entry.live, await entry.live.snapshot()))];
       } catch (e) {
         return [instanceId, { state: "unavailable", reason: e instanceof Error ? e.message : String(e) }];
       }
@@ -403,13 +416,13 @@ export class ProviderRegistry {
     return snapshot?.state === "available" && typeof snapshot.authenticated === "boolean" ? snapshot.authenticated : null;
   }
 
-  /** Raw sign-in observation, including whether it is merely local credential shape.
+  /** Sign-in observation before rejection marks, including local hints.
    * Read once so the answer and its provenance cannot come from different probes. */
   async engineLoginSnapshot(instanceId: InstanceId): Promise<ProviderSnapshot | null | undefined> {
     const entry = this.byId.get(instanceId);
     if (!entry) return undefined;
     if (entry.shadow) return null;
-    try { return await entry.live.snapshot(); } catch { return null; }
+    try { return loginStatus(entry.live, await entry.live.snapshot({ checkLogin: true })); } catch { return null; }
   }
 
   /** instance snapshots for the model picker: id, driver, models, health.
@@ -460,7 +473,9 @@ export class ProviderRegistry {
       if (!name) return [];
       const cached = candidatesByName.get(name);
       if (cached) return cached;
-      const found = findEngineCliCandidates(name, { PATH: augmentedPath() }, probeFolder(), !dueOnly);
+      let cwd: string;
+      try { cwd = probeFolder(); } catch { return []; }
+      const found = findEngineCliCandidates(name, { PATH: augmentedPath() }, cwd, !dueOnly);
       candidatesByName.set(name, found);
       return found;
     };
@@ -493,7 +508,7 @@ export class ProviderRegistry {
         let snapshot: ProviderSnapshot;
         try {
           await this.refreshCatalog(inst, dueOnly);
-          snapshot = withWslNote(withInstanceMark(inst.instanceId, await inst.snapshot()), cli);
+          snapshot = withWslNote(withInstanceMark(inst.instanceId, loginStatus(inst, await inst.snapshot())), cli);
         } catch (e) {
           snapshot = { state: "unavailable", reason: e instanceof Error ? e.message : String(e) };
         }

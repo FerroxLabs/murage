@@ -31,8 +31,8 @@ import { scopeRow } from "./scope-id.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
 import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
 import { fenceEmailDerivedLine, recordEmailDerived } from "./email-derived.ts";
-import { markTurnEmailDerived, markTurnOutside } from "../email/external-marks.ts";
-import { MEMORY_OWN_THREAD_SITE, memoryRecordsVerdict } from "./outside-derived.ts";
+import { BUNDLE_MEMORY_SITE, BUNDLE_OWN_THREAD_SITE, markTurnEmailDerived, markTurnOutside } from "../email/external-marks.ts";
+import { memoryRecordsVerdict } from "./outside-derived.ts";
 
 // Moved to checkpoints.ts (replay-lineage.ts reads it without importing this module).
 export { supersededThreadCheckpoint };
@@ -148,7 +148,7 @@ export function referenceLine(record: BundleRecord, position: number): string {
   // One JSON string literal per line: stored text cannot introduce a newline,
   // the closing tag or the current-request boundary. Angle brackets are
   // escaped so the frame's tags never appear inside remembered text.
-  const quoted = JSON.stringify(record.text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  const quoted = quoteMemoryText(record.text);
   const line = `- ${memoryHandle(position)} (${attribution}; ${kind}${record.pinned ? "; pinned by the owner" : ""}${record.until !== undefined ? `; until ${untilLabel(record.until)}` : ""}) ${quoted}`;
   return record.emailDerived ? fenceEmailDerivedLine(line, record.id, record.version) : line;
 }
@@ -165,6 +165,26 @@ export function droppedPinAddresses(dropped: ReadonlyArray<{id: string; version:
   for (let count = dropped.length; count >= 0; count--) if (tokens(line(count)) <= maxTokens) return line(count);
   return "";
 }
+function quoteMemoryText(text: string): string {
+  return JSON.stringify(text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
+/** A remote hit has no local disclosure receipt and must never borrow a local m-number. */
+/** `own`: the frame the turn already carries. The hits follow its lines, so there is one frame and the handles of its lines stay as they are. */
+export function fluxMemoryFrame(hits: readonly string[], budget: number, own = ""): { text: string; kept: ReadonlySet<string> } {
+  const kept = new Set<string>(), none = { text: "", kept };
+  const close = "\n" + MEMORY_REFERENCE_CLOSE;
+  if (own && !own.endsWith(close)) return none;
+  const lines = own ? [own.slice(0, -close.length)] : [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_OPEN], before = lines.length;
+  const frame = () => [...lines, MEMORY_REFERENCE_CLOSE].join("\n");
+  for (const text of new Set(hits)) {
+    if (!text.trim()) continue;
+    lines.push(fenceEmailDerivedLine("- (Flux memory, reference only) " + quoteMemoryText(text), "flux", lines.length));
+    if (tokens(frame()) > budget) lines.pop(); else kept.add(text);
+  }
+  return lines.length > before ? { text: frame(), kept } : none;
+}
+
 function render(records: BundleRecord[]) {
   if (!records.length) return "";
   return [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_OPEN, ...records.map((record, index) => referenceLine(record, index + 1)), MEMORY_REFERENCE_CLOSE].join("\n");
@@ -769,8 +789,8 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
   // bot email (5.4): marks are transitive, so a turn whose frame carries an email-derived memory marks its own replies
   if (selected.some(record => record.emailDerived)) markTurnEmailDerived(access.threadId);
   // NOLIMITS v1 V1: any selected record not proven clean by test T marks the turn memory (one query; a failed lookup marks)
-  const memoryVerdict = selected.length ? memoryRecordsVerdict(database(), selected, access.threadId) : "clean";
-  if (memoryVerdict !== "clean") markTurnOutside(access.threadId, "memory", undefined, undefined, memoryVerdict === "own-thread" ? MEMORY_OWN_THREAD_SITE : undefined);
+  const memoryVerdict = selected.length ? memoryRecordsVerdict(database(), selected, access.threadId, access.botId) : "clean";
+  if (memoryVerdict !== "clean") markTurnOutside(access.threadId, "memory", undefined, undefined, memoryVerdict === "own-thread" ? BUNDLE_OWN_THREAD_SITE : BUNDLE_MEMORY_SITE);
   // Not part of the model text: the owner is told how much of it was brought.
   const continuity = options.continuity && !room ? {brought: identity.filter(record => isPipOwnerKind(record.kind)).length, total: continuityTotal} : undefined;
   const sourceVersions = [...new Map(selected.flatMap(r=>r.evidence).map(e=>[JSON.stringify([e.sourceId,e.revision]),{id:e.sourceId,revision:e.revision}])).values()];

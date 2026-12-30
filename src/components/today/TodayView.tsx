@@ -31,7 +31,7 @@ import { LazyOverlay } from "@/components/LazyOverlay";
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowRight, LogIn } from "lucide-react";
 import { useNarrowViewport } from "@/lib/media-query";
-import { useStore } from "@/state/store";
+import { useStore, viewedTaskBot } from "@/state/store";
 import { tellChief, todayChiefId } from "@/lib/today-tell";
 import { formatClockText } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
@@ -57,6 +57,8 @@ import type { BoardCard } from "./TodayBoard";
 import type { TodayParts } from "./board-parts";
 import { BotAvatar } from "@/components/Avatar";
 import { Button } from "@/components/ui/Button";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { useBackup } from "../health/health-backup";
 import { Notice } from "@/components/ui/Notice";
 import { PageArea } from "@/components/ui/PageArea";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -125,6 +127,7 @@ export interface TodayViewProps {
 export function TodayView({ needs, health, firstRun, chiefBotId, remote }: TodayViewProps) {
   const { state, dispatch } = useStore();
   const nav = useShellNav();
+  const backup = useBackup(useDesktopSurface() && !remote && !firstRun, state.appSettingsOpen);
   const now = useMinuteClock();
   const connectivity = useConnectivity();
   const reading = useEngineReading();
@@ -164,7 +167,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     return { active, until: end ? formatClockText(end) : null };
   }, [prefs, now]);
 
-  // Fuigo first: the engine tag names Fuigo on Flux Router when any visible bot runs on it.
+  // Flux first: the engine tag says Flux connected when any visible bot runs on Fuigo.
   const engineReadings = useMemo(() => state.instances.map((instance) => ({ instanceId: instance.instanceId, displayName: instance.displayName, enabled: instance.enabled, driverKind: instance.driverKind, snapshot: instance.snapshot })), [state.instances]);
   const usedEngines = visibleBots.map((bot) => bot.modelSelection?.instanceId).filter((id): id is string => Boolean(id));
   const engine = todayEngine(reading.engine, engineReadings, usedEngines, engineAnswer?.engines ?? null);
@@ -183,8 +186,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   // the count comes from the same read as the rows while an answered row is still listed (one snapshot)
   const kept = withoutAnswered(needs.rows ?? [], needs.count, answered, needs.rowsCount);
   const lines = needsLines({
-    now, count: kept.count, rows: kept.rows, restore: needs.restore ?? [], reconnectApps: worth.reconnect, handoffs: worth.handoffs,
-    routines: state.routines, runs: state.routineRuns, bots: visibleBots, botNames, cap: needsCap,
+    now, count: kept.count, rows: kept.rows, hiddenFailures: needs.hiddenFailures, restore: needs.restore ?? [], reconnectApps: worth.reconnect, handoffs: worth.handoffs,
+    routines: state.routines, runs: state.routineRuns, bots: visibleBots, groups: state.groups, botNames, cap: needsCap,
   });
   const narrow = useNarrowViewport();
 
@@ -242,9 +245,14 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const workingBots = new Set(working.map((item) => item.botId));
   const watch = (item: WorkingItem) => nav.openChat(item.botId, item.threadId);
   const stop = (item: WorkingItem) => {
-    // The same interrupt as the chat's own Stop. A stopped turn cannot be put back, so there is no Undo: the line says where the work went.
-    dispatch({ type: "interrupt", botId: item.botId, threadId: item.threadId });
+    // The same interrupt as the chat's own Stop: no waiting message runs after it. It names its turn, so the next one in this chat is not stopped for it. A stopped turn cannot be put back, so there is no Undo: the line says where the work went.
+    dispatch({ type: "interrupt", botId: item.botId, threadId: item.threadId, queueIds: [], turnStartedAt: item.since ?? undefined });
     setStopped(t("ux.l2a.working.stopping", { name: item.botName }));
+  };
+  // One chat, one Stop: none for a chat that does not run itself (the bot works in a room), nor for the one the Tell box, which has its own, writes to.
+  const stoppable = (item: WorkingItem): boolean => {
+    const bot = state.bots.find((entry) => entry.id === item.botId);
+    return !(bot && !viewedTaskBot({ ...bot, threadId: item.threadId }).busy) && !(tellBot?.id === item.botId && tellBot.threadId === item.threadId);
   };
   const botForThread = (threadId: string) => state.bots.find((bot) => bot.threadId === threadId || bot.tasks?.some((task) => task.threadId === threadId));
   const openLine = (line: NeedsLine) => {
@@ -254,6 +262,13 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
       case "apps": dispatch({ type: "togglePlugins", open: true }); return;
       case "usage": nav.openUsage(); return;
       case "chat": nav.openChat(target.botId, target.threadId); return;
+      case "room": {
+        const group = state.groups.find(room => room.id === target.groupId && !room.hidden);
+        if (!group) return;
+        dispatch({ type: "select", id: group.id });
+        if (group.threadId !== target.threadId) dispatch({ type: "switchGroupTask", groupId: group.id, threadId: target.threadId });
+        return;
+      }
       case "run": if (target.threadId) nav.openChat(target.botId, target.threadId); else nav.openRoutines(); return;
       case "link": {
         const bot = botForThread(target.threadId);
@@ -271,7 +286,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const byId = new Map(state.bots.map((bot) => [bot.id, bot]));
   const face = (botId: string | undefined): ReactNode => {
     const bot = botId ? byId.get(botId) : undefined;
-    return bot ? <span aria-hidden="true"><BotAvatar bot={bot} size={28} /></span> : undefined;
+    return bot ? <span aria-hidden="true"><BotAvatar bot={bot} size={28} state="happy" animated={false} trackPointer={false} /></span> : undefined;
   };
   const asking = new Map((needs.rows ?? []).map((row) => [row.id, row.botId]));
   const lineFace = (line: NeedsLine): ReactNode => face(line.level === "decide" ? asking.get(line.id) : line.kind === "quiet" && line.target.type === "chat" ? line.target.botId : undefined);
@@ -303,14 +318,14 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
         avatar={lineFace} nextRun={nextRun} plain={problem !== null} onHeld={setNeedsHeld} still={hold.over !== null} />
     );
     if (needsBlock && (needsHeld || !lines.nothing)) add("needs", needsBlock);
-    if (working.length || stopped) add("working", <WorkingNowCard items={working} now={now} avatar={face} note={stopped} onWatch={watch} onStop={stop} />);
+    if (working.length || stopped) add("working", <WorkingNowCard items={working} quiet={lines.all.filter(line => line.kind === "quiet")} now={now} avatar={face} note={stopped} onWatch={watch} onStop={stop} stoppable={stoppable} />);
     if (dayShows(timeline, loaded)) {
       add("day", <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={loaded}
         idle={state.hydrated && state.connected && working.length === 0} avatar={face} onTry={tryRoutine} />);
     }
     if (done.length && detailed) {
       add("done", lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={openResults} />,
-        waiting("today-done", t("ux.l2a.today.done.title"))));
+        waiting("today-done", t("learningScreen.results.heading"))));
     } else if (done.length) add("done", <DoneTodayCard rows={done} onOpen={openDone} onOpenResults={openResults} />);
     else if (last) add("done", <DoneTodayCard last rows={[last]} when={(row) => whenLabel(row.at, now)} onOpen={openDone} onOpenResults={openResults} />);
     if (detailed && costKnown(state.routineRuns, now)) {
@@ -335,11 +350,12 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     return cards;
   };
 
-  // What stands above the board keeps still with it: a longer lead line would push every card down.
-  const above = useStill({ lead, tags, problem }, hold.over !== null);
+  // Hold layout changes, but never freeze an all-clear after the badge changes.
+  const above = useStill({ lead, tags, problem, backingUp: backup.pending, count: kept.count }, hold.over !== null);
+  const head = above.count === kept.count ? above : { lead, tags };
 
   return (
-    <main aria-labelledby="today-greeting" data-view="today" className={`${BOX_FRAME} h-full min-w-0 flex-1 bg-app text-ink`}>
+    <main aria-labelledby="today-greeting" data-view="today" className={`${BOX_FRAME} @container/lk-page h-full min-w-0 flex-1 bg-app text-ink`}>
       {/* Phones only: the bot list button (below md the rail is a drawer, and this opens it) and the switch stay put. */}
       {narrow && <BoxHead className="t-top"><OpenBotListButton />{viewSwitch}</BoxHead>}
       <BoxBody>
@@ -347,9 +363,9 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
           <div className="t-head">
             <h1 id="today-greeting" className="lk-page-title">{model.greeting}</h1>
             {!narrow && viewSwitch}
-            {above.lead && <p data-today="lead" className="t-lead">{above.lead}</p>}
+            {head.lead && <p data-today="lead" className="t-lead">{head.lead}</p>}
             <p className="lk-meta t-date">{model.dateLine}</p>
-            <div className="t-chips"><StatusLine tags={above.tags} /></div>
+            <div className="t-chips"><StatusLine tags={head.tags} /></div>
           </div>
           {model.firstRun ? (
             <>
@@ -364,6 +380,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
               )}
               {/* UX L7 part 2: the once-only alerts card, phone door only, first on the page. */}
               {remote && <div className="empty:hidden md:hidden">{lazyBlock(PhoneAlertsCard.retry, <PhoneAlertsCard.Component />)}</div>}
+              {above.backingUp && <Notice title={t("ux.l2a.health.backingUp")}
+                action={<Button onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "backups" })}>{t("ux.l2b.health.go.backups")}</Button>} />}
               {tellBot && <TellChiefBox chief={tellBot} onOpenChat={nav.openChat} />}
               {lazyBlock(PendingJobs.retry, <PendingJobs.Component />)}
               {lazyBlock(BoardParts.retry, (

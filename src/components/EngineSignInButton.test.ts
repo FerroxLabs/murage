@@ -21,10 +21,10 @@ const { EngineSetup } = await import("./EngineSetup");
 const { NoEngines } = await import("./NoEngines");
 
 const bridge = {} as LocalEngineLoginBridge;
-const actions = { open: async () => {}, openTerminal: async () => {}, retry: () => {} };
+const actions = { reopen: async () => {}, close: () => {}, open: async () => {}, openTerminal: async () => {}, retry: () => {} };
 const COMMAND = "claude auth login";
 const state = (over: Partial<LocalLoginState>): LocalLoginState => ({ ...LOCAL_LOGIN_START, phase: "ready", kind: "headless", label: "Claude", accountRoot: "/Users/fixture/.claude", ...over });
-const body = (over: Partial<LocalLoginState>, command: string | undefined = COMMAND) => renderToStaticMarkup(createElement(EngineSignInBody, { state: state(over), name: "Claude", command, actions }));
+const body = (over: Partial<LocalLoginState>, plan = false) => renderToStaticMarkup(createElement(EngineSignInBody, { plan, state: state(over), name: "Claude", actions }));
 const button = (props: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(EngineSignInButton, { instanceId: "claude", name: "Claude", command: COMMAND, bridge, ...props }));
 const source = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
 const BANNED = /\b(?:safe|unsafe|safety)\b|[–—]/i;
@@ -52,7 +52,7 @@ describe("each surface carries the button", () => {
   it("EngineSetup, on the sign-in path: no Terminal words and no command", () => {
     const out = renderToStaticMarkup(createElement(EngineSetup, signedOut()));
     expect(out).toContain("data-engine-signin-button");
-    expect(out).toContain("Sign in once, then check again below.");
+    expect(out).toContain("Sign in once. Murage checks automatically.");
     expect(out).not.toContain(COMMAND);
     expect(out).not.toContain("in Terminal");
   });
@@ -91,51 +91,62 @@ describe("each surface carries the button", () => {
 });
 
 describe("the dialog, by state", () => {
-  it("before main answers it says it is getting ready, and offers nothing to press", () => {
+  it("before main answers it says it is getting ready and offers Cancel", () => {
     const out = renderToStaticMarkup(createElement(EngineSignInBody, { state: LOCAL_LOGIN_START, name: "Claude", actions }));
     expect(out).toContain("Getting your Claude sign-in ready");
-    expect(out).not.toContain("<button");
+    expect(out).toContain(">Cancel<");
   });
-  it("ready: names the engine and folder, one press reading Open sign-in, no command", () => {
-    const out = body({});
+  it("ready: the plan and folder, one primary sign-in press, no command", () => {
+    const out = body({}, true);
+    expect(body({ driverKind: "codex" }, true)).toContain("Use your ChatGPT plan");
     expect(out).toContain("/Users/fixture/.claude");
-    expect(out).toContain("signs Claude in");
+    expect(out).toContain("Use your Claude subscription");
     expect(out).toContain("data-engine-signin-open");
-    expect(out).toContain(">Open sign-in<");
+    expect(out).toContain(">Sign in to Claude<");
     expect(out).not.toContain(COMMAND);
+    expect(out.match(/data-kind="primary"/g)).toHaveLength(1);
+    expect(out.match(/<button/g)).toHaveLength(2);
+  });
+  it("waiting: the browser line and a second way only after 45 seconds", () => {
+    expect(body({ phase: "waiting" })).toContain("Waiting for Claude");
+    expect(body({ phase: "waiting" })).not.toContain("data-engine-signin-terminal");
+    expect(body({ phase: "waiting", slow: true })).toContain("Still nothing? Sign in another way");
+  });
+  it("finishing", () => {
+    expect(body({ phase: "finishing" })).toContain("Checking that Claude is signed in");
+    expect(body({ phase: "finishing", testing: true })).toContain("Sending Claude one short test message");
+  });
+  it("signed in says so and offers only Done", () => {
+    const out = body({ phase: "closed", result: "signed-in" });
+    expect(out).toContain("Claude is signed in");
+    expect(out).toContain("This window closes by itself.");
+    expect(out).not.toContain("use Check");
+    expect(out).toContain(">Done<");
     expect(out.match(/<button/g)).toHaveLength(1);
   });
-  it("waiting: the browser line, and Terminal only after the 45 seconds", () => {
-    expect(body({ phase: "waiting" })).toContain("Waiting for you in the browser");
-    expect(body({ phase: "waiting" })).not.toContain("data-engine-signin-terminal");
-    expect(body({ phase: "waiting", slow: true })).toContain("Didn&#x27;t open? Use Terminal");
+  it("not finished offers both routes without any program output", () => {
+    const out = body({ phase: "closed", result: "not-finished", code: "private program output" });
+    expect(out).toContain("Murage couldn&#x27;t confirm your Claude sign-in");
+    expect(out).toContain("data-engine-signin-terminal");
+    expect(out).toContain("Open the sign-in window");
+    expect(out).not.toContain("private program output");
   });
-  it("finishing", () => { expect(body({ phase: "finishing" })).toContain("Finishing"); });
-  it("signed in says so and offers nothing else", () => {
-    const out = body({ phase: "closed", result: "signed-in" });
-    expect(out).toContain("Sign-in checked for Claude.");
-    expect(out).toContain("use Check to try a reply");
-    expect(out).not.toContain("Signed in to Claude.");
-    expect(out).not.toContain("<button");
+  it("a stopped session closes without any actions", () => {
+    expect(body({ phase: "closed", result: "stopped" })).not.toContain("<button");
   });
-  it("not finished keeps Terminal as a choice, and an engine's own line comes first", () => {
-    expect(body({ phase: "closed", result: "not-finished" })).toContain("The sign-in did not finish.");
-    expect(body({ phase: "closed", result: "not-finished" })).toContain("data-engine-signin-terminal");
-    expect(body({ phase: "closed", result: "not-finished", message: "You've hit your plan limit." })).toContain("plan limit");
+  it("window only: one press, opened line after", () => {
+    expect(body({ kind: "terminal" })).toContain("Open the sign-in window");
+    expect(body({ kind: "terminal", phase: "waiting", terminal: "opened" })).toContain("Finish in the sign-in window");
   });
-  it("stopped offers nothing", () => { expect(body({ phase: "closed", result: "stopped" })).not.toContain("<button"); });
-  it("terminal kind: one press, opened line after", () => {
-    expect(body({ kind: "terminal" })).toContain("Open sign-in in Terminal");
-    expect(body({ kind: "terminal", phase: "waiting", terminal: "opened" })).toContain("Terminal is open.");
-  });
-  it("none: the plain line and the command", () => {
+  it("none: explains the failure and offers Close", () => {
     const out = body({ kind: "none" });
-    expect(out).toContain("Murage cannot start this sign-in");
-    expect(out).toContain(COMMAND);
+    expect(out).toContain("Claude&#x27;s sign-in didn&#x27;t start");
+    expect(out).toContain(">Close<");
+    expect(out).not.toContain(COMMAND);
   });
-  it("refused: main's line and Try again", () => {
-    const out = body({ phase: "refused", message: "Another sign-in is already open." });
-    expect(out).toContain("Another sign-in is already open.");
+  it("refused: a localized failure and Try again", () => {
+    const out = body({ phase: "refused", code: "start-failed" });
+    expect(out).toContain("Claude&#x27;s sign-in didn&#x27;t start");
     expect(out).toContain("data-engine-signin-retry");
   });
   it("no word in the dialog breaks the copy rules, and nothing of a code or paste box is left", () => {
@@ -143,4 +154,11 @@ describe("the dialog, by state", () => {
     for (const word of ["PasteBox", "copyCode", "openLink", "WaitingForBots", "stopBots", "sendPaste"]) expect(text).not.toContain(word);
     for (const over of [{}, { phase: "waiting" as const, slow: true }, { phase: "finishing" as const }, { phase: "closed" as const, result: "not-finished" as const }]) expect(body(over).replace(/<[^>]+>/g, " ")).not.toMatch(BANNED);
   });
+});
+
+it("the browser failure gives a terminal and a command without waiting", () => {
+  const html = renderToStaticMarkup(createElement(EngineSignInBody, { state: state({ phase: "refused", code: "no-browser" }), name: "Claude", command: COMMAND, actions }));
+  expect(html).toContain("Could not open your browser");
+  expect(html).toContain("data-engine-signin-terminal");
+  expect(html).toContain(COMMAND);
 });

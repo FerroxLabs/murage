@@ -187,6 +187,8 @@ export interface SetupFluxReading {
 /** A bot that runs on an engine. `threadId` is set when one chat picked the
  *  engine for itself rather than following its bot. */
 export interface SetupEngineUser {
+  /** Owner Inbox only. A single stopped message in this selection. */
+  messageId?: string;
   id: string;
   name: string;
   threadId?: string;
@@ -217,18 +219,8 @@ export interface SetupAgentReading {
    * fail. An engine no bot uses is left to Settings and never pushed.
    */
   usedBy?: readonly SetupEngineUser[];
-  /**
-   * The local model this engine is actually pointed at, named the way its
-   * owner names it, and the server it is running on.
-   *
-   * WHY THE CARD CANNOT JUST USE `name`. The generic connection's display
-   * name is "OpenAI-compatible (OpenRouter / Groq)", which is an engine id
-   * and two cloud vendors. Said to somebody whose model is on their own hard
-   * disk it is wrong twice over, and it was the Chief's opening line. Anyone
-   * who installed a local model will recognise the model, so the model is
-   * what gets said.
-   */
-  localModel?: { model: string; host: string };
+  /** The model reached through a loopback server. Only a confirmed place says where it runs. */
+  localModel?: { id?: string; model: string; host: string; place?: "here" | "elsewhere" };
 }
 
 /**
@@ -307,8 +299,8 @@ export interface SetupLiveState {
    */
   signedOutAgents: readonly SetupAgentReading[];
   /** Grok Bot data found on this computer (slice F), read live, never
-   *  persisted. Absent or malformed reads as 0; a failing finder is 0. */
-  moveIn?: { grok: number };
+   *  persisted. null means the offer has no count yet. */
+  moveIn?: { grok: number | null };
   /** The first move-in reading has started and has no result yet. */
   moveInPending?: true;
   /** A Downloads reading is still in flight (the OS may be holding the folder): keep polling so the offer lands when the owner answers. */
@@ -321,10 +313,8 @@ export interface SetupLiveState {
   bundledEngine: SetupEngineReading;
   /** The Chief's OWN engine — its `modelSelection.instanceId`. "" = none. */
   chiefInstanceId: string;
-  /** The local model the Chief's own turns run on, on THIS computer, read
-   *  from the Chief's own selection (server/setup.ts `chiefLocalModelOf`).
-   *  Absent whenever that is not certain. */
-  chiefLocalModel?: { model: string; host: string };
+  /** The Chief's own loopback selection, independent of the engine default. */
+  chiefLocalModel?: SetupAgentReading["localModel"];
   /** Engines that have actually produced a settled reply in the Chief's own
    *  threads. A per-task engine that answered is in here too, which is why
    *  the brain step compares it against the bot's own selection. */
@@ -892,9 +882,9 @@ export interface SetupView {
    * never supplied by a request.
    */
   chiefInstanceId?: string;
-  /** The local model the Chief's own turns run on, on this computer. Only
-   *  this may back the "I am using it now" line. */
-  chiefLocalModel?: { model: string; host: string };
+  chiefUsesFlux?: boolean;
+  /** The Chief's own loopback selection, independent of the engine default. */
+  chiefLocalModel?: SetupAgentReading["localModel"];
   /** The engine Murage ships, as this machine can run it. Reported whatever
    *  the Chief is currently on, so the agents card can name the included
    *  option and say plainly when it is not available here. */
@@ -907,7 +897,7 @@ export interface SetupView {
    *  there. Never counted as an agent: see `SetupLiveState.signedOutAgents`. */
   signedOutAgents: readonly SetupAgentReading[];
   /** Grok Bot data found on this computer, in memory only (slice F). */
-  moveIn: { grok: number };
+  moveIn: { grok: number | null };
   moveInPending?: true;
   moveInReading?: true;
   /** Routines, and the morning brief's own state. */
@@ -1006,12 +996,12 @@ export function setupView(state: SetupState, live: SetupLiveState): SetupView {
     startedAt: state.startedAt,
     ...(state.chiefBotId ? { chiefBotId: state.chiefBotId } : {}),
     ownerName: live.ownerName,
-    ...(live.chiefInstanceId ? { chiefInstanceId: live.chiefInstanceId } : {}),
+    ...(live.chiefInstanceId ? { chiefInstanceId: live.chiefInstanceId, chiefUsesFlux: live.chiefUsesFlux } : {}),
     ...(live.chiefLocalModel ? { chiefLocalModel: live.chiefLocalModel } : {}),
     engine: live.bundledEngine,
     agents: live.agents,
     signedOutAgents: live.signedOutAgents,
-    moveIn: { grok: Number.isInteger(live.moveIn?.grok) && (live.moveIn?.grok ?? 0) > 0 ? (live.moveIn?.grok ?? 0) : 0 },
+    moveIn: { grok: live.moveIn?.grok === null ? null : Number.isInteger(live.moveIn?.grok) && (live.moveIn?.grok ?? 0) > 0 ? (live.moveIn?.grok ?? 0) : 0 },
     ...(live.moveInPending ? { moveInPending: true } : {}),
     ...(live.moveInReading ? { moveInReading: true } : {}),
     routines: live.routines,

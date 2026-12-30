@@ -1,4 +1,8 @@
-import { INBOX_RAW_COLUMNS_V4 } from "./inbox-projection-v4.ts";
+import { MURAGE_START_FAILURE_PREFIX } from "../shared/murage-start-failure.ts";
+import { NOT_ON_PLAN_LINE } from "../shared/flux-refusal-copy.ts";
+import en from "../src/locales/en.json" with { type: "json" };
+import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
+import { INBOX_RAW_COLUMNS_V4, INBOX_RAW_VALID_V4 } from "./inbox-projection-v4.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { Worker } from "node:worker_threads";
 import { inboxDeferredDrain, INBOX_FILL_MAX_HOLD_MS, type InboxDeferredSql } from "./inbox-fill-worker.ts";
@@ -8,11 +12,11 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { InboxItem, InboxPage, InboxQuery, InboxStateUpdate } from "../shared/inbox.ts";
 import { INBOX_DECISION_STATUSES, INBOX_RUN_ON_CARD_STATUSES, INBOX_TO_READ_STATUSES } from "../shared/inbox.ts";
-import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, senderWithheld, storedRowReadMetadata } from "./transcript-page.ts";
+import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, storedRowReadMetadata } from "./transcript-page.ts";
 import { redactOwnerHistory, redactSecretsInText } from "./redact.ts";
 import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
 import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns, routineConnectionEligible } from "./inbox-rollup.ts";
-import { bumpMessagesVersion, messagesVersion } from "./inbox-version.ts";
+import { bumpMessagesVersion, messagesVersion, OWNER_SEND, SAME_REPLY } from "./inbox-version.ts";
 import { routineNumberKey, type OrderedRoutineFact } from "./inbox-routine-aggregate.ts";
 import { rowToMessage } from "./transcript-seq.ts";
 import { DatabaseShutdownError, sealedForShutdown, trackFileWorker } from "./shutdown-seal.ts";
@@ -57,8 +61,6 @@ export interface InboxAccess {
   routinePreparing?: boolean;
   owner: boolean;
   threads: readonly InboxThread[];
-  /** The reader's sender context (index.ts transcriptViewer): a command search never matches a row withheld from it (transcript-page.ts senderWithheld). */
-  viewer?: string;
   routineRuns?: readonly InboxRoutineRun[];
   /** An audience-specific aggregate maintained by source deltas. It already
    * includes card/record de-duplication, the two source caps and these thread
@@ -122,6 +124,25 @@ const PREVIEW_CHARS = 2048;
 // Match the decision registry's question discriminator, including folder trust.
 const QUESTION_CARD = `(COALESCE(json_extract(m.json,'$.card.folderTrust'),0) IN (0,'')
   AND (json_type(m.json,'$.card.question')='text' OR json_type(m.json,'$.card.questions')='array'))`;
+const interrupted = (alias: string) => `(json_extract(${alias}.json,'$.murageLine')=1 AND json_extract(${alias}.json,'$.tool.name')='${TURN_INTERRUPTED_NOTE.replaceAll("'", "''")}')`;
+const sqlText = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+// The chat's failure card (failureRowText), not the red step of a tool the bot can recover from.
+const failureName = "json_extract(m.json,'$.tool.name')";
+const failure = `((json_type(m.json,'$.roomReplyFailedBy')='text' OR ${failureName} GLOB 'error:*' OR ${failureName} GLOB ${sqlText(MURAGE_START_FAILURE_PREFIX + ".*")}
+      OR ${failureName} GLOB ${sqlText(MURAGE_START_FAILURE_PREFIX + " because *")})
+    AND ${failureName} NOT IN (${sqlText("error: " + NOT_ON_PLAN_LINE)},${sqlText("error: " + NOT_ON_PLAN_LINE + ".")})
+    AND json_extract(m.json,'$.tool.busy.retryAt') IS NULL AND json_extract(m.json,'$.tool.busy.reason') IS NOT 'planLocked')`;
+const tagged = (alias: string) => `(json_extract(${alias}.json,'$.tool.setup')=1 OR json_extract(${alias}.json,'$.tool.authRequired')=1
+    OR json_type(${alias}.json,'$.tool.providerError')='object' OR ${interrupted(alias)})`;
+// History is filled in slices, in either order. Only the head can introduce an unmarked failure.
+// Keep a specific error over its generic tail. A card has its own lifecycle.
+const newFailure = `(${failure} AND m.rowid=(SELECT max(rowid) FROM messages WHERE thread_id=m.thread_id))`;
+const replyFailure = `(json_extract(m.json,'$.tool.ok')=0 AND (${tagged("m")} OR ${newFailure})
+  AND (json_extract(m.json,'$.turnId') IS NULL OR NOT EXISTS (
+    SELECT 1 FROM messages c WHERE ${SAME_REPLY} AND c.role='bot' AND c.id<>m.id
+    AND ((c.kind='text' AND c.rowid>m.rowid AND json_extract(c.json,'$.turnSucceeded')=1)
+      OR (c.kind='activity' AND json_extract(c.json,'$.tool.ok')=0 AND ${tagged("c")}
+      AND (c.rowid>m.rowid OR ${tagged("m")} IS NOT TRUE))))))`;
 const RAW_COLUMNS = `m.rowid AS source_row, m.thread_id, m.id AS message_id, m.at, m.kind,
     COALESCE(json_extract(m.json,'$.card.expired'),0) AS expired,
     json_extract(m.json,'$.routineRun.runId') AS run_id, json_extract(m.json,'$.routineRun.routineId') AS routine_id,
@@ -139,7 +160,8 @@ const RAW_COLUMNS = `m.rowid AS source_row, m.thread_id, m.id AS message_id, m.a
       -- saying the same sentence. One key per thread per cause makes them one
       -- row carrying the count.
       WHEN 'activity' THEN CASE
-        WHEN json_extract(m.json,'$.tool.authRequired')=1 OR json_extract(m.json,'$.tool.setup')=1 THEN 'connection'
+        WHEN json_extract(m.json,'$.tool.authRequired')=1 OR json_extract(m.json,'$.tool.setup')=1
+          THEN coalesce('connection:' || json_extract(m.json,'$.from.botId'),'connection')
         ELSE m.id END
       ELSE m.id END) AS source_key,
     CASE m.kind
@@ -181,6 +203,8 @@ const RAW_COLUMNS = `m.rowid AS source_row, m.thread_id, m.id AS message_id, m.a
         WHEN json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text' THEN 'Daily digest'
         WHEN json_extract(m.json,'$.tool.authRequired')=1 THEN 'Sign in needed'
         WHEN json_extract(m.json,'$.tool.setup')=1 THEN 'Setup needed'
+        WHEN ${interrupted("m")} THEN 'Run interrupted'
+        WHEN json_type(m.json,'$.tool.providerError') IS NOT 'object' THEN ${sqlText(en["inbox.replyFailed"])}
         ELSE 'Provider needs attention' END
       ELSE 'Provider needs attention' END, 1, ${PREVIEW_CHARS}) AS title,
     -- WHICH OF THE FIVE LISTS THIS BELONGS IN.
@@ -201,7 +225,9 @@ const RAW_COLUMNS = `m.rowid AS source_row, m.thread_id, m.id AS message_id, m.a
     CASE m.kind
       WHEN 'options' THEN CASE WHEN ${QUESTION_CARD} THEN 'question' WHEN json_type(m.json,'$.card.tool')='text' THEN 'approval' ELSE 'question' END
       WHEN 'secret' THEN 'connection' WHEN 'connector' THEN 'connection' WHEN 'mcpSignIn' THEN 'connection'
-      WHEN 'activity' THEN CASE WHEN json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text' THEN 'result' WHEN json_extract(m.json,'$.tool.authRequired')=1 OR json_extract(m.json,'$.tool.setup')=1 THEN 'connection' ELSE 'routine' END
+      WHEN 'activity' THEN CASE WHEN json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text' THEN 'result' WHEN json_extract(m.json,'$.tool.authRequired')=1 OR json_extract(m.json,'$.tool.setup')=1 THEN 'connection'
+        WHEN ${interrupted("m")} OR json_type(m.json,'$.tool.providerError')='object' THEN 'routine'
+        ELSE 'result' END
       WHEN 'routine.run' THEN 'routine' WHEN 'goal.run' THEN 'routine'
       ELSE 'result' END AS kind_segment`;
 /** Which messages are items at all. Damaged JSON is never an item and never
@@ -213,7 +239,7 @@ const RAW_VALID = `CASE WHEN json_valid(m.json) THEN CASE m.kind
       WHEN 'mcpSignIn' THEN json_type(m.json,'$.mcpSignIn')='object'
       WHEN 'routine.run' THEN json_extract(m.json,'$.routineRun.status') NOT IN ('queued','running')
       WHEN 'goal.run' THEN json_extract(m.json,'$.goalRun.status')!='working'
-      WHEN 'activity' THEN (json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text') OR (json_extract(m.json,'$.tool.ok')=0 AND (json_extract(m.json,'$.tool.setup')=1 OR json_extract(m.json,'$.tool.authRequired')=1 OR json_type(m.json,'$.tool.providerError')='object'))
+      WHEN 'activity' THEN (json_extract(m.json,'$.actorKind')='murage' AND json_extract(m.json,'$.murage.kind')='status' AND json_type(m.json,'$.murage.digestDay')='text') OR ${replyFailure}
       WHEN 'text' THEN json_type(m.json,'$.artifactIds[0]')='text' AND length(json_extract(m.json,'$.artifactIds[0]'))=36
     END ELSE 0 END`;
 const PROJECTED_KINDS = "'options','secret','connector','mcpSignIn','routine.run','goal.run','activity','text'";
@@ -498,10 +524,11 @@ export function downgradeInboxProjectionToV4(db: DatabaseSync): void {
   beginWrite(db, "inbox_projection_downgrade");
   try {
     dropInboxProjection(db);
-    const ddl = PROJECTION_DDL.replaceAll(RAW_COLUMNS, INBOX_RAW_COLUMNS_V4)
+    const v4 = (sql: string) => sql.replaceAll(RAW_COLUMNS, INBOX_RAW_COLUMNS_V4).replaceAll(RAW_VALID, INBOX_RAW_VALID_V4);
+    const ddl = v4(PROJECTION_DDL)
       .replace(/(CREATE INDEX IF NOT EXISTS \w+)_5\b/g, "$1_4");
     db.exec(ddl);
-    db.exec(`${RAW_INSERT} ${projectedRows("1").replace(RAW_COLUMNS, INBOX_RAW_COLUMNS_V4)};
+    db.exec(`${RAW_INSERT} ${v4(projectedRows("1"))};
       ${MARK_INSERT} ${markRows("1")};
       INSERT INTO inbox_projection_state(name,done,cursor) VALUES('layout',1,4);
       INSERT INTO inbox_projection_state(name,done,cursor) SELECT 'inbox',1,COALESCE(max(rowid),0) FROM messages;`);
@@ -551,7 +578,12 @@ function createInboxProjection(db: DatabaseSync): void {
       : undefined;
     const fresh = layout !== PROJECTION_VERSION;
     if (fresh) retireInboxProjection(db, layout);
+    // Refresh the two writers on an existing layout without retiring the owner's filled inbox.
+    else if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name IN ('inbox_project_insert','inbox_project_update') AND instr(sql,?)=0").get("turnSucceeded")) {
+      db.exec("DROP TRIGGER IF EXISTS inbox_project_insert; DROP TRIGGER IF EXISTS inbox_project_update");
+    }
     db.exec(PROJECTION_DDL);
+    db.exec(`CREATE INDEX IF NOT EXISTS ${ix("inbox_items_failures")} ON inbox_items(thread_id,source_row DESC) WHERE kind='activity' AND status='failed'`);
     if (fresh) db.prepare("INSERT OR REPLACE INTO inbox_projection_state(name,done,cursor) VALUES('layout',1,?)").run(PROJECTION_VERSION);
     const marker = db.prepare("SELECT 1 FROM inbox_projection_state WHERE name='inbox'").get() !== undefined;
     if (fresh || !marker) {
@@ -940,13 +972,11 @@ const approvalSearchReady = new WeakSet<DatabaseSync>();
 
 function registerApprovalSearch(db: DatabaseSync) {
   if (approvalSearchReady.has(db)) return;
-  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle, viewer) => {
-    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string" || (viewer !== null && typeof viewer !== "string")) return 0;
+  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle) => {
+    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string") return 0;
     try {
       const row = rowToMessage({ json });
       if (row.role !== "bot" || row.kind !== "options" || !row.card?.requestId || !row.card.subtitle || row.card.cardClass?.reason === "question") return 0;
-      // A command sent from another sender context than the reader's is not theirs to find.
-      if (senderWithheld(row, viewer ?? undefined)) return 0;
       const shown = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, false, undefined, threadId)) as { card?: { subtitle?: unknown } };
       const subtitle = shown.card?.subtitle;
       // Apply the owner-history credential rules too, which also mask very short labelled values.
@@ -1106,10 +1136,13 @@ function item(row: Row, access: InboxAccess): InboxItem {
   const nativeQuestion = message.card?.cardClass?.reason === "question";
   const segment = nativeQuestion ? "question" as const : onCard ? "routine" as const : (["approval", "question", "connection", "routine", "result"] as const)
     .find(value => value === row.segment) ?? "result";
-  const [title, summary, sourceLabel] = sanitizeDisplayTextUnit([nativeQuestion ? message.card.expired ? "Question expired" : "Question needs an answer" : row.title, row.summary, source.label]);
+  const failedBy = row.kind === "activity" && row.status === "failed" && (message.from?.botId ?? message.roomReplyFailedBy);
+  const member = failedBy && access.threads.find(thread => thread.botId === failedBy)?.label.split(" · ")[0];
+  const [title, summary, sourceLabel] = sanitizeDisplayTextUnit([nativeQuestion ? message.card.expired ? "Question expired" : "Question needs an answer" : row.title, row.summary, member ? `${member} · ${source.label}` : source.label]);
+  const botId = source.botId ?? (kind === "request" && typeof message.from?.botId === "string" ? message.from.botId : undefined);
   return { id: Buffer.from(row.source_key).toString("base64url"), version: revision, kind, segment, status: row.status,
     decision, toRead: row.to_read === 1, title: text(title, 120), summary: text(summary, row.status === "digest" ? 1000 : 280),
-    sourceLabel: text(sourceLabel, 100), ...(source.botId ? { botId: source.botId } : {}), at: row.at,
+    sourceLabel: text(sourceLabel, 100), ...(botId ? { botId } : {}), at: row.at,
     read: row.read_version === revision, snoozedUntil: row.snoozed_until, duplicates: row.copies,
     ...(row.kind === "connector" && row.status === "pending" && source.botId ? { dismissible: true as const } : {}),
     // A sign-in card is set aside through its own route, which names the bot
@@ -1188,7 +1221,7 @@ export function inboxRunsOnCardsInScope(db: DatabaseSync, access: InboxAccess, n
 
 /** What the SQL half of an Inbox answer holds: everything that costs a scan. */
 interface InboxData {
-  rows: Row[]; next?: string; total: number; approvals: number; questions: number; connections: number; decisions: number; toRead: number;
+  rows: Row[]; failedReplies: (Row & { live: number; source_row: number })[]; next?: string; total: number; approvals: number; questions: number; connections: number; decisions: number; toRead: number;
   /** Owed items snoozed right now: taken off `decisions`, still owed (UX L2B, the badge counts them). */
   snoozedOwed: number;
   /** Owed items of each segment snoozed right now: what "N snoozed" says on that segment's own tab. */
@@ -1323,9 +1356,9 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
       THEN CASE WHEN expired=1 THEN 'Question expired' ELSE 'Question needs an answer' END ELSE title END`;
     if (search) registerApprovalSearch(db);
     const filter = `${view === "questions" ? "1" : listed}${view === "approvals" ? " AND source_key NOT IN (SELECT value FROM json_each(?))" : ""}${corrected ? ` AND NOT ${RUN_ON_CARD()}` : ""} AND ${SCOPE}${includeSnoozed ? "" : ` AND ${NOT_SNOOZED}`}${search ? ` AND (instr(lower(${searchTitle} || ' ' || summary || ' ' || status),?)>0
-        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?,?) ELSE 0 END
+        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?) ELSE 0 END
         OR thread_id IN (SELECT json_extract(value,'$.threadId') FROM json_each(?) WHERE instr(lower(json_extract(value,'$.label')),?)>0))` : ""}`;
-    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, access.viewer ?? null, labels, search] : [])];
+    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, labels, search] : [])];
     const badges = BADGES();
     const kept = db.prepare(`SELECT SUM(${includeSnoozed ? "v" : "l"}_${ident(view)}) AS total, SUM(o_approvals) AS approvals, SUM(o_questions) AS questions,
       SUM(o_connections) AS connections, SUM(o_decisions) AS decisions, SUM(o_unread) AS to_read FROM inbox_counts WHERE ${SCOPE}`).get(allowed) as Record<string, number | null>;
@@ -1383,14 +1416,33 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
     }
     if (decisions) for (const row of nativeLive) questionThreads[row.thread_id] = (questionThreads[row.thread_id] ?? 0) + 1;
     const wake = (db.prepare(`SELECT MIN(snoozed_until) AS next FROM inbox_items INDEXED BY ${ix("inbox_items_snoozed")} WHERE snoozed_until IS NOT NULL AND snoozed_until>?`).get(now) as { next: number | null } | undefined)?.next;
-    return { rows, ...(rows.length === pageSize ? { next: encodeCursor(rows[rows.length - 1]) } : {}), total,
+    // Earlier builds retained provider notices in All. Only the current round belongs in Needs you.
+    // Without an owner send in the history, keep just the newest notice, even after dismissal.
+    const failedReplies = decisions && !badge && !page && !after && !search
+      ? db.prepare(`WITH rounds AS MATERIALIZED (
+          SELECT thread_id, coalesce((SELECT c.rowid FROM messages c WHERE c.thread_id=inbox_items.thread_id AND ${OWNER_SEND}
+            ORDER BY c.at DESC, c.rowid DESC LIMIT 1), source_row) AS start
+          FROM inbox_items WHERE source_key IN (SELECT (SELECT source_key FROM inbox_items WHERE thread_id=value
+            AND kind='activity' AND status='failed' ORDER BY source_row DESC LIMIT 1) FROM json_each(?)))
+          SELECT i.*, m.json FROM rounds r JOIN inbox_items i ON i.thread_id=r.thread_id AND i.source_row>=r.start
+          JOIN messages m ON m.thread_id=i.thread_id AND m.id=i.message_id
+          WHERE i.kind='activity' AND i.status='failed'`).all(allowed) as unknown as InboxData["failedReplies"] : [];
+    failedReplies.sort((a, b) => b.source_row - a.source_row);
+    return { rows, failedReplies, ...(rows.length === pageSize ? { next: encodeCursor(rows[rows.length - 1]) } : {}), total,
       approvals: count("approvals"), questions: count("questions"), connections: count("connections"), decisions: count("decisions"), toRead: count("to_read"),
       snoozedOwed: Math.max(0, less("decisions") - snoozedOnCard), snoozedApprovals: Math.max(0, less("approvals") - nativeSnoozed), snoozedQuestions: Math.max(0, less("questions") - snoozedOnCard + nativeSnoozed),
       snoozedConnections: Math.max(0, less("connections")), questionThreads, wakeAt: typeof wake === "number" ? wake : Infinity, filledAt: now };
   };
   // A redaction or reply hide can change which command matches without rewriting the message.
-  const data = cache && !search ? cachedAnswer(db, JSON.stringify([view, page, pageSize, includeSnoozed, allowed, query.after ?? ""]), now, load) : load();
+  const data = cache && !search ? cachedAnswer(db, JSON.stringify([view, page, pageSize, includeSnoozed, allowed, badge, query.after ?? ""]), now, load) : load();
   const { rows, total } = data;
+  // Today already has the sidebar line. Pass only the identity of a hidden reply so a retry stays visible.
+  const hiddenFailures: Record<string, string> = Object.create(null);
+  const failedReplies = data.failedReplies.filter(row => {
+    if (row.live && (row.snoozed_until ?? 0) <= now) return true;
+    hiddenFailures[row.thread_id] ??= row.message_id;
+    return includeSnoozed && Boolean(row.live);
+  });
   const approvalCount = data.approvals, questionCount = data.questions, questionThreads = decisions ? data.questionThreads : undefined;
   const connectionCount = data.connections, decisionCount = data.decisions, toReadCount = data.toRead;
   // THE DEAD CREDENTIAL NOTHING ELSE IN THE SYSTEM IS LOOKING FOR.
@@ -1436,6 +1488,8 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
   const restore = canRestore ? connectionsToRestore(rollups.filter(restoreAsks)) : [];
   const restoreCount = canRestore && badgeConnection !== undefined ? Number(badgeConnection) : restore.length;
   return { items: rows.map(row => item(row, access)), total, page, pageSize, ...(data.next ? { next: data.next } : {}),
+    ...(failedReplies.length ? { failedReplies: failedReplies.map(row => item(row, access)) } : {}),
+    ...(Object.keys(hiddenFailures).length ? { hiddenFailures } : {}),
     unread: rows.filter(row => row.read_version !== version(row.json)).length,
     // IT IS ADDED TO BOTH OR IT IS ADDED TO NEITHER. The three segment counts
     // sum to the umbrella, and that invariant is the one this Inbox has

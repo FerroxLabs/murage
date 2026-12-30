@@ -39,6 +39,10 @@ type Thread = { id: string; threadId: string; name: string };
 let fixture: VerificationServer, vite: ViteDevServer, origin: string;
 let desktop: Record<string, string> = {};
 let first: Thread, second: Thread, history: Thread, live: Thread, routineHost: Thread, batchBots: Thread[], room: Thread;
+let examples: Thread, discussion: Thread;
+let guide: Artifact, plain: Artifact, fence: Artifact, opening: Artifact;
+const guideLines = ["# Title", "## 0. Read this first", "Build a **generator**", "- ![Chart](chart.png) [Listen](/clip.wav)", "- " + "x".repeat(150)];
+const reply = Array.from({ length: 85 }, (_, i) => `Step ${i + 1}. Review the figures for this section before moving on to the next part of the report.`).join("\n\n");
 let long: Artifact, short: Artifact, html: Artifact, huge: Artifact, otherMaker: Artifact;
 let changed: Artifact, missing: Artifact, image: Artifact, retry: Artifact, routineReport: Artifact, batch: Artifact[];
 
@@ -79,7 +83,7 @@ function seedMessages() {
     [history.threadId, Array.from({ length: 50 }, () => ({ files: batch }))],
     [room.threadId, [{ files: [routineReport, otherMaker], routine: "Room file routine" }]],
   ]);
-  const transcripts = [...rows].map(([threadId, messages]) => [threadId, messages.flatMap(({ files, routine }, index) => {
+  const transcripts: [string, object[]][] = [...rows].map(([threadId, messages]) => [threadId, messages.flatMap(({ files, routine }, index) => {
     const at = Date.now() - 2 * (messages.length - index);
     return [
       { at: at - 1, role: "user", kind: "text", text: `Bring me report ${index + 1}` },
@@ -88,6 +92,13 @@ function seedMessages() {
         ...(routine ? { routineRun: { runId: randomUUID(), routineName: routine, status: "completed", summary: "Files saved" } } : {}) },
     ];
   })]);
+  const review = [
+    { role: "user", kind: "text", origin: "desktop", text: "Review the report" },
+    { role: "bot", kind: "text", turnTerminal: true, text: reply, from: { botId: examples.id, name: examples.name } },
+  ];
+  transcripts.push([examples.threadId, [
+    { role: "bot", kind: "text", text: "Saved files", artifactIds: [guide.id, plain.id, fence.id, opening.id] }, ...review,
+  ]], [discussion.threadId, review]);
   execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
     import { Store } from './server/store.ts';
     import { closeDatabase } from './server/database.ts';
@@ -105,6 +116,13 @@ test.beforeAll(async () => {
     instrumentationSource: `const { setMemoryMode } = await import(${JSON.stringify(memory)}); setMemoryMode("off");`,
   });
   await identify();
+  examples = await makeBot("Guides");
+  guide = await save(examples, "guide.md", guideLines.join("\n"));
+  plain = await save(examples, "guide.txt", guideLines.join("\n"));
+  fence = await save(examples, "diagram.md", ["```mermaid", "graph TD", "A --> B", "B --> C", "C --> D", "```"].join("\n"));
+  opening = await save(examples, "example.md", "```" + "a".repeat(150));
+  discussion = (await call("/api/groups", "POST", { name: "Report room", memberIds: [examples.id] })).group;
+  discussion.threadId ??= discussion.id;
   first = await makeBot("Filing fixture");
   second = await makeBot("Review fixture");
   history = await makeBot("History fixture");
@@ -193,7 +211,7 @@ async function open(page: Page, target: Thread) {
 async function openBotDefaults(page: Page, enableAdvanced = false) {
   const sidebar = await openSidebar(page);
   await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
   await expect(settings).toBeVisible();
   if (enableAdvanced) {
     const advanced = settings.getByRole("switch", { name: "Advanced mode", exact: true });
@@ -244,7 +262,7 @@ async function settled(page: Page, file: Artifact) {
 
 // Every setting request uses the real production API. The base can accept a
 // write without applying it, so each RED is at the resulting display or read.
-test("W1: a live file reply starts with five plain lines and a head fetch", async ({ page }) => {
+test("W1: a live file reply starts with five rendered headings and a head fetch", async ({ page }) => {
   const seen = requests(page);
   await boot(page); await open(page, live);
   await call(`/api/bots/${live.id}/messages`, "POST", { threadId: live.threadId, text: "Create HTML, MD and TXT files named b11-file-display" });
@@ -252,7 +270,7 @@ test("W1: a live file reply starts with five plain lines and a head fetch", asyn
   await expect(row).toBeVisible();
   await expect(row.locator('[data-artifact-inline="loading"]')).toHaveCount(0);
   assert.deepEqual(await row.locator("[data-artifact-inline]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-artifact-inline"))), ["summary"]);
-  assert.deepEqual(await summary(row).locator(":scope > div").allTextContents(), reportLines.slice(0, 5));
+  assert.deepEqual(await summary(row).locator("h1").allTextContents(), reportLines.slice(0, 5).map(line => line.slice(2)));
   const path = `/api/artifacts/${await row.getAttribute("data-artifact-id")}/preview`;
   expect(seen.full).not.toContain(path);
   expect(seen.head.filter(url => url === path)).toHaveLength(1);
@@ -396,12 +414,78 @@ test("W11: lowering Full to Card discards a late full answer", async ({ page }) 
   await expect(row.locator("iframe")).toHaveCount(0);
 });
 
-test("W12: short Summary is literal Markdown and has no expansion", async ({ page }) => {
+async function pictures(page: Page, name: string) {
+  if (!process.env.SHOTS_DIR) return;
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await paint(page);
+    await page.screenshot({ path: join(process.env.SHOTS_DIR, `${name}-${colorScheme}.png`) });
+  }
+}
+
+test("Markdown head renders clipped lines and inert media while txt stays literal", async ({ page }) => {
+  await all("summary");
+  const loads: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/chart\.png|clip\.wav|^\/api\/media\//.test(path)) loads.push(path);
+  });
+  await boot(page); await open(page, examples);
+  const scroll = page.getByTestId("chat-scroll");
+  await expect(scroll.getByText(/^Step 85\./)).toBeInViewport();
+  await scroll.hover();
+  await page.mouse.wheel(0, -10000);
+  const md = summary(await settled(page, guide));
+  const txt = summary(await settled(page, plain));
+  const diagram = summary(await settled(page, fence));
+  const cut = summary(await settled(page, opening));
+  await direct(page, guide).evaluate(el => el.scrollIntoView({ block: "start" }));
+  await pictures(page, `summary-${page.viewportSize()!.width}`);
+  assert.deepEqual(await md.locator("h1, h2").allTextContents(), ["Title", "0. Read this first"]);
+  await expect(md.locator("strong")).toHaveText("generator");
+  await expect(md.locator("li")).toHaveText(["Chart Listen", "x".repeat(118)]);
+  await expect(diagram).toContainText("C --> D");
+  await expect(cut).toHaveText("```" + "a".repeat(117));
+  await expect(page.locator('[data-artifact-inline="summary"] :is(img, audio, video, iframe, svg)')).toHaveCount(0);
+  assert.deepEqual(loads, []);
+  assert.deepEqual(await txt.locator(":scope > div").allTextContents(), guideLines.map(line => line.slice(0, 120)));
+  expect(await md.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await md.evaluate(el => el.clientHeight)).toBeLessThanOrEqual(await txt.evaluate(el => el.clientHeight) + 10);
+});
+
+test("Suggested next stays clear of a long reply in scrollback and at the end", async ({ page }) => {
+  await boot(page);
+  const scroll = page.getByTestId("chat-scroll");
+  const chips = page.locator("[data-suggested-next]");
+  const jump = page.getByRole("button", { name: "Jump to latest messages" });
+  const last = scroll.getByText(/^Step 85\./);
+  for (const [target, width, height] of [[examples, 2000, 1125], [examples, 1180, 780], [discussion, 1180, 780]] as const) {
+    await page.setViewportSize({ width, height });
+    await open(page, target);
+    await expect(scroll.getByRole("log")).toHaveAccessibleName(new RegExp(target.name));
+    await expect(chips.getByRole("button").first()).toBeVisible();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await scroll.hover();
+    await page.mouse.wheel(0, -600);
+    await expect(jump).toBeVisible();
+    await pictures(page, `scroll-${target.name}-${width}`);
+    const top = () => chips.evaluate(el => el.getBoundingClientRect().top);
+    expect.soft(await scroll.evaluate(el => el.getBoundingClientRect().bottom), `scrollback at ${width}`).toBeLessThanOrEqual(await top());
+    await jump.click();
+    await expect(jump).toBeHidden();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await pictures(page, `latest-${target.name}-${width}`);
+    expect(await last.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(await top());
+    await expect(chips).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test("W12: short Summary renders Markdown and has no expansion", async ({ page }) => {
   await all("summary");
   await boot(page); await open(page, first);
   const row = await settled(page, short);
   assert.equal(await markdown(row).count(), 0);
-  assert.deepEqual(await summary(row).locator(":scope > div").allTextContents(), shortLines);
+  assert.deepEqual(await summary(row).locator("h1, strong, li").allTextContents(), ["Title", "bold", "item"]);
   await expect(row.getByRole("button", { name: "Show more", exact: true })).toHaveCount(0);
 });
 
@@ -513,7 +597,7 @@ test("W19: Show more retries Full after a failed request", async ({ page }) => {
   await paint(page);
   assert.equal(seen.full.filter(path => path === escapedPreview(retry)).length - before, 1);
   await expect(row).toContainText("The preview could not be shown here.");
-  await expect(summary(row).locator(":scope > div")).toHaveCount(5);
+  await expect(summary(row).locator("h1")).toHaveCount(5);
   clicked = false;
   await more.click();
   await paint(page);
@@ -570,13 +654,13 @@ test("W21: changing all bots from Full to Summary persists across restart", asyn
   await expect(markdown(direct(page, long))).toContainText("Filing 1");
   await page.evaluate(() => { delete document.documentElement.dataset.configFrame; });
   const settings = await chooseSummaryInSettings(page);
-  await settings.getByRole("button", { name: "Close settings", exact: true }).click();
+  await settings.getByRole("button", { name: /^Back to chat · .+ · Filing fixture$/ }).click();
   await paint(page);
   const changed = await settled(page, long);
-  assert.equal(await summary(changed).locator(":scope > div").count(), 5);
+  assert.equal(await summary(changed).locator("h1").count(), 5);
   await fixture.restart(); await identify();
   await boot(page); await open(page, first);
-  await expect(summary(direct(page, long)).locator(":scope > div")).toHaveCount(5);
+  await expect(summary(direct(page, long)).locator("h1")).toHaveCount(5);
   expect(JSON.parse(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8")).features.fileDisplay).toBe("summary");
 });
 
@@ -717,7 +801,7 @@ for (const order of ["read starts first", "save starts first"] as const) {
     if (order === "save starts first") {
       await openBotDefaults(page);
     }
-    const cardChoice = page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("radio", { name: "Card: file details", exact: true });
+    const cardChoice = page.getByRole("region", { name: "Settings", exact: true }).getByRole("radio", { name: "Card: file details", exact: true });
     await expect(cardChoice).toBeEnabled();
     expect((await call("/api/config")).features.fileDisplay).toBe("card");
     const stillCard = await cardChoice.isChecked();
@@ -744,8 +828,12 @@ test("D4: both Settings controls write the displayed choices", async ({ page }) 
     await page.getByRole("button", { name: "More actions", exact: true }).click();
     await page.getByRole("menuitem", { name: /^Bot settings/ }).click();
   }
-  const botSettings = page.getByRole("dialog", { name: `Bot settings: ${first.name}`, exact: true });
-  await botSettings.getByRole("searchbox", { name: "Search settings" }).fill("files bots make");
+  const botSettings = page.getByRole("region", { name: "Settings", exact: true });
+  await expect(botSettings.getByRole("tab", { name: first.name, selected: true })).toBeVisible();
+  const botSearch = botSettings.getByPlaceholder(`Search ${first.name}'s settings`, { exact: true });
+  await expect(botSearch).toHaveRole("searchbox");
+  await expect(botSearch).toHaveAccessibleName("Search settings");
+  await botSearch.fill("files bots make");
   const ownChoice = botSettings.getByRole("group", { name: "Files bots make", exact: true });
   await expect(ownChoice.getByRole("radio", { name: "Same as all bots", exact: true })).toBeChecked();
   await ownChoice.getByRole("radio", { name: "Full: show the file", exact: true }).click();
@@ -782,19 +870,19 @@ test("W13: desktop archive and restore preserve the all-bots choice and the per-
     const row = await settled(page, long);
     assert.equal(await row.locator('[data-artifact-inline="markdown"], [data-artifact-inline="summary"]').count(), 0);
     await open(page, second);
-    await expect(summary(direct(page, otherMaker)).locator(":scope > div")).toHaveCount(5);
+    await expect(summary(direct(page, otherMaker)).locator("h1")).toHaveCount(5);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
 async function assertRoutineSummary(routine: ReturnType<Page["getByRole"]>, head: string[]) {
-  await expect(routine.locator(`[data-artifact-id="${otherMaker.id}"] [data-artifact-inline="summary"] > div`)).toHaveCount(5);
+  await expect(routine.locator(`[data-artifact-id="${otherMaker.id}"] [data-artifact-inline="summary"] h1`)).toHaveCount(5);
   assert.equal(await routine.locator(`[data-artifact-id="${routineReport.id}"] [data-artifact-inline="summary"]`).count(), 0);
   assert.equal(head.includes(escapedPreview(routineReport)), false);
 }
 
 async function assertUnknownMakerSummary(row: ReturnType<Page["getByRole"]>) {
   await all("summary");
-  await expect(summary(row).locator(":scope > div")).toHaveCount(5);
+  await expect(summary(row).locator("h1")).toHaveCount(5);
 }
 
 async function chooseSummaryInSettings(page: Page) {

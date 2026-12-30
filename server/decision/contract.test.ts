@@ -72,6 +72,8 @@ const publicFunctions = [
   "relistQuestions",
   // 1021 Retry (RETRY-DESIGN-r2): re-send a delivery-failed engine card's stored answer through the release gate.
   "retryDelivery",
+  // cl-1029-memory: the same proof for work that starts later by itself; a busy file delays its write.
+  "saveContinuationWhenFree",
   "saveContinuation", "readContinuation", "deleteContinuation", "executeService", "installDecisionObserver"
 ].sort();
 const publicTypes = [
@@ -154,7 +156,7 @@ describe('A13a: frozen r3.1 contract', () => {
       installClaimVerifier: (verifier: ClaimVerifier) => (proof: unknown) => ExecutionClaim | undefined;
       describeAction: (input: RequestSnapshot | ServiceCall) => ActionEvidence;
       recover: () => Promise<void>;
-      settle: (ref: ApprovalRef, state: Exclude<ApprovalState, 'open'>, answer?: ApprovalAnswer) => Promise<void>;
+      settle: (ref: ApprovalRef, state: Exclude<ApprovalState, 'open'>, answer?: ApprovalAnswer, closedLine?: string) => Promise<void>;
       readApproval: (approvalId: string) => ApprovalRecordView | undefined;
       openApprovals: (threadId?: string) => readonly ApprovalRecordView[];
       lookupApproval: (threadId: string, chatMessageId: string) => ApprovalRecordView | undefined;
@@ -170,6 +172,7 @@ describe('A13a: frozen r3.1 contract', () => {
       relistQuestions: (threadId: string) => Promise<void>;
       retryDelivery: (ref: ApprovalRef) => Promise<'accepted' | 'delivery_pending' | 'delivery_retry' | 'delivery_failed_terminal' | 'delivery_unconfirmed'>;
       saveContinuation: (key: ContinuationKey, parent: TurnIdentity) => Promise<void>;
+      saveContinuationWhenFree: (key: ContinuationKey, parent: TurnIdentity) => Promise<void>;
       readContinuation: (key: ContinuationKey) => ContinuationProvenance | undefined;
       deleteContinuation: (key: ContinuationKey) => Promise<void>;
       listContinuations: (filter: { kind: 'background-job'; namespace: 'shared-peer'; after?: string; limit: number }) => ContinuationPage;

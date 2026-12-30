@@ -7,7 +7,7 @@
 1	companion/test/push-revocations.test.ts	20.3
 1	electron/backup-budget-a.test.mjs	0.0
 1	electron/cloud-home-startup.test.mjs	0.1
-1	electron/cua-linux-runtime-0737.test.mjs	0.0
+1	electron/cua-linux-runtime-0841.test.mjs	0.0
 1	electron/cua-windows-main-wiring.test.mjs	0.0
 1	electron/gh21-backup-cleanup.test.mjs	0.0
 1	scripts/after-pack-memory.test.mjs	0.4
@@ -157,8 +157,6 @@
 1	server/no-limits-origin-r3.test.ts	5.1
 1	server/no-limits-review-capabilities.test.ts	1.9
 1	server/no-limits-s1-archive-newlines.test.ts	0.3
-1	server/no-limits-wipe-final-r12-api.test.ts	8.0
-1	server/no-limits-wipe-final-r14-api.test.ts	7.3
 1	server/no-limits-wipe-final-r14.test.ts	0.1
 1	server/own-workspace-read-1026.test.ts	0.2
 1	server/owner-password-words-1025.test.ts	11.8
@@ -1420,7 +1418,6 @@
 7	server/no-limits-protected.test.ts	0.4
 7	server/no-limits-r13-fuzz.test.ts	1.8
 7	server/no-limits-review.test.ts	1.5
-7	server/no-limits-wipe-final-r11-api.test.ts	11.7
 7	server/nullstop-codex-1026.boot.test.ts	48.8
 7	server/owner-label-linear-1025.test.ts	9.7
 7	server/owner-words-resend.test.ts	0.0
@@ -2177,7 +2174,7 @@
 10	server/no-limits-segment-structured-bodies.test.ts	0.2
 10	server/no-limits-shell-import-graph.test.ts	0.6
 10	server/no-limits-windows-envelope.test.ts	0.1
-10	server/no-limits-wipe-final-r10-api.test.ts	10.6
+10	server/no-limits-wipe-final-r10-api.test.ts	46.7
 10	server/no-limits-wipe-mcp.test.ts	4.0
 10	server/nolimits-v1-own.test.ts	4.6
 10	server/output-destination.test.ts	0.9
@@ -4231,7 +4228,6 @@
 19	server/no-limits-feature-off.test.ts	1.8
 19	server/no-limits-owner-integration.test.ts	4.8
 19	server/no-limits-unread-own-tools-api.test.ts	14.4
-19	server/no-limits-wipe-final-r13-api.test.ts	9.1
 19	server/no-limits-wipe-fold-r2-api.test.ts	9.7
 19	server/no-limits-wipe-fold-r2.test.ts	25.3
 19	server/no-limits-wipe-scripts.test.ts	45.2
@@ -4850,7 +4846,6 @@
 21	src/components/phone/PhoneSheet.test.ts	0.0
 21	src/components/shell/RailDoors.test.ts	0.0
 21	src/lib/browser-choice.test.ts	0.0
-21	src/lib/call-grant.test.ts	0.0
 21	src/lib/cloud-signin-status.test.ts	0.0
 21	src/lib/engine-login-view.test.ts	0.0
 21	src/lib/flux-key-problem-cloud.test.ts	0.0

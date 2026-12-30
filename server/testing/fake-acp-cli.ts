@@ -369,7 +369,7 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //   FAKE_ACP_TERM_MS     linger delay before exiting (default 400, max 10 s)
 //   FAKE_ACP_TERM_MARK   path written when SIGTERM arrives
 //   FAKE_ACP_EXIT_GATE   with TERM=gate, exit once this file exists (max FAKE_ACP_EXIT_GATE_MAX_MS, default 10 s)
-//   FAKE_ACP_CLOSE_HOLD  path: on SIGTERM, a holder in its own session keeps this engine's stdout open until the path
+//   FAKE_ACP_CLOSE_HOLD  path: the cancellation fixture gives a separate holder its stdout until the path
 //                        exists, so the root's close stays pending past the group SIGTERM/SIGKILL. POSIX-only
 //   FAKE_ACP_CLOSE_HOLD_PID  path the holder's pid is written to (the test ends only that exact pid)
 //
@@ -420,6 +420,7 @@ import { logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from 
 import { fakeReviewByTool, fakeReviewReply, fakeReviewToolArgs } from "./fake-review.ts";
 import { replayWebRead, replayCommands } from "./fake-web-read.ts";
 import { callFirstCustomTool, customToolReply, customToolServer } from "./fake-custom-tool.ts";
+import { playEngineEnd } from "./fake-engine-end.ts";
 import { fixtureRequested } from "./fixture-request.ts";
 import { yesterdayAnswer, yesterdaySearchInput, yesterdayTopicOf } from "./owner-day-tool-fixture.ts";
 
@@ -622,6 +623,7 @@ const dumpEnv = Object.fromEntries(
     "FUIGO_AGENT",
     "FUIGO_WORKSPACE_REWIND_GIT",
     // FUIGO-NO-SILENT-HANG pins: retries, connect limit, uncharged 401 park
+    "FUIGO_MAX_MCP_OUTPUT_BYTES",
     "FUIGO_MAX_RETRIES",
     "FUIGO_CONNECT_TIMEOUT_SECS",
     "FUIGO_COMPACTION_WALL_CLOCK_SECS",
@@ -885,7 +887,10 @@ const runFuigoScript = (prompt: any) => {
       scriptRequestIds.add(step.request.id);
       out({ jsonrpc: "2.0", id: step.request.id, method: step.request.method, params: { sessionId: sid, ...step.request.params } });
     } else if (step.result) { result(prompt.id, step.result); setImmediate(runStrandedInterjection); }
-    else if (step.error) out({ jsonrpc: "2.0", id: prompt.id, error: step.error });
+    else if (step.error) {
+      if (step.nextPrompt) process.env.FAKE_ACP_SCRIPT = JSON.stringify(step.nextPrompt);
+      out({ jsonrpc: "2.0", id: prompt.id, error: step.error });
+    }
     else if (typeof step.exit === "number") process.exit(step.exit);
     else if (step.useTool) void (Array.isArray(step.useTool) ? step.useTool : [step.useTool])
       .reduce((done: Promise<void>, call: { tool: string; arguments?: object }) => done.then(() => useToolFromHistory(sid, call, restored, current)), Promise.resolve()).then(() => { if (step.thenResult) { result(prompt.id, step.thenResult); setImmediate(runStrandedInterjection); } });
@@ -911,14 +916,6 @@ const recordMethod = (method: string) => {
 if (process.env.FAKE_ACP_PID_FILE) writeFileSync(process.env.FAKE_ACP_PID_FILE, String(process.pid));
 const termBehavior = process.env.FAKE_ACP_TERM;
 const closeHold = process.env.FAKE_ACP_CLOSE_HOLD;
-if (closeHold && process.platform !== "win32") {
-  process.once("SIGTERM", () => {
-    const holder = spawn("sh", ["-c", 'while [ ! -e "$1" ]; do sleep 0.05; done', "sh", closeHold], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
-    if (process.env.FAKE_ACP_CLOSE_HOLD_PID && holder.pid) writeFileSync(process.env.FAKE_ACP_CLOSE_HOLD_PID, String(holder.pid));
-    holder.unref();
-    if (termBehavior !== "ignore" && termBehavior !== "linger" && termBehavior !== "gate") process.exit(0);
-  });
-}
 if (termBehavior === "ignore" || termBehavior === "linger" || termBehavior === "gate") {
   process.on("SIGTERM", () => {
     if (process.env.FAKE_ACP_TERM_MARK) writeFileSync(process.env.FAKE_ACP_TERM_MARK, String(Date.now()));
@@ -1277,7 +1274,7 @@ function connectMcpServers(servers: unknown, listedAll?: () => void, listedOne?:
       if (typeof entry.name === "string") heldMcpCall.set(entry.name, (name, args, meta, batch) => new Promise((resolve, reject) => {
         if (gone()) return reject(new Error(goneAnswer.error.message));
         const id = nextCallId++;
-        pending.set(id, (message) => message?.error ? reject(new Error(String(message.error.message))) : resolve(String(message?.result?.content?.[0]?.text ?? "")));
+        pending.set(id, (message) => message?.error ? reject(new Error(String(message.error.message))) : resolve(process.env.FAKE_ACP_FULL_RESULT === "1" ? JSON.stringify(message?.result?.content) : String(message?.result?.content?.[0]?.text ?? "")));
         const call = { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } };
         write(batch ? [call] : call);
       }));
@@ -1992,7 +1989,7 @@ function handle(msg: any) {
         writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
       }
       const initDelay = Number(process.env.FAKE_ACP_INIT_DELAY_MS) || 0;
-      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1 } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
+      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1, ...(process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { "fuigo/capabilities": { retryDiscard: { version: 1 } } } : {}) } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
       if (initDelay > 0) setTimeout(answer, initDelay); else answer();
       break;
     }
@@ -2393,6 +2390,8 @@ function handle(msg: any) {
             else if (step === "missing") ask(9300, undefined, "Ask with no prompt id");
             else if (step === "null") ask(9310, { promptId: null }, "Ask with a null prompt id");
             else if (step === "stale-text") chunk("STALE TURN ONE TEXT", { promptId: first });
+            else if (step === "queue" || step === "queue-old") setTimeout(() => rawOut({ jsonrpc: "2.0", method: "_fuigo/queue/changed",
+              params: { sessionId: sid, entries: [], runningPromptId: step === "queue" ? sent : first, _meta: { promptId: null } } }), 550);
             else if (step === "unknown") rawOut({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, _meta: { promptId: null }, update: { sessionUpdate: "fixture_unknown_kind" } } });
             else if (step === "status") rawOut({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, _meta: { promptId: null }, update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
           }
@@ -2401,9 +2400,22 @@ function handle(msg: any) {
             out({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: sid, update: { sessionUpdate: "turn_completed", prompt_id: pscopeCurrent, stop_reason: "end_turn", background: 0 } } });
             recordMethod("session/prompt.result");
             result(msg.id, { stopReason: "end_turn", _meta: { inputTokens: 10, outputTokens: 5 } });
-          }, 400);
+          }, script.startsWith("queue") ? 1100 : 400);
           break;
         }
+      }
+      // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the engine ends by itself in the middle of this prompt
+      if (process.env.FAKE_ENGINE_END_DIR) {
+        const say = (update: Record<string, unknown>) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId, update } });
+        const chunk = (text: string) => say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+        const toolCall = { toolCallId: "tc-end", title: "sleep 45", kind: "execute", rawInput: { command: "sleep 45" } };
+        if (playEngineEnd(promptTextOf(msg), {
+          text: chunk,
+          tool: () => say({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall }),
+          card: () => out({ jsonrpc: "2.0", id: 9790, method: "session/request_permission", params: { sessionId: msg.params?.sessionId, toolCall,
+            options: [{ optionId: "allow-once", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } }),
+          finish: () => { chunk(" And the rest."); result(msg.id, { stopReason: "end_turn" }); },
+        })) return;
       }
       if (r3Root) {
         void (async () => {
@@ -2445,6 +2457,37 @@ function handle(msg: any) {
       trustLog({ event: "prompt" });
       folderTrustedAtPrompt = folderTrustedAtBuild || trustProcessOnly.has(trustWorkspace());
       mcpTimeline("prompt");
+      if (process.env.FAKE_ACP_SAVES) {
+        void (async () => {
+          const server = memoryMcp?.name, call = server && heldMcpCall.get(server);
+          if (!call) throw Error("missing memory mount");
+          const sessionId = msg.params.sessionId;
+          const update = (update: object) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+          const { calls, direct, gate } = JSON.parse(readFileSync(process.env.FAKE_ACP_SAVES!, "utf8"));
+          for (const [i, input] of calls.entries()) {
+            const tool = input.replacement ? "memory_propose_correction" : "memory_save";
+            const toolCallId = `save-${i}`, id = 9770 + i;
+            const toolCall = direct ? { toolCallId, title: tool, kind: "other", rawInput: input,
+              _meta: { "fuigo/tool": { version: 1, namespace: "mcp", name: `${server}__${tool}`, kind: "other", read_only: false } } }
+              : { toolCallId, title: "use_tool", kind: "other", rawInput: { variant: "UseTool", tool_name: `${server}__${tool}`, tool_input: input },
+              _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "use_tool", kind: "use_tool", read_only: false } } };
+            const answer = await new Promise(resolve => {
+              proposalAsks.set(id, resolve);
+              out({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId, toolCall,
+                options: [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+            }) as { outcome?: { optionId?: string } };
+            if (answer?.outcome?.optionId !== "once") throw Error("memory_save was refused");
+            update({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
+            const text = await call(tool, input);
+            appendFileSync(process.env.FAKE_ACP_TOOL_LOG!, text + "\n");
+            update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: text });
+          }
+          if (gate) await new Promise<void>(resolve => whenFile(gate, resolve));
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Finished the saves." } });
+          result(msg.id, { stopReason: "end_turn" });
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
       const yesterdayTopic = yesterdaySearchAt ? yesterdayTopicOf(promptTextOf(msg)) : undefined;
       if (yesterdayTopic) {
         void (async () => {
@@ -2467,6 +2510,38 @@ function handle(msg: any) {
           const text = await call("thread_search", input);
           update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: text });
           update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: yesterdayAnswer(text) } });
+          result(msg.id, { stopReason: "end_turn" });
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
+      if (mode === "screen-steps") {
+        // The test appends [tool, arguments] lines; each reply is one line of the log. The turn ends when it is stopped.
+        void (async () => {
+          const log = process.env.FAKE_ACP_TOOL_LOG!;
+          for (let row = 0; ; ) {
+            const line = readFileSync(log + ".in", "utf8").split("\n").slice(0, -1)[row];
+            if (!line) { await new Promise(resolve => setTimeout(resolve, 25)); continue; }
+            row++;
+            const [name, args] = JSON.parse(line);
+            const content = JSON.parse(await heldMcpCall.get("computer")!(name, args));
+            appendFileSync(log, JSON.stringify({ content, isError: content[0]?.text !== "done" }) + "\n");
+          }
+        })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
+        return;
+      }
+      if (mode === "screen-click" || mode === "screen-launch_app") {
+        void (async () => {
+          const call = heldMcpCall.get("computer")!;
+          const target = { window_id: 12 };
+          const log = process.env.FAKE_ACP_TOOL_LOG!;
+          const tool = mode === "screen-click" ? "click" : "launch_app";
+          const args = tool === "click" ? target : { urls: ["https://example.org/"] };
+          appendFileSync(log, await call(tool, args));
+          const look = async () => /screen_view ([a-f0-9]+)/.exec(await call("get_window_state", target))?.[1];
+          const old = tool === "launch_app" ? await look() : undefined;
+          const screen_view = await look();
+          if (old) appendFileSync(log, await call(tool, { ...args, screen_view: old }));
+          appendFileSync(log, await call(tool, { ...args, screen_view }));
           result(msg.id, { stopReason: "end_turn" });
         })().catch(error => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(error) } }));
         return;
@@ -2843,7 +2918,10 @@ function handle(msg: any) {
         });
         return;
       }
-      if (mode === "credit-exhausted") {
+      if (mode === "credit-exhausted" || mode === "credit-exhausted-after-text") {
+        if (mode === "credit-exhausted-after-text") {
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "half a draft" } } } });
+        }
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: {
           http_status: 402,
           // Fuigo 1.0.18 tags a provider rejection `api`. The typed kind rides
@@ -2923,6 +3001,11 @@ function handle(msg: any) {
         return;
       }
       if (fixtureRequested(String(msg.params?.prompt?.[0]?.text ?? ""), "__fixture_cancel_ack__")) {
+        if (closeHold && process.platform !== "win32") {
+          // A live engine's descendants are stopped too. Hand the stream to the fixture before Stop so the test alone releases it.
+          spawn("sh", ["-c", 'while [ ! -e "$1" ]; do sleep 0.05; done & if [ -n "$2" ]; then echo $! > "$2"; fi', "sh", closeHold, process.env.FAKE_ACP_CLOSE_HOLD_PID ?? ""],
+            { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
+        }
         markerCancelAck = true;
         pendingCancelAckPrompt = msg.id;
         out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "fixture cancellation ready" } } } });
@@ -2935,6 +3018,12 @@ function handle(msg: any) {
         whenFile(process.env.FAKE_ACP_PROMPT_GATE!, () => {
           // FAKE_ACP_GATED_TOOL=1: the released turn shows output (a running tool) before it answers
           if (process.env.FAKE_ACP_GATED_TOOL === "1") out({ jsonrpc: "2.0", method: "session/update", params: { update: { toolCallId: "tc-gated", sessionUpdate: "tool_call", title: "sleep", rawInput: { command: "sleep 45" } } } });
+          if (kind === "provider") {
+            out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Internal error", data: {
+              http_status: 503, error_kind: "api", message: "API error (status 503 Service Unavailable): service unavailable",
+            } } });
+            return;
+          }
           if (kind === "error") { out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "The prompt failed" } }); return; }
           // one valid frame over the limit and no result: the driver's overflow handler ends the turn
           if (kind === "overflow") { out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: fixtureOversizeText() } } } }); return; }
@@ -3021,6 +3110,12 @@ function handle(msg: any) {
           out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `FOLLOWUP: ${rejectFollowup}` } } } });
           rejectFollowup = null;
         }
+        const sample = process.env.FAKE_ACP_LEFT_OUT_FILE;
+        if (sample && existsSync(sample)) {
+          const leftOut = readFileSync(sample, "utf8");
+          appendFileSync(sample + ".sent", leftOut + "\n");
+          return result(msg.id, { stopReason: "end_turn", _meta: leftOut.startsWith("{") ? JSON.parse(leftOut) : { leftOut } });
+        }
         result(
           msg.id,
           // FAKE_ACP_USAGE_ROOT reproduces opencode 1.18.18's shape: usage at
@@ -3055,12 +3150,24 @@ function handle(msg: any) {
           const sid = msg.params?.sessionId;
           const frame = JSON.stringify(split === "request"
             ? { jsonrpc: "2.0", id: 9300, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "pscope-split-9300", title: "Ask begun before the handoff", kind: "execute" }, options: [{ optionId: "allow-once", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } }
+            : split === "model"
+            ? { jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: sid, _meta: { promptId: null, originPromptId: null }, update: { sessionUpdate: "model_changed", model_id: "m-two" } } }
             : { jsonrpc: "2.0", method: "session/update", params: {
               sessionId: split === "foreign-status" ? "fixture-other-session" : sid,
               _meta: { promptId: null, ...(split === "replay" ? { isReplay: true } : {}) },
               update: { sessionUpdate: "available_commands_update", availableCommands: [] },
             } });
           const cut = Math.floor(frame.length / 3);
+          const gate = process.env.FAKE_ACP_GATE_FILE;
+          if (split === "model" && gate) {
+            // Each marker shares a write with its half so the test can wait for the real reader.
+            const marker = (sessionUpdate: string) => JSON.stringify({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: sid, update: { sessionUpdate } } }) + "\n";
+            whenFile(gate, () => {
+              process.stdout.write(marker("session_summary_generated") + frame.slice(0, cut));
+              whenFile(gate + ".finish", () => process.stdout.write(frame.slice(cut) + "\n" + marker("config_notice")));
+            });
+            return;
+          }
           process.stdout.write(frame.slice(0, cut));
           pscopeSplitTail = frame.slice(cut);
         }

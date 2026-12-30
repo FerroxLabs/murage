@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { captureFailureObject } from "../shared/backup-capture-failure.mjs";
 
+const updateActions = ["retry-backup","update-without-backup"];
 const actions = new Set(["state", "choose-backup", "choose-separate-backup", "restore-separate", "capture-separate", "backup", "restore", "rollback", "retry", "diagnostics", "review-installation", "activate", "backup-encrypted", "choose-encrypted-backup", "restore-encrypted-new", "set-aside-foreign"]);
 const code = value => typeof value === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(value) ? value : "RECOVERY_OPERATION_FAILED";
-const controllerErrors = new Set(["UNTRUSTED_RECOVERY_SENDER", "INVALID_RECOVERY_REQUEST", "INVALID_RECOVERY_PREVIEW", "RECOVERY_SELECTION_EXPIRED", "RECOVERY_OWNERSHIP_REQUIRED", "BACKUP_IDENTITY_INVALID", "BACKUP_IDENTITY_MUST_BE_INDEPENDENT"]);
+const controllerErrors = new Set(["BACKUP_UNAVAILABLE", "UNTRUSTED_RECOVERY_SENDER", "INVALID_RECOVERY_REQUEST", "INVALID_RECOVERY_PREVIEW", "RECOVERY_SELECTION_EXPIRED", "RECOVERY_OWNERSHIP_REQUIRED", "BACKUP_IDENTITY_INVALID", "BACKUP_IDENTITY_MUST_BE_INDEPENDENT"]);
 
 /** The recovery page a refused start opens with. A data-folder lock still
  * held by another copy reads "Another copy of Murage may still be open", not
@@ -16,10 +17,14 @@ export function startupRecoveryReason(code, ioErrno) {
     : code === "LEASE_IO" && ioErrno === "ENOSPC" ? "DISK_FULL" : "STARTUP_FAILED";
 }
 
+export function startupDisplayCode(value) {
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(value) ? value : "STARTUP_FAILED";
+}
+
 /** The startup page for a failure no other sentence names (SE08): the code to quote and where the details are, and no restore advice, because
  * a restore cannot fix a server that does not start (a missing module, an unwritable folder). Only a short code from a closed shape is printed. */
 export function startupFailedSentence({ code, logPath }) {
-  const shown = typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : "STARTUP_FAILED";
+  const shown = startupDisplayCode(code);
   return `Murage couldn't finish starting (code ${shown}). Your data is kept as it is. Choose Retry startup. If it stops the same way, the details are in ${logPath}.`;
 }
 
@@ -37,49 +42,79 @@ export function createInstallationRecoveryController(host) {
   const authorize = event => {
     if (!host.isTrustedSender(event)) throw new Error("UNTRUSTED_RECOVERY_SENDER");
   };
+  const requireEncrypted = async event => {
+    authorize(event);
+    if (!host.isAvailable()) throw Error("RECOVERY_OWNERSHIP_REQUIRED");
+    if (host.encryptedAvailable?.() === true) return;
+    try { await host.verifyEncrypted?.(); }
+    catch { throw Error("BACKUP_UNAVAILABLE"); }
+    authorize(event);
+    if (!host.isAvailable()) throw Error("RECOVERY_OWNERSHIP_REQUIRED");
+    if (host.encryptedAvailable?.() !== true) throw Error("BACKUP_UNAVAILABLE");
+  };
+  // The page can offer a check even before there is a verified tool.
+  const canTryEncrypted = () => host.isAvailable() && (typeof host.verifyEncrypted === "function" || host.encryptedAvailable?.() === true);
   const canSeparate = () => host.canRestoreSeparate?.() === true;
   const canCapture = () => canSeparate() && host.canCaptureSeparate?.() === true;
   const canSetAside = () => host.canSetAsideForeign?.() === true;
-  const allowed = () => host.updatePause?.() ? ["state", "diagnostics", ...(host.returnRevoked?.() ? [] : ["retry"])] : [...actions];
-  const state = () => ({ allowedActions:allowed(), busy, available: host.isAvailable(), encryptedAvailable:host.encryptedAvailable?.()===true, separateAvailable: canSeparate(), captureAvailable: canCapture(), setAsideAvailable: canSetAside(), retainedDataDirectory: host.retainedDestination?.() ?? null, selection: selection ? { id: selection.id, name: selection.name, encrypted:!!selection.encrypted, coverage:selection.preview.coverage, separate: !!selection.plan, destination: selection.plan?.dataDirectory, snapshotId: selection.preview.snapshotId, sha256: selection.preview.sha256, omittedCount: selection.preview.omittedCount, missingCount: selection.preview.missingCount } : null, review: activationReview ? { id: activationReview.id, snapshotId: activationReview.report.snapshotId, files: activationReview.report.files, bytes: activationReview.report.bytes, ...(activationReview.report.notice ? { notice: activationReview.report.notice } : {}) } : null, result, error, errorAction: error ? errorAction : null, errorPath: error ? errorPath : null, errorObject: error ? errorObject : null, activationAvailable: !!activationReview });
+  const allowed = () => host.updatePause?.() ? ["state", "diagnostics", ...(host.returnRevoked?.() ? [] : ["retry", ...(host.updateBackup ? updateActions : [])])] : [...actions];
+  const state = () => ({ allowedActions:allowed(), busy, available: host.isAvailable(), encryptedAvailable:canTryEncrypted(), separateAvailable: canSeparate(), captureAvailable: canCapture(), setAsideAvailable: canSetAside(), retainedDataDirectory: host.retainedDestination?.() ?? null, selection: selection ? { id: selection.id, name: selection.name, encrypted:!!selection.encrypted, coverage:selection.preview.coverage, separate: !!selection.plan, destination: selection.plan?.dataDirectory, snapshotId: selection.preview.snapshotId, sha256: selection.preview.sha256, skipped: selection.preview.skipped, omittedCount: selection.preview.omittedCount, missingCount: selection.preview.missingCount } : null, review: activationReview ? { id: activationReview.id, snapshotId: activationReview.report.snapshotId, files: activationReview.report.files, bytes: activationReview.report.bytes, ...(activationReview.report.notice ? { notice: activationReview.report.notice } : {}) } : null, result, error, errorAction: error ? errorAction : null, errorPath: error ? errorPath : null, errorObject: error ? errorObject : null, activationAvailable: !!activationReview });
 
-  return {
+  // A backup made here takes the Backups page's green sign away before it starts, and so does one that is refused.
+  const backupActions = new Set(["backup", "backup-encrypted"]);
+  const runBackup = async (operation, parameters) => { await host.noteBackup?.(); return host.run(operation, parameters); };
+  const controller = {
     async handle(event, input) {
+      const answer = await controller.act(event, input);
+      if (answer.error && backupActions.has(input.action)) await host.noteBackup?.();
+      return answer;
+    },
+    async act(event, input) {
       authorize(event);
-      if (!input || typeof input !== "object" || Array.isArray(input) || !actions.has(input.action) || Object.keys(input).some(key => key !== "action" && !(["restore", "restore-separate", "restore-encrypted-new"].includes(input.action) && key === "selectionId") && !(input.action === "activate" && key === "reviewId"))) throw new Error("INVALID_RECOVERY_REQUEST");
+      if (!input || typeof input !== "object" || Array.isArray(input) || (!actions.has(input.action) && !updateActions.includes(input.action)) || Object.keys(input).some(key => key !== "action" && !(["restore", "restore-separate", "restore-encrypted-new"].includes(input.action) && key === "selectionId") && !(input.action === "activate" && key === "reviewId"))) throw new Error("INVALID_RECOVERY_REQUEST");
       if (!allowed().includes(input.action)) return {...state(),error:"BACKUP_UPGRADE_ACTION_UNAVAILABLE"};
       if (input.action === "state") return state();
       if (busy) return { ...state(), error: "RECOVERY_BUSY" };
-      if(input.action.includes("encrypted")&&host.encryptedAvailable?.()!==true)return{...state(),error:"BACKUP_UNAVAILABLE"};
       if (input.action === "capture-separate" ? !canCapture() : input.action === "set-aside-foreign" ? !canSetAside() : ["choose-separate-backup", "restore-separate"].includes(input.action) ? !canSeparate() : !host.isAvailable() && !["diagnostics", "retry"].includes(input.action)) return { ...state(), error: "RECOVERY_OWNERSHIP_REQUIRED" };
       busy = true; error = null; result = null; errorAction = input.action; errorPath = null; errorObject = null;
       if (input.action !== "activate") activationReview = null;
       try {
-        if(input.action === "backup-encrypted"){
+        if(updateActions.includes(input.action)){
+          const proceed=input.action==="update-without-backup";
+          if(!proceed||await host.confirmUpdate()===true){
+            authorize(event);
+            if(!host.isAvailable()||!allowed().includes(input.action))throw Error("RECOVERY_OWNERSHIP_REQUIRED");
+            await host.updateBackup(proceed);
+          }
+        }else if(input.action === "backup-encrypted"){
+          await requireEncrypted(event);
           const destination=await host.chooseEncryptedDestination(event);authorize(event);
           if(destination){
             const key=await host.chooseRecoveryIdentity(event);authorize(event);
             if(key){
               if(!key.recipient)throw Object.assign(new Error("BACKUP_IDENTITY_HEADER_REQUIRED"),{code:"BACKUP_IDENTITY_HEADER_REQUIRED"});
               if(await host.confirm(event,"backup-encrypted","",destination)){
-                authorize(event);if(!host.isAvailable()||host.encryptedAvailable?.()!==true)throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
-                result=await host.run("backup-encrypted",{output:destination,recipient:key.recipient,readIdentity:key.readIdentity});
+                await requireEncrypted(event);
+                result=await runBackup("backup-encrypted",{output:destination,recipient:key.recipient,readIdentity:key.readIdentity});
               }
             }
           }
         }else if(input.action === "choose-encrypted-backup"){
+          await requireEncrypted(event);
           selection=null;const chosen=await host.chooseEncryptedBackup(event);authorize(event);
           if(chosen){const key=await host.chooseRecoveryIdentity(event);authorize(event);if(key){
-            if(!host.isAvailable()||host.encryptedAvailable?.()!==true)throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
-            const preview=await host.run("inspect-encrypted",{archive:chosen.path,readIdentity:key.readIdentity});authorize(event);
-            if(!host.isAvailable()||host.encryptedAvailable?.()!==true||preview.operation!=="inspect-encrypted"||preview.activationAvailable!==false||!/^[a-f0-9]{64}$/.test(preview.sha256))throw new Error("INVALID_RECOVERY_PREVIEW");
+            await requireEncrypted(event);
+            const preview=await host.run("inspect-encrypted",{archive:chosen.path,readIdentity:key.readIdentity});
+            await requireEncrypted(event);
+            if(preview.operation!=="inspect-encrypted"||preview.activationAvailable!==false||!/^[a-f0-9]{64}$/.test(preview.sha256))throw new Error("INVALID_RECOVERY_PREVIEW");
             selection={id:randomUUID(),name:chosen.name,path:chosen.path,preview,plan:host.planSeparate(),encrypted:true,readIdentity:key.readIdentity};
           }}
         }else if(input.action === "restore-encrypted-new"){
           if(!selection?.encrypted||input.selectionId!==selection.id)throw new Error("RECOVERY_SELECTION_EXPIRED");
           const chosen=selection;
+          await requireEncrypted(event);
           if(await host.confirm(event,"restore-encrypted-new",chosen.name,chosen.plan.dataDirectory)){
-            authorize(event);if(!host.isAvailable()||host.encryptedAvailable?.()!==true)throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
+            await requireEncrypted(event);
             selection=null;result=await host.runEncryptedSeparate({archive:chosen.path,sha256:chosen.preview.sha256,readIdentity:chosen.readIdentity},chosen.plan);
             if(result?.status!=="restored-review-required"||result.activationAvailable!==false)throw new Error("INVALID_RECOVERY_PREVIEW");
             await host.relaunchAfterRestore();
@@ -131,7 +166,7 @@ export function createInstallationRecoveryController(host) {
           authorize(event);
           if (destination) {
             if (!host.isAvailable()) throw new Error("RECOVERY_OWNERSHIP_REQUIRED");
-            result = await host.run("backup", { output: destination });
+            result = await runBackup("backup", { output: destination });
           }
         } else if (["restore", "restore-separate"].includes(input.action)) {
           const separate = input.action === "restore-separate";
@@ -169,4 +204,5 @@ export function createInstallationRecoveryController(host) {
       return state();
     },
   };
+  return { handle: controller.handle };
 }

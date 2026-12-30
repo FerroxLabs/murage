@@ -127,7 +127,10 @@ type SkillRecordingPayload = {
     code?: "load-failed" | "renderer-gone";
   }
 
+  type FirstBackupNotice = {kind:"warning";id:string}|{kind:"waiting"}|{kind:"done";time:string;count:number;recovered:boolean}|{kind:"clear"};
   interface BackupScheduleStatus {
+    firstIdle?: boolean;
+    retryAt?: number;
     supported:boolean; pending:boolean; enabled:boolean; revision:number; phase:string;
     /** 1.0.18: a backup waiting for space, its drive, or a busy file; it starts by itself. */
     waiting?:{drive:"backup"|"data"|null;volumes:{kind:"backup"|"data"|"shared";requiredBytes:number;freeBytes?:number;neededBytes?:number}[];cause:"space"|"drive"|"busy"|"interrupted";code:string;requiredBytes?:number;neededBytes?:number;since:number;nextAt:number;attempts:number};
@@ -149,6 +152,7 @@ type SkillRecordingPayload = {
     heldBy?:{occasion:"daily"|"manual";since:number;bots:import("../../shared/backup-waiting").BackupWaitingBot[]};
     lastClosedResult?:import("../../shared/backup-schedule").BackupClosedResult;
     refs?:{installationRef:string;destinationRef:string;recoveryRef:string;destinationLabel:string;recoveryLabel:string};
+    recoveryFolder?:string;
     /** Settings L5, decided by the desktop: whether this data folder may still
      * set backups up without a dialog, and how the first run's backup step ended. */
     firstRun?:{eligible:boolean;completed:"verified"|"off"|null;owed?:boolean};
@@ -161,6 +165,16 @@ type SkillRecordingPayload = {
     /** What the last verified backup left out of the data folder, listed
      * after it (0.1.60 audit A-01). */
     lastSkipped?:import("../../shared/backup-skipped.mjs").BackupSkipped;
+    /** Are the folder, the key file and Murage's data folder still the ones of set-up, checked now. Absent before set-up. */
+    binding?:"current"|"changed"|"folder-missing"|"key-missing"|"unknown";
+    /** How the newest attempt of any kind ended, from its one record. "succeeded" is the last checked backup itself. The others:
+     * one that began and didn't end well, one that never began, one while Murage was closed that never began, no record of the
+     * last attempt (a backup from an older version), or a record that can't be read or written. */
+    lastAttempt?:"succeeded"|"failed"|"refused"|"closed"|"none"|"unknown";
+    /** The last checked backup's file, looked for in the chosen folder now. */
+    file?:"there"|"gone"|"changed"|"unknown";
+    /** The next daily time after the last checked backup, with the time to catch up. */
+    dueBy?:number;
     /** Scheduled backups are on but wait while a restore is finishing; they run by themselves afterwards. */
     restoreDeferred?:boolean;
   }
@@ -225,6 +239,8 @@ type SkillRecordingPayload = {
         keepRecoveryKeyHere?(): Promise<{ kept:true }>;
       };
       backupSchedule?: {
+        onFirstNotice?(listener:(message:FirstBackupNotice)=>void):()=>void;
+        deferFirst?(id:string):Promise<void>;
         status():Promise<BackupScheduleStatus>;
         selectReferences():Promise<BackupScheduleStatus|{cancelled:true}>;
         /** One act of setup: choose the backup folder, Murage writes the
@@ -244,6 +260,8 @@ type SkillRecordingPayload = {
         stage():Promise<BackupClosedStatus>;
         install():Promise<BackupClosedStatus&{cancelled?:boolean}>;
         disable():Promise<BackupClosedStatus>;
+        applyDefault?(revision:number):Promise<BackupClosedStatus>;
+        undoDefault?(revision:number):Promise<BackupClosedStatus>;
       };
       backupRemote?: {
         status():Promise<import("../../server/backup-remote-host").BackupRemoteStatus>;
@@ -321,7 +339,7 @@ type SkillRecordingPayload = {
       notifySurfaces?: import("@/lib/notify-surfaces").NotifySurfacesBridge;
       startup?: {
         status(): Promise<StartupBackgroundState>;
-        update(patch:{keepRunning?:boolean;startAtLogin?:boolean}):Promise<StartupBackgroundState>;
+        update(patch:{keepRunning?:boolean;startAtLogin?:boolean;dismissLoginNotice?:true}):Promise<StartupBackgroundState>;
         onChange(callback:(state:StartupBackgroundState)=>void):()=>void;
         onOpenInbox(callback:()=>void):()=>void;
         /** Has the person pressed What's new on the update screen and not yet had it shown. */
@@ -405,7 +423,7 @@ type SkillRecordingPayload = {
       skillRecorder?: {
         permissions(): Promise<{ supported: boolean; reason?: string }>;
         start(): Promise<{ recording: boolean }>;
-        stop(): Promise<{ recording: boolean }>;
+        stop(reason?: "review"): Promise<{ recording: boolean }>;
         save(payload: SkillRecordingPayload): Promise<{ id: string; path: string; events: number }>;
         onEvent(cb: (event: NativeSkillRecordingEvent) => void): () => void;
         onEnd(cb: (info: { code: number | null; reason?: string }) => void): () => void;
@@ -581,7 +599,7 @@ type SkillRecordingPayload = {
         check(): Promise<void>;
         download(): Promise<void>;
         /** apply the download: quit-and-install, or copy the command and open a terminal */
-        install(): Promise<void>;
+        install(proceedWithoutBackup?: boolean): Promise<void>;
         retry(): Promise<void>;
         /** "Get updates early" (ring beta), stored only on this computer; absent on older builds */
         getUpdatesEarly?(): Promise<boolean>;
@@ -649,7 +667,7 @@ export interface UpdaterState {
   currentVersion?: string;
   percent?: number;
   message?: string;
-  action?: "download-from-murage" | "download-installer";
+  action?: "download-from-murage" | "download-installer" | "backup-failed" | "metered";
   downloadUrl?: string;
   /** ISO time of the first failed update check in a streak that has lasted a day or more; absent once a check works. */
   staleCheckSince?: string;
@@ -672,6 +690,9 @@ export type TrayOpenTarget =
   | { kind: "compose"; botId: string; voice?: "dictate" | "call" };
 
 export interface StartupBackgroundState {
+  loginNotice?:"enabled"|"offer"|"approval"|"failed";
+  loginUndecided?:boolean;
+  loginUnused?:boolean;
   platform:NodeJS.Platform;
   keepRunning:boolean; defaultInherited:boolean; configurable:boolean;
   trayAvailable:boolean; canKeepRunning:boolean; effectiveKeepRunning:boolean;

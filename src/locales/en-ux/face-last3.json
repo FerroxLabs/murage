@@ -1,0 +1,12 @@
+{
+  "ux.face-last3.similar": "Forget these too?",
+  "ux.face-last3.choose": "Tick only the lines you want to forget.",
+  "ux.face-last3.caution": "There may be other matches. Forgetting can’t be undone. Your chats stay as they are.",
+  "ux.face-last3.keep": "Keep them",
+  "ux.face-last3.selected": "{selected} of {total} ticked",
+  "ux.face-last3.clear": "Untick all",
+  "ux.face-last3.restore": "Restore",
+  "ux.face-last3.kept": "Murage keeps the current version first.",
+  "ux.face-last3.restored": "Saved copy restored.",
+  "ux.face-last3.check": "Check the working file. Murage couldn’t confirm the restore."
+}

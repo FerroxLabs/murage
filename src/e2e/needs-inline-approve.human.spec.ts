@@ -18,6 +18,8 @@ import { inboxRequest, initializeInbox, type InboxAccess } from "../../server/in
 import type { InboxQuery, InboxStateUpdate } from "../../shared/inbox.ts";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 import { bulkEligibility, bulkKindKey } from "../../server/approve-all.ts";
+import { phoneLayout } from "./chat-controls";
+import { answersApart } from "./look-rules.ts";
 
 let vite: ViteDevServer, origin: string, root: string, db: DatabaseSync;
 /** An ordinary card of the owner's own turn, as the server stamps it at open (shared/fold-scopes.ts CardClass). */
@@ -80,7 +82,7 @@ test.beforeAll(async () => {
       configureServer(server) { server.middlewares.use(async (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://fixture");
         const json = (status: number, value: unknown) => { res.statusCode = status; res.setHeader("content-type", "application/json"); res.end(JSON.stringify(value)); };
-        if (url.pathname === "/__needs") { res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/__needs.js"></script>'); return; }
+        if (url.pathname === "/__needs") { res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root" style="display:flex"></div><script type="module" src="/__needs.js"></script>'); return; }
         if (url.pathname === "/__today") { res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/__today.js"></script>'); return; }
         if (url.pathname === "/api/desktop-secret") return json(200, { secret: proof });
         if (url.pathname === "/api/config") return json(200, { surface: "desktop", computer: true });
@@ -206,17 +208,63 @@ test("Deny answers in one click with the open card's Deny body", async ({ page }
   expect(answers).toEqual([{ requestId: "req-deploy", behavior: "deny", message: "Denied by the user." }]);
 });
 
+test("Needs you shows the recipient addition that won while this screen denied it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1600 });
+  card("trust", Date.now(), { requestId: "req-trust", kind: "email-trust-offer", tool: "email_trust_offer",
+    title: "Trust recipient", wants: "Trust this recipient", subtitle: "reader@example.test", options: ["Add", "Not now"],
+    emailTrustOffer: { botId: "sable", address: "reader@example.test", phase: "open" } });
+  await page.route("**/sable-task/respond", async route => {
+    expect(route.request().postDataJSON().behavior).toBe("deny");
+    await route.fulfill({ json: { ok: true, outcome: "added" } });
+  });
+  await page.goto(origin + "/__needs");
+  const item = page.locator("[data-needs-row]").filter({ hasText: /trust|recipient/i }).first();
+  await item.getByRole("button", { name: "Deny", exact: true }).click();
+  await expect(page.getByText("Answered · Approved", { exact: true })).toBeVisible();
+  await expect(page.getByText("Answered · Denied")).toHaveCount(0);
+});
+
+test("Needs you keeps the changed wipe waiting after Allow and lets the owner answer again", async ({ page }) => {
+  await page.route("**/sable-task/respond", route => route.fulfill({ json: { ok: true, outcome: "unavailable" } }), { times: 1 });
+  await page.goto(origin + "/__needs");
+  const item = row(page, "remove the old drafts folder");
+  await item.getByRole("button", { name: "Allow once" }).click();
+  await expect(item.getByRole("alert")).toHaveText("Still waiting");
+  await expect(page.getByText("Answered · Approved")).toHaveCount(0);
+  await item.getByRole("button", { name: "Deny", exact: true }).click();
+  await expect.poll(() => answers.map(answer => answer.behavior)).toEqual(["deny"]);
+});
+
 test("a scoped card and a several-option question keep Open only; a two-option question answers in one click", async ({ page }) => {
   await page.goto(origin + "/__needs");
   const del = row(page, "remove the old drafts folder");
   await expect(del).toHaveCount(1);
-  await expect(del.getByRole("button")).toHaveCount(1); // ONE LOOK (1.0.27): the arrow button carries the words as its name
-  await expect(del.getByRole("button")).toHaveAccessibleName("Show details");
+  await expect(del.getByRole("button", { name: "Allow once" })).toBeVisible();
+  await expect(del.locator("[data-needs-quick]")).toHaveCount(0);
+  const phone = await phoneLayout(page);
+  if (phone) {
+    await del.getByRole("button", { name: "Show details", exact: true }).click();
+    await expect(del).toHaveRole("dialog");
+    await del.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(del.getByRole("button", { name: "Allow once" })).toBeVisible();
+  } else {
+    await del.getByRole("button", { name: "Hide details" }).click();
+    await expect(del.getByRole("button")).toHaveCount(1);
+  }
+  expect(answers).toEqual([]);
+  const actions = del.locator("[data-needs-actions]").getByRole("button");
+  await expect(actions).toHaveCount(1);
+  await expect(actions).toHaveAccessibleName("Show details");
   // Approve all is on offer (push and deploy), so the row it leaves out says why, in a few words
   await expect(del).toContainText("one at a time: deletes something");
   const pick = row(page, "Which list should get the email?");
-  await expect(pick.getByRole("button")).toHaveCount(1); // ONE LOOK (1.0.27): the arrow button carries the words as its name
-  await expect(pick.getByRole("button")).toHaveAccessibleName("Show details");
+  await expect(pick.getByRole("button")).toHaveCount(2);
+  await expect(pick.locator("[data-needs-quick]")).toHaveCount(0);
+  await expect(pick.getByRole("button", { name: "Show details", exact: true })).toBeVisible();
+  await pick.getByRole("button", { name: "Answer", exact: true }).click();
+  await expect(pick.getByText("Customers", { exact: true })).toBeVisible();
+  expect(answers).toEqual([]);
+  await pick.getByRole("button", { name: phone ? "Close" : "Hide details", exact: true }).click();
   const ask = row(page, "Post the launch thread now?");
   await ask.getByRole("button", { name: "Not yet", exact: true }).click();
   await expect(ask).toHaveCount(0);
@@ -272,11 +320,22 @@ test("Sean's rows: what each bot wants in words, the kind in grey, no command, a
   for (const [path, rows] of [["/__needs", "[data-needs-row]"], ["/__today", "[data-today-row]"]] as const) {
     seanRows(); answers = [];
     await page.goto(origin + path);
-    const petra = page.locator(rows).filter({ hasText: "wants to append today's Trustpilot check to the ops log" });
-    const moss = page.locator(rows).filter({ hasText: "wants to run a command" });
+    const today = path === "/__today";
+    const petra = page.locator(rows).filter({ hasText: today ? "Sable wants to run several commands on your computer · Append today's Trustpilot check to the ops log" : "wants to append today's Trustpilot check to the ops log" });
+    const moss = page.locator(rows).filter({ hasText: today ? "Sable wants to run a script on your computer" : "wants to run a command" });
     await expect(petra).toHaveCount(1);
     await expect(moss).toHaveCount(1);
-    for (const bit of ["cat >>", "EOF", "python3", "trustpilot-state-stamp", "moss-count"]) await expect(page.locator(rows).filter({ hasText: bit })).toHaveCount(0);
+    if (today) {
+      for (const [item, command] of [[petra, PETRA_COMMAND], [moss, "python3 -I /tmp/moss-count-20261106.py"]] as const) {
+        const raw = item.locator("details:not([open]) pre");
+        await expect(raw).toHaveText(command);
+        await expect(raw).toBeHidden();
+      }
+    }
+    for (const bit of ["cat >>", "EOF", "python3", "trustpilot-state-stamp", "moss-count"]) {
+      if (today) expect((await page.locator(rows).allInnerTexts()).join("\n")).not.toContain(bit);
+      else await expect(page.locator(rows).filter({ hasText: bit })).toHaveCount(0);
+    }
     await expect(page.locator("[data-needs-whole]")).toHaveCount(0);
     // the line wraps: nothing on it is cut by CSS
     await expect(petra.locator(".truncate").filter({ hasText: "Trustpilot" })).toHaveCount(0);
@@ -296,7 +355,8 @@ test("Approve all names its count, shows only at 2 or more, and reviews exactly 
   await page.goto(origin + "/__needs");
   await expect(row(page, "push main to GitHub")).toHaveCount(1);
   // Petra, Moss and push qualify; the key read stays one at a time and says why
-  await expect(approveAll(page)).toHaveText("Approve 3 · 1 need a look");
+  await expect(approveAll(page)).toHaveText("Approve all 3");
+  await expect(page.locator("[data-approve-all-slot]").getByText("1 needs its own look.", { exact: true })).toBeVisible();
   await expect(row(page, "read the deploy key")).toContainText("one at a time: reads keys or passwords");
   await approveAll(page).click();
   // T12's desktop review (board :2496) requires a second, explicit press before applying.
@@ -421,11 +481,14 @@ const todayRow = (page: import("@playwright/test").Page, text: string) => page.l
 test("Today: an approval row says what it approves and Approve answers in one click with the open card's body", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto(origin + "/__today");
-  const push = todayRow(page, "wants to push main to GitHub");
+  const push = todayRow(page, "Sable wants to use git · Push main to GitHub");
   await expect(push).toHaveCount(1);
   await expect(page.locator("[data-today-row]").filter({ hasText: "Approval requested" })).toHaveCount(0);
-  await expect(push).not.toContainText("git push origin main");
-  await expect(push.getByRole("group", { name: /push main to GitHub/ })).toBeVisible();
+  await expect(push).not.toContainText("git push origin main", { useInnerText: true });
+  const command = push.locator("details:not([open]) pre");
+  await expect(command).toHaveText("git push origin main");
+  await expect(command).toBeHidden();
+  await expect(push.getByRole("group", { name: /Push main to GitHub/ })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("today-inline-rows.png"), fullPage: true });
   await push.getByRole("button", { name: "Approve", exact: true }).click();
   await expectAnsweredOnToday(push);
@@ -458,4 +521,19 @@ test("Today: a failed answer keeps the row and says why on it; the row's own but
   await push.getByRole("button", { name: "Approve", exact: true }).click();
   await expectAnsweredOnToday(push);
   expect(answers.filter(answer => (answer as { requestId: string }).requestId === "req-push").at(-1)).toEqual({ requestId: "req-push", behavior: "allow" });
+});
+
+for (const width of [320, 390, 900, 1440]) test(`#46 at ${width}px the yes and the no of a request lie clearly apart, on Needs you, in its open card and on Today`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(origin + "/__needs");
+  const push = row(page, "wants to push main to GitHub");
+  await expect(push.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await answersApart(push.getByRole("group").filter({ has: page.locator("[data-needs-quick]") }), width >= 390);
+  await push.getByRole("button", { name: "Show details" }).click();
+  await expect(push.getByRole("button", { name: "Allow once" })).toBeVisible();
+  await answersApart(push.getByRole("group", { name: "Answer" }));
+  await page.goto(origin + "/__today");
+  const today = todayRow(page, "Sable wants to use git · Push main to GitHub");
+  await expect(today.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await answersApart(today.getByRole("group").filter({ has: page.locator("[data-needs-quick]") }));
 });

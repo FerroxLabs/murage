@@ -43,10 +43,11 @@ export function threadDenied(db: DatabaseSync, threadId: string): boolean {
 }
 /** A deleted conversation or the reader's deleted bot ends that reader's authority, even while its cached roster still exists.
  * Share the foreground thread check's one statement; no per-record query is added to a long session's validation. */
-export function memoryReaderDenied(db: DatabaseSync, threadId: string, botId: string): boolean {
-  return Boolean(db.prepare(`SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?
+export const MEMORY_READER_DENIED_SQL = `SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?
     UNION ALL SELECT 1 FROM memory_scopes s JOIN memory_deny d ON d.kind='scope' AND d.id=s.id
-    WHERE s.kind='bot' AND s.owner_key=? LIMIT 1`).get(threadId, botId));
+    WHERE s.kind='bot' AND s.owner_key=? LIMIT 1`;
+export function memoryReaderDenied(db: DatabaseSync, threadId: string, botId: string): boolean {
+  return Boolean(db.prepare(MEMORY_READER_DENIED_SQL).get(threadId, botId));
 }
 /** Whether source `id` is denied by its place or its origins (its own state and tombstones are the caller's test). */
 export function sourceDenied(db: DatabaseSync, id: string): boolean {
@@ -69,4 +70,13 @@ export function noteThreadDeletion(db: DatabaseSync): void {
     if (!db.prepare("SELECT 1 FROM memory_scopes WHERE id=?").get(scope)) db.prepare("INSERT OR IGNORE INTO memory_scopes VALUES(?,'workspace','system:thread-deletion-clock','[]',0)").run(scope);
   }
   db.prepare("INSERT INTO memory_scope_bindings(id,scope_id,subject_type,subject_id,revision,state,intent) VALUES('thread-deletion-clock',?,'system','thread-deletion-clock',1,'granted','{}') ON CONFLICT(id) DO UPDATE SET revision=revision+1").run(scope);
+}
+
+/** True when the owner forgot this record (a record tombstone on any of its revisions): one probe of UNIQUE(target_type,target_id,revision).
+ * With `version` (DESIGN-FORGETHEADINGS-1026 D9): a notebook chunk whose earlier version a line Forget ended (a per-version 'forgotten-copy'
+ * tombstone, restore.ts forgetNotebookLines) is not forgotten at its successor; any other record tombstone, one on this version, or one on
+ * every version still refuses, so a record the owner forgot stays refused. */
+export function recordForgotten(db:DatabaseSync,id:string,version?:number):boolean{
+  if(version===undefined)return Boolean(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? LIMIT 1").get(id));
+  return Boolean(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=? OR reason<>'forgotten-copy') LIMIT 1").get(id,version));
 }

@@ -16,6 +16,7 @@ import { ProviderConnectionsService, normalizeProviderModels } from "./provider-
 import { applyProviderRoute, type ProviderTurnRoute } from "./provider-routing.ts";
 import { providerEngineProtocol, signInEngineGap } from "../shared/provider-engine.ts";
 import type { ProviderCatalog } from "../shared/provider-connections.ts";
+import { bindConsumingTurn } from "./consuming-turn-response.ts";
 import { consumingFixture } from "./testing/consuming-fixture.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { issueGatewayTurnCredential, revokeGatewayTurnCredentials } from "./model-gateway-release.ts";
@@ -236,18 +237,68 @@ async function gateway(opts: { upstream: (call: UpstreamCall, n: number) => Resp
   const keys = new Map<string, string>();
   // Inference uses the same admitted generation as production; connection keys
   // remain catalog-only. Every fixture owns its retained database and lifetime.
-  const auth = (id = "signin-chatgpt") => {
+  const omitted: number[] = [];
+  const auth = (id = "signin-chatgpt", newTurn = false) => {
+    if (newTurn) keys.delete(id);
     if (!keys.has(id)) {
       const fixture = consumingFixture();
-      keys.set(id, issueGatewayTurnCredential(id, fixture.binding));
+      const binding = { ...fixture.binding, onImagesLeftOut: (count: number) => omitted.push(count) };
+      keys.set(id, issueGatewayTurnCredential(id, bindConsumingTurn(binding)));
       onTestFinished(() => { revokeGatewayTurnCredentials(fixture.binding.identity.dispatchGeneration); fixture.close(); });
     }
     return { authorization: `Bearer ${keys.get(id)}`, "content-type": "application/json" };
   };
-  return { calls, signIns, base, auth, service };
+  return { calls, signIns, base, auth, service, omitted };
 }
 
 describe("the model gateway", () => {
+  const screen = "data:image/png;base64,cGljdHVyZQ==";
+  const pictureBody = (route: string, model: string, text: string) => route === "responses"
+    ? { model, input: [{ role: "user", content: text }, { type: "function_call_output", call_id: "capture", output: [{ type: "input_text", text: "saved screen.png" }, { type: "input_image", image_url: screen }] }] }
+    : { model, messages: [{ role: "user", content: [{ type: "text", text }, { type: "image_url", image_url: { url: screen } }] }] };
+  const grok = "signin-grok", chat = "chat/completions", refusal = "image input is not supported";
+  it.each<[string, string, number, string, string?]>([
+    ["signin-chatgpt", "responses", 500, refusal], ["signin-chatgpt", chat, 500, refusal],
+    [grok, "responses", 500, refusal], [grok, chat, 500, refusal],
+    [grok, chat, 500, "service unavailable"], [grok, chat, 400, "image format is not supported"],
+    [grok, chat, 400, "This image is not supported. Use PNG"], [grok, chat, 429, refusal],
+    [grok, chat, 500, refusal, "text"], [grok, chat, 400, "this model does not support images", "g1"],
+    [grok, chat, 400, "this model does not support images", "g2"],
+  ])("IMAGECHAT one send and no memory on %s %s %s %s %s", async (id, route, status, messageText, mode) => {
+    const g = await gateway({ upstream: (_, n) => n === 1 ? Response.json({ error: { message: messageText } }, { status })
+      : id === grok ? Response.json({ answer: "continued" })
+      : sse([{ type: "response.completed", response: { id: "reply", status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "continued" }] }] } }]) });
+    const send = (text: string) => fetch(g.base(id) + "/" + route, { method: "POST", headers: g.auth(id, true),
+      body: JSON.stringify(mode === "text" ? { model: "fixture", messages: [{ role: "user", content: text + screen }] } : pictureBody(route, "fixture", text)) });
+    const first = await send("first question"), attempts = g.calls.length;
+    if (mode === "g1" || mode === "g2") g.signIns.apply(message(entry({ provider: "supergrok", connectionId: id, revision: mode, accountId: "second" })));
+    const next = await send("next question");
+    const requests = g.calls.map(call => JSON.stringify(call.body));
+    expect([attempts, ...requests.map(body => body.includes(screen))]).toEqual([1, true, true]);
+    expect([first.status, next.status]).toEqual([status, 200]);
+    expect(await first.text()).toContain(status === 429 ? "rate_limited" : messageText);
+    expect(await next.text()).toContain("continued");
+    expect(g.omitted).toEqual([]);
+    expect(requests).toEqual([expect.stringContaining("first question"), expect.stringContaining("next question")]);
+    if (route === "responses") expect(requests[0]).toContain("saved screen.png");
+  });
+
+  it.each(["responses", chat])("IMAGECHAT known text history stays filtered without a new notice on a plain follow-up %s", async route => {
+    const g = await gateway({ upstream: () => Response.json({ answer: "ok" }) });
+    const first = pictureBody(route, "deepseek-v4-pro", "question"), field = route === "responses" ? "input" : "messages";
+    const followUp = { ...first, [field]: [...first[field]!, { role: "user", content: "follow-up" }] };
+    for (const body of [first, followUp, pictureBody(route, "claude-opus-5", "question")]) {
+      const response = await fetch(g.base(grok) + "/" + route, { method: "POST", headers: g.auth(grok, true), body: JSON.stringify(body) });
+      expect(response.status).toBe(200);
+    }
+    expect(g.calls.map(call => JSON.stringify(call.body).includes(screen))).toEqual([false, false, true]);
+    for (const { body } of g.calls.slice(0, 2)) {
+      expect(JSON.stringify(body)).toContain("question");
+      if (route === "responses") expect(JSON.stringify(body)).toContain("saved screen.png");
+    }
+    expect(g.omitted).toEqual([1]);
+  });
+
   it("refuses a missing or wrong key and never calls upstream", async () => {
     const g = await gateway({ upstream: () => sse([]) });
     const none = await fetch(`${g.base()}/responses`, { method: "POST", body: "{}" });
@@ -265,6 +316,36 @@ describe("the model gateway", () => {
     const inference = await fetch(`${g.base()}/responses`, { method: "POST", headers, body: "{}" });
     expect(inference.status).toBe(409);
     expect(g.calls).toHaveLength(0);
+  });
+
+  const broken = (events: string) => {
+    let pulls = 0;
+    return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+      if (!pulls++ && events) controller.enqueue(new TextEncoder().encode(events)); else controller.error(new TypeError("terminated", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) }));
+    } }, { highWaterMark: 0 }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  const delta = `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "Hel" })}\n\n`;
+  it.each([
+    ["ChatGPT cannot be reached", "signin-chatgpt", "responses", true, () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) }); }, 502],
+    ["Grok cannot be reached", "signin-grok", "responses", true, () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) }); }, 502],
+    ["ChatGPT drops before the first word", "signin-chatgpt", "chat/completions", true, () => broken(""), 502],
+    ["ChatGPT drops while an answer is collected", "signin-chatgpt", "responses", false, () => broken(delta), 502],
+    ["ChatGPT drops in the middle of an answer", "signin-chatgpt", "responses", true, () => broken(delta), "cut"],
+    ["Grok drops in the middle of an answer", "signin-grok", "responses", true, () => broken(delta), "cut"],
+  ] as const)("a network failure is an ordinary error and the turn goes on: %s", async (_name, id, route, stream, fail, expected) => {
+    const g = await gateway({ upstream: (_call, n) => n === 1 ? fail() : sse([{ type: "response.completed", response: { id: "resp_up", status: "completed", output: [] } }]) });
+    const headers = g.auth(id);
+    const ask = () => fetch(`${g.base(id)}/${route}`, { method: "POST", headers, body: JSON.stringify({ model: "gpt-5.5", stream, ...(route === "responses" ? { input: "hi" } : { messages: [{ role: "user", content: "hi" }] }) }) });
+    const first = await ask().then(async response => {
+      const text = await response.text().catch(() => null);
+      return text === null ? "cut" : response.status === 502 ? [502, JSON.parse(text).error.code] : [response.status, text];
+    }, () => "cut");
+    expect(first).toEqual(expected === "cut" ? "cut" : [502, "upstream_error"]);
+    // the same turn's next request is served: nothing ended it
+    const again = await ask();
+    expect(again.status).toBe(200);
+    await again.text();
+    expect(g.calls).toHaveLength(2);
   });
 
   it("serves the model list from the saved catalog", async () => {
@@ -478,6 +559,27 @@ describe("the model gateway", () => {
     expect(g.calls[0].headers.authorization).toBe("Bearer grok-token");
   });
 
+  it("keeps an unknown plan reset unknown through a second request and rejects lookalike limits", async () => {
+    const errors = [
+      { type: "rate_limit_exceeded", message: "usage limit", resets_in_seconds: 900 },
+      { message: "plan limit" },
+      { resets_at: 2_000_000_000 },
+      { type: "usage_limit_reached", resets_in_seconds: true },
+    ];
+    const g = await gateway({ upstream: (_, n) => Response.json({ error: errors[n - 1] }, { status: 429 }) });
+    const results = [];
+    for (let i = 0; i <= errors.length; i++) {
+      const response = await fetch(`${g.base()}/responses`, { method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", input: "hi" }) });
+      const { error } = await response.json() as Body;
+      results.push([response.status, error.code, response.headers.get("retry-after"), error.resets_at,
+        g.signIns.info("signin-chatgpt")?.pausedUntil, /reset time is unknown/i.test(error.message)]);
+    }
+    const rate = [429, "rate_limited", null, undefined, undefined, false];
+    const plan = [429, "plan_limit_reached", null, undefined, undefined, true];
+    expect(results).toEqual([rate, rate, rate, plan, plan]);
+    expect(g.calls).toHaveLength(4);
+  });
+
   it("a plan usage limit pauses the connection with a clear line, no retry and no fallback", async () => {
     const g = await gateway({ upstream: () => Response.json({ error: { type: "usage_limit_reached", message: "The usage limit has been reached", resets_in_seconds: 600 } }, { status: 429 }) });
     const first = await fetch(`${g.base()}/responses`, { method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", input: "hi" }) });
@@ -583,11 +685,12 @@ describe("the connection list", () => {
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       expect(url).toBe("https://chatgpt.com/backend-api/codex/models?client_version=1.0.0");
       expect(init?.headers as Record<string, string>).toMatchObject({ authorization: `Bearer ${TOKEN}`, "chatgpt-account-id": "acct-9", originator: "codex_cli_rs", "user-agent": "codex_cli_rs/0.0.0 (Murage)" });
-      return Response.json({ models: [{ slug: "gpt-5.5", display_name: "GPT-5.5", visibility: "list", context_window: 400000 }, { slug: "internal", visibility: "hide" }] });
+      return Response.json({ models: [{ slug: "gpt-5.5", display_name: "GPT-5.5", visibility: "list", context_window: 400000, input_modalities: ["text", "image"] }, { slug: "internal", visibility: "hide" }] });
     });
     const service = new ProviderConnectionsService({ readBank: () => "[]", cacheDir: mkdtempSync(join(tmpdir(), "signin-catalog-")), fetch: fetcher as unknown as typeof fetch, signIns });
     const catalog = await service.refresh("signin-chatgpt");
     expect(catalog.models.map(model => [model.id, model.label, model.chatEligible, model.contextWindow])).toEqual([["gpt-5.5", "GPT-5.5", true, 400000]]);
+    expect(catalog.models[0]?.capabilities.vision).toBe(true);
     const [row] = service.list();
     expect(row).toMatchObject({ id: "signin-chatgpt", preset: "chatgpt", label: "ChatGPT plan", enabled: true, signIn: { provider: "chatgpt", state: "connected", email: "o@example.com" } });
     expect(JSON.stringify(service.list())).not.toContain(TOKEN);
@@ -599,5 +702,49 @@ describe("the connection list", () => {
     const { mutateProviderBank } = await import("../electron/provider-connections.mjs");
     expect(() => mutateProviderBank("[]", { action: "create", preset: "chatgpt", key: "sk-proj-abcdefghijk" }, () => "id")).toThrow();
     expect(normalizeProviderModels({ id: "signin-grok", preset: "supergrok", label: "Grok", enabled: true, key: "", revision: "r" }, { data: [{ id: "grok-4" }, { id: "grok-imagine-image" }] }, 0).map(model => [model.id, model.chatEligible])).toEqual([["grok-4", true], ["grok-imagine-image", false]]);
+  });
+});
+
+describe("the account that reached a plan limit", () => {
+  const request = (g: Awaited<ReturnType<typeof gateway>>) => fetch(g.base() + "/responses", {
+    method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", input: "Describe the harbour" }),
+  });
+
+  it.each([
+    ["expiry", { revision: "replacement" }],
+    ["expiry", { accountId: "replacement" }],
+    ["401", { revision: "replacement" }],
+    ["401", { accountId: "replacement" }],
+    ["401", { plan: "business" }],
+  ] as const)("keeps the original question off a replacement sign-in during %s refresh %j", async (phase, change) => {
+    const g = await gateway({
+      entries: [entry(phase === "expiry" ? { expiresAt: Date.now() } : {})],
+      upstream: (_, n) => phase === "401" && n === 1 ? new Response("{}", { status: 401 }) : sse([]),
+      requestRefresh: signIns => {
+        queueMicrotask(() => signIns.apply(message(entry({ ...change, accessToken: "rotated" }))));
+        return true;
+      },
+    });
+    const response = await request(g);
+    expect({ attempts: g.calls.length, status: response.status }).toEqual({ attempts: phase === "401" ? 1 : 0, status: 409 });
+  });
+
+  it("does not apply a late limit to a new login", async () => {
+    const g = await gateway({ upstream: () => {
+      g.signIns.apply(message(entry({ revision: "replacement", accountId: "second" })));
+      return Response.json({ error: { type: "usage_limit_reached", resets_in_seconds: 600 } }, { status: 429 });
+    } });
+    const response = await request(g);
+    expect({ status: response.status, paused: g.signIns.pausedUntil("signin-chatgpt") }).toEqual({ status: 409, paused: undefined });
+  });
+
+  it("retires the old plan pause on an account change during token rotation", async () => {
+    const g = await gateway({ upstream: (_, n) => n === 1
+      ? Response.json({ error: { type: "usage_limit_reached", resets_in_seconds: 600 } }, { status: 429 })
+      : sse([{ type: "response.completed", response: { status: "completed", output: [] } }]) });
+    expect((await request(g)).status).toBe(429);
+    g.signIns.apply(message(entry({ accountId: "second", accessToken: "rotated" })));
+    g.auth("signin-chatgpt", true);
+    expect((await request(g)).status).toBe(200);
   });
 });

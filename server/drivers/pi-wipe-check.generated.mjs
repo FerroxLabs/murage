@@ -2438,7 +2438,7 @@ var WRAPPERS = {
   nsenter: spec("-a --all -m -u -i -n -p -U -C -T --preserve-credentials", "-t --target -r --root -w --wd -S -G", { cwd: /* @__PURE__ */ new Set(["-w", "--wd"]) }),
   flock: spec("-s -x -u -n -o -c -E --shared --exclusive --unlock --nonblock --close --conflict-exit-code", "-w --timeout -E", { scripts: /* @__PURE__ */ new Set(["-c", "--command"]), positional: 1 }),
   taskset: spec("-a --all-tasks -p --pid", "-c --cpu-list", { positional: 1 }),
-  chrt: spec("-f -r -b -o -i -d -a -p -R --fifo --rr --batch --other --idle --deadline --all-tasks --pid --reset-on-fork", "-T -P -D", { positional: 1 }),
+  chrt: spec("-f -r -b -o -i -d -a -p -R --fifo --rr --batch --other --idle --deadline --all-tasks --pid --reset-on-fork", "-T -P -D", { positional: 1, positionalNumber: true }),
   "systemd-run": spec("--scope --user --system --pty -P --pipe -p --wait --collect --no-block -q --quiet -G", "--unit --description --slice --property --uid --gid --nice --setenv --working-directory -E -p", { cwd: /* @__PURE__ */ new Set(["--working-directory"]) }),
   strace: spec("-f -ff -v -x -xx -c -C -i -q -qq -r -t -tt -ttt -T -y -yy -z -Z", "-e -o -p -s -P -u -E -b -a -O -S -X", { positional: 0 }),
   ltrace: spec("-f -i -r -t -tt -ttt -T -S -C -w", "-e -o -p -s -u -A -n -x -l")
@@ -2947,7 +2947,7 @@ function unwrap(words2, ctx) {
         i++;
         continue;
       }
-      if ((wrapper2.positional ?? 0) > positional) {
+      if ((wrapper2.positional ?? 0) > positional && (!wrapper2.positionalNumber || /^\d+$/.test(text4))) {
         if (positional === 0 && wrapper2.userPositional) user = word;
         if (positional === 0 && wrapper2.rootUnless) root = word;
         positional++;
@@ -7672,12 +7672,14 @@ function commandRoles(words2, dialect = "posix", sourceWords) {
         operands = operands.slice(1);
       }
     }
-    const positional = name2 === "timeout" || name2 === "chrt" || name2 === "flock" || name2 === "taskset" && !parsed2.items.some((i) => i.key === "-c" || i.key === "--cpu-list");
+    const priority = name2 === "chrt" && (operands[0]?.value === void 0 || /^\d+$/.test(operands[0].value));
+    const positional = name2 === "timeout" || priority || name2 === "flock" || name2 === "taskset" && !parsed2.items.some((i) => i.key === "-c" || i.key === "--cpu-list");
     if (positional && operands[0]) {
       const item = operands[0];
       put(start + item.arg, item.value, name2 === "flock" ? "write" : "value");
       operands = operands.slice(1);
     }
+    if (name2 === "chrt" && operands[0]?.value === "--") operands = operands.slice(1);
     if (!operands[0]) {
       result.program = name2;
       result.known = true;
@@ -10172,6 +10174,14 @@ function diskHit(name, texts) {
   if (name === "format" || name === "format.com") return texts.some((a) => /^[a-z]:$/i.test(a ?? ""));
   return name === "format-volume" || name === "clear-disk" || name === "initialize-disk" || name === "remove-partition" || name === "diskpart";
 }
+function windowsSearch(cmd, ctx) {
+  if (process.platform !== "win32" || !ctx.pwshStamped || cmd.program?.dialect !== "windows") return false;
+  const name = cmd.program.text.toLowerCase();
+  if (/^(?:get-childitem|gci|dir|select-string|sls|findstr(?:\.exe)?|where\.exe)$/.test(name)) return true;
+  if (name !== "git" && name !== "git.exe") return false;
+  const args = cmd.args.map(literalText);
+  return args[0] === "grep" && args.every((arg) => arg !== void 0 && (!arg.startsWith("-") || /^-(?:-|[Finw]+)$/.test(arg)));
+}
 function deviceHit(cmd, ctx) {
   const texts = cmd.operands.map(flagText);
   for (const [index, list] of cmd.operands.entries()) {
@@ -10179,7 +10189,9 @@ function deviceHit(cmd, ctx) {
       if (RISKY.has(cmd.name) && !deviceReadPosition(cmd.name, texts, index) && candidate.kind === "value") doubt("value-path");
       if (candidate.kind === "fromFile") continue;
       if (!deviceReadPosition(cmd.name, texts, index) && candidate.kind === "literal" && !readOnlyListed(cmd) && (/^(?:\/|~|[a-z]:)/i.test(candidate.path) || (RISKY.has(cmd.name) || cmd.name === "touch") && !candidate.path.startsWith("-")) && (strictMarks() || ownerDeny()) && canonPath(candidate.path, ctx, ownerDeny() && (interpreterKey(cmd.name) !== void 0 || /^(?:source|\.|bash|sh|zsh|dash|ksh)$/.test(cmd.name)) ? "read" : "write").value) doubt("value-path");
-      if (deviceInWord(candidate.path) === void 0) continue;
+      const device = deviceInWord(candidate.path);
+      if (device === void 0) continue;
+      if (device.startsWith("/dev/") && candidate.kind !== "value" && !/[<>]/.test(candidate.path) && windowsSearch(cmd, ctx)) continue;
       if (!deviceReadPosition(cmd.name, texts, index)) return true;
     }
   }
@@ -11767,7 +11779,11 @@ function evidenceScan(source2, state) {
           }
           if (/^(?:-[ughnCDSfoa]|--(?:user|group|host|chdir|split-string|format|output))$/.test(option)) index++;
         }
-        if (["timeout", "flock", "chrt", "taskset"].includes(wrapper2)) index++;
+        if (["timeout", "flock", "taskset"].includes(wrapper2)) index++;
+        if (wrapper2 === "chrt") {
+          if (words2[index] === unresolved || /^\d+$/.test(words2[index] ?? "")) index++;
+          if (words2[index] === "--") index++;
+        }
         program = (words2[index++] ?? "").split(/[\\/]/).at(-1).toLowerCase();
       }
       const args = words2.slice(index);
@@ -12196,6 +12212,17 @@ function lookup(st, name) {
   if (lower === "systemroot" || lower === "windir") return systemDrive + "\\Windows";
   return void 0;
 }
+function systemDrives(env) {
+  const drives = /* @__PURE__ */ new Set(["C:"]);
+  for (const [name, value] of env) if (/^(systemdrive|systemroot|windir)$/i.test(name) && value && /^[a-z]:(?:[\\/]|$)/i.test(value)) drives.add(value.slice(0, 2).toUpperCase());
+  return drives;
+}
+function parameterValues(st, name) {
+  const value = lookup(st, name), lower = name.toLowerCase();
+  if (st.dialect === "sh" || !/^(systemdrive|systemroot|windir)$/.test(lower) || [...st.env.keys()].some((key2) => key2.toLowerCase() === lower)) return [value];
+  const suffix = lower === "systemdrive" ? "" : "\\Windows";
+  return [.../* @__PURE__ */ new Set([value, ...[...systemDrives(st.env)].map((drive) => drive + suffix)])];
+}
 var globRegex = (pattern) => new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".") + "$");
 function trimPattern(value, pattern, op) {
   const regex = globRegex(pattern), front = op.startsWith("#"), long = op.length === 2;
@@ -12227,7 +12254,7 @@ function parameter(p, st) {
   }
   if (p.op === "other") return [opaque("parameter-operator")];
   if (p.name.startsWith("for:")) return [opaque("for-variable")];
-  const candidates = st.vars?.get(p.name) ?? (st.dialect !== "sh" ? [...st.vars ?? []].find(([name]) => name.toLowerCase() === p.name.toLowerCase())?.[1] : void 0), found = candidates?.values.length ? candidates.values : candidates?.opaque ? ["\0opaque"] : [lookup(st, p.name)];
+  const candidates = st.vars?.get(p.name) ?? (st.dialect !== "sh" ? [...st.vars ?? []].find(([name]) => name.toLowerCase() === p.name.toLowerCase())?.[1] : void 0), found = candidates?.values.length ? candidates.values : candidates?.opaque ? ["\0opaque"] : parameterValues(st, p.name);
   const policy = unsetPolicy(st), maybe = candidates?.maybeUnset ? [...found.filter((value) => value !== void 0), void 0] : found, values2 = policy === "abort" && !p.op && maybe.length > 1 ? maybe.filter((value) => value !== void 0) : maybe;
   const read2 = (value) => {
     if (value === "\0opaque") return opaque("variable");
@@ -12295,20 +12322,23 @@ var ambiguousStdin = (c, st, pipe, read2) => {
 var streams = (v) => v?.k === "opaque" && v.why === "stdin-either" ? v.entryAlternatives ?? [] : v ? [v] : [];
 var eitherTexts = (v) => v?.k === "opaque" && v.why === "stdin-either" ? [...new Set(streams(v).flatMap((s) => s.k === "known" ? s.candidates?.length ? s.candidates : [s.s] : []).map((s) => s.replace(/\n+$/, "")).filter(Boolean))] : [];
 var namesPlace = (s) => /^\.\.?(?:[\\/]|$)|[\p{L}\p{N}]/u.test(s) && !/^[\\/](?![\\/]\w|[a-z][\\/]\w)/i.test(s);
-var childText = (value, word, st) => {
-  let whole = value.k === "known";
-  const text4 = word.parts.map((p) => {
+var childTexts = (value, word, st) => {
+  let whole = value.k === "known", count = 1;
+  const parts = word.parts.map((p) => {
     if (p.k === "lit") return p.s;
     if (p.k === "var" && !p.op && st.dialect === "sh" && !st.env.has(p.name) && /^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR)$/.test(p.name)) {
+      const choices = parameterValues({ ...st, dialect: "cmd" }, p.name);
       whole = false;
-      return lookup({ ...st, dialect: "cmd" }, p.name);
+      count = Math.max(count, choices.length);
+      return choices;
     }
     const v = expandWord2({ raw: "", parts: [p] }, st);
     if (v.k === "known" && (v.candidates ?? [v.s]).every(namesPlace)) return v.s;
     whole = false;
     return "unread-piece";
-  }).join("");
-  return whole && value.k === "known" ? value.s : text4;
+  });
+  if (whole && value.k === "known") return [value.s];
+  return Array.from({ length: count }, (_, i) => parts.map((part) => typeof part === "string" ? part : part[i] ?? part[0]).join(""));
 };
 var otherHome = (home, user, platform) => {
   const base = home.replace(/[\\/][^\\/]+$/, "");
@@ -12993,7 +13023,7 @@ var hosts = [
   wrapper("timeout", "v", "ks", "foreground preserve-status verbose", "kill-after signal", {}, { lead: 1 }),
   wrapper("stdbuf", "", "ioe", "", "input output error"),
   wrapper("taskset", "ap", "c", "all-tasks pid", "cpu-list", {}, { lead: 1, leadUnless: ["c", "cpu-list"] }),
-  wrapper("chrt", "afmobprRvdi", "PTD", "all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle", "sched-runtime sched-period sched-deadline", {}, { lead: 1 }),
+  wrapper("chrt", "afmobprRvdi", "PTD", "all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle", "sched-runtime sched-period sched-deadline", {}, { lead: 1, leadNumeric: true }),
   wrapper("flock", "enouxsvF", "wEc", "exclusive nonblock unlock shared verbose no-fork close", "timeout wait conflict-exit-code command", { c: "source", command: "source" }, { positional: "lock-then-program" }),
   wrapper("caffeinate", "dimsu", "tw"),
   wrapper("setsid", "cfw", "", "ctty fork wait"),
@@ -13324,8 +13354,10 @@ function inspectHost(host, input, x) {
       const typed = whole(source2);
       x.run(typed, host, child, read2.setOpts);
       if (child.platform === "win32" && !x.st.guessed && typed.length <= CMD_LINE_MAX && !doubled) {
-        const given = whole(argv.length === i + 2 && x.st.dialect !== "cmd" && quoted?.startsWith('"') && quoted.endsWith('"') ? childText(argv[i + 1], raw[i + 1], x.st) : source2).replace(GLUED_SWITCH, "$1$2$3 ");
-        if (given !== typed && given.length <= CMD_LINE_MAX) x.run(given.replace(/%(\w+)%/g, (all, name) => lookup({ ...child, dialect: "cmd" }, name) === void 0 ? "unread-piece" : all), host, child, read2.setOpts);
+        for (const text4 of argv.length === i + 2 && x.st.dialect !== "cmd" && quoted?.startsWith('"') && quoted.endsWith('"') ? childTexts(argv[i + 1], raw[i + 1], x.st) : [source2]) {
+          const given = whole(text4).replace(GLUED_SWITCH, "$1$2$3 ");
+          if (given !== typed && given.length <= CMD_LINE_MAX) x.run(given.replace(/%(\w+)%/g, (all, name) => lookup({ ...child, dialect: "cmd" }, name) === void 0 ? "unread-piece" : all), host, child, read2.setOpts);
+        }
       }
       return void 0;
     }
@@ -13352,19 +13384,19 @@ function inspectHost(host, input, x) {
           if (j > 0 && /[\s;&|<>]/.test(s)) return "'" + s.replaceAll("'", "''") + "'";
           return s;
         });
-        let given;
+        let texts = [];
         const quoted = raw[i + 1]?.raw;
         if (argv.length === i + 2 && quoted && quoted.length > 1 && (child.platform === "win32" || x.st.dialect === "cmd") && quoted.includes('\\"') && quoted.startsWith('"') && quoted.endsWith('"')) {
           const typed = quoted.slice(1, -1).replace(/(?<!\\)(\\+)"/g, (_, slashes) => "\\".repeat(slashes.length >> 1) + '"');
           source2[0] = typed;
-          if (child.platform === "win32" && x.st.dialect !== "cmd" && !x.st.guessed && !(x.st.dialect === "pwsh" && typed.includes('""'))) given = childText(argv[i + 1], raw[i + 1], x.st);
+          if (child.platform === "win32" && x.st.dialect !== "cmd" && !x.st.guessed && !(x.st.dialect === "pwsh" && typed.includes('""'))) texts = childTexts(argv[i + 1], raw[i + 1], x.st);
         }
         if (source2[0] === "-") {
           stdin();
           return;
         }
         if (source2.length && source2.every((v) => v !== void 0)) x.run(source2.join(" "), host, child, read2.setOpts, void 0, cwd);
-        if (given !== void 0 && given !== source2[0] && given.length <= CMD_LINE_MAX) x.run(given, host, child, read2.setOpts, void 0, cwd);
+        for (const given of texts) if (given !== source2[0] && given.length <= CMD_LINE_MAX) x.run(given, host, child, read2.setOpts, void 0, cwd);
       };
       if (read2.end?.name === "encodedcommand") {
         const value = str(argv[read2.end.at + 1]);
@@ -13462,7 +13494,12 @@ function inspectHost(host, input, x) {
     }
     return { argv: next, raw: nextRaw };
   }
-  const lead = host.lead && !host.leadUnless?.some((name) => read2.flags.has(name)) ? host.lead : 0;
+  let lead = host.lead && !host.leadUnless?.some((name) => read2.flags.has(name)) ? host.lead : 0;
+  if (host.leadNumeric) {
+    const first = str(rest[0]);
+    if (first !== void 0 && !/^\d+$/.test(first)) lead = 0;
+    if (str(rest[lead]) === "--") lead++;
+  }
   return { argv: rest.slice(lead), raw: raw.slice(read2.restAt + lead) };
 }
 
@@ -14236,8 +14273,34 @@ function readSh(text4, depth, noCertainty) {
     const start2 = i;
     let level = 1, quote = "";
     const heredocs = [];
+    const cases = [];
+    let at = "command";
     while (i < text4.length) {
+      if (end === ")" && !quote && at !== "comment" && !/[\s;&|()]/.test(text4[i]) && (i === start2 || /[\s;&|()]/.test(text4[i - 1])) && text4.slice(i, i + 2) !== "\\\n") {
+        const name = /^([^\s;&|()<>'"\\$`]+)(?:[\s;&|()<>]|$)/.exec(text4.slice(i, i + 64))?.[1], inCase = cases.at(-1) === level;
+        if (text4[i] === "#") at = "comment";
+        else if (at === "subject") at = "in";
+        else if (at === "in") {
+          if (inCase) at = name === "in" ? "pattern" : "argument";
+        } else if (name === "esac" && inCase && at !== "argument") {
+          cases.pop();
+          at = "argument";
+        } else if (name === "case" && at === "command") {
+          cases.push(level);
+          at = "subject";
+        } else if (at === "command" && !/^(?:then|do|else|elif|if|while|until|!|time|\{)$/.test(name ?? "")) at = "argument";
+      }
       const ch = text4[i++];
+      if (!quote) {
+        if (at === "comment" && cases.length && ch !== "\n") continue;
+        if (ch === "\n" && (at === "argument" || at === "comment")) at = "command";
+        else if ((at === "argument" || at === "command") && /[;&|(]/.test(ch)) at = ch === ";" && /[;&]/.test(text4[i] ?? "") && cases.at(-1) === level ? "pattern" : "command";
+        if (ch === ")" && cases.at(-1) === level) {
+          at = "command";
+          continue;
+        }
+        if (ch === ")" && at === "pattern" && cases.at(-1) === level - 1) at = "command";
+      }
       if (ch === "\\" && quote !== "'") {
         i++;
         continue;
@@ -14582,6 +14645,10 @@ function readSh(text4, depth, noCertainty) {
       finish(text4[i + 1] === ch ? ch + ch : ch);
       i += text4[i + 1] === ch ? 2 : 1;
       if (header === "for") header = void 0;
+      continue;
+    }
+    if (ch === "(" && header === "case") {
+      i++;
       continue;
     }
     if (ch === "(" || ch === "{" && /\s/.test(text4[i + 1] ?? "")) {
@@ -16212,10 +16279,18 @@ function physicalPath(port, p) {
 }
 var mountConfirmCache = /* @__PURE__ */ new WeakMap();
 var identityCache = /* @__PURE__ */ new WeakMap();
-var osRoots = ["/etc", "/usr", "/var", "/bin", "/sbin", "/boot", "/lib", "/lib32", "/libx32", "/lib64", "/libexec", "/opt", "/System", "/Library", "/Applications", "/Volumes", "/mnt", "/media", "/run/media", "/root", "C:\\Windows", "C:\\Windows\\System32", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData"];
+var osRoots = ["/etc", "/usr", "/var", "/bin", "/sbin", "/boot", "/lib", "/lib32", "/libx32", "/lib64", "/libexec", "/opt", "/System", "/Library", "/Applications", "/Volumes", "/mnt", "/media", "/run/media", "/root"];
+var windowsFolders = ["\\Windows", "\\Windows\\System32", "\\Program Files", "\\Program Files (x86)", "\\ProgramData"];
+function windowsSystemFolders(ctx, home = ctx.home) {
+  const drives = systemDrives(Object.entries(ctx.env ?? {}));
+  const profile = /^[a-z]:/i.exec(home ?? "") ?? /^[a-z]:/i.exec(ctx.cwd ?? "");
+  if (profile) drives.add(profile[0].toUpperCase());
+  return [...drives].flatMap((drive) => windowsFolders.map((folder) => drive + folder));
+}
 var ancestor = (target, root) => target === root || root.startsWith(target === "/" ? "/" : target + "/");
 var lexicalMountRoot = (p) => !/[*?\[\]]/.test(p) && /^\/(?:Volumes|mnt)\/[^/]+$|^\/(?:run\/)?media\/[^/]+\/[^/]+$/.test(p);
 var userVolumes = (p) => !/[*?\[\]]/.test(p) && /^\/(?:run\/)?media\/[^/]+$/.test(p);
+var projectKind = (answer) => answer === "unknown" ? "unknown" : answer ? "project-root" : void 0;
 var RootClassifier = class {
   staticRoots;
   lexicalHomes;
@@ -16230,9 +16305,12 @@ var RootClassifier = class {
     this.port = ctx.pathPort ?? systemPathPort;
     const home = ctx.home ?? ctx.env?.HOME ?? ctx.env?.USERPROFILE ?? homedir5(), data = ctx.dataDir ?? process.env.MURAGE_DATA_DIR ?? home + "/.murage";
     const parent = (p) => windows(p) ? win323.dirname(p) : posix3.dirname(p);
-    const roots2 = [["/", "fs-root"], [home, "home"], [parent(home), "homes-parent"], ["/home", "homes-parent"], ["/Users", "homes-parent"], ["C:\\Users", "homes-parent"], [data, "murage-data"], [parent(data), "murage-data"], [ctx.project ?? ctx.workFolder, "project-root"], ...osRoots.map((p) => [p, "os-dir"]), ["/var/root", "home"]];
+    const roots2 = [["/", "fs-root"], [home, "home"], [parent(home), "homes-parent"], ["/home", "homes-parent"], ["/Users", "homes-parent"], ["C:\\Users", "homes-parent"], [data, "murage-data"], [parent(data), "murage-data"], ...osRoots.map((p) => [p, "os-dir"]), ["/var/root", "home"]];
+    for (const folder of windowsSystemFolders(ctx, home)) roots2.push([folder, "os-dir"]);
     this.staticRoots = roots2.filter((r) => !!r[0]).map(([p, kind]) => ({ path: canonicalPath(p, ctx.platform), kind }));
     if ((ctx.platform ?? process.platform) === "darwin") this.staticRoots.push({ path: "/private/etc", kind: "os-dir" }, { path: "/private/var", kind: "os-dir" }, { path: "/private/var/root", kind: "home" });
+    const project = ctx.project ?? ctx.workFolder;
+    if (project) this.staticRoots.push({ path: canonicalPath(project, ctx.platform), kind: "project-root" });
     this.data = canonicalPath(data, ctx.platform);
   }
   raw(value) {
@@ -16275,7 +16353,7 @@ var RootClassifier = class {
     for (const root of this.staticRoots) if (root.kind === "os-dir" && !root.path.startsWith("/private/") ? target === root.path : ancestor(target, root.path)) return root.kind;
     if (!/[*?\[\]]/.test(target) && (/^\/(?:home|Users)\/[^/]+$/.test(target) || /^[a-z]:\/users\/[^/]+$/i.test(target))) return "home";
     try {
-      if (this.registry.contains(target)) return "project-root";
+      return projectKind(this.registry.contains(target));
     } catch {
     }
   }
@@ -16295,8 +16373,11 @@ var RootClassifier = class {
     if (!raw) return;
     const base = canonicalPath(raw, this.ctx.platform), segments = spec2.segments;
     const memo = /* @__PURE__ */ new Set();
+    let project;
     const children = (parent) => {
-      const paths2 = [...this.staticRoots.map((root) => root.path), ...this.registry.protectedSubtreeChildren?.(parent) ?? this.registry.protectedChildren?.(parent) ?? []];
+      const listed = this.registry.protectedSubtreeChildren?.(parent) ?? this.registry.protectedChildren?.(parent) ?? [];
+      if (listed === "unknown") project = "unknown";
+      const paths2 = [...this.staticRoots.map((root) => root.path), ...listed === "unknown" ? [] : listed];
       const names2 = /* @__PURE__ */ new Set();
       for (const path of paths2) {
         const normalized = canonicalPath(path, this.ctx.platform), prefix = parent === "/" ? "/" : parent + "/";
@@ -16313,7 +16394,9 @@ var RootClassifier = class {
       memo.add(key2);
       if (index === segments.length) {
         const target = { ...known(parent), wholeDirGlob: value.wholeDirGlob, dirsOnly: value.dirsOnly }, hit3 = lexicalOnly ? this.classifyLexical(target) : this.classify(target, true);
-        if (hit3) return hit3;
+        if (hit3 === "project-root" || hit3 === "unknown") {
+          if (project !== "unknown") project = hit3;
+        } else if (hit3) return hit3;
         continue;
       }
       const segment = segments[index], matcher = globRegExp(segment, spec2.dialect, /^[a-z]:/i.test(parent));
@@ -16329,17 +16412,22 @@ var RootClassifier = class {
       if (this.lexicalHomes && index === segments.length - 1 && (parent === "/home" || parent === "/Users" || /^[a-z]:\/users$/i.test(parent))) return "home";
       for (const child of children(parent).reverse()) if (matcher.test(child.slice(child.lastIndexOf("/") + 1))) pending.push({ parent: child, index: index + 1 });
     }
+    return project;
   }
-  classify(value, follow = false) {
+  /** `repository`: a `git clean` asks. The folder this work was given is then a project by its own path, whatever the project list says; a drive, home or system folder still comes first. */
+  classify(value, follow = false, repository = false) {
     if (value.k === "known" && value.candidates) {
-      let unc;
+      let unc, project2;
       for (const s of value.candidates) {
-        const kind = this.classify({ ...value, s, candidates: void 0 }, follow);
+        const kind = this.classify({ ...value, s, candidates: void 0 }, follow, repository);
         if (!kind) continue;
-        if (s.startsWith("\\\\")) unc ??= kind;
+        if (kind === "unknown" || kind === "project-root") {
+          if (project2 !== "unknown") project2 = kind;
+        } else if (s.startsWith("\\\\")) unc ??= kind;
         else return kind;
       }
-      return unc;
+      const share = (repository || value.dirsOnly) && (this.ctx.platform ?? process.platform) === "win32";
+      return project2 === "project-root" && !share ? project2 : unc ?? project2;
     }
     if (value.k === "known" && value.glob) {
       return this.classifyGlob(value, follow);
@@ -16374,11 +16462,16 @@ var RootClassifier = class {
     if (this.lexicalHomes && stat === null && !alias && !/[*?\[\]]/.test(lexical) && (/^\/(?:home|Users)\/[^/]+$/.test(lexical) || /^[a-z]:\/users\/[^/]+$/i.test(lexical))) return "home";
     if (this.lexicalHomes && stat === null && !alias && lexicalMountRoot(lexical)) return "drive-root";
     if (stat === null && direct !== "project-root") return;
+    const given = this.staticRoots.at(-1), own = repository && given?.kind === "project-root" && given.path === lexical;
+    let project = own ? "project-root" : direct;
+    const listed = (answer) => {
+      if (!own && project !== "unknown") project = projectKind(answer) ?? project;
+    };
     if (!alias) try {
-      if (this.registry.contains(lexical) || direct === "project-root") return "project-root";
+      listed(this.registry.contains(lexical));
     } catch {
     }
-    if (stat === null) return;
+    if (stat === null) return project;
     try {
       if (stat && this.port.stat && ["darwin", "win32"].includes(this.ctx.platform ?? process.platform)) {
         let identities = identityCache.get(this.port);
@@ -16390,19 +16483,22 @@ var RootClassifier = class {
         for (const root of this.staticRoots) if (aliasKey(root.path) === aliasKey(lexical)) {
           if (!identities.has(root.path)) identities.set(root.path, this.port.stat(root.path));
           const identity2 = identities.get(root.path);
-          if (identity2 && identity2.dev === stat.dev && identity2.ino === stat.ino) return root.kind;
+          if (identity2 && identity2.dev === stat.dev && identity2.ino === stat.ino) {
+            if (root.kind !== "project-root") return root.kind;
+            listed(true);
+          }
         }
       }
-      if (stat && this.registry.containsIdentity?.(stat)) return "project-root";
+      if (stat && this.registry.containsIdentity) listed(this.registry.containsIdentity(stat));
     } catch {
     }
     const inventory = this.ctx.mountInventory ?? mountedRoots;
     if (stat && this.port.stat) try {
-      const parent = windows(raw) ? win323.dirname(raw) : posix3.dirname(raw.replace(/[\\/]$/, ""));
+      const point = raw.replace(windows(raw) ? /(?:[\\/]\.?)+$/ : /(?:\/\.?)+$/, "") || raw, parent = windows(point) ? win323.dirname(point) : posix3.dirname(point);
       const parentStat = (this.port.lstat ?? this.port.stat).call(this.port, parent);
       let mountChanged = false;
       if ((this.ctx.platform ?? process.platform) === "linux" && this.port.mountId) try {
-        const id = this.port.mountId(raw), parentId = this.port.mountId(parent);
+        const id = this.port.mountId(point), parentId = this.port.mountId(parent);
         mountChanged = id !== null && parentId !== null && id !== parentId;
         if (id !== null && parentId === id && inventory.has?.(lexical)) {
           inventory.drop?.(lexical);
@@ -16414,9 +16510,9 @@ var RootClassifier = class {
         if (this.port.confirmMount && inventory.has?.(lexical) && mountConfirmCache.get(this.port)?.has(lexical)) return "drive-root";
         let confirmed;
         try {
-          if (this.port.confirmMount) confirmed = this.port.confirmMount(raw);
+          if (this.port.confirmMount) confirmed = this.port.confirmMount(point);
           else if (this.port.mountId) {
-            const id = this.port.mountId(raw), up = this.port.mountId(parent);
+            const id = this.port.mountId(point), up = this.port.mountId(parent);
             confirmed = id === null || up === null ? null : id !== up;
           } else confirmed = null;
         } catch {
@@ -16438,24 +16534,26 @@ var RootClassifier = class {
       }
     } catch {
     }
-    try {
+    if (project !== "project-root" || repository || value.k === "known" && value.dirsOnly) try {
       physical = physicalPath(this.port, raw);
     } catch {
     }
     const fold = false;
     for (const target of /* @__PURE__ */ new Set([lexical, ...physical ? [canonicalPath(physical, this.ctx.platform)] : []])) {
       const staticHit = alias ? void 0 : staticClass(target, fold);
-      if (staticHit) return staticHit;
+      if (staticHit === "project-root") listed(true);
+      else if (staticHit) return staticHit;
       if (!/[*?\[\]]/.test(target) && (/^\/(?:home|Users)\/[^/]+$/.test(target) || /^[a-z]:\/users\/[^/]+$/i.test(target))) return "home";
-      if ((this.ctx.mountInventory ?? mountedRoots).contains(target)) return "drive-root";
+      if (own && inventory.has ? !!inventory.has(target) : inventory.contains(target)) return "drive-root";
       try {
-        if (target !== lexical && this.registry.contains(target)) return "project-root";
+        if (target !== lexical) listed(this.registry.contains(target));
       } catch {
       }
       const relative = target.startsWith(this.data + "/") ? target.slice(this.data.length + 1) : "";
-      if (/^workspaces\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?(?:\/threads\/[\w-]+)?$/.test(relative)) return "project-root";
-      if (/^workspaces(?:$|\/[\w-]+\.(?:teams|projects|rooms)$|\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?\/threads$)/.test(relative)) return "project-root";
+      if (/^workspaces\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?(?:\/threads\/[\w-]+)?$/.test(relative)) listed(true);
+      if (/^workspaces(?:$|\/[\w-]+\.(?:teams|projects|rooms)$|\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?\/threads$)/.test(relative)) listed(true);
     }
+    return project;
   }
   isDevice(value) {
     if (value.k === "known" && value.candidates) return value.candidates.some((s2) => this.isDevice({ ...value, s: s2, candidates: void 0 }));
@@ -16507,6 +16605,7 @@ var RootRegistry = class {
       baseline = mountStats.mountRefreshes - value;
     } };
   }
+  /** After a failed build the list may be empty or partial: every question about it answers 'unknown' until a retry succeeds. */
   lazyBuild(build) {
     this.initializer = build;
     this.ready = false;
@@ -16637,6 +16736,7 @@ var RootRegistry = class {
   /** Immediate trie edges include intermediate ancestors and never truncate protected targets. */
   protectedSubtreeChildren(dir) {
     this.ensureBuilt();
+    if (this.buildFault) return "unknown";
     let current = this.tree;
     for (const part of canonicalPath(dir).split("/").filter(Boolean)) {
       const child = current.children.get(part);
@@ -16648,6 +16748,7 @@ var RootRegistry = class {
   }
   protectedChildren(dir) {
     this.ensureBuilt();
+    if (this.buildFault) return "unknown";
     const roots2 = [];
     for (const path of this.children.get(dir)?.keys() ?? []) {
       roots2.push(path);
@@ -16657,6 +16758,7 @@ var RootRegistry = class {
   }
   contains(canonical) {
     this.ensureBuilt();
+    if (this.buildFault) return "unknown";
     this.stats.queries++;
     let current = this.tree;
     this.stats.trieNodesTouched++;
@@ -16670,13 +16772,15 @@ var RootRegistry = class {
   }
   containsIdentity(stat) {
     this.ensureBuilt();
-    return this.identities.has(String(stat.dev) + ":" + String(stat.ino));
+    return this.buildFault ? "unknown" : this.identities.has(String(stat.dev) + ":" + String(stat.ino));
   }
   /** Integration inventory handoff: include every indexed lexical/physical root. */
   snapshot() {
     this.ensureBuilt();
     if (this.buildFault) throw Error("wipe-root-inventory-unavailable");
-    return [...new Set([...this.owners.values()].flatMap((paths2) => [...paths2.values()].flatMap((forms) => [...forms])))];
+    const roots2 = /* @__PURE__ */ new Set();
+    for (const paths2 of this.owners.values()) for (const forms of paths2.values()) for (const form of forms) roots2.add(form);
+    return [...roots2];
   }
   rootForOwner(owner) {
     this.ensureBuilt();
@@ -16701,22 +16805,41 @@ var RootRegistry = class {
 var registeredWipeProjects = new RootRegistry();
 
 // server/wipe/decide.ts
+var SERIOUS = { "fs-root": 7, "drive-root": 6, home: 5, "homes-parent": 5, "os-dir": 4, "murage-data": 3, disk: 2, "project-root": 1, unknown: 1 };
 function decide(effects, classifier) {
-  for (const effect of effects) {
+  let worst = { k: "run" }, rank = 0;
+  for (const effect of effects) try {
     if (effect.k === "write" || effect.k === "delete" && effect.recursive === false) continue;
-    if (effect.k === "disk-tool" || effect.k === "device-write" && classifier.isDevice(effect.target)) return { k: "card", rule: "disk-erase", what: "This would erase or repartition a disk. Run it anyway?", effect };
+    if (effect.k === "disk-tool" || effect.k === "device-write" && classifier.isDevice(effect.target)) {
+      if (SERIOUS.disk > rank) {
+        rank = SERIOUS.disk;
+        worst = { k: "card", rule: "disk-erase", what: "This would erase or repartition a disk. Run it anyway?", effect };
+      }
+      continue;
+    }
     if (effect.k === "device-write") continue;
     const targets = effect.k === "uncertain-operands" ? effect.words : effect.k === "move-away" ? [effect.source] : effect.k === "sync-wipe" ? [effect.dest] : effect.k === "delete" || effect.k === "git-clean" ? [effect.target] : [];
     for (const target of targets) {
       const follow = effect.k === "uncertain-operands" && effect.program === "rm" && target.k === "known" && (target.wholeDirGlob || /[\\/]$|[\\/]\.$/.test(target.s)) ? true : "follow" in effect ? effect.follow : void 0;
-      const root = classifier.classify(target, follow);
+      const root = classifier.classify(target, follow, effect.k === "git-clean");
       if (!root || effect.k === "git-clean" && root === "project-root" || root === "project-root" && target.k === "known" && target.dirsOnly) continue;
+      if (root === "unknown") {
+        if (rank < SERIOUS.unknown) {
+          rank = SERIOUS.unknown;
+          worst = { ...faultVerdict(), effect, root };
+        }
+        continue;
+      }
       const rule = root === "fs-root" || root === "drive-root" ? "delete-root" : root === "home" || root === "homes-parent" ? "delete-home" : "delete-system-folder";
       const description = { "fs-root": "the whole filesystem", "drive-root": "a whole drive", "home": "your whole home folder", "homes-parent": "the home folders", "os-dir": "a whole operating system folder", "murage-data": "all Murage data", "project-root": "your whole project folder" }[root];
-      return { k: "card", rule, what: effect.k === "move-away" ? `This would move ${description} away. Run it anyway?` : `This would wipe ${description}. Run it anyway?`, effect, root };
+      if (SERIOUS[root] <= rank) continue;
+      rank = SERIOUS[root];
+      worst = { k: "card", rule, what: effect.k === "move-away" ? `This would move ${description} away. Run it anyway?` : `This would wipe ${description}. Run it anyway?`, effect, root };
     }
+  } catch (error) {
+    if (!rank) throw error;
   }
-  return { k: "run" };
+  return worst;
 }
 var faultVerdict = () => ({ k: "card", rule: "wipe-check-fault", what: "Murage couldn't finish checking this command for a whole-drive wipe. Run it anyway?" });
 
@@ -16930,7 +17053,7 @@ var breakerClassifier = (ctx, lexicalHomes = false) => {
     protectedSubtreeChildren: (dir) => {
       const complete = registry.protectedSubtreeChildren;
       const children = complete?.call(registry, dir) ?? registry.protectedChildren?.(dir) ?? [];
-      if (children.length > 256 || !complete && children.length === 256) throw new ProtectedGlobOverflow("wipe-protected-glob-overflow");
+      if (children !== "unknown" && (children.length > 256 || !complete && children.length === 256)) throw new ProtectedGlobOverflow("wipe-protected-glob-overflow");
       return children;
     }
   }, lexicalHomes);

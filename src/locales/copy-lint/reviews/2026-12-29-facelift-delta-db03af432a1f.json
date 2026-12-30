@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "facelift-copy-reader",
+    "account": "Independent review of the facelift screens and language packs, excluding recorder corrections"
+  },
+  "author": "Murage desktop and translation authors",
+  "date": "2026-12-29",
+  "base": "1b4ae4f5759f3915eac7255ec17bb7a1ceed57f7",
+  "scope": "Updated preferences and project wording",
+  "strings": {
+    "en:ux.face-last2.addBot": {
+      "text": "Add a bot first, then give it a routine.",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last2.original": {
+      "text": "Use original folder",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "en:ux.face-last2.copy": {
+      "text": "Copy into project",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "en:ux.face-last2.choose": {
+      "text": "Choose file",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "en:ux.face-last2.copies": {
+      "text": "Independent copies keep these words.",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "en:ux.face-last2.interrupted": {
+      "text": "{chat} did not finish",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "en:notifyMe.dockBotsNote": {
+      "text": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "de:notifyMe.dockBotsNote": {
+      "text": "Wähle bis zu {max} aus. Dein Stabschef ist anfangs ausgewählt.",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last2.addBot": {
+      "text": "Füge zuerst einen Bot hinzu und gib ihm dann eine Routine.",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last2.original": {
+      "text": "Originalordner verwenden",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "de:ux.face-last2.copy": {
+      "text": "Ins Projekt kopieren",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "de:ux.face-last2.choose": {
+      "text": "Datei auswählen",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "de:ux.face-last2.copies": {
+      "text": "Unabhängige Kopien behalten diesen Text.",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "de:ux.face-last2.interrupted": {
+      "text": "{chat} wurde nicht abgeschlossen",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "es:notifyMe.dockBotsNote": {
+      "text": "Elige hasta {max}. Tu jefe de gabinete está seleccionado al principio.",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last2.addBot": {
+      "text": "Primero añade un bot y luego asígnale una rutina.",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last2.original": {
+      "text": "Usar la carpeta original",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "es:ux.face-last2.copy": {
+      "text": "Copiar al proyecto",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "es:ux.face-last2.choose": {
+      "text": "Elegir archivo",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "es:ux.face-last2.copies": {
+      "text": "Las copias independientes conservan este texto.",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "es:ux.face-last2.interrupted": {
+      "text": "{chat} quedó sin terminar",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "fr:notifyMe.dockBotsNote": {
+      "text": "Choisis-en jusqu’à {max}. Ton chef de cabinet est sélectionné au départ.",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last2.addBot": {
+      "text": "Ajoute d’abord un bot, puis donne-lui une routine.",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last2.original": {
+      "text": "Utiliser le dossier d’origine",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last2.copy": {
+      "text": "Copier dans le projet",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last2.choose": {
+      "text": "Choisir un fichier",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last2.copies": {
+      "text": "Les copies indépendantes gardent ce texte.",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-last2.interrupted": {
+      "text": "{chat} n’a pas abouti",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "hi:notifyMe.dockBotsNote": {
+      "text": "{max} तक चुनें। शुरुआत में आपका चीफ़ ऑफ़ स्टाफ़ चुना हुआ होता है।",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last2.addBot": {
+      "text": "पहले एक बॉट जोड़ें, फिर उसे एक रूटीन दें।",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last2.original": {
+      "text": "मूल फ़ोल्डर इस्तेमाल करें",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last2.copy": {
+      "text": "प्रोजेक्ट में कॉपी करें",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last2.choose": {
+      "text": "फ़ाइल चुनें",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last2.copies": {
+      "text": "अलग कॉपियों में यह बात बनी रहेगी।",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-last2.interrupted": {
+      "text": "{chat} पूरा नहीं हुआ",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "ja:notifyMe.dockBotsNote": {
+      "text": "{max} 体まで選べます。最初はチーフ・オブ・スタッフが選ばれています。",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last2.addBot": {
+      "text": "まずボットを追加してから、ルーティンを任せましょう。",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last2.original": {
+      "text": "元のフォルダを使う",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last2.copy": {
+      "text": "プロジェクトにコピー",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last2.choose": {
+      "text": "ファイルを選ぶ",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last2.copies": {
+      "text": "別に作ったコピーにはこの内容が残ります。",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-last2.interrupted": {
+      "text": "{chat} は途中で止まりました",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "pt-br:notifyMe.dockBotsNote": {
+      "text": "Escolha até {max}. Seu chefe de gabinete já vem selecionado.",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last2.addBot": {
+      "text": "Adicione um bot primeiro e depois atribua uma rotina a ele.",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last2.original": {
+      "text": "Usar pasta original",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last2.copy": {
+      "text": "Copiar para o projeto",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last2.choose": {
+      "text": "Escolher arquivo",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last2.copies": {
+      "text": "As cópias independentes mantêm este texto.",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-last2.interrupted": {
+      "text": "{chat} ficou pela metade",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    },
+    "zh:notifyMe.dockBotsNote": {
+      "text": "最多选 {max} 个。默认选中你的幕僚长。",
+      "en": "Pick up to {max}. Your chief of staff is picked to start with.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last2.addBot": {
+      "text": "请先添加一个机器人，再给它安排例行任务。",
+      "en": "Add a bot first, then give it a routine.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last2.original": {
+      "text": "使用原文件夹",
+      "en": "Use original folder",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last2.copy": {
+      "text": "复制到项目",
+      "en": "Copy into project",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last2.choose": {
+      "text": "选择文件",
+      "en": "Choose file",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last2.copies": {
+      "text": "独立副本会保留这段文字。",
+      "en": "Independent copies keep these words.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-last2.interrupted": {
+      "text": "{chat} 未完成",
+      "en": "{chat} did not finish",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

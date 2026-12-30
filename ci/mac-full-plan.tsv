@@ -350,7 +350,6 @@
 8	server/memtruth-notebook-cut-1024.test.ts	1.3
 8	server/message-allow.test.ts	0.1
 8	server/no-limits-archive-destinations.test.ts	0.7
-8	server/no-limits-wipe-final-r11-api.test.ts	20.8
 8	server/nolimits-revert-parity.test.ts	0.6
 8	server/nolimits-v1-s1s2.test.ts	0.8
 8	server/opencode-quiet-subscriber.test.ts	0.9
@@ -422,7 +421,7 @@
 9	server/memory/wake-commit-sites.test.ts	15.5
 9	server/memremove-a-1024-api.test.ts	44.5
 9	server/no-limits-r2.test.ts	8.7
-9	server/no-limits-wipe-final-r10-api.test.ts	14.3
+9	server/no-limits-wipe-final-r10-api.test.ts	66.4
 9	server/pm-sends-102-restore-review.test.ts	0.0
 9	server/project-audit-3.test.ts	21.0
 9	server/reconnect-apps-workflow.test.ts	19.7
@@ -1421,7 +1420,6 @@
 22	server/native-deny/profile.test.ts	0.3
 22	server/needs-door-flow.test.ts	21.9
 22	server/no-limits-segment-cwd-scopes.test.ts	0.5
-22	server/no-limits-wipe-final-r14-api.test.ts	12.8
 22	server/owner-prefs-firstrun.test.ts	0.1
 22	server/pm-sends-102-r22-boot101.test.ts	31.3
 22	server/propose-authority-1021.test.ts	113.1
@@ -1736,7 +1734,6 @@
 26	server/no-limits-r2-cwd.test.ts	0.1
 26	server/no-limits-s1-archive.test.ts	0.7
 26	server/no-limits-session-envelope.test.ts	0.9
-26	server/no-limits-wipe-final-r13-api.test.ts	9.7
 26	server/owner-room-lock-after-commit-1025-api.test.ts	55.9
 26	server/partition-files.test.ts	154.9
 26	server/phones/authority-wiring.test.ts	0.1
@@ -2729,7 +2726,6 @@
 39	server/memsweep-owner-save-pending-1024-api.test.ts	9.1
 39	server/nativecrash-g0-lease-1019.test.ts	0.1
 39	server/new-bot-defaults-api.test.ts	13.8
-39	server/no-limits-wipe-final-r12-api.test.ts	8.8
 39	server/permission-proxy-path.test.ts	0.5
 39	server/phone-image-once-1024.test.ts	16.9
 39	server/project-audit-4.test.ts	0.1
@@ -4722,7 +4718,6 @@
 65	src/components/EngineSetup.more-engines.dom.test.ts	0.0
 65	src/components/McpDraftCard.test.ts	0.0
 65	src/lib/browser-choice-flow.test.ts	0.2
-65	src/lib/call-grant.test.ts	0.0
 65	src/lib/screens-index.test.ts	0.1
 65	src/lib/settings-landing.test.ts	0.1
 65	src/state/client-capability-header.test.ts	0.4
@@ -5249,7 +5244,7 @@
 73	electron/cloud-desktop-grants.test.mjs	1.0
 73	electron/cloud-home-client.test.mjs	5.6
 73	electron/cloud-signin-bridge.test.mjs	0.0
-73	electron/cua-linux-runtime-0737.test.mjs	0.0
+73	electron/cua-linux-runtime-0841.test.mjs	0.0
 73	scripts/mobile-store-versions.test.mjs	0.3
 73	server/auto-approve-prompt.test.ts	1.9
 73	server/backup-after-restore.test.ts	4.2

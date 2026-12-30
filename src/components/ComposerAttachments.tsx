@@ -16,7 +16,7 @@ import {
 } from "@/lib/composer-attachments";
 import { imageAttachmentFromFile } from "@/lib/composer-image-upload";
 import { composerFileIntake } from "@/lib/composer-intake";
-import { fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
+import { attachmentNoticeCopy, fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
 import { fileAttachmentFromFile } from "@/lib/composer-file-upload";
 import { insideFileDropZone } from "@/lib/file-drop-zone";
 import { droppedFolders, type DroppedFolder } from "@/lib/project-drop";
@@ -42,6 +42,7 @@ export function ComposerAttachments({
   threadId,
   frozen = false,
   intake = true,
+  covered = false,
   onFolders,
 }: {
   items: Attachment[];
@@ -59,12 +60,16 @@ export function ComposerAttachments({
   frozen?: boolean;
   /** Chips only (Today's Tell box): no window drop handlers, so a file dropped anywhere on Today is never taken. */
   intake?: boolean;
+  /** Settings lie over this composer: a drop on them is not for this chat, and is not taken. */
+  covered?: boolean;
   /** A project chat: a dropped folder is added as a source where it is, and these chips name it on the draft. */
   onFolders?: (folders: DroppedFolder[]) => Promise<Attachment[]>;
 }) {
   const [dragging, setDragging] = useState(false);
   const frozenRef = useRef(frozen);
   frozenRef.current = frozen;
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
   const onFoldersRef = useRef(onFolders);
   onFoldersRef.current = onFolders;
   const [preview, setPreview] = useState<PreviewImage | null>(null);
@@ -80,7 +85,7 @@ export function ComposerAttachments({
     const onEnter = (e: DragEvent) => {
       if (!carriesFiles(e)) return;
       depth.current += 1;
-      setDragging(true);
+      setDragging(!coveredRef.current);
     };
     const onLeave = (e: DragEvent) => {
       if (!carriesFiles(e)) return;
@@ -94,7 +99,7 @@ export function ComposerAttachments({
       e.preventDefault();
       // Over a region that takes the file itself (a bot's avatar), the
       // attach overlay would promise the wrong thing.
-      setDragging(!insideFileDropZone(e.target));
+      setDragging(!coveredRef.current && !insideFileDropZone(e.target));
     };
     const onDrop = async (e: DragEvent) => {
       if (!carriesFiles(e)) return;
@@ -104,10 +109,13 @@ export function ComposerAttachments({
       // That region's own handler already took this drop.
       if (insideFileDropZone(e.target)) return;
       if (frozenRef.current) return;
+      if (coveredRef.current) return;
       const at = Date.now();
       const addFolders = onFoldersRef.current;
       const folders = addFolders ? droppedFolders(e.dataTransfer) : [];
       const files = Array.from(e.dataTransfer?.files ?? []).filter(file => !folders.some(folder => folder.path === pathForFile(file)));
+      // The drop named files, but the browser handed over none it can read.
+      if (!files.length && !folders.length) { onNotice(fileUploadErrorCopy("readFailed", 0)); return; }
       // Held like an upload, so an Enter meanwhile does not send the draft without the folder's chip.
       if (addFolders && folders.length) await trackComposerUpload(threadId, async () => {
         // The chip lands on this chat's draft even if the owner has left it, as a finished upload does (lib/drafts
@@ -161,7 +169,7 @@ export function ComposerAttachments({
 
       {notice && (
         <div className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          <span className="min-w-0 flex-1">{notice}</span>
+          <span className="min-w-0 flex-1">{attachmentNoticeCopy(notice)}</span>
           {onManageStorage && noticeOffersStorage(notice) && (
             <button
               type="button"
@@ -182,7 +190,7 @@ export function ComposerAttachments({
       )}
 
       {items.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-2">
+        <div data-composer-attachments className="mb-2 flex flex-wrap gap-2">
           {items.map((a) =>
             a.kind === "paste" ? (
               <Chip
@@ -194,7 +202,7 @@ export function ComposerAttachments({
               >
                 <div className="relative h-[76px] overflow-hidden">
                   <pre className="whitespace-pre-wrap break-words font-mono text-[10.5px] leading-[1.45] text-ink-secondary">
-                    {a.text.slice(0, 400)}
+                    {a.name && <b className="block truncate">{a.name}</b>}{a.text.slice(0, 400)}
                   </pre>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-b from-transparent to-raised" />
                 </div>
@@ -227,7 +235,7 @@ export function ComposerAttachments({
                     className="max-h-[76px] max-w-full object-contain"
                   />
                 </button>
-                <div className="mt-1 truncate text-[10.5px] text-ink-secondary/70">{formatSize(a.size)}</div>
+                <div className="mt-1 truncate text-[10.5px] text-ink-secondary/70">{a.size > 0 ? formatSize(a.size) : ""}</div>
               </Chip>
             ) : (
               <Chip key={a.id} label="FILE" title={a.path} onRemove={() => onRemove(a.id)}
@@ -236,7 +244,7 @@ export function ComposerAttachments({
                   <FileIcon size={16} className="shrink-0 text-ink-secondary" />
                   <div className="min-w-0">
                     <div className="truncate text-[12px] text-ink">{a.name}</div>
-                    <div className="text-[10.5px] text-ink-secondary/70">{formatSize(a.size)}</div>
+                    <div className="text-[10.5px] text-ink-secondary/70">{a.size > 0 ? formatSize(a.size) : ""}</div>
                   </div>
                 </div>
               </Chip>

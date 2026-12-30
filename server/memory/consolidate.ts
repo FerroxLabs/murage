@@ -144,12 +144,12 @@ function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,r
   // M20 (MAIN-RULING :21384): the roll is judged first on a read snapshot, where every write statement is refused (ROLL_WRITES). A roll that
   // writes nothing (evidence still being checked, a revoke's pending window) ends there and never takes the write lock; one that must write
   // is rolled again whole under the lock, which re-judges what it read. A caller's own transaction keeps its one roll.
-  const db=database();
-  if(!db.isTransaction){
-    db.exec("BEGIN");
-    try{return judge(readOnlyRoll(db));}
+  const connection=database();
+  if(!connection.isTransaction){
+    connection.exec("BEGIN");
+    try{return judge(readOnlyRoll(connection));}
     catch(error){if(error!==ROLL_WRITES)throw error;}
-    finally{if(db.isTransaction)db.exec("ROLLBACK");}
+    finally{if(connection.isTransaction)connection.exec("ROLLBACK");}
   }
   return transaction(judge);
   function judge(db:DatabaseSync){
@@ -276,7 +276,7 @@ function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,r
     const withheldOwners=new Set<string>();
     // A job outside the four quotes still needs terminal judgment if its own send withheld it; read only its keyed exclusion.
     const ownerMessages=rolled.flatMap(row=>typeof row.ownerMessageId==='string'?[row.ownerMessageId]:[]);
-    if(ownerMessages.length&&sendReplaySchema(db)){
+    if(ownerMessages.length&&sendReplaySchema(connection)){
       const excluded=new Set(db.prepare(`SELECT e.message_id FROM json_each(?) ids CROSS JOIN send_replay_exclusions e
         WHERE e.thread_id=? AND e.message_id=ids.value`).all(JSON.stringify(ownerMessages),source.thread_id).map(row=>row.message_id));
       for(const row of rolled)if(typeof row.ownerMessageId==='string'&&excluded.has(row.ownerMessageId))withheldOwners.add(row.sourceId);

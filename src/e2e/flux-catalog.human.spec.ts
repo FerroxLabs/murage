@@ -1,4 +1,5 @@
 import { test, expect } from "./page-error-guard";
+import { modelPickerDialog, modelSearch } from "./chat-controls";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
@@ -41,22 +42,28 @@ test("cold Flux discovery reveals pinned chat with exact selection and preserves
   });
   await page.setViewportSize({width:820,height:900});await page.goto(origin+"/__catalog");
   const trigger=page.locator('button[aria-haspopup="dialog"]').first();await trigger.click();
-  const menu=page.getByRole("dialog",{name:"Choose model"});
-  await expect(menu.locator('[data-model-choice]').filter({hasText:"Flux Auto"})).toBeVisible();
-  await expect.poll(()=>refreshes).toBe(1);await expect(menu.getByRole("button",{name:"Refresh models"})).toBeDisabled();
+  const menu=modelPickerDialog(page);
+  await expect(menu.locator('[data-model-choice]').filter({hasText:"Picks for you"})).toBeVisible();
+  await expect.poll(()=>refreshes).toBe(1);await expect(menu.locator('[data-model-choice]').filter({hasText:"Flux Pinned Fixture Chat"})).toHaveCount(0);
   release();
-  const search=menu.getByRole("textbox",{name:"Search models"});await search.fill("flux-pinned-fixture-chat");
+  const search=modelSearch(menu);await search.fill("flux-pinned-fixture-chat");
   // Rows show a model's display name, not its raw id, since the picker stopped
   // showing raw ids (shared/model-label.ts); search still matches the id. Was:
   //   filter({hasText:"flux-pinned-fixture-chat"}) and filter({hasText:"flux-image-fixture-media"})
   const pinned=menu.locator('[data-model-choice]').filter({hasText:"Flux Pinned Fixture Chat"});await expect(pinned).toBeVisible();
   await page.screenshot({path:info.outputPath("expanded-flux-catalog.png")});
   await pinned.click();await expect(page.getByTestId("selection")).toHaveText(JSON.stringify({instanceId:"claude",connectionId:"legacy-flux",model:"flux-pinned-fixture-chat"}));
-  await trigger.click();await search.fill("flux-image-fixture-media");await expect(menu.locator('[data-model-choice]').filter({hasText:"Flux Image Fixture Media"})).toHaveCount(0);await expect(menu.getByText("No models to choose here yet",{exact:false})).toBeVisible();
-  await search.fill("flux-pinned-fixture-chat");fail=true;await menu.getByRole("button",{name:"Refresh models"}).click();
+  // The menu stays a moment so the check on the picked row is seen, then closes by itself.
+  await expect(menu).toHaveCount(0);
+  await trigger.click();await search.fill("flux-image-fixture-media");await expect(menu.locator('[data-model-choice]').filter({hasText:"Flux Image Fixture Media"})).toHaveCount(0);await expect(menu.getByText("No model with that name in any engine.")).toBeVisible();
+  // Its list is past its time: opening the menu reads it again, and an answer that fails keeps the last one, marked as such.
+  await page.keyboard.press("Escape");await page.keyboard.press("Escape");await expect(menu).toHaveCount(0);
+  state={...state,catalog:{...state.catalog,stale:true}};fail=true;await trigger.click();await search.fill("flux-pinned-fixture-chat");
   await expect.poll(()=>refreshes).toBe(2);await expect(pinned).toBeVisible();
   await expect(menu.getByRole("alert")).toBeVisible();
-  await page.keyboard.press("Escape");await page.keyboard.press("Escape");await expect(menu).toHaveCount(0);
+  await search.fill("");await expect(menu.getByRole("alert")).toBeVisible();await expect(menu.locator("[data-stale-catalog]")).toBeVisible();
+  await page.keyboard.press("Escape");await expect(menu).toHaveCount(0);
   await trigger.click();await search.fill("flux-pinned-fixture-chat");await expect(pinned).toBeVisible();await page.waitForLoadState("networkidle");
-  expect(refreshes).toBe(2);await expect(page.getByTestId("selection")).toContainText('"connectionId":"legacy-flux"');
+  // once for each opening while it is past its time, never more
+  expect(refreshes).toBe(3);await expect(page.getByTestId("selection")).toContainText('"connectionId":"legacy-flux"');
 });

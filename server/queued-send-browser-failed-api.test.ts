@@ -1,7 +1,4 @@
-// 1.0.23 queuedsend: a line steered into a Claude turn that runs with the "Checking the browser" note on screen (the BrowserCheckTurns
-// entry the terminal fold settles) and then FAILS must still be sent as the next turn (the fold's one requeue call, server/index.ts:13793,
-// reached after browserCheckTurns.terminal). Real server + the fake Claude CLI; the one fixture is the platform engine probe
-// (settledBrowserEngineStatus), which on this host cannot report "checking" the way a packaged Mac does.
+// A browser check does not prove that a Claude turn which failed after accepting a steer never read it.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +29,7 @@ registerHooks({ load(url, context, next) {
 } });
 `;
 
-posixOnly("a line steered into a Claude turn that failed with its browser check note on screen is sent", () => {
+posixOnly("a line steered into a Claude turn that failed with its browser check note on screen stays visible", () => {
   let child: ChildProcess;
   let home = "";
   let stderr = "";
@@ -96,7 +93,7 @@ posixOnly("a line steered into a Claude turn that failed with its browser check 
     removeTempDirSync(home);
   });
 
-  for (const row of ROWS) it(`${row.id}: the steered words are sent once, and the thread ends idle`, async () => {
+  for (const row of ROWS) it(`${row.id}: the steered words are held for review, and the thread ends idle`, async () => {
     const modelSelection = { instanceId: `claude_${row.id.replaceAll("-", "_")}`, model: "claude-fake" };
     const typed = `typed into the running turn ${row.id}`;
     const created = await api("POST", "/api/bots", { modelSelection });
@@ -116,14 +113,10 @@ posixOnly("a line steered into a Claude turn that failed with its browser check 
     // the turn FAILS before the engine answers the steer (an error result)
     writeFileSync(failGate(ROW.id), "fail");
     const asTurn = () => turns(ROW.id).filter((turn) => (turn.prompt ?? "").includes(typed));
-    for (const deadline = Date.now() + 25_000; asTurn().length === 0 && Date.now() < deadline;) await new Promise((r) => setTimeout(r, 150));
-    expect(asTurn(), `no turn carried the line. turns: ${JSON.stringify(turns(ROW.id).map((t) => ({ prompt: (t.prompt ?? "").slice(-70), steer: t.steer }))).slice(0, 800)} stderr: ${stderr.slice(-1200)}`).toHaveLength(1);
-    // the next turn (held at the same reply gate) is let go, and the thread ends idle with the words sent once
-    writeFileSync(gate(ROW.id), "reply");
-    await waitFor(async () => (await getBot(id)).busy === false, "the next turn to end");
+    await waitFor(async () => (await getBot(id)).busy === false, "the turn to end");
     await new Promise((r) => setTimeout(r, 1_500));
-    expect(asTurn()).toHaveLength(1);
+    expect(asTurn()).toHaveLength(0);
     const lines = (await getBot(id)).messages.filter((m: any) => m.role === "user" && m.text === typed);
-    expect(lines).toHaveLength(1);
+    expect(lines.map((m: any) => m.steerUnconfirmed)).toEqual([true]);
   }, 90_000);
 });

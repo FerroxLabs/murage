@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { afterCommit, onRollback, scopedTx } from "../tx-scope.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
-import { BACKGROUND_BUSY_MS, setBusy } from "../db-busy.ts";
+import { BACKGROUND_BUSY_MS, DISK_FLOOR_OWNER_COPY, isLowDisk, setBusy } from "../db-busy.ts";
 
 export type SpeechEvent =
   | { kind: "speech.ready"; threadId: string; messageId: string; generationId: string; settlementId: string; revision: number; bootId: string; settledAt: number }
@@ -95,7 +95,7 @@ export const SPEECH_COMMAND_RECONCILE = `UPDATE speech_commands SET
         WHERE outcome='pending' AND EXISTS (SELECT 1 FROM speech_attempts a WHERE a.attempt_id=speech_commands.attempt_id AND a.state NOT IN ('reserved','streaming'))`;
 export class SpeechRefusal extends Error {
   readonly status: number; readonly code: string;
-  constructor(status: number, code: string) { super(code); this.status = status; this.code = code; }
+  constructor(status: number, code: string, cause?: unknown) { super(isLowDisk(cause) ? DISK_FLOOR_OWNER_COPY : code, { cause }); this.status = status; this.code = code; }
 }
 type SessionRow = { session_id: string; principal: string; connection_id: string; thread_id: string; boot_id: string; state: string; last_sequence: number; active_attempt: string | null };
 type Generation = { generation_id: string; thread_id: string; bot_id: string; prompt_id: string; revision: number; boot_id: string; provider_turn_id: string | null; state: string };
@@ -190,11 +190,11 @@ export class ReplyState {
         try { sent = listener.connection.send({ kind: "speech.sessionClosed", sessionId, bootId: this.bootId, reason: "closed" }); } catch { /* terminate below */ }
         if (!sent) listener.connection.terminate();
       }
-    } catch {
+    } catch (error) {
       for (const threadId of new Set([...this.listening.values()].map(listener => listener.threadId))) this.quarantine(threadId);
       // speech stays closed only until the recovery clock commits the same close (SR01: never until a restart)
       this.ready = false; this.closeOwed = true; this.armRecovery();
-      throw new SpeechRefusal(503, "durable_stop_failed");
+      throw new SpeechRefusal(503, "durable_stop_failed", error);
     } finally {
       this.abortWhere(() => true); this.listening.clear(); this.revoked.clear(); this.ambiguous.clear(); this.sweepLater.clear(); this.unconfirmed.length = 0; this.pending.clear(); this.unclosed.clear(); this.incarnation = randomUUID();
     }
@@ -262,7 +262,7 @@ export class ReplyState {
         afterCommit(() => { this.abortWhere(job => job.threadId === threadId); this.emit({ kind: "speech.invalidate", threadId, revision, reason, bootId: this.bootId }); });
         return revision;
       });
-    } catch { this.quarantine(threadId); throw new SpeechRefusal(503, "durable_stop_failed"); }
+    } catch (error) { this.quarantine(threadId); throw new SpeechRefusal(503, "durable_stop_failed", error); }
   }
   private recoveryTimer?: NodeJS.Timeout;
   /** A fleet close met a held lock: speech (and so every owner send) is refused until the recovery clock commits it. */
@@ -354,7 +354,7 @@ export class ReplyState {
       if (!this.db().prepare("SELECT 1 FROM speech_generations WHERE generation_id=? AND thread_id=? AND state='running'").get(generationId, threadId)) return;
       this.retire(db => { db.prepare("UPDATE speech_generations SET state='invalid' WHERE generation_id=? AND thread_id=? AND state='running'").run(generationId, threadId); this.sweepMarkers(threadId); });
     }
-    catch { this.quarantine(threadId); throw new SpeechRefusal(503, "durable_stop_failed"); }
+    catch (error) { this.quarantine(threadId); throw new SpeechRefusal(503, "durable_stop_failed", error); }
   }
   /** Called inside the transaction marking the stored terminal message. Metadata patches never call this. */
   settle(threadId: string, providerTurnId: string, messageId: string | undefined, completed: boolean, botId?: string): SpeechEvent | undefined {
@@ -531,7 +531,7 @@ export class ReplyState {
       afterCommit(() => this.abortWhere(job => job.sessionId === input.sessionId));
     }); } catch (error) {
       if (error instanceof SpeechRefusal) throw error;
-      this.quarantine(input.threadId); throw new SpeechRefusal(503, "durable_stop_failed");
+      this.quarantine(input.threadId); throw new SpeechRefusal(503, "durable_stop_failed", error);
     }
   }
   /** One frontier step for `table`'s family in its own transaction: the step an insert into that family runs first (tests and repair; design

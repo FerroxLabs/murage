@@ -9,8 +9,8 @@ import { lstat, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, relative, resolve, isAbsolute, sep } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
-import type { BackupChildJob, BackupChildMessage, BackupPruneJob, BackupPruneMessage } from "./backup-run-child.ts";
-import { partialName } from "./backup-run-child.ts";
+import type { BackupChildJob, BackupChildMessage, BackupProof, BackupPruneJob, BackupPruneMessage } from "./backup-run-child.ts";
+import { matchesProof, ourDailyName } from "./backup-run-child.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 
@@ -21,9 +21,14 @@ export interface BackupRunRecord { id: string; reason: BackupReason; outcome: Ba
   /** S2: the run only proved the day's NOT PROVEN file again (the key file was back). */ proof?: boolean }
 export interface BackupStatus {
   setup?: BackupSetup;
+  reported?: { sentence: string; at: number; code: string };
+  /** Only daily archives we proved ourselves. Older status files grant no pruning rights. */
+  pruneProofs?: Record<string, BackupProof>;
   lastProven?: { at: number; file: string; bytes: number; leftOut?: string[] };
-  running?: { id: string; reason: BackupReason; step: string; at: number; pid?: number; folder?: string; claim?: string; claimId?: string; progress?: BackupProgress; /** S2: the NOT PROVEN file this run only proves. */ proof?: string };
+  running?: { id: string; reason: BackupReason; step: string; at: number; pid?: number; pruneFailed?: boolean; folder?: string; claim?: string; claimId?: string; progress?: BackupProgress; /** S2: the NOT PROVEN file this run only proves. */ proof?: string };
   lastRun?: BackupRunRecord;
+  /** Private to the control file. A run id alone cannot prove who created the file. */
+  partial?: { id: string; folder: string; fileId: string; total: number; waitPid?: number };
   /** S7b: the last proven master backup, for its one sub-line (never the daily line, never the LATE rule). */
   lastMaster?: { at: number; file: string; bytes: number; folder: string; leftOut?: string[] };
   /** S1b: the one Inbox row a run says (the slow drive that stopped it, or a copy that needs over an hour); shown as `backupFailed`. */
@@ -113,15 +118,16 @@ export function backupReason(r: BackupRunRecord, setup?: BackupSetup): string {
   if (r.outcome === "yielded") return "Murage was busy";
   if (r.outcome === "slow-destination") return r.rateMBs ? `the drive ${drive} is too slow (${r.rateMBs} MB/s)` : `the drive ${drive} is not responding`;
   if (r.outcome === "stuck") return `stopped while ${stepWords(r.step)} on ${DRIVE_STEPS.has(r.step) ? `the drive ${drive}` : "this computer"}`;
-  if (r.outcome === "died") return r.code === "SERVER_CLOSED" ? `Murage closed or crashed while ${stepWords(r.step)}` : `the backup stopped unexpectedly while ${stepWords(r.step)} (code ${r.code ?? "UNKNOWN"})`;
+  if (r.outcome === "died" || r.code === "SERVER_CLOSED") return r.code === "SERVER_CLOSED" ? `Murage closed or crashed while ${stepWords(r.step)}` : `the backup stopped unexpectedly while ${stepWords(r.step)} (code ${r.code ?? "UNKNOWN"})`;
   if (r.code === "key-missing") return `the key file is not at ${setup?.keyFile ?? "its place"}`;
   if (r.outcome === "not-proven") return r.code && !/^[A-Z_]+$/.test(r.code) ? r.code : "the backup does not open with your key";
+  if (r.code === "SOURCE_CHANGED") return "a file changed while Murage was copying it. Try again when the file is no longer changing";
   if (r.code === "ENOENT") return "the backup folder is not connected";
   const space = /^NO_SPACE_(DRIVE|LOCAL):(\d+):(\d+)$/.exec(r.code ?? "");
   if (space) return `it needs ${spaceWords(Number(space[2]), true)} free on ${space[1] === "DRIVE" ? `the drive ${drive}` : "this computer's disk"} and has ${spaceWords(Number(space[3]), false)}`;
   if (r.code === "ENOSPC") return `there is not enough space on ${DRIVE_STEPS.has(r.step) ? `the drive ${drive}` : "this computer"}`;
   if (r.code === "AGE_TOOL_MISSING" || r.code === "SPAWN_FAILED") return "the encryption tool did not start";
-  if (r.code?.startsWith("DATABASE_UNREADABLE:")) return `Murage could not finish the backup while ${stepWords(r.step)}: a database could not be read`;
+  if (r.code?.startsWith("DATABASE_UNREADABLE:")) return `Murage could not finish the backup while ${stepWords(r.step)}: the database ${r.code.slice("DATABASE_UNREADABLE:".length)} could not be read`;
   if (r.code === "UPDATE_WAIT") return "the update waited 30 minutes for this backup";
   return `Murage could not finish the backup while ${stepWords(r.step)} (code ${r.code ?? "UNKNOWN"})`;
 }
@@ -165,7 +171,9 @@ export function backupHeadline(s: BackupStatus, look: BackupFolderLook, now: num
 async function lookFolder(s: BackupStatus): Promise<BackupFolderLook> {
   const setup = s.setup, p = s.lastProven;
   if (!setup?.folder || !setup.recipient || !p) return { reachable: false };
-  const st = await lstat(join(setup.folder, p.file)).catch(() => null);
+  let st;
+  try { st = await lstat(join(setup.folder, p.file)); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return { reachable: false }; }
   if (st?.isFile() && st.size === p.bytes) return { reachable: true, proven: p, checked: p };
   if (!await stat(setup.folder).then(d => d.isDirectory(), () => false)) return { reachable: false };
   return { reachable: true, proven: null, checked: p };
@@ -199,6 +207,7 @@ export interface BackupRunnerOptions {
   busy?: () => boolean;
   /** The Inbox row (`notice`) was written or cleared. */
   noticeChanged?: () => void;
+  writing?: (active: boolean) => void;
   /** S9 upgrade from 1.0.25: the old setup's folder, key file and public half, as the desktop host read them from its protected store
    *  (JSON `{ folder, keyFile, recipient }`), or undefined. Used once, at a start with no setup here. */
   upgradeFrom?: string;
@@ -210,17 +219,28 @@ export function createBackupRunner(o: BackupRunnerOptions) {
   const scratch = join(o.controlDir, "work");
   const now = o.now ?? clock;
   const startedAt = now(); let ownerSentAt: number | undefined;
-  const read = (): BackupStatus => { try { return JSON.parse(readFileSync(statusFile, "utf8")) as BackupStatus; } catch { return {}; } };
+  const read = (strict = false): BackupStatus => {
+    try { return JSON.parse(readFileSync(statusFile, "utf8")) as BackupStatus; }
+    catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return {};
+    }
+  };
   const write = (s: BackupStatus) => { mkdirSync(o.controlDir, { recursive: true, mode: 0o700 }); writeFileAtomic(statusFile, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 }); };
-  let live: { id: string; packageImports: number; child: ChildProcess | null; ended: boolean; stopBy?: BackupOutcome; stopCode?: string; rateMBs?: number; folder: string; longSaid?: boolean; updateWait?: boolean; finish?: (record: Omit<BackupRunRecord, "id" | "at" | "reason">, childGone?: boolean) => void } | null = null;
+  let closing = false;
+  let unsavedReport: BackupStatus["reported"];
+  let live: { id: string; pruneFailed?: boolean; packageImports: number; child: ChildProcess | null; ended: boolean; stopBy?: BackupOutcome; stopCode?: string; rateMBs?: number; folder: string; longSaid?: boolean; updateWait?: boolean; finish?: (record: Omit<BackupRunRecord, "id" | "at" | "reason">, childGone?: boolean) => void } | null = null;
 
   /** Exactly one end record per run: `lastRun` written, `running` cleared, one log line. Never a file name, folder or key in the line. */
-  function end(id: string, record: Omit<BackupRunRecord, "id" | "at" | "reason">, reason: BackupReason, folder: string, childGone = true) {
+  function end(id: string, record: Omit<BackupRunRecord, "id" | "at" | "reason">, reason: BackupReason, folder: string, childGone = true, fingerprint?: BackupProof) {
     const s = read();
     if (s.running?.id !== id) return;
     // A proof-only run's record names its file whatever its end, so the tick can try that proof again (S2).
-    const rec: BackupRunRecord = { id, reason, at: now(), ...record, ...(s.running.proof ? { proof: true, file: record.file ?? s.running.proof, ...fragments(s.lastRun) } : {}) }, claim = s.running.claim, claimId = s.running.claimId, began = s.running.at;
+    const rec: BackupRunRecord = { id, reason, at: now(), ...record, ...(s.running.proof ? { proof: true, file: record.file ?? s.running.proof, ...fragments(s.lastRun) } : {}) }, claim = s.running.claim, claimId = s.running.claimId, pid = s.running.pid, began = s.running.at;
+    const pruneFailed = s.running.pruneFailed || live?.pruneFailed;
     delete s.running; s.lastRun = rec;
+    if (rec.outcome === "proven" || (rec.outcome === "not-proven" && !rec.proof)) delete s.partial;
+    if (s.partial && !childGone) s.partial.waitPid = pid;
     // S3 + S2: an owner Stop, or a daily file written with the key file away, ends that day's automatic tries (a later Back up now
     // does not reopen it).
     if (rec.outcome === "stopped-by-owner" || (rec.code === "key-missing" && reason !== "master")) s.triesToday = { day: localDay(rec.at), n: BACKUP_TRIES_PER_DAY };
@@ -229,7 +249,13 @@ export function createBackupRunner(o: BackupRunnerOptions) {
     else if (rec.proof && rec.outcome === "not-proven" && s.triesToday?.day === localDay(rec.at)) s.triesToday.n = 1;
     // A file proven again counts for the day its proof started (the tick starts it only on the file's own day), never the next one.
     if (rec.outcome === "proven" && rec.file && reason === "master") s.lastMaster = { at: rec.at, file: rec.file, bytes: rec.bytes ?? 0, folder: resolve(folder), ...fragments(rec) };
-    if (rec.outcome === "proven" && rec.file && reason !== "master") { s.lastProven = { at: rec.proof ? began : rec.at, file: rec.file, bytes: rec.bytes ?? 0, ...fragments(rec) }; delete s.noticeSentFor; }
+    if (rec.outcome === "proven" && rec.file && reason !== "master") {
+      s.lastProven = { at: rec.proof ? began : rec.at, file: rec.file, bytes: rec.bytes ?? 0, ...fragments(rec) };
+      if (fingerprint && fingerprint.bytes === rec.bytes) (s.pruneProofs ??= {})[rec.file] = fingerprint;
+      unsavedReport = undefined;
+      delete s.reported;
+      delete s.noticeSentFor;
+    }
     // The slow drive is said at once, in the Inbox; the next proven backup clears it, and the missed-day row (after a master's, the tick
     // puts that row back unsaid). A run's "needs over an hour" row ends with it.
     const said = s.notice;
@@ -242,12 +268,17 @@ export function createBackupRunner(o: BackupRunnerOptions) {
     // then keeps exactly its keep set; a master's folder is only cleaned, never pruned (S7b).
     const setup = s.setup, daily = setup?.recipient && reason !== "master" && resolve(folder) === resolve(setup.folder);
     // A run that ended between taking its run-id name and filling it leaves that name empty: removed there too, only while it is the very
-    // file the run created (MAIN-RULING :14805: same device + file id, looked at in the same bound folder it is removed from); any other
-    // file there is left and logged. Only once its backup process can no longer rename onto it (the look then the removal is not atomic);
-    // otherwise the empty name is left, never a backup lost.
-    const empty = claim && childGone && rec.outcome !== "proven" && rec.outcome !== "not-proven" ? claim : undefined;
-    void prune(id, folder, daily ? backupKeyName(setup.recipient) : undefined, rec.file, { partial: partialName(id), ...(empty ? { claim: empty, ...(claimId ? { claimId } : {}) } : {}) });
+    // file the run created (MAIN-RULING :14805: same device + file id + birth, looked at in the same bound folder it is removed from); any other
+    // file there is left and logged. Only once its backup process can no longer rename onto it (the look then the removal is not atomic): one
+    // that may still be there is waited for first (waitPid); not gone by then, the empty name is left, never a backup lost.
+    // A name the server never heard of is never looked for: nobody can prove whose empty file that is, so it stays.
+    const empty = (childGone || pid !== undefined) && rec.outcome !== "proven" && rec.outcome !== "not-proven" ? claim : undefined;
+    const partial = s.partial?.id === id ? { fileId: s.partial.fileId } : undefined;
+    void prune(id, folder, daily ? backupKeyName(setup.recipient) : undefined, rec.file, {
+      partial, pruneFailed, waitPid: childGone ? undefined : pid, claim: empty, claimId,
+    });
     try { rmSync(scratch, { recursive: true, force: true }); } catch { /* emptied at the start of the next run */ }
+    o.writing?.(false);
     o.log(`backup run end id=${id} outcome=${rec.outcome} step=${rec.step} code=${rec.code ?? "-"}`);
   }
 
@@ -261,7 +292,7 @@ export function createBackupRunner(o: BackupRunnerOptions) {
   /** S5: the prune runs in a process of its own (the backup process in its prune mode, backup-run-child.ts), so a frozen drive never
    *  holds the server and a later swap of the folder's path is never followed. It logs each removal (its day, never its name). With no
    *  key name it only removes the run's own names (`clean`) and prunes nothing. */
-  function prune(id: string, folder: string, keyName: string | undefined, own?: string, clean?: Pick<BackupPruneJob, "partial" | "claim" | "claimId">) {
+  function prune(id: string, folder: string, keyName: string | undefined, own?: string, clean?: Pick<BackupPruneJob, "partial" | "claim" | "claimId" | "waitPid" | "pruneFailed">) {
     return new Promise<void>(done => {
       const job: BackupPruneJob = { id, dataDir: resolve(o.dataDir), folder: resolve(folder), statusFile: resolve(statusFile), ...(keyName ? { keyName } : {}), ...(own ? { own } : {}), ...clean };
       let child: ReturnType<typeof fork>;
@@ -275,9 +306,28 @@ export function createBackupRunner(o: BackupRunnerOptions) {
   }
 
   function pruneLog(id: string, m: BackupPruneMessage) {
+    if (m.type === "cleared") {
+      const s = read();
+      if (s.partial?.id === id) {
+        delete s.partial;
+        try { write(s); } catch { o.log(`backup prune status unwritable id=${id}`); }
+      }
+    }
     if (m.type === "hold") o.log(`backup prune hold id=${id}`);
     if (m.type === "removed") o.log(`backup prune removed id=${id} day=${m.day}`);
     if (m.type === "kept") o.log(`backup run claim kept id=${id}`);
+    if (m.type === "done" && (m.why === "listing" || m.deleted?.length)) {
+      const s = read();
+      if ((s.running?.id ?? s.lastRun?.id) === id && (s.running || m.deleted?.length)) {
+        // A failed space check must not get a second chance to prune at the end of the same run.
+        if (s.running && m.why === "listing") {
+          s.running.pruneFailed = true;
+          if (live?.id === id) live.pruneFailed = true;
+        }
+        if (s.pruneProofs) for (const name of m.deleted ?? []) delete s.pruneProofs[name];
+        try { write(s); } catch { o.log(`backup prune status unwritable id=${id}`); }
+      }
+    }
     if (m.type === "done") o.log(`backup prune done id=${id} removed=${m.removed}${m.why ? ` ${m.why}` : ""}`);
   }
 
@@ -318,7 +368,16 @@ export function createBackupRunner(o: BackupRunnerOptions) {
   function reconcileAtStart() {
     adoptAtStart();
     const s = read();
-    if (!s.running || live) return;
+    if (live) return;
+    if (!s.running) {
+      // Quit may end the cleanup child after the end record reached disk.
+      const p = s.partial;
+      if (p && s.lastRun && p.id === s.lastRun.id && s.lastRun.outcome !== "proven" &&
+          p.fileId && typeof p.folder === "string" && isAbsolute(p.folder) && Number.isSafeInteger(p.total) && p.total > 0) {
+        void prune(p.id, p.folder, undefined, undefined, { partial: p, waitPid: p.waitPid });
+      }
+      return;
+    }
     const r = s.running;
     // Nothing is killed here: a recorded pid may by now be any process (a reboot, another install's backup). The backup process ends
     // itself within a second of losing its server (the watchdog in backup-run-child.ts), even inside a synchronous step.
@@ -332,6 +391,7 @@ export function createBackupRunner(o: BackupRunnerOptions) {
   const holding = () => !!live && (!live.ended || (!!live.child && live.child.exitCode === null && live.child.signalCode === null));
 
   function start(reason: BackupReason, folderArg?: string, prove?: string): { started: boolean; id?: string; error?: string } {
+    if (closing) return { started: false, error: "SERVER_CLOSED" };
     if (holding()) return { started: false, id: live!.id, error: "BACKUP_ALREADY_RUNNING" };
     const s = read(); const setup = s.setup;
     if (!setup?.on || !setup.recipient) return { started: false, error: "BACKUPS_OFF" };
@@ -341,11 +401,13 @@ export function createBackupRunner(o: BackupRunnerOptions) {
     // that is a link into the data folder is refused by the backup process at its metered check (backup-run-child.ts).
     if (insideData(folder)) return { started: false, error: "FOLDER_INSIDE_DATA" };
     const id = randomUUID().slice(0, 8);
+    delete s.partial;
     s.running = { id, reason, step: "check", at: now(), folder, ...(prove ? { proof: prove } : {}) }; write(s);
     o.log(`backup run start id=${id} reason=${reason}${prove ? " proof-only" : ""}`);
     const run: NonNullable<typeof live> = { id, packageImports: 0, child: null, ended: false, folder };
     live = run;
-    const finish = (record: Omit<BackupRunRecord, "id" | "at" | "reason">, childGone = true) => { if (run.ended) return; run.ended = true; unregister?.(); if (watch) clearInterval(watch); if (look) clearInterval(look); end(id, record, reason, folder, childGone); if (live === run && childGone) live = null; };
+    o.writing?.(true);
+    const finish = (record: Omit<BackupRunRecord, "id" | "at" | "reason">, childGone = true, fingerprint?: BackupProof) => { if (run.ended) return; run.ended = true; unregister?.(); if (watch) clearInterval(watch); if (look) clearInterval(look); end(id, record, reason, folder, childGone, fingerprint); if (live === run && childGone) live = null; };
     run.finish = finish;
     let unregister: (() => void) | undefined; let watch: ReturnType<typeof setInterval> | undefined, look: ReturnType<typeof setInterval> | undefined;
     rmSync(scratch, { recursive: true, force: true });
@@ -372,6 +434,10 @@ export function createBackupRunner(o: BackupRunnerOptions) {
         if (m.type === "check") { allow = m.bytes ? checkAllowMs(m.bytes) : 0; progressAt = now(); }
         if (m.type === "prune") pruneLog(id, m.m);
         if (m.type === "unmoved") o.log(`backup run unmoved id=${id} code=${m.code}`);
+        if (m.type === "partial" && m.fileId) {
+          const cur = read();
+          if (cur.running?.id === id) { cur.partial = { id, folder: resolve(folder), fileId: m.fileId, total }; write(cur); }
+        }
         if (m.type === "claim") { const cur = read(); if (cur.running?.id === id) { cur.running.claim = m.file; cur.running.claimId = m.fileId; write(cur); } }
         if (m.type === "step") {
           win = { ...drive, at: now() }; under = 0; allow = 0; total = m.total ?? 0;
@@ -380,7 +446,7 @@ export function createBackupRunner(o: BackupRunnerOptions) {
           if (m.step === "snapshot") unregister = o.registerWalReader({ name: "backup", memory: false });
           if (m.step !== "snapshot" && unregister) { unregister(); unregister = undefined; }
         }
-        if (m.type === "end") finish({ outcome: m.outcome, step: m.step, ...(m.code ? { code: m.code } : {}), ...(m.file ? { file: m.file } : {}), ...(m.bytes !== undefined ? { bytes: m.bytes } : {}), ...(m.leftOut ? { leftOut: m.leftOut } : {}) });
+        if (m.type === "end") finish({ outcome: m.outcome, step: m.step, ...(m.code ? { code: m.code } : {}), ...(m.file ? { file: m.file } : {}), ...(m.bytes !== undefined ? { bytes: m.bytes } : {}), ...(m.leftOut ? { leftOut: m.leftOut } : {}) }, true, m.fingerprint);
       });
       // S1b: each window of the copy puts the drive, the amount and the time left on the line; over an hour says so once in the Inbox.
       const progress = (rate: number, busy: boolean) => {
@@ -456,9 +522,24 @@ export function createBackupRunner(o: BackupRunnerOptions) {
    *  otherwise ONE run (the one already running, or a new before-update run) gets 30 minutes, then the server stops it: failed, step
    *  as it was, "the update waited 30 minutes for this backup". The updater installs after this one try whatever its end; the status
    *  line says why there is no backup. */
-  function beforeUpdate(): { status: "reused" } | { status: "running"; id: string } | { status: "not-run"; error?: string } {
-    const proven = read().lastProven;
-    if (proven && localDay(proven.at) === localDay(now())) return { status: "reused" };
+  async function beforeUpdate(): Promise<{ status: "reused" } | { status: "running"; id: string } | { status: "not-run"; error?: string }> {
+    const { setup, lastProven: proven, pruneProofs } = read();
+    if (setup?.on && proven && localDay(proven.at) === localDay(now()) && ourDailyName(proven.file, backupKeyName(setup.recipient))?.notProven === false) {
+      const proof = pruneProofs?.[proven.file];
+      if (proof?.sha256 && proof.bytes === proven.bytes) {
+        // A slow full read is useful as long as it keeps making progress.
+        const limit = new AbortController();
+        const timer = setTimeout(() => limit.abort(), 20_000);
+        const matches = await Promise.race([
+          matchesProof(join(setup.folder, proven.file), proof, limit.signal, () => timer.refresh()).catch(() => false),
+          new Promise<false>(resolve => limit.signal.addEventListener("abort", () => resolve(false), { once: true })),
+        ]).finally(() => clearTimeout(timer));
+        const current = read();
+        if (matches && current.lastProven?.file === proven.file && current.lastProven.at === proven.at && localDay(proven.at) === localDay(now())
+          && current.setup?.on && current.setup.folder === setup.folder && current.setup.recipient === setup.recipient
+          && current.pruneProofs?.[proven.file]?.sha256 === proof.sha256) return { status: "reused" };
+      }
+    }
     const r = live && !live.ended ? { started: true, id: live.id } : start("before-update");
     if (!r.started || !r.id) return { status: "not-run", error: r.error };
     const run = live;
@@ -549,10 +630,59 @@ export function createBackupRunner(o: BackupRunnerOptions) {
     return { ...backupHeadline(cur, look, now()), ...(same && master !== "gone" ? { master: masterLine(cm, master === "away") } : {}) };
   }
 
-  /** The owner cleared the Inbox row. */
-  function clearNotice() { const s = read(); if (!s.notice) return; delete s.notice; write(s); o.noticeChanged?.(); }
+  function reportFailure(report: NonNullable<BackupStatus["reported"]>) {
+    try {
+      const s = read(true);
+      s.reported = report;
+      write(s);
+      unsavedReport = undefined;
+    } catch {
+      unsavedReport = report;
+      o.log("backup failure notice not saved");
+    }
+    o.noticeChanged?.();
+    return !unsavedReport;
+  }
+
+  function clearNotice(verifiedAt?: number) {
+    const s = read();
+    // A tool warning ends with its episode. Other failures need a newer proof or an explicit dismissal.
+    const cleared = (row: { at: number; code: string }) => verifiedAt === undefined || verifiedAt >= row.at || row.code === "BACKUP_TOOL_UNCHECKED";
+    if (unsavedReport && cleared(unsavedReport)) { unsavedReport = undefined; o.noticeChanged?.(); }
+    const report = s.reported && cleared(s.reported), notice = s.notice && cleared(s.notice);
+    if (!report && !notice) return;
+    if (report) delete s.reported;
+    if (notice) delete s.notice;
+    write(s);
+    o.noticeChanged?.();
+  }
+
+  function close() {
+    closing = true;
+    const run = live;
+    if (!run) return;
+    if (!run.child) {
+      run.finish?.({ outcome: "died", step: "check", code: "SERVER_CLOSED" });
+      return;
+    }
+    const child = run.child;
+    // Leave room for the server's own six-second shutdown inside the desktop stop budget.
+    return new Promise<void>(resolve => {
+      const step = read().running?.step;
+      const quit = setTimeout(() => {
+        if (child.connected) child.send("quit", () => {});
+      }, step === "copying" || step === "proof" ? 0 : 3_000);
+      const force = setTimeout(() => {
+        if (!run.stopBy) { run.stopBy = "died"; run.stopCode = "SERVER_CLOSED"; }
+        child.kill("SIGKILL");
+        // A kernel write can outlive the kill. Startup reconciles any remaining running record.
+        resolve();
+      }, 8_000);
+      child.once("close", () => { clearTimeout(quit); clearTimeout(force); resolve(); });
+    });
+  }
 
   function packageImportStarted() { if (live?.child) live.packageImports++; }
 
-  return { start, stop, packageImportStarted, beforeUpdate, status: read, reconcileAtStart, statusFile, clearNotice, tick, startTick, ownerSent, headline };
+  return { start, stop, close, packageImportStarted, beforeUpdate, status: () => unsavedReport ? { ...read(), reported: unsavedReport } : read(), reconcileAtStart, statusFile, reportFailure, clearNotice, tick, startTick, ownerSent, headline };
 }

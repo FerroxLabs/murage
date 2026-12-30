@@ -1,3 +1,5 @@
+import "@/lib/face-g6a-words";
+import { disconnectFailureSentence } from "../../shared/connected-app-errors";
 import { CONNECTOR_SAFE_READS } from "../../shared/connector-safe-reads";
 import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
 export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, type ConnectorStatus, type ConnectorInventory } from "@/lib/connected-apps-preload";
@@ -6,7 +8,7 @@ export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable
 // from the copy on disk, typing searches the whole catalog, and "All apps"
 // is a windowed, paged list. Icons resolve logo → favicon → monogram.
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowLeft, Check, Loader2, RefreshCw, Search, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { api, useStore } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
@@ -25,7 +27,7 @@ import {
   showOwnKeyRetiredLine,
 } from "./ConnectedAppsLock";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/apps-words-pack";
 import type { LocaleKey } from "@/locales";
 import { openExternalPage } from "@/lib/open-external";
 import { FLUX_DASHBOARD_BILLING_PAGE } from "../../shared/flux-links";
@@ -46,8 +48,15 @@ import { useLayerContainer } from "./LayerSlot";
 import { LayerSurface } from "./LayerSurface";
 import type { ConfirmedConnectLabel } from "@/lib/connect-app";
 import { ConnectLabelForm } from "./ConnectLabelForm";
-import { settingsTabKeys } from "./settings/pages/settings-tab-keys";
-import { accountDisplayName, ConnectedAccountLine, ON_CARD } from "./ConnectedAppsSurfaces";
+import { Badge } from "./ui/Badge";
+import { Button, IconButton } from "./ui/Button";
+import { EmptyState } from "./ui/EmptyState";
+import { Field } from "./ui/Field";
+import { Notice } from "./ui/Notice";
+import { Row } from "./ui/Row";
+import { Segmented } from "./ui/Segmented";
+import { Tabs } from "./ui/Tabs";
+import { accountDisplayName, ConnectedAccountLine, ReconnectRuns, LABEL_FORM, ON_CARD } from "./ConnectedAppsSurfaces";
 
 type ToolkitCard = AppCard;
 
@@ -269,6 +278,8 @@ export function connectedAppsNotices(input: {
   /** False until the catalog has answered: the fields are still the empty
    * defaults, which read as the old Murage service, so nothing is said. */
   fieldsKnown?: boolean;
+  /** Whether this computer could read its saved keys; false or unknown says nothing of a missing key. */
+  keysReadable?: boolean;
 }): ConnectedAppsNotice[] {
   const { configured, stale, fields } = input;
   if (input.fieldsKnown === false) return [];
@@ -279,7 +290,6 @@ export function connectedAppsNotices(input: {
   const tokenNotice = tokenErrorNotice(migration.tokenError);
 
   if (!configured) {
-    if (stale) return notices;
     if (!fields.fluxBrokerEnabled) {
       // No FluxRouter broker in this build at all: every dev run, and any
       // release where the URL constant is still empty. Offering to "enable
@@ -288,12 +298,14 @@ export function connectedAppsNotices(input: {
     } else if (!fields.fluxConfigured) {
       // No FluxRouter key and no key of the person's own: the panel is
       // locked (ConnectedAppsLock) and never reaches these notices, because
-      // it does not fetch the catalog they are derived from. Nothing to add.
+      // it does not fetch the catalog they are derived from. Only a remembered
+      // list keeps the panel open without a key, and then the key is the reason.
+      if (stale && input.keysReadable === true) notices.push({ kind: "line", tone: "warning", text: t("connectedApps.flux.tokenReconnect"), action: { id: "enable-flux", label: t("connectedApps.flux.openSettings") } });
     } else if (tokenNotice) {
       notices.push(tokenNotice);
     } else {
       if (migration.state === "legacy-retired") notices.push({ kind: "line", tone: "warning", text: t("connectedApps.flux.legacyRetired") });
-      notices.push({ kind: "line", tone: "warning", text: t("connectedApps.flux.unreachable"), action: { id: "retry", label: t("connectedApps.flux.retry") } });
+      notices.push({ kind: "line", tone: "warning", text: t("ux.face-g6a.apps.note.unreachable"), action: { id: "retry", label: t("connectedApps.flux.retry") } });
     }
     return notices;
   }
@@ -575,7 +587,7 @@ function ServiceIcon({ card }: { card: ToolkitCard }) {
   // 0 = official logo, 1 = favicon by domain, 2 = monogram
   const [stage, setStage] = useState(card.logo ? 0 : card.domain ? 1 : 2);
   if (stage === 0 && card.logo) {
-    return <img src={card.logo} alt="" loading="lazy" className="size-11 rounded-xl object-contain" onError={() => setStage(1)} />;
+    return <img src={card.logo} alt="" loading="lazy" className="size-9 rounded-lg object-contain" onError={() => setStage(1)} />;
   }
   if (stage === 1 && card.domain) {
     return (
@@ -583,13 +595,13 @@ function ServiceIcon({ card }: { card: ToolkitCard }) {
         src={`https://www.google.com/s2/favicons?domain=${card.domain}&sz=64`}
         alt=""
         loading="lazy"
-        className="size-11 rounded-xl object-contain"
+        className="size-9 rounded-lg object-contain"
         onError={() => setStage(2)}
       />
     );
   }
   return (
-    <div className={`flex size-11 items-center justify-center rounded-xl ${ON_CARD.tile} text-[15px] font-semibold text-ink-secondary`}>
+    <div className={`flex size-9 items-center justify-center rounded-lg ${ON_CARD.tile} text-[15px] font-semibold text-ink-secondary`}>
       {card.label.slice(0, 1).toUpperCase()}
     </div>
   );
@@ -610,13 +622,13 @@ function PluginsModal({ children, dialogRef, lockState, close }: {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const active = document.activeElement;
-    const parked = !active || active === document.body || active === dialog || active === dialog.querySelector('[aria-label="Close connected apps"]');
+    const parked = !active || active === document.body || active === dialog || active === dialog.querySelector("[data-plugins-close]");
     if (!parked) return;
     (dialog.querySelector<HTMLElement>("[data-connected-apps-lock-primary]")
-      ?? dialog.querySelector<HTMLElement>('input[aria-label="Search apps"]'))?.focus();
+      ?? dialog.querySelector<HTMLElement>("input"))?.focus();
   }, [lockState, layer, dialogRef]);
   return <LayerSurface><div
-    className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] sm:p-6"
+    className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 min-[520px]:p-6"
     onMouseDown={(event) => event.target === event.currentTarget && close()}
   >{children}</div></LayerSurface>;
 }
@@ -638,9 +650,10 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
   const [catalog, setCatalog] = useState<CatalogAnswer | null>(null);
   const [knownApps, setKnownApps] = useState<Record<string, ToolkitCard>>(() => inventoryApps);
   const [searchResults, setSearchResults] = useState<{ query: string; items: ToolkitCard[]; total: number; loading: boolean; partial?: boolean; failed?: boolean }>({ query: "", items: [], total: 0, loading: false });
+  const [opened, setOpened] = useState<string | null>(null);
   const [browseAll, setBrowseAll] = useState(false);
   const [allApps, setAllApps] = useState<{ items: ToolkitCard[]; next: string | null; total: number | null; loading: boolean; done: boolean; failed?: boolean }>({ items: [], next: null, total: null, loading: false, done: false });
-  const [twoColumns, setTwoColumns] = useState(() => typeof matchMedia === "function" && matchMedia("(min-width: 768px)").matches);
+  const [twoColumns, setTwoColumns] = useState(() => typeof matchMedia === "function" && matchMedia("(min-width: 520px)").matches);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [configured, setConfigured] = useState(true);
   const [mode, setMode] = useState<"managed" | "unavailable">("unavailable");
@@ -687,6 +700,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     () => initialInventoryPhase(cachedConnectorStatus, readCachedInventory()),
   );
   /** the server answered from what it last knew and is refreshing it */
+  const [inventoryFailure, setInventoryFailure] = useState<string>();
   const [revalidating, setRevalidating] = useState(false);
   const revalidateTimer = useRef<{ tries: number; timer?: ReturnType<typeof setTimeout> }>({ tries: 0 });
   useEffect(() => () => clearTimeout(revalidateTimer.current.timer), []);
@@ -755,10 +769,16 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     const requestGenerations = new Map(statusGenerations.current);
     setRefreshing(true);
     return preloadConnectedApps(force, serverForce, ownerClick)
-      .then(({ services, authoritative, backendReady, apps, revalidating: stillRefreshing }) => {
+      .then(({ services, authoritative, backendReady, apps, panel, failure, revalidating: stillRefreshing }) => {
+        setInventoryFailure(failure);
+        if (panel) {
+          setPanelFields(connectorPanelFieldsFrom(panel));
+          setPanelFieldsKnown(true);
+          setConfigured(panel.configured);
+        }
         if (apps) setKnownApps((current) => ({ ...current, ...apps }));
         clearTimeout(backendWait.current.timer);
-        if (backendReady === false && backendWait.current.tries < BACKEND_WAIT_TRIES) {
+        if (backendReady === false && !panel?.migration.tokenError && backendWait.current.tries < BACKEND_WAIT_TRIES) {
           // Asked too early, just after a launch or an update: keep saying
           // "Checking" and ask again, rather than painting "No connected apps
           // yet" and a Connect button on apps that are connected.
@@ -768,8 +788,8 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           return services;
         }
         if (backendReady !== false) backendWait.current.tries = 0;
-        setStale(!authoritative);
-        setInventoryPhase(inventoryPhaseAfterAnswer({
+        setStale(!authoritative || stillRefreshing === true);
+        setInventoryPhase(isCredentialStoreUnreadable() ? "error" : inventoryPhaseAfterAnswer({
           authoritative,
           hasRemembered: Object.keys(statusRef.current).length > 0 || readCachedInventory() !== null,
         }));
@@ -825,7 +845,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     pollTimers.current.clear();
   }, []);
 
-  const notices = connectedAppsNotices({ configured, stale, mode, fields: panelFields, consentDismissed, fieldsKnown: panelFieldsKnown });
+  const notices = connectedAppsNotices({ configured, stale, mode, fields: panelFields, consentDismissed, fieldsKnown: panelFieldsKnown, keysReadable: !isCredentialStoreUnreadable() });
 
   // Locked until a FluxRouter key or a Composio key of the person's own
   // exists. Decided from what GET /api/config already told the store, never
@@ -837,7 +857,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
   /** The lock's one button: Settings → Models, cursor in the Flux key field. */
   const addFluxKey = useCallback(() => {
     dispatch({ type: "togglePlugins", open: false });
-    dispatch({ type: "toggleAppSettings", open: true, section: "models" });
+    dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "flux-router-key" });
     focusSettingsField(FLUX_KEY_FIELD_SELECTOR);
   }, [dispatch]);
 
@@ -856,7 +876,11 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         .then((result) => {
           if (result.outcome === "held" || result.outcome === "deferred" || !result.reconnected) {
             if (result.outcome) rememberConnectedAppsAdmission({ ...result, outcome: result.outcome, reason: result.reason ?? "upstream_unavailable" });
-            if (result.outcome !== "completed" || !recoveryMessage) return;
+            if (result.outcome !== "completed" || !recoveryMessage) {
+              if (!result.retryAt && !recoveryMessage) setError("Murage couldn't reconnect. Check your Flux Router sign-in in Settings and try again.");
+              void loadCatalogRef.current?.();
+              return;
+            }
           }
           return Promise.all([loadCatalogRef.current?.(true), loadConnectionInventory(true)]);
         })
@@ -865,7 +889,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     }
     if (action === "retry") {
       void loadCatalogRef.current?.(true);
-      void loadConnectionInventory(true);
+      void loadConnectionInventory(true, true);
       return;
     }
     if (action === "billing") {
@@ -1015,7 +1039,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
 
   useEffect(() => {
     if (typeof matchMedia !== "function") return;
-    const query = matchMedia("(min-width: 768px)");
+    const query = matchMedia("(min-width: 520px)");
     const change = () => setTwoColumns(query.matches);
     query.addEventListener?.("change", change);
     return () => query.removeEventListener?.("change", change);
@@ -1024,7 +1048,8 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
   // Typing searches the whole catalog (the service, or the copy on this
   // computer when the service does not search), after a short pause.
   const query = search.trim();
-  const searchAgain = `${catalog?.source ?? ""}:${catalog?.total ?? ""}`;
+  const searchAgain = catalog; // A successful retry can return the same source and total.
+
   useEffect(() => {
     if (lockState !== "unlocked" || tab !== "marketplace" || !query) {
       setSearchResults((current) => current.query || current.loading ? { query: "", items: [], total: 0, loading: false } : current);
@@ -1111,7 +1136,8 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     await openExternalPage(url, "Your browser blocked the connection page. Click Continue to open it.");
   };
 
-  const startPolling = (slug: string) => {
+  const [showRuns, setShowRuns] = useState(false);
+  const startPolling = (slug: string, reconnect = false) => {
     const old = pollTimers.current.get(slug);
     if (old) clearInterval(old);
     let tries = 0;
@@ -1119,6 +1145,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
       void refreshStatus([slug]).then((services) => {
         const state = services[slug];
         const ended = (state?.connected && !state.pending) || (state?.status && /^(expired|failed)$/i.test(state.status));
+        if (reconnect && state?.connected && !state.pending && !state.needsReconnect && !/^(expired|failed)$/i.test(state.status ?? "")) setShowRuns(true);
         if (++tries >= PANEL_SIGN_IN_POLLS || ended) {
           clearInterval(timer);
           pollTimers.current.delete(slug);
@@ -1157,7 +1184,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         },
       }));
       labelFormEvent({ type: "close" });
-      startPolling(slug);
+      startPolling(slug, Boolean(body.reconnect));
       await openConnectUrl(url);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -1183,6 +1210,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
 
   const disconnectAccount = (slug: string, accountId: string) => {
     if (desktop !== true) return;
+    setError(null);
     setBusySlug(slug);
     api(`/api/connectors/${slug}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" })
       .then(() => {
@@ -1191,7 +1219,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         setStatus(next);
         return refreshStatus([slug]);
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => setError(disconnectFailureSentence(e?.status)))
       .finally(() => setBusySlug(null));
   };
 
@@ -1211,157 +1239,110 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
   const connectedSummary = connectedTabSummary(status);
   const connectedCount = connectedSummary.ready;
   const browseAllParts = appCountParts(catalog?.total);
-  const notice = catalogNotice({ source: catalog?.source, reason: catalog?.reason, detail: catalog?.detail });
+  const unreachable = notices.some(item => item.kind === "line" && item.action?.id === "retry");
+  const notice = catalogNotice({ source: catalog?.source, reason: catalog?.reason, detail: catalog?.detail, unreachable });
+  const retry = () => {
+    if (browsing && allApps.failed) setAllApps({ items: [], next: null, total: null, loading: false, done: false });
+    if (unreachable) runNoticeAction("retry");
+    else void loadCatalog(true);
+  };
   const connectedEmptyCopy = connectedInventoryCopy(inventoryPhase);
   const close = () => dispatch({ type: "togglePlugins", open: false });
 
+  const views = [
+    { value: "marketplace", label: t("ux.face-g6a.apps.market") },
+    { value: "connected", label: t("ux.face-g6a.apps.state.connected") + (connectedCount || inventoryPhase === "ready" ? ` ${connectedCount}` : "") },
+  ] as const;
+  const grid = "grid min-w-0 grid-cols-1 gap-x-4 min-[520px]:grid-cols-2 [&>li]:border-b [&>li]:border-[var(--lk-line-soft)] [&_.lk-row]:min-h-14 [&_.lk-row-lead]:w-9";
   const appRow = (card: ToolkitCard) => {
-              const serviceStatus = status[card.slug];
-              const pending = serviceStatus?.pending;
-              const failed = serviceStatus?.status && /^(expired|failed)$/i.test(serviceStatus.status);
-              const accounts = serviceStatus?.accounts ?? [];
-              // connected with no accounts and nothing in flight = a no-auth
-              // toolkit: there is no OAuth to run, so "Connect" would mint a
-              // pointless authorize. It ships included.
-              const included = card.noAuth === true
-                || (serviceStatus?.connected === true && !accounts.length && !pending && !failed);
-              const addingAccount = labelForm.slug === card.slug && !pending;
-              const busy = busySlug === card.slug;
-              return (
-                <div
-                  key={card.slug}
-                  className="min-h-[88px] border-b border-hairline/35 px-1 py-4"
-                >
-                  <div className="flex items-center gap-3">
-                    <ServiceIcon card={card} />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[14px] font-medium text-ink">{card.label}</div>
-                      <div className={cn("mt-0.5 text-[12.5px] text-ink-secondary", !(pending && !pendingUrls[card.slug]) && "truncate")} title={pending || (failed && !accounts.length) ? undefined : card.blurbFull ?? card.blurb}>
-                        {pending
-                          ? pendingUrls[card.slug]
-                            ? "Finish setup in your browser"
-                            : "Finish setup in your browser, or disconnect the pending account below to start again"
-                          : failed && !accounts.length
-                            ? /^failed$/i.test(serviceStatus?.status ?? "")
-                              ? "Authorization failed. Try again."
-                              : "Authorization expired. Try again."
-                            : card.blurb}
-                      </div>
-                      {card.signIn === "own" && !accounts.length && !pending && (
-                        <div className="mt-0.5 truncate text-[11.5px] text-ink-secondary" title="Connecting opens a page where you enter them.">
-                          {NEEDS_OWN_SIGN_IN_SHORT}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      data-connector-action={card.slug}
-                      disabled={desktop !== true || !configured || inventoryPhase !== "ready" || busy || included}
-                      title={desktop !== true ? "Manage connections in the desktop app" : undefined}
-                      onClick={() => {
-                        const action = connectorPrimaryAction({ pending, pendingUrl: pendingUrls[card.slug] });
-                        if (action === "label-account") {
-                          // Every new account, the first one included, is
-                          // labelled before OAuth starts; nothing is
-                          // authorized until the label is confirmed.
-                          labelFormEvent({ type: "label-account", slug: card.slug });
-                          return;
-                        }
-                        labelFormEvent({ type: "close" });
-                        setError(null);
-                        if (action === "continue") {
-                          void openConnectUrl(pendingUrls[card.slug]).catch((e) => setError(e.message));
-                        } else {
-                          void refreshStatus([card.slug]);
-                          startPolling(card.slug);
-                        }
-                      }}
-                      className={`flex min-w-[88px] items-center justify-center gap-1.5 rounded-full ${ON_CARD.button} px-3 py-2 text-[12.5px] text-ink transition-colors ${ON_CARD.buttonHover} disabled:opacity-40`}
-                    >
-                      {busy ? (
-                        <Loader2 size={13} className="mx-auto animate-spin" />
-                      ) : (
-                        connectorActionLabel(inventoryPhase, {
-                          busy,
-                          included,
-                          canContinue: Boolean(pending && pendingUrls[card.slug]),
-                          pending,
-                          hasAccounts: accounts.length > 0,
-                          failed: Boolean(failed),
-                        })
-                      )}
-                    </button>
-                  </div>
-                  {accounts.length > 0 && !CONNECTOR_SAFE_READS[card.slug] && (
-                    <p className="ml-14 mt-2 text-xs text-ink-secondary">Murage checks this app when it is used.</p>
-                  )}
-                  {accounts.length > 0 && (
-                    <div className="ml-14 mt-3 space-y-2">
-                      {accounts.map((account, accountIndex) => {
-                        const active = /^active$/i.test(account.status);
-                        const needsReconnect = account.needsReconnect === true || !active;
-                        const unverified = "checkState" in account && account.checkState === "unverified";
-                        return (
-                          <div key={account.id} className={`flex items-center gap-2 rounded-lg ${ON_CARD.accountRow} px-3 py-2`}>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
-                                {active && !needsReconnect && !unverified && <Check size={13} className="shrink-0 text-success" />}
-                                <span className="truncate">{accountDisplayName(account, card.label, accountIndex)}</span>
-                              </div>
-                              <ConnectedAccountLine id="" status={needsReconnect ? "needs reconnecting" : unverified ? t("connectorHealth.unverified", { app: card.label }) : account.status.toLowerCase()} />
-                            </div>
-                            {needsReconnect && (
-                              <button
-                                type="button"
-                                data-connector-reconnect={card.slug}
-                                disabled={desktop !== true || busy}
-                                onClick={() => {
-                                  // Same rule as a new account: nothing is
-                                  // authorized until the label form is
-                                  // confirmed. The form opens with this
-                                  // account's label filled in.
-                                  setError(null);
-                                  labelFormEvent({ type: "reconnect", slug: card.slug, accountId: account.id, alias: account.alias });
-                                }}
-                                className="rounded-md bg-accent/15 px-2 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-accent/25 disabled:opacity-40"
-                                aria-label={`Reconnect ${accountDisplayName(account, card.label, accountIndex)} for ${card.label}`}
-                              >
-                                Reconnect
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={desktop !== true || busy}
-                              onClick={() => {
-                                if (!window.confirm(disconnectAccountConfirmation(card.label, account, accountIndex))) return;
-                                disconnectAccount(card.slug, account.id);
-                              }}
-                              className="rounded-md px-2 py-1 text-[11px] text-ink-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-40"
-                              aria-label={`Disconnect ${accountDisplayName(account, card.label, accountIndex)} from ${card.label}`}
-                            >
-                              Disconnect
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {desktop === true && addingAccount && (
-                    <ConnectLabelForm
-                      key={`${card.slug}:${labelForm.opened}`}
-                      compact
-                      id={card.slug}
-                      service={card.label}
-                      initial={labelForm.initial}
-                      busy={busy}
-                      {...connectorLabelFormCopy({ service: card.label, hasAccounts: accounts.length > 0, reconnecting: labelForm.reconnect?.slug === card.slug })}
-                      onInvalid={(message) => setError(message)}
-                      onConfirm={(alias) => void connect(card.slug, connectorAuthorizeBody(labelForm, card.slug, alias))}
-                      onCancel={() => cancelAlias(card.slug)}
-                    />
-                  )}
-                </div>
-              );
+    const serviceStatus = status[card.slug];
+    const pending = serviceStatus?.pending;
+    const failed = /^(expired|failed)$/i.test(serviceStatus?.status ?? "");
+    const accounts = serviceStatus?.accounts ?? [];
+    const included = card.noAuth === true || (serviceStatus?.connected === true && !accounts.length && !pending && !failed);
+    const addingAccount = labelForm.slug === card.slug && !pending;
+    const busy = busySlug === card.slug;
+    const reconnect = !pending && accounts.find(account => account.needsReconnect || !/^active$/i.test(account.status) || (serviceStatus?.needsReconnect && accounts.length === 1));
+    const needsSignIn = !pending && (failed || serviceStatus?.needsReconnect || reconnect);
+    const expanded = opened === card.slug || addingAccount || embedded || tab === "connected" || pending;
+    const ready = inventoryPhase === "ready";
+    const primary = <Button className={`${ON_CARD.button} ${ON_CARD.buttonHover}`} data-connector-action={card.slug} disabled={desktop !== true || !configured || !ready || busy || included}
+      title={desktop !== true ? "Manage connections in the desktop app" : undefined}
+      onClick={() => {
+        const action = connectorPrimaryAction({ pending, pendingUrl: pendingUrls[card.slug] });
+        if (action === "label-account") {
+          labelFormEvent({ type: "label-account", slug: card.slug });
+          return;
+        }
+        labelFormEvent({ type: "close" });
+        setError(null);
+        if (action === "continue") void openConnectUrl(pendingUrls[card.slug]).catch(e => setError(e.message));
+        else { void refreshStatus([card.slug]); startPolling(card.slug); }
+      }}>
+      {busy ? <Loader2 aria-label={t("connectedApps.lock.loading")} size={13} className="animate-spin" /> :
+        !pending && !failed && !accounts.length && ready && !included ? t(needsSignIn ? "connectorHealth.reconnect" : "ux.face-g6a.apps.connect") :
+        connectorActionLabel(inventoryPhase, { busy, included, canContinue: Boolean(pending && pendingUrls[card.slug]), pending, hasAccounts: accounts.length > 0, failed })}
+    </Button>;
+    const reconnectButton = (account: typeof accounts[number], index: number) => (
+      <Button data-connector-reconnect={card.slug} disabled={desktop !== true || busy}
+        onClick={() => {
+          setError(null);
+          labelFormEvent({ type: "reconnect", slug: card.slug, accountId: account.id, alias: account.alias });
+        }} aria-label={`Reconnect ${accountDisplayName(account, card.label, index)} for ${card.label}`}>
+        {t("connectorHealth.reconnect")}
+      </Button>
+    );
+    const unchecked = stale || !ready || accounts.some(account => "checkState" in account && account.checkState === "unverified");
+    const connected = accounts.length > 0 && !pending && !needsSignIn;
+    return <Row key={card.slug} lead={<ServiceIcon card={card} />}
+      title={<span data-connector-slug={card.slug}>{card.label}</span>}
+      meta={<span title={pending || (failed && !accounts.length) ? undefined : card.blurbFull ?? card.blurb}>
+        {pending ? pendingUrls[card.slug] ? "Finish setup in your browser" : "Finish setup in your browser, or disconnect the pending account below to start again"
+          : failed && !accounts.length ? (/^failed$/i.test(serviceStatus?.status ?? "") ? "Authorization failed. Try again." : "Authorization expired. Try again.")
+          : needsSignIn ? t("ux.face-g6a.apps.state.signIn") : card.blurb}
+      </span>}
+      trail={connected ? <><Badge tone={unchecked ? undefined : "ok"}>{t(unchecked ? "ux.face-g6a.apps.unchecked" : "ux.face-g6a.apps.state.connected")}</Badge><ChevronRight className="lk-ico" /></> : included ? <Badge>{t("ux.face-g6a.apps.included")}</Badge> : undefined}
+      onOpen={accounts.length > 0 && tab !== "connected" && !embedded && !pending ? () => setOpened(opened === card.slug ? null : card.slug) : undefined}
+      actions={reconnect && !expanded ? reconnectButton(reconnect, accounts.indexOf(reconnect)) : !connected && !included && (inventoryPhase !== "loading" || pending) ? primary : undefined}>
+      {card.slug === "outlook" && !connected && <p className="lk-meta">{t("botEmail.outlookAdmin")}</p>}
+      {card.signIn === "own" && !accounts.length && !pending && <p className="lk-meta" title="Connecting opens a page where you enter them.">{NEEDS_OWN_SIGN_IN_SHORT}</p>}
+      {expanded && accounts.length > 0 && <div className="space-y-2 py-2">
+        {!CONNECTOR_SAFE_READS[card.slug] && <p className="lk-meta">{t("ux.face-g6a.apps.check")}</p>}
+        {accounts.map((account, accountIndex) => {
+          const active = /^active$/i.test(account.status);
+          const needsReconnect = account.needsReconnect === true || !active || account === reconnect;
+          const unverified = "checkState" in account && account.checkState === "unverified";
+          return <div key={account.id} className={`flex flex-wrap items-center gap-2 rounded-lg ${ON_CARD.accountRow} p-2`}>
+            <div className="min-w-0 flex-auto">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-medium">
+                {active && !needsReconnect && ready && !stale && !unverified && <Check size={13} className="shrink-0 text-success" />}
+                <span className="truncate">{accountDisplayName(account, card.label, accountIndex)}</span>
+              </div>
+              <ConnectedAccountLine id="" status={needsReconnect ? "needs reconnecting" : stale || !ready ? t("ux.face-g6a.apps.unchecked") : unverified ? t("connectorHealth.unverified", { app: card.label }) : account.status.toLowerCase()} />
+            </div>
+            {needsReconnect && reconnectButton(account, accountIndex)}
+            <Button kind="quiet" disabled={desktop !== true || busy} onClick={() => {
+              if (window.confirm(disconnectAccountConfirmation(card.label, account, accountIndex))) disconnectAccount(card.slug, account.id);
+            }} aria-label={`Disconnect ${accountDisplayName(account, card.label, accountIndex)} from ${card.label}`}>{t("ux.face-g6a.apps.disconnect")}</Button>
+          </div>;
+        })}
+        {connected && ready && primary}
+      </div>}
+      {desktop === true && addingAccount && (
+        <div className={LABEL_FORM}><ConnectLabelForm
+          key={`${card.slug}:${labelForm.opened}`}
+          compact
+          id={card.slug}
+          service={card.label}
+          initial={labelForm.initial}
+          busy={busy}
+          {...connectorLabelFormCopy({ service: card.label, hasAccounts: accounts.length > 0, reconnecting: labelForm.reconnect?.slug === card.slug })}
+          onInvalid={(message) => setError(message)}
+          onConfirm={(alias) => void connect(card.slug, connectorAuthorizeBody(labelForm, card.slug, alias))}
+          onCancel={() => cancelAlias(card.slug)}
+        /></div>
+      )}
+    </Row>;
   };
 
   const content = (
@@ -1372,67 +1353,37 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         aria-labelledby={embedded ? undefined : "plugins-title"}
         tabIndex={embedded ? undefined : -1}
         data-plugins-embedded={embedded || undefined}
-        className={embedded ? "min-w-0" : cn(BOX_FRAME, "animate-pop-in h-[min(780px,calc(var(--vvh,100dvh)-2rem))] w-full max-w-[1040px] rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/50")}
+        className={embedded ? "min-w-0" : cn(BOX_FRAME, "lk-dialog max-h-full w-full max-w-[720px] max-[520px]:h-full")}
       >
-        {!embedded && <BoxHead className="items-start gap-4 px-6 pb-3 pt-6 sm:px-8 sm:pt-7">
-          <div>
-            <h2 id="plugins-title" className="text-[22px] font-semibold tracking-[-0.01em] text-ink">Connected apps</h2>
-            <p className="mt-1 text-[13px] text-ink-secondary">{desktop === true ? t("ux.lcopyb.connected.subtitleDesktop", { apps: appsClaimFor(catalog?.total, APPS_CLAIM) }) : t("ux.lcopyb.connected.subtitleRemote")}</p>
-          </div>
+        {!embedded && <BoxHead className="lk-dialog-head">
+          <h2 id="plugins-title" className="lk-dialog-title">{t("settings.l1.card.connections.apps")}</h2>
           <div className="flex items-center gap-1">
             {surface === "apps" && lockState === "unlocked" && (
-              <button
-                onClick={() => void loadConnectionInventory(true, true)}
-                disabled={refreshing}
-                className="rounded-lg p-2 text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50"
-                title="Refresh connection status"
-              >
-                <RefreshCw size={17} className={cn((refreshing || revalidating) && "animate-spin")} />
-              </button>
+              <IconButton name={t("imageSettings.refresh")} icon={RefreshCw} disabled={refreshing}
+                className={(refreshing || revalidating) ? "[&>svg]:animate-spin" : undefined} onClick={() => void loadConnectionInventory(true, true)} />
             )}
-            <button
-              onClick={close}
-              aria-label="Close connected apps"
-              className="rounded-lg p-2 text-ink-secondary hover:bg-control hover:text-ink"
-            >
-              <X size={21} />
-            </button>
+            <IconButton data-plugins-close icon={X} name={t("ux.face-g6a.apps.close")} onClick={close} />
           </div>
         </BoxHead>}
-
-        {!embedded && <div className="shrink-0 border-b border-hairline/40 px-6 sm:px-8">
-          <div className="flex gap-6" role="tablist" aria-label={t("ux.lcopyb.connected.tabsLabel")}>
-            {(desktop === true ? ["apps", "mcp"] as const : ["apps"] as const).map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                id={`${tabsId}-surface-${item}`}
-                aria-controls={`${tabsId}-surface-panel-${item}`}
-                tabIndex={surface === item ? 0 : -1}
-                aria-selected={surface === item}
-                onKeyDown={settingsTabKeys}
-                onClick={() => setSurface(item)}
-                className={cn(
-                  "border-b-2 px-0.5 pb-3 pt-1 text-[13.5px] font-medium transition-colors",
-                  surface === item ? "border-accent text-ink" : "border-transparent text-ink-secondary hover:text-ink",
-                )}
-              >
-                {item === "apps" ? "Connected apps" : t("ux.lcopyb.connected.toolsTab")}
-              </button>
-            ))}
-          </div>
-        </div>}
-
+        <BoxBody ref={scrollRef} className={embedded ? "max-h-[36rem] px-1 pb-4" : "lk-dialog-body"}>
+        {!embedded && <>
+          <p className="text-ink-secondary">{desktop === true ? t("ux.lcopyb.connected.subtitleDesktop", { apps: appsClaimFor(catalog?.total, APPS_CLAIM) }) : t("ux.lcopyb.connected.subtitleRemote")}</p>
+          <Tabs label={t("ux.lcopyb.connected.tabsLabel")} value={surface} onPick={setSurface}
+            options={(desktop === true ? ["apps", "mcp"] as const : ["apps"] as const).map(item => ({
+              value: item, label: item === "apps" ? t("settings.l1.card.connections.apps") : t("ux.lcopyb.connected.toolsTab"),
+              id: `${tabsId}-surface-${item}`, panelId: `${tabsId}-surface-panel-${item}`,
+            }))} />
+        </>}
         {!embedded && desktop === true && <div hidden role="tabpanel" id={`${tabsId}-surface-panel-${surface === "apps" ? "mcp" : "apps"}`} aria-labelledby={`${tabsId}-surface-${surface === "apps" ? "mcp" : "apps"}`} />}
-        <div role={embedded ? undefined : "tabpanel"} id={`${tabsId}-surface-panel-${surface}`} aria-labelledby={embedded ? undefined : `${tabsId}-surface-${surface}`} className={embedded ? undefined : "flex min-h-0 flex-1 flex-col"}>
+        <div role={embedded ? undefined : "tabpanel"} id={`${tabsId}-surface-panel-${surface}`} aria-labelledby={embedded ? undefined : `${tabsId}-surface-${surface}`} className="space-y-3">
+        {showRuns && state.routineRuns.some(run => run.status === "failed") && <ReconnectRuns onClose={close} />}
         {surface !== "mcp" && recoveryMessage && (
-          <div role="alert" className="px-6 py-2 text-[13px] text-ink-secondary">
-            <p>{t("connectedApps.recoveryFailed")}</p>
-            <button disabled={readOnly || admissionHeld} className="underline disabled:opacity-50" onClick={() => runNoticeAction("reconnect")}>{t("connectedApps.flux.retry")}</button>
+          <div role="alert" className="lk-meta">
+            <Notice tone="warn" title={t("connectedApps.recoveryFailed")} action={
+              <Button disabled={readOnly || admissionHeld} onClick={() => runNoticeAction("reconnect")}>{t("connectedApps.flux.retry")}</Button>} />
           </div>
         )}
-        {surface !== "mcp" && retryTime && <p role="status" className="px-6 py-2 text-[13px] text-ink-secondary">
+        {surface !== "mcp" && retryTime && <p role="status" className="lk-meta">
           <time dateTime={new Date(admission!.retryAt!).toISOString()} title={new Date(admission!.retryAt!).toISOString()}>
             {t(admission?.status === 429 || admission?.reason === "rate_limited" ? "connectedApps.rateLimitedUntil" : "connectedApps.retryAt", { time: retryTime })}
           </time>
@@ -1440,7 +1391,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         {surface !== "mcp" && showOwnKeyRetiredLine(state.config, { anyConnected: state.config?.composio?.broker === "flux" && Object.values(status).some((entry) => entry.connected) }) && <OwnKeyRetiredLine />}
         {desktop === true && surface === "mcp" ? (
           <Suspense fallback={<div className="flex flex-1 items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary"><Loader2 size={14} className="animate-spin" /> {t("mcp.panel.loading")}</div>}>
-            <McpServersPanel reconnectName={state.pluginReconnect?.slug.startsWith("mcp-") ? state.pluginReconnect.slug.slice(4) : undefined} />
+            <McpServersPanel onReconnected={() => setShowRuns(true)} reconnectName={state.pluginReconnect?.slug.startsWith("mcp-") ? state.pluginReconnect.slug.slice(4) : undefined} />
           </Suspense>
         ) : lockState === "unknown" ? (
           <div className="flex flex-1 items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary">
@@ -1450,154 +1401,40 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           readOnly ? <p className="py-4 text-[13px] text-ink-secondary">{t("ux.lcopyb.connected.subtitleRemote")}</p> : <ConnectedAppsLock onAddFluxKey={addFluxKey} retired={state.config?.composio?.migration?.state === "legacy-retired"} />
         ) : <>
 
-        {stale && (
-          // Say which of the two things is true. Silence here is what makes a
-          // remembered list indistinguishable from a confirmed one.
-          <div className="mx-6 mb-1 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12.5px] text-warning sm:mx-8">
-            <TriangleAlert size={14} className="mt-px shrink-0" />
-            <span>
-              Showing the previous account inventory; connection status could not be checked just now.
-              Refresh connection status before adding another account.
-              {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
-            </span>
-          </div>
-        )}
-
-        <div className={embedded ? "flex min-w-0 flex-col gap-3 pb-3 pt-2" : "flex shrink-0 flex-col gap-3 px-6 pb-4 pt-5 sm:flex-row sm:items-center sm:justify-between sm:px-8"}>
-          <div className={`flex w-fit max-w-full flex-wrap rounded-xl ${ON_CARD.tabs} p-1`} role="tablist" aria-label="Connected apps view">
-            <button
-              role="tab"
-              id={`${tabsId}-marketplace`}
-              aria-controls={`${tabsId}-panel-marketplace`}
-              tabIndex={tab === "marketplace" ? 0 : -1}
-              onKeyDown={settingsTabKeys}
-              aria-selected={tab === "marketplace"}
-              onClick={() => setTab("marketplace")}
-              className={cn(
-                "rounded-lg px-4 py-2 text-[13.5px] transition-colors",
-                tab === "marketplace" ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-              )}
-            >
-              Marketplace
-            </button>
-            <button
-              role="tab"
-              id={`${tabsId}-connected`}
-              aria-controls={`${tabsId}-panel-connected`}
-              tabIndex={tab === "connected" ? 0 : -1}
-              onKeyDown={settingsTabKeys}
-              aria-selected={tab === "connected"}
-              onClick={() => setTab("connected")}
-              className={cn(
-                "rounded-lg px-4 py-2 text-[13.5px] transition-colors",
-                tab === "connected" ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-              )}
-            >
-              Connected{connectedCount > 0 ? ` ${connectedCount}` : ""}
-            </button>
-          </div>
-          <label className={`flex h-11 w-full items-center gap-2.5 rounded-xl ${ON_CARD.search} px-3.5 sm:w-[320px]`}>
-            <Search size={17} className="shrink-0 text-ink-secondary" />
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search apps"
-              aria-label="Search apps"
-              className="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-            />
-          </label>
-          {embedded && <button type="button" data-setting-control="connections-heading"
-            disabled={refreshing || lockState !== "unlocked"} onClick={() => void loadConnectionInventory(true, true)}
-            className="min-h-11 w-fit rounded-lg px-3 text-[13px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50">
-            {t("imageSettings.refresh")}
-          </button>}
+        <div className="flex flex-wrap items-center justify-between gap-3" role="group" aria-label={t("ux.face-g6a.apps.view")}>
+          {embedded ? <div className={`rounded-lg ${ON_CARD.tabs}`}><Tabs label={t("settings.l1.card.connections.apps")} value={tab} onPick={setTab}
+            options={views.map(view => ({ ...view, id: `${tabsId}-${view.value}`, panelId: `${tabsId}-panel-${view.value}` }))} /></div>
+            : <Segmented label={t("settings.l1.card.connections.apps")} value={tab} onPick={setTab} options={views} />}
+          <Field label={t("ux.face-g6a.apps.search")} placeholder={t("ux.face-g6a.apps.search")} icon={Search}
+            className={`min-[520px]:max-w-[240px] ${ON_CARD.search}`} value={search} onChange={event => setSearch(event.target.value)} />
+          {embedded && <Button data-setting-control="connections-heading" icon={RefreshCw} disabled={refreshing || lockState !== "unlocked"}
+            onClick={() => void loadConnectionInventory(true, true)}>{t("imageSettings.refresh")}</Button>}
         </div>
-
-        {/* Two notices about the same fact is one too many: the stale banner
-            above already explains this launch, and "configure your own
-            connection service" is advice for someone who never set one up. */}
-        {/* "Temporarily unavailable" was a lie for the most common way to see
-            this. The managed broker's credentials only arrive from
-            electron/main.mjs when `app.isPackaged`, so EVERY dev run and every
-            `node server/index.ts` lands here permanently — and the copy sent
-            people hunting for an outage that did not exist. It says what is
-            actually true now, and stays true for a packaged user whose broker
-            really is down. */}
-        {/* WHICH Composio account this is talking to, said out loud, and — for
-            an install whose apps still live on Murage's own service — where
-            they are in the move to FluxRouter. There are several possible
-            accounts, they hold different connections, and the app used to
-            switch between them in silence: connecting apps in dev on your own
-            key and then running the release used to empty the list, because
-            the accounts are on the far side of a different project under a
-            different user id and nothing said so.
-
-            Every branch comes from `connectedAppsNotices`, which is pure and
-            takes only what the server reported, so the copy for each state is
-            tested without a renderer. */}
-        {notices.map((notice, index) => {
-          if (notice.kind === "consent") {
-            return (
-              <div key={`consent-${index}`} className="mx-6 mb-1 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3 text-[13px] text-ink sm:mx-8">
-                <div>{notice.body}</div>
-                <div className="mt-2 flex flex-wrap items-center gap-3">
-                  {notice.actions.map((action) => (
-                    <button
-                      key={action.id}
-                      disabled={readOnly || (claiming && action.id === "claim") || (admissionHeld && (action.id === "claim" || action.id === "reconnect"))}
-                      className="font-medium underline underline-offset-2 disabled:opacity-60"
-                      onClick={() => runNoticeAction(action.id)}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-          }
-          return (
-            <div
-              key={`line-${index}`}
-              className={cn(
-                "mx-6 mb-1 text-[12px] sm:mx-8",
-                notice.tone === "warning" ? "rounded-xl bg-warning/10 px-4 py-3 text-[13px] text-warning" : "text-ink-secondary",
-              )}
-            >
-              {notice.text}
-              {notice.action && (
-                <>
-                  {" "}
-                  <button disabled={(readOnly && notice.action.id !== "retry") || (admissionHeld && (notice.action.id === "claim" || notice.action.id === "reconnect"))} className="font-medium underline underline-offset-2 disabled:opacity-50" onClick={() => runNoticeAction(notice.action!.id)}>
-                    {notice.action.label}
-                  </button>
-                </>
-              )}
+        {stale && <p className="lk-meta">
+          Showing the previous account inventory.{" "}
+          {inventoryFailure ?? (revalidating ? "Murage is still checking your connections. Refresh in a moment."
+            : "Refresh connection status before adding another account.")}
+          {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
+        </p>}
+        {notices.map((item, index) => {
+          if (item.kind === "consent") return <Notice key={index} tone="warn" title={item.body}>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {item.actions.map(action => <Button key={action.id} kind={action.id === "claim" ? "primary" : "secondary"}
+                disabled={readOnly || (claiming && action.id === "claim") || (admissionHeld && (action.id === "claim" || action.id === "reconnect"))}
+                onClick={() => runNoticeAction(action.id)}>{action.label}</Button>)}
             </div>
-          );
+          </Notice>;
+          const action = item.action;
+          if (action?.id === "retry") return null;
+          return <Notice key={index} title={item.text} tone={item.tone === "warning" ? "warn" : undefined}
+            action={action && <Button disabled={readOnly || (admissionHeld && (action.id === "claim" || action.id === "reconnect"))}
+              onClick={() => runNoticeAction(action.id)}>{action.label}</Button>} />;
         })}
-        {/* Why this is not the whole catalog, in every mode, with Retry
-            (0.1.61 L17 Part A). The managed path used to fall back to the
-            featured apps without a word. */}
-        {notice && (
-          <div
-            role="status"
-            className={cn(
-              "mx-6 mb-1 flex flex-wrap items-center gap-x-2 text-[12px] sm:mx-8",
-              notice.tone === "warning" ? "rounded-xl bg-warning/10 px-4 py-3 text-[13px] text-warning" : "text-ink-secondary",
-            )}
-          >
-            <span>{notice.text}</span>
-            {notice.retry && (
-              <button type="button" className="font-medium underline underline-offset-2" onClick={() => void loadCatalog(true)}>
-                Retry
-              </button>
-            )}
-          </div>
-        )}
-        {error && <div role="alert" className="mx-6 mt-2 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger sm:mx-8">{error === CACHED_CATALOG_ERROR ? t(CACHED_CATALOG_ERROR) : error}</div>}
-
-        <div hidden role="tabpanel" id={`${tabsId}-panel-${tab === "marketplace" ? "connected" : "marketplace"}`} aria-labelledby={`${tabsId}-${tab === "marketplace" ? "connected" : "marketplace"}`} />
-        <BoxBody ref={scrollRef} role="tabpanel" id={`${tabsId}-panel-${tab}`} aria-labelledby={`${tabsId}-${tab}`} className={embedded ? "max-h-[36rem] px-1 pb-4 pt-5" : "px-6 pb-7 pt-5 sm:px-8"}>
+        {error && <div role="alert"><Notice tone="bad" title={error === CACHED_CATALOG_ERROR ? t(CACHED_CATALOG_ERROR) : error} /></div>}
+        {notice && <Notice tone={notice.tone === "warning" ? "warn" : undefined} title={notice.title} text={notice.text}
+          action={notice.retry && <Button onClick={retry}>{t("connectedApps.flux.retry")}</Button>} />}
+        {embedded && <div hidden role="tabpanel" id={`${tabsId}-panel-${tab === "marketplace" ? "connected" : "marketplace"}`} />}
+        <div role={embedded ? "tabpanel" : undefined} id={`${tabsId}-panel-${tab}`} aria-labelledby={embedded ? `${tabsId}-${tab}` : undefined}>
           {cards === null && tab === "marketplace" ? (
             <div className="flex items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary">
               <Loader2 size={14} className="animate-spin" /> Loading catalog…
@@ -1605,44 +1442,31 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           ) : browsing ? (
             <div>
               <div className="mb-3 flex items-center gap-3 text-[12px] font-medium text-ink-secondary">
-                <button type="button" onClick={() => { setBrowseAll(false); if (allApps.failed) setAllApps({ items: [], next: null, total: null, loading: false, done: false }); }} className="flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-control hover:text-ink">
-                  <ArrowLeft size={13} /> Featured
-                </button>
-                <span>All apps{allApps.total ? ` (${allApps.total.toLocaleString("en-US")})` : ""}</span>
+                <Button kind="quiet" icon={ArrowLeft} onClick={() => { setBrowseAll(false); if (allApps.failed) setAllApps({ items: [], next: null, total: null, loading: false, done: false }); }}>
+                  {t("ux.face-g6a.apps.back")}
+                </Button>
+                <span>{t("ux.face-g6a.apps.all")}{allApps.total ? ` (${allApps.total.toLocaleString("en-US")})` : ""}</span>
               </div>
-              {allApps.failed && (
-                <div role="status" className="mb-3 flex flex-wrap items-center gap-x-2 rounded-xl bg-warning/10 px-4 py-3 text-[13px] text-warning">
-                  <span>The full list of apps is not available yet.</span>
-                  <button
-                    type="button"
-                    className="font-medium underline underline-offset-2"
-                    onClick={() => {
-                      setAllApps({ items: [], next: null, total: null, loading: false, done: false });
-                      void loadCatalog(true);
-                    }}
-                  >
-                    Retry
-                  </button>
-                </div>
-              )}
-              <VirtualRows
+              {allApps.failed && !notice?.retry && <Notice tone="warn" title="The full list of apps is not available yet."
+                action={<Button onClick={retry}>{t("connectedApps.flux.retry")}</Button>} />}
+              <VirtualRows estimate={56}
                 count={Math.ceil(Math.max(allAppsShown.length, allApps.done ? 0 : allAppsShown.length + 1) / columns)}
                 scrollRef={scrollRef}
                 onRange={(_first, last) => {
                   if (!allApps.done && last * columns >= allAppsShown.length - 40) loadMoreApps();
                 }}
                 renderRow={(line) => (
-                  <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
+                  <ul className={grid}>
                     {Array.from({ length: columns }, (_unused, column) => {
                       const card = allAppsShown[line * columns + column];
-                      if (card) return <div key={card.slug}>{appRow(card)}</div>;
+                      if (card) return appRow(card);
                       return allApps.done ? null : (
-                        <div key={`loading-${column}`} className="flex min-h-[88px] items-center gap-2 border-b border-hairline/35 px-1 py-4 text-[12.5px] text-ink-secondary">
+                        <li key={`loading-${column}`} className="flex min-h-14 items-center gap-2 border-b border-hairline/35 px-1 py-4 text-[12.5px] text-ink-secondary">
                           <Loader2 size={13} className="animate-spin" /> Loading apps…
-                        </div>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ul>
                 )}
               />
             </div>
@@ -1650,53 +1474,38 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
             <div>
               <div className="mb-3 flex items-center justify-between gap-3 text-[12px] font-medium text-ink-secondary">
                 <span>
-                  {tab === "connected" ? "Your connections" : query ? (searchResults.loading ? "Searching all apps…" : `Search results${searchResults.total > visible.length ? ` (${searchResults.total.toLocaleString("en-US")})` : ""}`) : "Featured apps"}
+                  {tab === "connected" ? t("ux.face-g6a.apps.yours") : query ? (searchResults.loading ? "Searching all apps…" : `Search results${searchResults.total > visible.length ? ` (${searchResults.total.toLocaleString("en-US")})` : ""}`) : t("ux.face-g6a.apps.featured")}
                 </span>
                 {tab === "marketplace" && !query && catalog?.allApps && (
-                  <button type="button" onClick={() => setBrowseAll(true)} className="rounded-md px-1.5 py-1 text-accent hover:bg-control">
-                    {browseAllParts ? t(`plugins.browseAll.${browseAllParts.form}` as LocaleKey, { count: browseAllParts.count }) : t("plugins.browseAll.fallback")}
+                  <button type="button" onClick={() => setBrowseAll(true)} className="min-h-8 text-ink max-[520px]:min-h-11">
+                    <span className="border-b border-current">{browseAllParts ? t(`plugins.browseAll.${browseAllParts.form}` as LocaleKey, { count: browseAllParts.count }) : t("plugins.browseAll.fallback")}</span>
                   </button>
                 )}
               </div>
-              {tab === "marketplace" && query && !searchResults.loading && (searchResults.partial || searchResults.failed) && (
+              {tab === "marketplace" && query && !notice?.retry && !searchResults.loading && (searchResults.partial || searchResults.failed) && (
                 <p role="status" className="mb-3 text-[12.5px] text-ink-secondary">
                   {searchResults.failed ? "Search could not reach the full list of apps." : "Searching featured apps only while the full list loads."}{" "}
-                  <button type="button" className="font-medium underline underline-offset-2" onClick={() => void loadCatalog(true)}>Retry</button>
+                  <Button onClick={retry}>{t("connectedApps.flux.retry")}</Button>
                 </p>
               )}
               {tab === "connected" && connectedSummary.note && (
                 <p role="status" className="mb-3 text-[12.5px] text-ink-secondary">{connectedSummary.note}</p>
               )}
-              <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
-                {visible.map((card) => <div key={card.slug}>{appRow(card)}</div>)}
-              </div>
+              <ul className={grid}>
+                {visible.map(appRow)}
+              </ul>
             </div>
           )}
           {!browsing && (cards !== null || tab === "connected") && visible.length === 0 && !(query && searchResults.loading) && (
-            <div className="flex min-h-56 flex-col items-center justify-center text-center">
-              <div className="text-[14px] font-medium text-ink">
-                {tab === "connected" ? connectedEmptyCopy.title : "No apps found"}
-              </div>
-              <div className="mt-1 text-[12.5px] text-ink-secondary">
-                {tab === "connected" ? connectedEmptyCopy.description : "Try a different search."}
-              </div>
-              {tab === "connected" && inventoryPhase === "error" && (
-                <button
-                  type="button"
-                  disabled={refreshing}
-                  onClick={() => void loadConnectionInventory(true, true)}
-                  className={`mt-4 flex items-center gap-1.5 rounded-lg ${ON_CARD.button} px-3 py-2 text-[12.5px] text-ink transition-colors ${ON_CARD.buttonHover} disabled:opacity-50`}
-                >
-                  <RefreshCw size={13} className={cn(refreshing && "animate-spin")} />
-                  Retry
-                </button>
-              )}
-            </div>
+            <EmptyState icon={Search} title={tab === "connected" ? connectedEmptyCopy.title : t("ux.face-g6a.apps.noMatches")}
+              text={tab === "connected" ? connectedEmptyCopy.description : t("ux.face-g6a.apps.otherSearch")}
+              actions={tab === "connected" && inventoryPhase === "error" && !unreachable &&
+                <Button icon={RefreshCw} disabled={refreshing} onClick={() => void loadConnectionInventory(true, true)}>Retry</Button>} />
           )}
-        </BoxBody>
-
+        </div>
         </>}
         </div>
+        </BoxBody>
       </div>
   );
   return embedded ? content : <PluginsModal dialogRef={dialogRef} lockState={lockState} close={close}>{content}</PluginsModal>;

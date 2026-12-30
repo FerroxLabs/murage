@@ -1,4 +1,5 @@
 import "../shared/win-hide-child-process.mjs";
+import { pinEngineAccount } from "./engine-account-env.ts";
 import { isReadOnly } from "./read-only-start.ts";
 import { stripWorkspaceCredentialEnv, WORKSPACE_CREDENTIAL_ENV } from "./workspace-credential-env.ts";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
@@ -159,12 +160,14 @@ let scanDirsOverride: readonly string[] | null = null;
 /** The install locations augmentedPath() scans on this platform. The ONLY
  * place either list is read, so the test seam below has exactly one place to
  * take effect and cannot drift away from what production scans. */
+export const managedBins = new Map<string, string>();
+
 function installScanDirs(): string[] {
   if (scanDirsOverride !== null) return [...scanDirsOverride];
   // Both platforms scan their standard install locations; only the
   // login-shell probe stays unix-only, since Windows has no equivalent
   // rc file to source.
-  return process.platform === "win32" ? windowsKnownDirs() : knownDirs();
+  return [...(process.platform === "win32" ? windowsKnownDirs() : knownDirs()), ...managedBins.values()];
 }
 
 /**
@@ -265,6 +268,7 @@ function mergePaths(parts: string[]): string {
 // environment, captured the way the owner's terminal gets it, once per server
 // process per account shell, awaited before the first engine spawn.
 
+const NOT_UNDER_TEST = "not captured under test";
 /** One validated capture: the whole exported map, and where it came from. */
 export interface OwnerEnv {
   env: Readonly<Record<string, string>>;
@@ -443,7 +447,7 @@ function readKept(shell: string): Record<string, string> | null {
  * on it) and the capture resolves at once, never waiting for a pipe that a
  * daemonised rc-file child may hold open. Only the group this call spawned
  * is ever signalled. */
-function runCapture(shell: string): Promise<{ env: Record<string, string> } | { cause: string }> {
+function runCapture(shell: string, timeout = CAPTURE_MS): Promise<{ env: Record<string, string> } | { cause: string }> {
   const mark = `__MURAGE_ENV_${randomBytes(12).toString("hex")}__`;
   const script = `printf '%s' "$MURAGE_ENV_MARK"; env -0; printf '%s' "$MURAGE_ENV_MARK"`;
   // H110 H3: the owner's login shell and rc files never receive a secret Murage holds, so the capture cannot carry one back.
@@ -452,7 +456,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
   if (process.platform === "win32") {
     // reached only with a named shell (tests): Windows has no terminal job control, and detached would open a console
     return new Promise((resolve) => {
-      const child = execFile(shell, ["-l", "-i", "-c", script], withHideInherit({ timeout: CAPTURE_MS, maxBuffer: CAPTURE_BYTES, encoding: "utf8", env }), (error, stdout) => {
+      const child = execFile(shell, ["-l", "-i", "-c", script], withHideInherit({ timeout, maxBuffer: CAPTURE_BYTES, encoding: "utf8", env }), (error, stdout) => {
         if (error) return resolve({ cause: error.killed ? "it took too long" : `the shell exited with ${String((error as { code?: unknown }).code ?? "an error")}` });
         const read = readCapture(stdout, mark);
         resolve(read ? { env: read } : { cause: "its output could not be read whole" });
@@ -489,7 +493,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
       settle({ env: read });
       stopCapture();
     };
-    const timer = setTimeout(() => { stopCapture(); settle({ cause: "it took too long" }); }, CAPTURE_MS);
+    const timer = setTimeout(() => { stopCapture(); settle({ cause: "it took too long" }); }, timeout);
     try {
       child = spawn(shell, ["-l", "-i", "-c", script], withHideInherit({ detached: true, stdio: ["ignore", "pipe", "pipe"], env }));
     } catch (error) {
@@ -522,7 +526,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
  * live on every spawn (as 1.0.2 did), never kept from the first one: a frozen
  * copy would hand later engines names Murage has since changed or removed.
  */
-export async function captureOwnerEnv(options: { shell?: string } = {}): Promise<OwnerEnv> {
+export async function captureOwnerEnv(options: { shell?: string; deadline?: number } = {}): Promise<OwnerEnv> {
   const at = generation;
   if (process.platform === "win32" && !options.shell) {
     const env = { ...(process.env as Record<string, string>), PATH: augmentedPath() };
@@ -531,11 +535,16 @@ export async function captureOwnerEnv(options: { shell?: string } = {}): Promise
     return current;
   }
   if (current?.capture === "session" && current.generation === at) return current;
-  if (pending && pending.generation === at) return pending.run;
+  if (pending && pending.generation === at) {
+    const result = await pending.run;
+    // A discovery already in flight can use a shorter budget than the installer.
+    if (result.capture !== "fallback" || !options.deadline || Date.now() >= options.deadline) return result;
+    return captureOwnerEnv(options);
+  }
   const run: Promise<OwnerEnv> = (async (): Promise<OwnerEnv> => {
     const shell = options.shell ?? accountShell();
     // under test only a named shell is run: never the account's real startup files
-    const result = process.env.VITEST && !options.shell ? { cause: "not captured under test" } : await runCapture(shell);
+    const result = process.env.VITEST && !options.shell ? { cause: NOT_UNDER_TEST } : await runCapture(shell, options.deadline ? Math.max(1, options.deadline - Date.now()) : CAPTURE_MS);
     // invalidated while it ran: this capture is discarded unpublished, and the caller gets one from the new generation
     if (generation !== at) return captureOwnerEnv(options);
     if ("env" in result) {
@@ -559,6 +568,22 @@ export async function captureOwnerEnv(options: { shell?: string } = {}): Promise
   })().finally(() => { if (pending?.run === run) pending = null; });
   pending = { generation: at, run };
   return run;
+}
+
+/** The capture for a question about the account (status, model list, sign-in): one that failed is not run again here. The next
+ *  engine launch and Check again do that. */
+export async function ownerEnvOnce(): Promise<OwnerEnv> {
+  return process.platform !== "win32" && current?.generation === generation && current.cause !== NOT_UNDER_TEST ? current : captureOwnerEnv();
+}
+
+/** The login shell is being read right now. */
+export function ownerEnvPending(): boolean {
+  return pending?.generation === generation;
+}
+
+/** The login shell could not be read, so which account a later chat gets is not known for sure. */
+export function ownerEnvUnread(owner: OwnerEnv): boolean {
+  return owner.capture !== "session" && owner.cause !== NOT_UNDER_TEST;
 }
 
 /** The last capture's state, for the Engines panel line. */
@@ -609,7 +634,7 @@ export function findCliCandidates(name: string): string[] {
     if (!dir) continue;
     for (const ext of exts) {
       const p = join(dir, name + ext);
-      if (existsSync(p)) {
+      if (isCliExecutable(p)) {
         out.push(p);
         break;
       }
@@ -662,6 +687,13 @@ export function splitCliString(cli: string): string[] {
   }
   if (cur) out.push(cur);
   return out;
+}
+
+export function isCliExecutable(file: string): boolean {
+  try {
+    accessSync(file, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return statSync(file).isFile();
+  } catch { return false; }
 }
 
 function isFile(p: string): boolean {
@@ -959,6 +991,15 @@ export function bundledFuigoPath(
   return join(directory, fuigoExecutableName(platform));
 }
 
+/** A mounted Murage resource belongs to one AppImage launch, including mounts saved by older releases. */
+export function isAppImageFuigo(cli: string, bundled: string | null | undefined): boolean {
+  if (process.platform !== "linux" || !bundled || !isAbsolute(cli)) return false;
+  const mount = dirname(dirname(dirname(cli)));
+  if (cli !== join(mount, "resources", "fuigo", "fuigo")) return false;
+  if (cli === bundled) return mount === process.env.APPDIR || basename(mount).startsWith(".mount_");
+  return /^\.mount_Murage/i.test(basename(mount)) && !existsSync(cli);
+}
+
 export interface ResolvedEngineBinary {
   /** Absolute path to spawn. */
   command: string;
@@ -980,6 +1021,7 @@ function fuigoVersion(binary: string): number[] | null {
     if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
     // An engine probe (Rule 74c launch clause): posix, a session of its own, so neither the binary nor a descendant has
     // a controlling terminal; win32, a hidden console, never detached. stdin is a pipe closed at once.
+    pinEngineAccount(env);
     const result = spawnSync(absolute, ["--version"], withHideInherit({
       env, encoding: "utf8", timeout: 3000, windowsHide: true, maxBuffer: 16 * 1024, input: "", stdio: ["pipe", "pipe", "pipe"], ...(process.platform === "win32" ? {} : { detached: true }),
     }));

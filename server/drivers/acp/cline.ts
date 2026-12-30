@@ -196,6 +196,7 @@ export const clineSupport: AcpSupport = {
     const auth = savedProvider(env, config)?.auth;
     return auth === "key" || auth === "oauth";
   },
+  loginFiles: (env, config) => [clineSettingsPath(env, config)],
   requireAuthenticationBeforeSpawn: true,
   // One pinned id: Cline runs the model chosen in `cline auth`, set on the session.
   resolveTurnModel(_model, env, config) {

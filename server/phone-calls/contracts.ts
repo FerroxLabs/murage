@@ -8,7 +8,11 @@ import type { PhoneErrorCode } from "./vapi-adapter.ts";
 
 export const PHONE_BOT_DEFAULT = true;
 export const ANALYSIS_GRACE_MS = 60 * 60 * 1000;
-export const CALL_TEMPLATE_VERSION = 1;
+/** What a new caller is built with. 2: the caller moved off gpt-4o, which OpenAI ends on 2027-01-14. */
+export const CALL_TEMPLATE_VERSION = 2;
+/** The first version with the call conduct rules (D5 5.8b). An older caller is saved again before it may call; from this version on only the
+ *  model of the saved caller is changed, in place, and it goes on calling meanwhile. */
+export const CALL_CONDUCT_VERSION = 1;
 export const PHONE_MENU_REASON = "phone_menu";
 
 export type CallPurpose = "book" | "cancel" | "ask";

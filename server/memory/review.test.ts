@@ -461,3 +461,14 @@ describe("the eligibility rules", () => {
     expect(memoryEligibility(w.db, get(everyday))).toMatchObject({ decision: "refuse", reasons: ["source-gone"] });
   });
 });
+
+it("O3 Later read-back and Undo use the version on screen", async () => {
+  const w = world(), id = w.candidate("The report goes out on Mondays");
+  await w.act({ action: "review-later", actionId: uid(), id, version: 1 });
+  const inspect = () => w.act({ action: "inspect", id, version: 1 });
+  expect((await inspect()).later).toBe(true);
+  await expect(w.act({ action: "review-back", id, version: 2 })).rejects.toThrow("MEMORY_VERSION_CONFLICT");
+  expect((await inspect()).later).toBe(true);
+  await w.act({ action: "review-back", id, version: 1 });
+  expect((await inspect()).later).toBe(false);
+});

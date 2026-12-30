@@ -32,6 +32,8 @@ beforePack: ./scripts/signal-packaging.mjs
 # ELECTRON_RUN_AS_NODE (the agentcal-hq pattern).
 files:
   - electron/**
+  - scripts/sidepanel-mock/fonts/Inter-Variable.ttf
+  - scripts/sidepanel-mock/fonts/OFL.txt
   - server/testing/safe-wipe.mjs
   - src/locales/en.json
   - src/locales/de.json
@@ -142,29 +144,32 @@ extraResources:
   # licence and copyright notice travel with the distribution, so they do.
   - from: third_party/models-dev
     to: licenses/models-dev
-  # Silero VAD (MIT, public/vad/silero_vad.onnx), the Instrument Serif font
-  # (SIL OFL 1.1, bundled in the renderer): each license requires its text to
+  # Silero VAD (MIT, public/vad/silero_vad.onnx), the Instrument Serif
+  # and Inter fonts (SIL OFL 1.1, bundled in the renderer): each license requires its text to
   # travel with the distribution.
   - from: third_party/silero-vad
     to: licenses/silero-vad
   - from: third_party/instrument-serif
     to: licenses/instrument-serif
+  - from: third_party/inter
+    to: licenses/inter
   # xterm.js (MIT, @xterm/xterm, bundled in the renderer): the Cloud-home engine
   # sign-in terminal. Its licence text travels with the distribution.
   - from: third_party/muse-code-sdk
     to: licenses/muse-code-sdk
   - from: third_party/xterm
     to: licenses/xterm
-  # WhatsApp channel: Baileys (MIT), its libsignal dependency (GPL-3.0, full
-  # text must travel), and the MIT Hermes Agent / OpenClaw code it adapts.
+  # PDF.js (Apache-2.0, pdfjs-dist, bundled in the renderer) with its character
+  # maps, two fonts and two picture decoders: the PDF preview in Files.
+  - from: third_party/pdfjs
+    to: licenses/pdfjs
+  # WhatsApp channel: Baileys (MIT), its runtime's licence texts, and the MIT Hermes Agent / OpenClaw code it adapts.
   - from: dist-server/licenses/whatsapp
     to: licenses/whatsapp-runtime
   - from: licenses/signal-runtime
     to: licenses/signal-runtime
   - from: third_party/baileys
     to: licenses/baileys
-  - from: third_party/libsignal-node
-    to: licenses/libsignal-node
   - from: third_party/hermes-agent
     to: licenses/hermes-agent
   - from: third_party/openclaw
@@ -311,6 +316,8 @@ mac:
       to: cua-driver
     - from: dist-native/${arch}/cua-sdk
       to: cua-sdk
+    - from: dist-native/cua-previous/${arch}
+      to: cua-previous
     - from: dist-native/cloudflared/darwin-${arch}/cloudflared
       to: cloudflared/cloudflared
     # The bundled Fuigo engine, so a fresh install has a working engine with
@@ -338,6 +345,14 @@ dmg:
   # A short notice pointing at the Terms of Service and Privacy Policy; the
   # legal text itself is never embedded (see build/license.txt).
   license: build/license.txt
+  # The picture leaves clear, light places for the two icons and their labels.
+  # build/dmg-background@2x.png is picked up by itself.
+  background: build/dmg-background.png
+  iconSize: 128
+  iconTextSize: 13
+  contents:
+    - { x: 178, y: 176, type: file }
+    - { x: 482, y: 176, type: link, path: /Applications }
   # ${arch} is load-bearing: without it the x64 dmg silently overwrites
   # the arm64 one when both arches build (this section overrides both the
   # top-level and mac-level artifactName, so it must carry the arch itself)
@@ -366,12 +381,14 @@ win:
         - "!@img/sharp-!(win32-${arch}|libvips-win32-${arch})/**"
         - "!**/*.d.{ts,cts,mts}"
         - "!**/.turbo/**"
-    # Windows computer-use driver (DESIGN 1022-cua-windows D2): exactly two per-file entries, never the folder: a folder
+    # Windows computer-use driver (DESIGN 1022-cua-windows D2): only per-file entries, never the folder: a folder
     # copy is re-signed with Murage's certificate under forceCodeSigning and breaks the pinned bytes.
     - from: dist-native/cua-win32-x64/cua-driver.exe
       to: cua-win32-x64/cua-driver.exe
-    - from: dist-native/cua-win32-x64/cua-cursor-theme.exe
-      to: cua-win32-x64/cua-cursor-theme.exe
+    - from: dist-native/cua-previous-win32-x64/cua-driver.exe
+      to: cua-previous-win32-x64/cua-driver.exe
+    - from: dist-native/cua-previous-win32-x64/cua-cursor-theme.exe
+      to: cua-previous-win32-x64/cua-cursor-theme.exe
     # The beforePack hook removes the tree AND individual EXEs for null G0.
     - from: dist-native/signal-runtime/win32-x64
       to: signal-runtime
@@ -544,6 +561,8 @@ linux:
       to: memory-model
     - from: dist-native/cua-linux-x64
       to: cua-linux-x64
+    - from: dist-native/cua-x11.so
+      to: cua-x11.so
     - from: dist-native/backup-age-linux
       to: backup-tools
       filter:

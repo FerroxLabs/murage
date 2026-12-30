@@ -9,6 +9,7 @@ const { messages, captureMessages, fallback, sentence, undoRetry, restoreRetry }
 
 test("backup folder permissions and invalid key locations have plain actionable copy", () => {
   for (const action of [undefined, "backup", "backup-encrypted"]) {
+    assert.match(sentence("BACKUP_PATH_TOO_LONG", { action }), /too long.*shorter.*folder/i);
     assert.equal(sentence("BACKUP_FOLDER_NOT_WRITABLE", { action }), "Murage can't write a file the backup needs. Choose a backup folder you can write to, or fix the permissions on that folder and on the folder that holds Murage's data.");
     assert.equal(sentence("BACKUP_RECOVERY_KEY_LOCATION_INVALID", { action }), "That location can't be used. Choose another folder; nothing was saved.");
   }
@@ -109,21 +110,26 @@ test("skipped items read the same on the Backup mode page and the Backups page",
     { count: 1, items: [{ path: "workspaces/b1/linked", reason: "linked-folder" }] },
     { count: 2, items: [{ path: "config.json.bak-20260918-openaicompat", reason: "unrecognised" }, { path: "env copy", reason: "unrecognised" }] },
     { count: 2, items: [{ path: "messages.db", reason: "recovered-rows" }, { path: "attachments/x", reason: "special" }] },
+    { count: 2, items: ["notify-origin.json", "notify-surfaces.json"].map(path => ({ path, reason: "unrecognised" })) },
     null, { count: 0, items: [] },
   ];
+  for (const sample of samples.filter(sample => sample?.count)) {
+    assert.equal(context.murageRecoveryMessages.skippedLines(sample).at(-1), "Backups exclude documents saved only inside a Local VM.");
+  }
   for (const sample of samples) assert.deepEqual([...context.murageRecoveryMessages.skippedLines(sample)], backupSkippedLines(sample));
+  assert.match(backupSkippedLines(samples[5])[0], /notify-origin.json \(notification defaults\).*notify-surfaces.json \(your notification settings\)/);
   // GitHub #50: rows SQLite recovered stay on this computer, and the owner reads exactly that.
-  assert.deepEqual(backupSkippedLines(samples[4]), ["Recovered database fragments were not included. They are still on this computer.", "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).", "Everything else was backed up."]);
+  assert.deepEqual(backupSkippedLines(samples[4]), ["Recovered database fragments were not included. They are still on this computer.", "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).", "Backups exclude documents saved only inside a Local VM."]);
   // 1.0.4: a name Murage does not recognise is left out, and the line says only that, and where it is.
   assert.deepEqual(backupSkippedLines(samples[3]), [
     "Skipped 2 items in Murage's data folder: config.json.bak-20260918-openaicompat (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters), env copy (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters).",
-    "Everything else was backed up.",
+    "Backups exclude documents saved only inside a Local VM.",
   ]);
   for (const line of samples.flatMap(sample => backupSkippedLines(sample))) assert.doesNotMatch(line, /current file is backed up|[Kk]ept in the backup|\b(?:un)?safe(?:ty)?\b/);
   assert.deepEqual(backupSkippedLines(samples[0]), [
     "Skipped 2 items in Mira's folder: site/node_modules (installed packages or a cache, reinstall them after a restore), notes 10:30.md (couldn't be read).",
     "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).",
-    "Everything else was backed up.",
+    "Backups exclude documents saved only inside a Local VM.",
   ]);
   for (const line of samples.flatMap(sample => backupSkippedLines(sample))) assert.doesNotMatch(line, /—|[A-Z]{2,}_[A-Z_]+/);
 });
@@ -172,5 +178,15 @@ test("core carry refusals give retry guidance for a busy file and support guidan
       assert.match(support, /^This installation's older memory file/);
       assert.match(support, /Keep using the restored copy/);
     } else assert.match(support, /^The backup's older memory file/);
+  }
+});
+
+test("deep backups and held restore folders say how to continue", () => {
+  assert.match(sentence("BACKUP_FOLDER_TOO_LONG", { action: "backup-encrypted" }), /folder.*too long.*shorter/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY", { action: "restore" }), /2 seconds.*original.*try again/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY_UNDO", { action: "restore" }), /2 seconds.*original.*Undo a restore/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY_UNDO", { action: "rollback" }), /Undo a restore/);
+  for (const action of ["restore-separate", "restore-encrypted-new"]) {
+    assert.doesNotMatch(sentence("RESTORE_FOLDER_BUSY_UNDO", { action }), /Undo a restore/);
   }
 });

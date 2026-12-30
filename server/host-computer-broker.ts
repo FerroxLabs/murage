@@ -1,11 +1,14 @@
 // Host CUA is shared, but ordinary model turns are not computer operations.
-// Keep the trusted driver behind the harness and reserve it only while an
-// admitted tool call (including transport cleanup) is actually outstanding.
+// The harness reserves the screen across input calls and retains an outstanding
+// action claim until a reply or confirmed driver exit, even after Stop.
+import type { WindowRow } from "./screen-bind.ts";
+import { takeScreenLock } from "./screen-lock.ts";
 import { startHeadlessEngine, type EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { currentUpstreamAccounting } from "./memory/upstream-reader.ts";
 import { devCuaDriverExited, pinDevCuaDriver } from "../shared/cua-dev-stuck.mjs";
 import { verifyExeIdentity } from "../shared/cua-driver-identity.mjs";
-import { WINDOWS_DRIVER_SHA256 } from "../shared/cua-driver-windows-pins.mjs";
+import { win32 } from "node:path";
+import { WINDOWS_DRIVER_SHA256, WINDOWS_PREVIOUS } from "../shared/cua-driver-windows-pins.mjs";
 
 export type HostComputerSpec = { command: string; args: string[]; env: Record<string, string>; platform?: string; generation?: string; devAttachedSocket?: string };
 /** DESIGN 1022-cua-windows D6 b: before each NEW MCP child of a win32 descriptor, the exe is hashed through one fd and
@@ -14,7 +17,8 @@ export type HostComputerSpec = { command: string; args: string[]; env: Record<st
  * read the file now, e.g. a scanner holds it: that one call fails, retryable, nothing is stopped). */
 export type SpawnVerifier = (command: string) => Promise<"ok" | "integrity" | "busy">;
 const verifyWindowsDriver: SpawnVerifier = async (command) => {
-  const answer = await verifyExeIdentity(command, WINDOWS_DRIVER_SHA256, undefined, { exclusive: false });
+  const pin = win32.basename(win32.dirname(command)) === "cua-previous-win32-x64" ? WINDOWS_PREVIOUS.driver : WINDOWS_DRIVER_SHA256;
+  const answer = await verifyExeIdentity(command, pin, undefined, { exclusive: false });
   if (answer.ok) return "ok";
   return answer.reason === "busy" || answer.reason === "unreadable" ? "busy" : "integrity";
 };
@@ -84,10 +88,77 @@ const repliedWithError = (error: unknown) => (error as { replied?: unknown } | n
 const stillAuthorized = (authorize: () => boolean) => { try { return authorize(); } catch { return false; } };
 const reset = () => Object.assign(new Error("This computer's driver connection was reset before this call was sent; nothing was performed. Read the window again with get_window_state before acting."), { status: 409 });
 
-type ActionClaim = { generation?: string; devDriverPid?: number };
+type ScreenLease = { owner: string; view?: { id: string; window?: WindowRow } | true; release?: () => void; ending?: boolean };
+type ActionClaim = { diagnostic: boolean; signal?: AbortSignal; generation?: string; devDriverPid?: number };
 
 export class HostComputerBroker {
   private active: ActionClaim | undefined;
+  private screen?: ScreenLease;
+  private readonly waiting = new Set<() => void>();
+
+  get actionEnding(): boolean {
+    // After losing a development driver, dispatch itself checks for confirmed exit.
+    return !this.active?.devDriverPid && (this.screen?.ending === true || this.active?.signal?.aborted === true);
+  }
+  get endingDiagnostic(): boolean { return !this.screen && this.active?.diagnostic === true; }
+  isRetired(generation: string): boolean { return this.retiredGenerations.has(generation); }
+  get screenIdle(): boolean { return !!this.screen?.release && !this.active; }
+  get screenOwner(): string | undefined { return this.screen?.owner; }
+
+  heldScreen(owner: string): ScreenLease | undefined {
+    return this.screen?.owner === owner && this.screen.release && !this.screen.ending ? this.screen : undefined;
+  }
+
+  /** Queue only behind a Murage turn. A different program gets one nonblocking attempt. */
+  async useScreen(owner: string, authorized: () => boolean, signal?: AbortSignal): Promise<string | undefined> {
+    const current = () => !this.closing && !signal?.aborted && stillAuthorized(authorized);
+    while (this.screen) {
+      if (!current()) throw cancelled(false);
+      if (this.heldScreen(owner)) return;
+      if (!signal || this.screen.owner === owner) return "A screen action is still finishing. Try again in a moment.";
+      await this.waitForRelease(signal);
+    }
+    if (!current()) throw cancelled(false);
+    const lease: ScreenLease = { owner };
+    this.screen = lease;
+    const valid = () => this.screen === lease && !lease.ending && current();
+    try {
+      const result = await takeScreenLock(valid);
+      if (typeof result === "string") return result;
+      if (!valid()) { result(); throw cancelled(false); }
+      lease.release = result;
+    } finally {
+      if (!lease.release && this.screen === lease) this.releaseScreen(owner);
+    }
+  }
+
+  waitForRelease(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const wake = () => { this.waiting.delete(wake); signal.removeEventListener("abort", wake); resolve(); };
+      this.waiting.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+  }
+
+  releaseScreen(owner: string): void {
+    if (this.screen?.owner !== owner) return;
+    if (this.active) { this.screen.ending = true; return; }
+    this.screen.release?.();
+    this.screen = undefined;
+    this.wakeWaiters();
+  }
+
+  private wakeWaiters(): void {
+    for (const wake of this.waiting) wake();
+  }
+
+  private actionEnded(): void {
+    const withdrawn = this.active?.signal?.aborted;
+    this.active = undefined;
+    if (this.screen?.ending) this.releaseScreen(this.screen.owner);
+    else if (withdrawn) this.wakeWaiters(); // A passive look can be withdrawn without a screen lease.
+  }
   // C4: descriptor generations main withdrew (no new call, claim kept) and retired (driver confirmed gone)
   private readonly withdrawnGenerations = new Set<string>();
   private readonly retiredGenerations = new Set<string>();
@@ -100,10 +171,10 @@ export class HostComputerBroker {
   private sweep: ReturnType<typeof setInterval> | undefined;
   private readonly start: (spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void) => EngineClient;
   // one plain object, not function-valued own fields: the internal-authority fixture admits only prototype methods
-  private readonly hooks: { verifySpawn: SpawnVerifier; onIntegrity: (generation: string | undefined) => void; onUnconfirmedLoss: (generation: string | undefined) => void };
-  constructor(start: (spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void) => EngineClient = startHostEngine, { verifySpawn = verifyWindowsDriver, onIntegrity = () => {}, onUnconfirmedLoss = () => {} }: { verifySpawn?: SpawnVerifier; onIntegrity?: (generation: string | undefined) => void; onUnconfirmedLoss?: (generation: string | undefined) => void } = {}) {
+  private readonly hooks: { onRelease: (generation: string) => void; verifySpawn: SpawnVerifier; onIntegrity: (generation: string | undefined) => void; onUnconfirmedLoss: (generation: string | undefined) => void };
+  constructor(start: (spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void) => EngineClient = startHostEngine, { onRelease = () => {}, verifySpawn = verifyWindowsDriver, onIntegrity = () => {}, onUnconfirmedLoss = () => {} }: { onRelease?: (generation: string) => void; verifySpawn?: SpawnVerifier; onIntegrity?: (generation: string | undefined) => void; onUnconfirmedLoss?: (generation: string | undefined) => void } = {}) {
     this.start = start;
-    this.hooks = { verifySpawn, onIntegrity, onUnconfirmedLoss };
+    this.hooks = { onRelease, verifySpawn, onIntegrity, onUnconfirmedLoss };
   }
 
   /** C8: a started action's request failed and its child is gone. The caller gets `driver-lost` (409, never a 500 that
@@ -142,7 +213,7 @@ export class HostComputerBroker {
     const waiting = this.waiters.get(generation);
     this.waiters.delete(generation);
     for (const reject of waiting ?? []) reject(driverExited());
-    if (this.active?.generation === generation) this.active = undefined;
+    if (this.active?.generation === generation) this.actionEnded();
   }
 
   private watch(generation: string | undefined, call: Promise<unknown>): Promise<unknown> {
@@ -180,14 +251,14 @@ export class HostComputerBroker {
     if (method !== "tools/list" && method !== "tools/call") throw new Error("Unsupported computer method");
     if (method === "tools/call" && (typeof params.name !== "string" || !params.name)) throw new Error("Invalid computer tool call");
     const claim: ActionClaim | undefined = method === "tools/call"
-      ? { generation: spec.generation }
+      ? { signal, generation: spec.generation, diagnostic: params.name === "health_report" }
       : undefined;
     const held = this.active;
     if (claim?.generation && held?.generation && claim.generation !== held.generation &&
         held.devDriverPid && devCuaDriverExited(held.devDriverPid)) {
       this.retireGeneration(held.generation, { exitConfirmed: true });
     }
-    if (claim && this.active) throw Object.assign(new Error("Another computer action is in progress. This call was not performed; inspect the screen again before retrying."), { status: 409 });
+    if (claim && this.active) throw Object.assign(new Error("Another computer action is in progress. This call was not performed; inspect the screen again before retrying."), { status: 409, busy: true });
     if (signal?.aborted) throw cancelled(false);
     if (claim) this.active = claim;
     const operation = session ? this.onSession(this.acquire(spec, session, authorize), method, params, claim, allowed, signal, currentAccept(), () => { actionStarted = Boolean(claim); }) : (async () => {
@@ -217,7 +288,7 @@ export class HostComputerBroker {
         // without a matching reply; only normal confirmed replies recycle it.
         if (client) { await client.close(); closed = true; }
         else closed = true;
-        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.active = undefined;
+        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.actionEnded();
       }
       allowed();
       return result;
@@ -226,7 +297,15 @@ export class HostComputerBroker {
     void operation.finally(() => this.pending.delete(operation)).catch(() => {});
     if (!signal) return this.watch(spec.generation, operation);
     return this.watch(spec.generation, new Promise((resolve, reject) => {
-      const stop = () => reject(cancelled(actionStarted));
+      const stop = () => {
+        reject(cancelled(actionStarted));
+        const { generation, env } = spec;
+        if (actionStarted && this.active === claim && generation && spec.platform === "linux" &&
+            env.CUA_DRIVER_EMBEDDED === "1" && !env.CUA_DRIVER_RS_ENABLE_WAYLAND) {
+          // Let the transport's abort listener send cancellation first.
+          queueMicrotask(() => this.hooks.onRelease(generation));
+        }
+      };
       signal.addEventListener("abort", stop, { once: true });
       operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
     }));
@@ -234,6 +313,7 @@ export class HostComputerBroker {
 
   async drain(): Promise<void> {
     this.closing = true;
+    if (this.screen) this.releaseScreen(this.screen.owner);
     await Promise.allSettled([...this.pending]);
     const closes = await Promise.allSettled([...this.sessions.values()].map(item => this.closeSession(item)));
     if (this.active || closes.some(outcome => outcome.status === "rejected")) throw new Error("Host computer operation cleanup is unconfirmed");
@@ -306,7 +386,7 @@ export class HostComputerBroker {
         item.lastUsed = Date.now();
         let closed = true;
         if (!kept) await this.closeSession(item).catch(() => { closed = false; });
-        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.active = undefined;
+        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.actionEnded();
       }
     });
     item.queue = run.catch(() => {});

@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { readFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import { setRuntimeCredentialRoot } from '../../shared/runtime-credential-paths.ts';
 import { ShellSessionRegistry } from '../shell-session-state.ts';
 import {automaticSettlement} from '../skill-switch-settlement.ts';
@@ -35,7 +36,7 @@ export function wiring(names: string[], globals: Record<string, unknown> = {}) {
     // cause22-E: the counted fold of a question card (shared/questions.ts), the real one, as index.ts imports it
     foldCardChoices, foldCardQuestions,
     highlevel: { host: { onLevelChange: async () => {} } }, requestAutomationAncestry, ...globals });
-  vm.runInContext(js, context);
+  vm.runInContext(js, context, { filename: fileURLToPath(new URL('../index.ts', import.meta.url)), importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
   return context.result as Record<string, (...args: any[]) => any>;
 }
 export const owner = { personId: 'workspace-owner', bindingId: 'local', revision: 1 };

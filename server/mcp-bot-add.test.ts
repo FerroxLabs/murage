@@ -62,6 +62,8 @@ describe("add_mcp_server takes names only (118-1)", () => {
     expect(add({ name: "notes", command: "npx", enabled: false })).toMatchObject({ ok: false });
     expect(add({ name: "notes", command: "npx", cwd: "/" })).toMatchObject({ ok: false });
     expect(add({ name: "notes", command: "npx" }, { notes: { command: "npx" } })).toMatchObject({ ok: false, status: 409 });
+    const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`s${index}`, { command: "npx" }]));
+    expect(add({ name: "notes", command: "npx" }, twenty)).toMatchObject({ ok: true });
     const full = Object.fromEntries(Array.from({ length: MAX_MCP_SERVERS }, (_, index) => [`s${index}`, { command: "npx" }]));
     expect(add({ name: "notes", command: "npx" }, full)).toMatchObject({ ok: false });
     expect(add({ name: "notes", command: "npx", env_keys: ["lower_case"] })).toMatchObject({ ok: false });
@@ -110,6 +112,11 @@ describe("dynamic credential ids and cards (118-3)", () => {
     expect(parseMcpCredentialId(id)).toEqual({ name: "notes", key: "NOTES_TOKEN", rev });
     for (const bad of ["mcp:notes:NOTES_TOKEN", "mcp:Notes:K:0123456789ab", "mcp:notes:K:xyz", "openaiImageApiKey"]) expect(isMcpCredentialId(bad)).toBe(false);
     expect(mcpCredentialCardText("notes", "NOTES_TOKEN").label).toBe("NOTES_TOKEN for notes");
+  });
+
+  it("a connector card cannot resolve an inherited entry", () => {
+    const { entry, rev } = filed();
+    expect(resolveMcpCard(Object.create({ notes: entry }), "notes", rev)).toEqual({ ok: false, stale: true });
   });
 
   it("resolves only a declared key at the current revision", () => {

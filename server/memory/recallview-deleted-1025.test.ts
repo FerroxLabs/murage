@@ -22,6 +22,7 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { OWNER } from "../human-principals.ts";
 import { Store } from "../store.ts";
+import { DEFAULT_BUSY_MS } from "../db-busy.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { desktopHeaders, healthOk, startServer, waitExited, type Run } from "../testing/strict-fs.ts";
@@ -39,6 +40,9 @@ const KiB = 1024;
 const legacy = views as unknown as { stopRecallViewMaintenance?: () => void; waitForRecallConstructionIdleForTest?: (store: Store) => Promise<void> };
 const stopLegacy = () => legacy.stopRecallViewMaintenance?.();
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// A connection of the test's own waits for a lock the way the app's connections do (database.ts busy_timeout): a closing connection holds the
+// file for a moment, and with no wait that moment reads as "database is locked".
+const WAIT = { timeout: DEFAULT_BUSY_MS };
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
 afterEach(() => { stopLegacy(); closeDatabase(); });
@@ -46,7 +50,7 @@ afterEach(() => { stopLegacy(); closeDatabase(); });
 const mainFile = () => String((database().prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>).find(row => row.name === "main")!.file);
 /** The nine tables and the storage meter, read on a second connection (what is committed in the file). */
 function viewState(file: string): { rows: Record<string, number>; bytes: number } {
-  const other = new DatabaseSync(file, { readOnly: true });
+  const other = new DatabaseSync(file, { readOnly: true, ...WAIT });
   try {
     const rows: Record<string, number> = {};
     for (const table of VIEW_TABLES) rows[table] = Number((other.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
@@ -201,7 +205,7 @@ async function fileWithBuiltViews(size: number, word?: string, lead?: string): P
   return file;
 }
 const markOf = (file: string) => {
-  const other = new DatabaseSync(file, { readOnly: true });
+  const other = new DatabaseSync(file, { readOnly: true, ...WAIT });
   try { return other.prepare("SELECT done,skipped FROM transcript_index_state WHERE name='recall_views_1022'").get() as { done: number; skipped: number } | undefined; }
   finally { other.close(); }
 };
@@ -240,7 +244,7 @@ describe("1.0.25 upgrade: views an earlier release built are purged at the first
     const word = "plainlanternwalpeak";
     const file = await fileWithBuiltViews(10, word);
     expect(await stopWalMaintenance(), "the fixture checkpointer exited before loading old rows").toBe(true);
-    const old = new DatabaseSync(file);
+    const old = new DatabaseSync(file, WAIT);
     try {
       old.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<120000)
         INSERT INTO memory_recall_view_terms(view_id,generation,term,sequence,record_id,version)
@@ -282,11 +286,13 @@ describe("1.0.25 upgrade: views an earlier release built are purged at the first
   it("W-UPGRADE-CHUNK-WIDE one term row over the bound first in key order: it is a chunk of its own and the final transaction stays within the bound", async () => {
     const lead = `!${"w".repeat(CHUNK_BOUND + 4 * KiB)}`;
     const file = await fileWithBuiltViews(1000, undefined, lead);
-    const reader = new DatabaseSync(file, { readOnly: true });
-    // the purge's own byte measure (recall-view-schema.ts TERM_BYTES), per row in its key order
-    const sizes = (reader.prepare(`SELECT length(CAST(view_id AS BLOB))+length(CAST(generation AS BLOB))+length(CAST(term AS BLOB))+length(CAST(record_id AS BLOB))+16 AS b
-      FROM memory_recall_view_terms ORDER BY view_id,generation,term,sequence,record_id,version`).all() as Array<{ b: number }>).map(row => Number(row.b));
-    reader.close();
+    const reader = new DatabaseSync(file, { readOnly: true, ...WAIT });
+    let sizes: number[];
+    try {
+      // the purge's own byte measure (recall-view-schema.ts TERM_BYTES), per row in its key order
+      sizes = (reader.prepare(`SELECT length(CAST(view_id AS BLOB))+length(CAST(generation AS BLOB))+length(CAST(term AS BLOB))+length(CAST(record_id AS BLOB))+16 AS b
+        FROM memory_recall_view_terms ORDER BY view_id,generation,term,sequence,record_id,version`).all() as Array<{ b: number }>).map(row => Number(row.b));
+    } finally { reader.close(); }
     expect({ what: "fixture: the lead row is first and over the bound", over: sizes[0] > CHUNK_BOUND, rest: sizes.slice(1).reduce((a, b) => a + b, 0) > 2 * CHUNK_BOUND })
       .toEqual({ what: "fixture: the lead row is first and over the bound", over: true, rest: true });
     const chunks: Array<{ rows: number; bytes: number }> = [];
@@ -346,7 +352,7 @@ describe("1.0.25 booted server (child process: production defaults, no test hook
       run.child.kill("SIGTERM"); expect(await waitExited(run, 60_000)).toBe(true);
       const file = join(data, "messages.db");
       { // history, written while the server is down
-        const db = new DatabaseSync(file);
+        const db = new DatabaseSync(file, WAIT);
         try { const scope = String((db.prepare("SELECT id FROM memory_scopes ORDER BY rowid LIMIT 1").get() as { id: string }).id); seed(db, scope, 1000); }
         finally { db.close(); }
       }
@@ -367,13 +373,13 @@ describe("1.0.25 booted server (child process: production defaults, no test hook
     const home = mkdtempSync(join(tmpdir(), "rv-sess-")), data = join(home, ".murage"), port = await freePortBlock([0, 1]); // probed, below the ephemeral range (H88)
     mkdirSync(data, { recursive: true });
     const file = join(data, "messages.db");
-    const count = () => { const db = new DatabaseSync(file, { readOnly: true }); try { return (["memory_session_checks", "memory_session_check_cites"] as const).map(table => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n)); } finally { db.close(); } };
+    const count = () => { const db = new DatabaseSync(file, { readOnly: true, ...WAIT }); try { return (["memory_session_checks", "memory_session_check_cites"] as const).map(table => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n)); } finally { db.close(); } };
     try {
       run = startServer(home, port);
       expect(await healthOk(port, run, 120_000), run.out().slice(-2000)).toBe(true);
       run.child.kill("SIGTERM"); expect(await waitExited(run, 60_000)).toBe(true);
       { // written while the server is down: two sessions, each one check 31 days old and 3 cites
-        const db = new DatabaseSync(file), old = Date.now() - 31 * 24 * 60 * 60 * 1000;
+        const db = new DatabaseSync(file, WAIT), old = Date.now() - 31 * 24 * 60 * 60 * 1000;
         try {
           for (const session of ["s1", "s2"]) {
             db.prepare("INSERT INTO memory_session_lineage(thread_id,driver_instance,native_session,first_lsn,last_lsn) VALUES('thread','driver',?,1,1)").run(session);

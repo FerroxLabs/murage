@@ -137,7 +137,10 @@ export function renderMurageTurn(turn: SendTurnInput, surface: McpToolSurface, m
   const hint = murageToolHowTo(surface, systemMounts);
   // remotedm (B): a group whose mount is missing loses its lines below; the system text names it, so the model says so.
   // An engine with no tool surface at all (rule 19) gets no tool sentence, this one included.
-  const missing = turn.engineCommand || surface.kind === "none" ? "" : missingToolsNotice(missingToolGroups([turn.system, turn.text], surface, mounts));
+  const groups = turn.engineCommand || surface.kind === "none" ? [] : missingToolGroups([turn.system, turn.text], surface, mounts);
+  // A missing USB phone leaves the paired phone usable. ACP reports its full server list, other drivers get the per-turn integration.
+  const phoneJobs = mounts.servers?.includes("phoneJobs") ?? !!turn.integrations?.phoneJobs;
+  const missing = missingToolsNotice(phoneJobs ? groups.filter(group => group !== "phone") : groups);
   const binding = rotating && !turn.engineCommand
     ? `For this turn only, the memory server is mounted as "${rotating}". Wherever any instructions in this conversation name "${stableMemory}", use "${rotating}" instead.` : "";
   // QW 208: the ask rule line is part of the system text the engine receives, so the shapes view must see it too

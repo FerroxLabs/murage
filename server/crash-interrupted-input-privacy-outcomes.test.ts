@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { replyHiddenFromBots } from './memory/revoke-commit.ts';
 import { proofWorld } from './session-proof-world.ts';
+import { toolsLoadingRow } from './testing/tools-loading-row.ts';
 import { TURN_INTERRUPTED_NOTE } from './turn-outcome.ts';
 import { featureOffLine } from './feature-off.ts';
 import { isMurageVoice } from './murage-voice.ts';
@@ -438,7 +439,7 @@ it('a server killed after an oversized permission reply keeps the interrupted in
     const { OWNER_PERMISSION_REPLY_TOO_LARGE } = await import('./permission-reply.ts');
     await expect.poll(async () => (await page()).filter(row => row.text === OWNER_PERMISSION_REPLY_TOO_LARGE).length, { timeout: 15_000 }).toBe(2);
     const rows = await page(), input = rows.find(row => row.text === killed)!;
-    expect(rows.slice(rows.indexOf(input)+1).map(row => row.text)).toEqual([OWNER_PERMISSION_REPLY_TOO_LARGE]);
+    expect(rows.slice(rows.indexOf(input)+1).filter(row => !toolsLoadingRow(row)).map(row => row.text)).toEqual([OWNER_PERMISSION_REPLY_TOO_LARGE]);
     expect(prompts().at(-1)).toContain(killed);
     const seen = prompts().length;
     const steps = () => readFileSync(join(dir,'fixture-out.jsonl'),'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -878,10 +879,12 @@ it.each(['Codex Default', 'images not sent', 'engine held', 'stale model', 'drop
       await w.fixture.restart(); await w.login();
       await send('Answer before the queued fixture.', true);
       await expect.poll(prompt, { timeout: 30_000 }).toContain('Answer before the queued fixture.');
-      writeFileSync(arm, 'hold');
-      expect((await send(input)).queued).toBe(true);
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, resetsAt - Date.now() + 1)));
       writeFileSync(gate, 'release blocker');
+      await expect.poll(async () => (await w.api('GET', '/api/bots?messages=0')).bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 15_000 }).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, resetsAt - Date.now() + 1)));
+      // Typed into the free chat: words that waited behind the backup would stay for the owner to send.
+      writeFileSync(arm, 'hold');
+      expect((await send(input, true)).queued).toBe(true);
     } else if (mode === 'folder wait') {
       const holder = (await w.api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Folder holder' })).task;
       const cwd = join(dir, 'shared-project');

@@ -4,7 +4,7 @@
 // A row says what each option's value is for; `readHost` reads any argv against a row; `inspectHost`
 // acts on the result. No reader outside this file decides which argv word is source.
 import {known,type ProcOpts,type Script,type ShellState,type Value,type Word} from './types.ts';
-import {eitherTexts,childText,lookup} from './expand.ts';
+import {eitherTexts,childTexts,lookup} from './expand.ts';
 export type Lang='sh'|'fish'|'csh'|'pwsh'|'cmd'|'py'|'js'|'perl'|'ruby'|'php';
 export type Role='flag'|'inert'|'source'|'code'|'file'|'program'|'cwd'|'env-unset'|'env-split'|'shell'|'user'|'noexec'|'set-opt'|'clear-opt';
 export interface Opt{short?:string;long?:string[];arity:0|1|'optional';role:Role;lang?:Lang;ends?:boolean;sets?:Partial<ProcOpts>;pat?:RegExp}
@@ -20,6 +20,8 @@ export interface Host{
  numeric?:boolean;
  /** Leading operands before the program (timeout DURATION, chrt PRIORITY, taskset MASK), unless one of these options is given. */
  lead?:number;leadUnless?:string[];
+ /** The leading operand is a number that may be left out (chrt PRIORITY): any other known word is already the program, and `--` may stand between. */
+ leadNumeric?:boolean;
  /** After one of these options the first operand ends option reading (runuser -u). */
  stopAfter?:string[];
  /** An option this row does not list takes the next word (Start-Process), or is a plain flag (man, rg). */
@@ -98,7 +100,7 @@ export const hosts:Host[]=[
  wrapper('nice','','n','','adjustment',{},{numeric:true}),wrapper('ionice','it','cnpPut','','class classdata pid pgid uid'),
  wrapper('timeout','v','ks','foreground preserve-status verbose','kill-after signal',{},{lead:1}),
  wrapper('stdbuf','','ioe','','input output error'),wrapper('taskset','ap','c','all-tasks pid','cpu-list',{},{lead:1,leadUnless:['c','cpu-list']}),
- wrapper('chrt','afmobprRvdi','PTD','all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle','sched-runtime sched-period sched-deadline',{},{lead:1}),
+ wrapper('chrt','afmobprRvdi','PTD','all-tasks fifo max other batch pid reset-on-fork rr verbose deadline idle','sched-runtime sched-period sched-deadline',{},{lead:1,leadNumeric:true}),
  wrapper('flock','enouxsvF','wEc','exclusive nonblock unlock shared verbose no-fork close','timeout wait conflict-exit-code command',{c:'source',command:'source'},{positional:'lock-then-program'}),
  wrapper('caffeinate','dimsu','tw'),wrapper('setsid','cfw','','ctty fork wait'),wrapper('nohup'),wrapper('time','apv','fo','append portability verbose','format output'),
  wrapper('winpty'),wrapper('fakeroot'),wrapper('eatmydata'),wrapper('command','pvV','','','',{v:'noexec',V:'noexec'}),wrapper('builtin'),wrapper('exec','cl','a'),wrapper('busybox'),wrapper('toybox'),
@@ -319,9 +321,11 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
    const typed=whole(source);x.run(typed,host,child,read.setOpts);
    // What cmd really gets is read beside the typed text, never instead of it: it can only add a question. A guessed shell adds none.
    if(child.platform==='win32'&&!x.st.guessed&&typed.length<=CMD_LINE_MAX&&!doubled){
-    const given=whole(argv.length===i+2&&x.st.dialect!=='cmd'&&quoted?.startsWith('"')&&quoted.endsWith('"')?childText(argv[i+1]!,raw[i+1]!,x.st):source).replace(GLUED_SWITCH,'$1$2$3 ');
-    // cmd leaves a name it doesn't know as typed, so such a piece is no target here
-    if(given!==typed&&given.length<=CMD_LINE_MAX)x.run(given.replace(/%(\w+)%/g,(all,name:string)=>lookup({...child,dialect:'cmd'},name)===undefined?'unread-piece':all),host,child,read.setOpts);
+    for(const text of argv.length===i+2&&x.st.dialect!=='cmd'&&quoted?.startsWith('"')&&quoted.endsWith('"')?childTexts(argv[i+1]!,raw[i+1]!,x.st):[source]){
+     const given=whole(text).replace(GLUED_SWITCH,'$1$2$3 ');
+     // cmd leaves a name it doesn't know as typed, so such a piece is no target here
+     if(given!==typed&&given.length<=CMD_LINE_MAX)x.run(given.replace(/%(\w+)%/g,(all,name:string)=>lookup({...child,dialect:'cmd'},name)===undefined?'unread-piece':all),host,child,read.setOpts);
+    }
    }
    return undefined;
   }
@@ -334,15 +338,15 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
     const variable=raw[i+1]?.parts.find(p=>p.k==='var'),held=variable?.k==='var'?x.blocks(variable.name.toLowerCase()):undefined;if(held){for(const body of held)x.runBlock(body,host,child,cwd);return;}
     const source=(single?argv.slice(i+1,i+2):argv.slice(i+1)).map((value,j)=>{const s=str(value);if(s===undefined)return s;if(j>0&&/[\s;&|<>]/.test(s))return "'"+s.replaceAll("'","''")+"'";return s;});
     // The host's own argument reader turns backslash-quote into a quote (cmd, CreateProcess and Git Bash callers alike).
-    let given:string|undefined;const quoted=raw[i+1]?.raw;if(argv.length===i+2&&quoted&&quoted.length>1&&(child.platform==='win32'||x.st.dialect==='cmd')&&quoted.includes('\\"')&&quoted.startsWith('"')&&quoted.endsWith('"')){
+    let texts:string[]=[];const quoted=raw[i+1]?.raw;if(argv.length===i+2&&quoted&&quoted.length>1&&(child.platform==='win32'||x.st.dialect==='cmd')&&quoted.includes('\\"')&&quoted.startsWith('"')&&quoted.endsWith('"')){
      const typed=quoted.slice(1,-1).replace(/(?<!\\)(\\+)"/g,(_,slashes:string)=>'\\'.repeat(slashes.length>>1)+'"');
      source[0]=typed;
      // the outer shell has expanded the text: that is read beside the typed one, after it
-     if(child.platform==='win32'&&x.st.dialect!=='cmd'&&!x.st.guessed&&!(x.st.dialect==='pwsh'&&typed.includes('""')))given=childText(argv[i+1]!,raw[i+1]!,x.st);
+     if(child.platform==='win32'&&x.st.dialect!=='cmd'&&!x.st.guessed&&!(x.st.dialect==='pwsh'&&typed.includes('""')))texts=childTexts(argv[i+1]!,raw[i+1]!,x.st);
     }
     if(source[0]==='-'){stdin();return;}
     if(source.length&&source.every(v=>v!==undefined))x.run(source.join(' '),host,child,read.setOpts,undefined,cwd);
-    if(given!==undefined&&given!==source[0]&&given.length<=CMD_LINE_MAX)x.run(given,host,child,read.setOpts,undefined,cwd);
+    for(const given of texts)if(given!==source[0]&&given.length<=CMD_LINE_MAX)x.run(given,host,child,read.setOpts,undefined,cwd);
    };
    if(read.end?.name==='encodedcommand'){const value=str(argv[read.end.at+1]);if(value!==undefined)x.run(Buffer.from(value,'base64').toString('utf16le'),host,child,read.setOpts,undefined,cwd);return undefined;}
    if(read.end?.name==='file')return undefined;
@@ -394,6 +398,7 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
   while(/^[\w]+=/.test(str(next[0])??'')){const s=str(next[0])!,at=s.indexOf('=');x.setEnv(child,s.slice(0,at),s.slice(at+1));next=next.slice(1);nextRaw=nextRaw.slice(1);}
   return {argv:next,raw:nextRaw};
  }
- const lead=host.lead&&!host.leadUnless?.some(name=>read.flags.has(name))?host.lead:0;
+ let lead=host.lead&&!host.leadUnless?.some(name=>read.flags.has(name))?host.lead:0;
+ if(host.leadNumeric){const first=str(rest[0]);if(first!==undefined&&!/^\d+$/.test(first))lead=0;if(str(rest[lead])==='--')lead++;}
  return {argv:rest.slice(lead),raw:raw.slice(read.restAt+lead)};
 }

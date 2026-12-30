@@ -25,9 +25,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { consumingHttpWriter, declareNoStoredResponse, denyConsumingHttp, emitConsumingTurnResponse, preflightConsumingResponse, registerConsumingDescriptor, refuseConsumingTurn, type ConsumingTurnBinding } from "./consuming-turn-response.ts";
+import { omitPictures, turnModelVision } from "./model-vision.ts";
+import { murageStartFailureLine } from "../shared/murage-start-failure.ts";
 import { gatewayTurnBinding } from "./model-gateway-release.ts";
 import { checkedOpenTurns } from "./memory/lineage-write.ts";
-import { readConsumingUpstream, UpstreamAccounting } from "./memory/upstream-reader.ts";
+import { isUpstreamTransportFailure, noteUpstreamTransportFailure, readConsumingUpstream, UpstreamAccounting } from "./memory/upstream-reader.ts";
 import { UPSTREAM_OVERSIZE_CODE } from "./memory/release-budget.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { providerDispatcher } from "./provider-dispatcher.ts";
@@ -39,7 +41,6 @@ import { UpstreamStreamError, chatToResponses, collectResponse, createChatStream
 export const MODEL_GATEWAY_PREFIX = "/api/model-gateway/";
 const ROUTE = /^\/api\/model-gateway\/([A-Za-z0-9_-]{1,100})\/v1\/(responses|chat\/completions|models)$/;
 const MAX_ERROR_BODY = 64 * 1024;
-const DEFAULT_PAUSE_MS = 15 * 60 * 1000;
 const PINNED_HOSTS: Record<SignInPreset, string> = { chatgpt: "chatgpt.com", supergrok: "api.x.ai" };
 const gatewayDescriptors = Object.freeze({
   headers: registerConsumingDescriptor("gateway:headers", "headers"),
@@ -73,14 +74,14 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 function sendError(res: ServerResponse, status: number, message: string, code: string): void {
   sendJson(res, status, { error: { message, type: code, code } });
 }
-/** The plan-limit answer, in the shape engines already treat as a hard
- * limit (type usage_limit_reached, Retry-After), so they stop instead of
- * retrying, and show the line. */
-function sendPlanLimit(res: ServerResponse, provider: SignInPreset, until: number, now: number): void {
+function sendPlanLimit(res: ServerResponse, provider: SignInPreset, until: number | null, now: number): void {
   if (res.headersSent) { res.end(); return; }
-  res.writeHead(429, { "content-type": "application/json", "cache-control": "no-store", "retry-after": String(Math.max(1, Math.ceil((until - now) / 1000))) })
-    .end(JSON.stringify({ error: { message: planLimitLine(provider, until), type: "usage_limit_reached", code: "plan_limit_reached", resets_at: Math.floor(until / 1000) } }));
+  if (until !== null) res.setHeader("retry-after", String(Math.max(1, Math.ceil((until - now) / 1000))));
+  sendJson(res, 429, { error: { message: planLimitLine(provider, until), type: "usage_limit_reached", code: "plan_limit_reached",
+    ...(until !== null && { resets_at: Math.floor(until / 1000) }) } });
 }
+
+const UPSTREAM_UNREACHABLE = "The connection to the model service failed. Try again in a moment.";
 
 async function readJson(req: IncomingMessage): Promise<Json | null> {
   const chunks: Buffer[] = [];
@@ -121,21 +122,21 @@ export function redact(textValue:string,secrets:string[]):string {
 /** When a plan limit resets, from the vendor body or Retry-After. */
 export function limitResetsAt(body: unknown, retryAfter: string | null, now: number): number | undefined {
   const error = record(body) && record(body.error) ? body.error : record(body) ? body : {};
-  const at = Number(error.resets_at ?? NaN);
-  if (Number.isFinite(at) && at > 0) return at < 1e12 ? at * 1000 : at;
-  const inSeconds = Number(error.resets_in_seconds ?? NaN);
-  if (Number.isFinite(inSeconds) && inSeconds > 0) return now + inSeconds * 1000;
-  const header = Number(retryAfter ?? NaN);
-  if (Number.isFinite(header) && header > 0) return now + header * 1000;
+  const numeric = (value: unknown) => typeof value === "number" || typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+  const at = numeric(error.resets_at);
+  const reset = at < 1e12 ? at * 1000 : at;
+  if (reset > now && Number.isFinite(new Date(reset).getTime())) return reset;
+  for (const delay of [error.resets_in_seconds, retryAfter]) {
+    const relative = now + numeric(delay) * 1000;
+    if (relative > now && Number.isFinite(new Date(relative).getTime())) return relative;
+  }
   return undefined;
 }
 
-/** Is this 429 the plan's usage limit, rather than a short rate limit? */
-export function isPlanLimit(provider: SignInPreset, body: unknown): boolean {
+/** A reset field or a sentence about quota can also accompany ordinary throttling. */
+export function isPlanLimit(_provider: SignInPreset, body: unknown): boolean {
   const error = record(body) && record(body.error) ? body.error : record(body) ? body : {};
-  const words = `${error.type ?? ""} ${error.code ?? ""} ${error.message ?? ""}`.toLowerCase();
-  void provider;
-  return /usage_limit|usage limit|limit_reached|plan limit|quota/.test(words) || error.resets_at !== undefined || error.resets_in_seconds !== undefined;
+  return [error.type, error.code].some(value => value === "usage_limit_reached" || value === "plan_limit_reached");
 }
 
 function upstreamUrl(provider: SignInPreset, route: string): string {
@@ -191,6 +192,12 @@ export async function handleModelGateway(req: IncomingMessage, res: ServerRespon
       if (res.headersSent) res.destroy(); else sendError(res, 502, "The model's reply was too large to pass on (over 64 MiB).", "upstream_error");
       return true;
     }
+    // The provider's connection failed, or the engine closed its request: that request alone fails, and the turn may ask again.
+    if (isUpstreamTransportFailure(error) || controller.signal.aborted && (error as { name?: unknown } | null)?.name === "AbortError") {
+      controller.abort();
+      if (res.headersSent) res.destroy(); else sendError(res, 502, UPSTREAM_UNREACHABLE, "upstream_error");
+      return true;
+    }
     // Seal before cancelling or writing terminal control; never translate a fence failure
     // into a vendor error, partial JSON success or a successful SSE terminator.
     try { refuseConsumingTurn(binding); } catch { /* terminal control below */ }
@@ -223,7 +230,9 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
   if (provider === "chatgpt" && route !== "responses" && route !== "chat/completions") { sendError(res, 404, "No such model gateway route.", "not_found"); return true; }
   const now = deps.now?.() ?? Date.now();
   const pausedUntil = deps.signIns.pausedUntil(id);
-  if (pausedUntil) { sendPlanLimit(res, provider, pausedUntil, now); return true; }
+  if (pausedUntil !== undefined) { sendPlanLimit(res, provider, pausedUntil, now); return true; }
+  const samePlan = deps.signIns.samePlan(id);
+  const changed = () => sendError(res, 409, murageStartFailureLine("provider_route_changed"), "provider_route_changed");
   const body = await readJson(req);
   if (!body) { sendError(res, 400, "The request body must be one JSON object.", "invalid_request"); return true; }
 
@@ -254,16 +263,31 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
       if (res.writableNeedDrain) await once(res, "drain", { signal: controller.signal });
     });
   res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+  const row = requestedModel ? deps.catalog(id).models.find(model => model.id === requestedModel) : undefined;
+  if (turnModelVision(row, requestedModel) === false) {
+    const responses = provider === "chatgpt" || route === "responses";
+    const items = responses ? upstreamBody.input : upstreamBody.messages;
+    let count = 0;
+    if (Array.isArray(items)) for (const item of items) {
+      if (!record(item)) continue;
+      if (item.role === "user") count = 0; // Filter all history, report only the current turn.
+      count += omitPictures(item, responses ? "responses" : "chat");
+    }
+    if (count) binding.onImagesLeftOut?.(count);
+  }
   const fetcher = deps.fetch ?? fetch;
   const call = async (token: { accessToken: string; accountId?: string }) => {
     const url = upstreamUrl(provider, route);
     if (new URL(url).hostname !== PINNED_HOSTS[provider]) throw new Error("upstream host is not pinned");
     const serialized = JSON.stringify(upstreamBody);
-    const transport = providerDispatcher(url, (wire, write) => emitConsumingTurnResponse(binding, gatewayDescriptors.request,
-      { bytes: Buffer.byteLength(wire), refs: [], write }));
+    const transport = providerDispatcher(url, (wire, write) => {
+      if (!samePlan()) throw new Error("provider_route_changed");
+      return emitConsumingTurnResponse(binding, gatewayDescriptors.request, { bytes: Buffer.byteLength(wire), refs: [], write });
+    });
     try {
       preflightConsumingResponse(binding, gatewayDescriptors.request, Buffer.byteLength(serialized));
-      return await fetcher(fluxRouteFor(url).requestUrl, { method: "POST", headers: upstreamHeaders(provider, token, provider === "chatgpt" || wantStream), body: serialized, signal: controller.signal, redirect: "error", dispatcher: transport } as RequestInit);
+      return await fetcher(fluxRouteFor(url).requestUrl, { method: "POST", headers: upstreamHeaders(provider, token, provider === "chatgpt" || wantStream), body: serialized, signal: controller.signal, redirect: "error", dispatcher: transport } as RequestInit)
+        .catch(error => { noteUpstreamTransportFailure(error); throw error; });
     }
     finally { void transport.close().catch(() => {}); }
   };
@@ -283,17 +307,19 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
   }
   let upstream: Response;
   try {
+    if (!samePlan()) { changed(); return true; }
     upstream = await call(token);
     if (upstream.status === 401) {
       void upstream.body?.cancel();
       const stale = token.accessToken;
       if (await deps.signIns.freshToken(provider, stale)) {
         const next = deps.signIns.bearer(id);
+        if (next && !samePlan()) { changed(); return true; }
         if (next) { token = next; upstream = await call(next); }
       }
     }
   } catch (error) {
-    if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
+    if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED" || isUpstreamTransportFailure(error)) throw error;
     refuseConsumingTurn(binding, { state: "checking", reason: "lookup-error" });
   }
   const secrets = [token.accessToken, token.accountId ?? ""];
@@ -302,9 +328,10 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
     const raw = await readLimited(upstream, accounting("collection"));
     let parsed: unknown = null;
     try { parsed = registerBusyloopPayloadSite("read", JSON.parse(raw)); } catch { parsed = null; }
+    if (!samePlan() && upstream.status !== 401) { changed(); return true; }
     if (upstream.status === 429) {
       if (isPlanLimit(provider, parsed)) {
-        const until = limitResetsAt(parsed, upstream.headers.get("retry-after"), now) ?? now + DEFAULT_PAUSE_MS;
+        const until = limitResetsAt(parsed, upstream.headers.get("retry-after"), now) ?? null;
         deps.signIns.pause(id, until);
         sendPlanLimit(res, provider, until, now);
       } else sendError(res, 429, `The ${provider === "chatgpt" ? "ChatGPT" : "Grok"} plan is limiting requests right now. Try again in a moment.`, "rate_limited");

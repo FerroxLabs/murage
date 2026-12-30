@@ -4,8 +4,9 @@ import { test, expect, type Page } from './page-error-guard';
 import { PullbackFixture, BOT, THREAD } from './pullback-layers.fixture';
 import type { Action } from '../state/store';
 import type { PullbackProbe } from './pullback-layers.observer';
+import { openQuickForm } from './routine-grid';
 import { openSidebar } from './fixtures';
-import { headerMoreButton, phoneLayout } from './chat-controls';
+import { headerMoreButton, phoneLayout, modelPickerDialog, modelSearch } from './chat-controls';
 
 let fixture: PullbackFixture;
 let coldSettings: { requested: Promise<unknown>; release: () => Promise<void> } | undefined;
@@ -20,12 +21,16 @@ test.beforeEach(async ({ page }, testInfo) => {
     // Renderer capability input only; no IPC or real recorder is invoked.
     window.muragebox = { platform: 'darwin', getCapabilities: async () => capabilities } as unknown as NonNullable<Window['muragebox']>;
   });
+  if (testInfo.title.endsWith(' (window)')) await page.addInitScript(() => localStorage.setItem('murage.settings.frame', 'off'));
   fixture = new PullbackFixture(); await fixture.start();
   // Refuse every non-fixture request, including analytics and remote catalogs.
   await page.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort());
   // The rejection cases exercise online Retry on a loopback-only runner.
   await page.context().setOffline(true);
   await page.context().setOffline(false);
+  if (testInfo.title.startsWith('B10 retry:') || testInfo.title.endsWith(' reject') || testInfo.title.endsWith('rejected=true')) {
+    await page.addInitScript(online => Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => online }), !testInfo.title.endsWith('offline'));
+  }
   coldSettings = undefined;
   // Bot Settings now prefetches the shared Settings shell on desktop idle.
   // Install cold-chunk holds before navigation so prefetch cannot warm it.
@@ -54,6 +59,14 @@ function settingsReturnTarget(page: Page) {
 }
 async function settings(page: Page) {
   await page.keyboard.press('Control+,');
+  await expect(page.getByRole('textbox', { name: 'Search settings', exact: true })).toBeVisible();
+}
+// 1.0.28: the window's shortcuts wait while a dialog is open (shortcutIsFree, src/lib/escape-layer.ts). Settings still
+// comes over one, from a link or a button that asks for it.
+async function settingsOverDialog(page: Page) {
+  await page.keyboard.press('Control+,');
+  expect(await names(page)).not.toContain('settings');
+  await dispatch(page, { type: 'toggleAppSettings', open: true });
   await expect(page.getByRole('textbox', { name: 'Search settings', exact: true })).toBeVisible();
 }
 async function palette(page: Page) {
@@ -193,7 +206,7 @@ test('B6: Routines loading cover paints below Settings and dismisses to Today', 
 for (const reverse of [false, true]) test(`H3/B7: equal-kind Team library and Settings agree on paint and Escape, reverse=${reverse}`, async ({ page }) => {
   if (reverse) await settings(page);
   await dispatch(page, { type: 'showTeamLibrary' }); await expect.poll(() => names(page)).toContain('team-library');
-  if (!reverse) await settings(page);
+  if (!reverse) await settingsOverDialog(page);
   const top = reverse ? 'team-library' : 'settings';
   await expect.poll(async () => (await layers(page))[0].name).toBe(top);
   await paint(page, top); const before = await layers(page);
@@ -217,9 +230,9 @@ for (const rejected of [false, true]) test(`B8: phone drawer Team library portal
   try {
     await page.getByRole('button', { name: 'Open bot list', exact: true }).click();
     await page.getByRole('button', { name: 'New or share', exact: true }).click();
-    await page.getByText('Browse templates…', { exact: true }).click();
+    await page.getByText('Browse the Library', { exact: true }).click();
     await expect.poll(() => names(page)).toEqual(['team-library']);
-    await settings(page); await page.keyboard.press('Escape');
+    await settingsOverDialog(page); await page.keyboard.press('Escape');
     await expect.poll(() => names(page)).toEqual(['team-library']);
     const geometry = await page.locator('#murage-layer-host > [data-layer-surface]').evaluate(node => {
       const box = node.getBoundingClientRect();
@@ -231,7 +244,7 @@ for (const rejected of [false, true]) test(`B8: phone drawer Team library portal
     if (rejected) {
       // Change the held response to a failed dynamic import, without a live endpoint.
       await release();
-      await expect(page.getByRole('button', { name: /Tap to retry/ })).toBeFocused();
+      await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeFocused();
     } else {
       await expect(page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
       await page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true }).click(); await expect.poll(() => names(page)).toEqual([]);
@@ -242,9 +255,11 @@ for (const rejected of [false, true]) test(`B8: phone drawer Team library portal
 
 for (const kind of ['bots', 'channels'] as const) test(`B9: actual archived ${kind} and nested ConfirmDelete outrank Settings`, async ({ page }) => {
   await auxiliary(page, kind); const archive = (await layers(page))[0];
-  await settings(page); await expect.poll(async () => (await layers(page))[0].id).toBe(archive.id);
+  await settingsOverDialog(page); await expect.poll(async () => (await layers(page))[0].id).toBe(archive.id);
   await paint(page, archive.name);
-  await page.getByRole('button', { name: kind === 'bots' ? 'Delete Pullback bot' : 'Delete', exact: true }).click();
+  const remove = page.getByRole('button', { name: kind === 'bots' ? 'Delete… Pullback bot (Fixture helper)' : 'Delete…', exact: true });
+  await expect(remove).toBeVisible();
+  await remove.click();
   await expect.poll(async () => (await layers(page)).length).toBe(3);
   expect((await layers(page))[0].name).toBe('confirm-delete');
   await page.keyboard.press('Escape'); await expect.poll(async () => (await layers(page))[0].id).toBe(archive.id);
@@ -357,14 +372,22 @@ test('BF-23 / H1 / D2: full App app-to-bot-to-app Settings remount retains the o
   }
 });
 
-test('B10 retry: chunk retry calls the reload seam once, real reload reconstructs without ghosts', async ({ page }) => {
+for (const offline of [false, true]) test(offline ? 'B10 retry: Close keeps focus offline' :
+  'B10 retry: chunk retry calls the reload seam once, real reload reconstructs without ghosts', async ({ page }) => {
   const { requested, release } = coldSettings!;
   try {
     await page.keyboard.press('Control+,'); await expect.poll(() => names(page)).toEqual(['settings']);
     await requested;
     const refused = page.waitForEvent('requestfailed', request => request.url().includes('/components/SettingsModal.tsx'));
     await release(); await refused;
-    const retry = page.getByRole('button', { name: /Tap to retry/ }); await expect(retry).toBeFocused();
+    const retry = page.getByRole('button', { name: 'Try again', exact: true });
+    if (offline) {
+      await expect(retry).toBeDisabled();
+      await expect(page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+      await page.keyboard.press('Escape'); await expect.poll(() => names(page)).toEqual([]);
+      return;
+    }
+    await expect(retry).toBeFocused();
     await retry.click(); expect(await page.evaluate(() => window.pullbackReloads)).toBe(1);
     await page.reload(); await expect.poll(() => page.evaluate(() => window.pullback?.state.hydrated)).toBe(true);
     expect(await layers(page)).toEqual([]); await expect(page.locator('[data-layer-surface]')).toHaveCount(0);
@@ -415,23 +438,23 @@ const nullCallers = [
   { caller: 'Sidebar export', file: 'TeamExportDialog.tsx', name: 'team-export', loaded: 'team-export-native' },
   { caller: 'Sidebar shortcuts', file: 'KeyboardShortcutsDialog.tsx', name: 'keyboard-shortcuts-load', loaded: 'keyboard-shortcuts' },
   { caller: 'Sidebar template', file: 'NewFromTemplateDialog.tsx', name: 'new-from-template', loaded: 'new-from-template-dialog' },
-  { caller: 'Sidebar hire', file: 'hire/HireBotDialog.tsx', name: 'hire-bot-sidebar', loaded: 'hire-bot' },
-  { caller: 'Hire template', file: 'NewFromTemplateDialog.tsx', name: 'hire-bot-templates', loaded: 'new-from-template-dialog' },
+  { caller: 'Sidebar hire', file: 'NewFromTemplateDialog.tsx', name: 'new-from-template', loaded: 'new-from-template-dialog' },
+  { caller: 'Team picker', file: 'NewTeamDialog.tsx', name: 'new-team-load', loaded: 'new-team' },
 ] as const;
 async function openNullCaller(page: Page, caller: typeof nullCallers[number]['caller']) {
   await openSidebar(page);
-  if (caller === 'Hire template') {
-    await page.getByRole('button', { name: 'App settings', exact: true }).focus();
-    await auxiliary(page, 'hire');
-    await page.getByRole('button', { name: 'Browse templates', exact: true }).click(); return;
-  }
   if (caller === 'Sidebar shortcuts') {
-    await page.locator('[data-you-health] button').first().click();
+    await page.locator('[data-sidebar-you-trigger]').click();
+    await page.getByRole('menuitem', { name: 'More', exact: true }).hover();
     await page.getByRole('menuitem', { name: 'Keyboard shortcuts', exact: true }).click(); return;
   }
   await page.getByRole('button', { name: 'New or share', exact: true }).click();
-  await page.getByRole('button', { name: caller === 'Sidebar export' ? 'Export bots…' : 'New Bot', exact: true }).click();
-  if (caller === 'Sidebar hire') await page.getByRole('button', { name: /Hire in one sentence/ }).click();
+  if (caller === 'Sidebar hire') {
+    await page.getByRole('menuitem', { name: 'New bot', exact: true }).press('Enter');
+    return;
+  }
+  await page.getByRole('menuitem', { name: caller === 'Sidebar export' ? 'Export bots' : caller === 'Team picker' ? 'New team' : 'New bot', exact: true }).click();
+  if (caller === 'Team picker') await page.getByRole('button', { name: 'Pick from my bots', exact: true }).click();
 }
 for (const row of nullCallers) for (const outcome of ['dismiss', 'reject', 'load'] as const) {
   test(`R23-NULL / BF-3 / R22-RETURN: ${row.caller} ${outcome}`, async ({ page }) => {
@@ -440,8 +463,7 @@ for (const row of nullCallers) for (const outcome of ['dismiss', 'reject', 'load
       await openNullCaller(page, row.caller);
       await expect.poll(() => names(page)).toContain(row.name);
       const entry = (await layers(page))[0]; expect(entry.name).toBe(row.name);
-      const opener = row.caller === 'Hire template' ? page.getByRole('button', { name: 'App settings', exact: true })
-        : row.caller === 'Sidebar shortcuts' ? page.locator('[data-sidebar-you-trigger]') : page.getByRole('button', { name: 'New or share', exact: true });
+      const opener = row.caller === 'Sidebar shortcuts' ? page.locator('[data-sidebar-you-trigger]') : page.getByRole('button', { name: 'New or share', exact: true });
       await opener.evaluate(node => { node.setAttribute('data-returns', '0'); node.addEventListener('focus', () => node.setAttribute('data-returns', String(Number(node.getAttribute('data-returns')) + 1))); });
       await expect(page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true })).toBeFocused();
       await expect(page.locator('#murage-layer-host > [data-layer-surface]')).toHaveCount(1);
@@ -450,7 +472,7 @@ for (const row of nullCallers) for (const outcome of ['dismiss', 'reject', 'load
         const remaining = await layers(page); await release();
         await expect.poll(() => layers(page)).toEqual(remaining);
       } else if (outcome === 'reject') {
-        await release(); await expect(page.getByRole('button', { name: /Tap to retry/ })).toBeFocused();
+        await release(); await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeFocused();
         expect((await layers(page))[0].id).toBe(entry.id);
         await page.locator('[data-lazy-overlay]').getByRole('button', { name: 'Close', exact: true }).click(); await expect.poll(() => names(page)).not.toContain(row.name);
       } else {
@@ -505,7 +527,7 @@ for (const control of ['model', 'revoke'] as const) for (const foreign of ['none
     await settings(page);
     await page.evaluate(control => window.dispatchEvent(new CustomEvent('pullback:control', { detail: control })), control);
     const trigger = page.locator('[data-pullback-controls] [aria-haspopup="dialog"]');
-    const target = control === 'model' ? page.getByRole('textbox', { name: 'Search models', exact: true }) : page.locator('[data-pullback-controls] [role="alertdialog"] button').first();
+    const target = control === 'model' ? modelSearch(modelPickerDialog(page)) : page.locator('[data-pullback-controls] [role="alertdialog"] button').first();
     if (control === 'model') { await trigger.click(); await target.fill('keep'); }
     await target.focus();
     for (const mode of ['composing', 'prevented']) {
@@ -714,8 +736,8 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
   await dispatch(page, { type: 'select', id });
   await expect.poll(() => page.evaluate(() => window.pullback.state.selectedId)).toBe(id);
   await expect(page.getByRole('log', { name: group ? 'Channel Pullback channel' : 'Conversation with Pullback bot', exact: true })).toBeVisible();
-  const menuFind = !group && await phoneLayout(page);
-  const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in conversation', exact: true });
+  const menuFind = !group;
+  const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in this chat', exact: true });
   await expect(opener).toBeVisible();
   const release = await hold(page, 'ChatFindBar.tsx');
   try {
@@ -723,7 +745,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
     if (menuFind) {
       const menu = page.getByRole('menu', { name: 'More header actions', exact: true });
       await expect(menu).toBeVisible();
-      await menu.getByRole('menuitemcheckbox', { name: /^Find in conversation/ }).click();
+      await menu.getByRole('menuitemcheckbox', { name: /^Find in this chat/ }).click();
     }
     const name = group ? 'group-find' : 'chat-find';
     await expect.poll(() => names(page)).toEqual([name]);
@@ -790,12 +812,12 @@ async function wrapsAtBothEnds(page: Page, dialog: ReturnType<Page['locator']>) 
   await last.focus(); await page.keyboard.press('Tab'); await expect(first).toBeFocused();
   await page.keyboard.press('Shift+Tab'); await expect(last).toBeFocused();
 }
-test('R5-M7: actual Hire starts in the job box, Enter writes a new line, Tab wraps at both ends, Escape returns to the opener', async ({ page }) => {
+test('R5-M7: actual Hire starts in the job box, composing Enter keeps the job, Tab wraps at both ends, Escape returns to the opener', async ({ page }) => {
   const opener = settingsReturnTarget(page); await opener.focus(); await expect(opener).toBeFocused();
   await auxiliary(page, 'hire'); await expect.poll(() => names(page)).toEqual(['hire-bot']);
   const job = page.locator('#hire-bot-job'); await expect(job).toBeFocused();
-  await page.keyboard.type('Fixture line'); await page.keyboard.press('Enter'); await page.keyboard.type('second');
-  await expect(job).toHaveValue('Fixture line\nsecond');
+  await job.fill('Fixture line'); await job.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(job).toHaveValue('Fixture line');
   await expect.poll(() => names(page)).toEqual(['hire-bot']);
   const dialog = page.locator('[data-hire-bot]');
   await wrapsAtBothEnds(page, dialog);
@@ -811,23 +833,138 @@ test('R5-M7: actual approval sheet Tab and Shift+Tab stay inside at both ends', 
   await page.keyboard.press('Escape'); await expect.poll(() => names(page)).toEqual([]);
 });
 
-for (const reverse of [false, true]) test(`R24-H1 / R24-AUDIT BF-24: Watch a file below Settings reverse=${reverse}`, async ({ page }) => {
+async function openDoor(page: Page, door: 'chats' | 'routines') {
+  const tab = page.locator(`[data-phone-tab="${door}"]`);
+  if (await tab.isVisible()) await tab.click();
+  else await (await openSidebar(page)).locator(`[data-door="${door}"]`).click();
+}
+
+async function quickFromRail(page: Page) {
+  await openDoor(page, 'routines');
+  await expect(page.getByRole('button', { name: 'Watch a file', exact: true })).toBeEnabled();
+  await page.getByRole('main').getByRole('button', { name: 'Today', exact: true }).click();
+  return openQuickForm(page);
+}
+
+for (const destination of ['bot', 'chats'] as const) test(`BF-25: Quick draft returns after Settings and sidebar ${destination}`, async ({ page }) => {
+  const quick = await quickFromRail(page);
+  const words = 'Keep these instructions\nincluding the second line.';
+  await quick.locator('textarea').fill(words);
+  if (destination === 'chats') {
+    await quick.getByPlaceholder('Add title').fill('Morning notes');
+    await quick.getByLabel('Repeat').selectOption('daily');
+  }
+  await page.keyboard.press('Control+,');
+  await expect(page.locator('[data-settings-frame]')).toBeVisible();
+  await (await openSidebar(page)).locator(destination === 'bot' ? `[data-sidebar-bot-row="${BOT}"]` : '[data-door="chats"]').first().click();
+  if (destination === 'bot') await expect(page.getByRole('log', { name: 'Conversation with Pullback bot' })).toBeVisible();
+  await expect(page.locator('[aria-label="Quick create"]')).toHaveCount(0);
+  await expect(page.locator('[data-settings-frame]')).toHaveCount(0);
+  await openDoor(page, 'routines');
+  await expect(page.getByRole('button', { name: 'Watch a file', exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Quick create"] textarea')?.value)).toBe(words);
+  await expect(quick).toBeVisible();
+  if (destination === 'chats') {
+    await expect(quick.getByPlaceholder('Add title')).toHaveValue('Morning notes');
+    await expect(quick.getByLabel('Repeat')).toHaveValue('daily');
+  }
+  const close = quick.getByRole('button', { name: 'Close', exact: true });
+  page.once('dialog', dialog => dialog.dismiss());
+  await close.click();
+  await expect(quick.locator('textarea')).toHaveValue(words);
+  page.once('dialog', dialog => dialog.accept());
+  await close.click();
+  await expect(quick).toHaveCount(0);
+  await openDoor(page, 'chats');
+  await openDoor(page, 'routines');
+  await expect(page.getByRole('button', { name: 'Watch a file', exact: true })).toBeEnabled();
+  await expect(quick).toHaveCount(0);
+});
+
+test('BF-25: Quick fits after resizing under Settings', async ({ page }) => {
+  const quick = await quickFromRail(page);
+  await page.keyboard.press('Control+,');
+  await expect(page.locator('[data-settings-frame]')).toBeVisible();
+  await page.setViewportSize({ width: 820, height: 600 });
+  await page.keyboard.press('Escape');
+  await expect(quick).toBeVisible();
+  const box = (await quick.boundingBox())!;
+  expect({ right: box.x + box.width <= 820, bottom: box.y + box.height <= 600 }).toEqual({ right: true, bottom: true });
+  await expect(quick).toBeInViewport({ ratio: 1 });
+  await quick.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(quick).toHaveCount(0);
+});
+
+test('BF-24: after Watch is cancelled Edit returns to Paused routines', async ({ page }) => {
+  await openDoor(page, 'routines');
+  const watch = page.getByRole('button', { name: 'Watch a file', exact: true });
+  await watch.click();
+  await page.getByRole('dialog', { name: 'Watch a file' }).getByRole('button', { name: 'Cancel' }).click();
+  await expect(watch).toBeFocused();
+  await dispatch(page, { type: 'routinePatched', routine: {
+    id: 'notes', botId: BOT, name: 'Notes', prompt: 'Write notes', target: 'bot', runOn: 'ember', enabled: false,
+    schedule: { type: 'daily', time: '09:00', weekdays: [1] }, durationMinutes: 30, nextRunAt: null, createdAt: 1, updatedAt: 1,
+  } });
+  await page.getByRole('tab', { name: /List/ }).click();
+  const paused = page.getByRole('button', { name: 'Paused routines (1)' });
+  await paused.click();
+  await page.getByRole('dialog', { name: 'Paused routines' }).getByRole('button', { name: 'Edit' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit routine' });
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await paused.evaluate(button => button === document.activeElement)).toBe(true);
+});
+
+for (const suffix of ['', ' (window)']) {
+const frame = !suffix;
+async function openSettings(page: Page, overDialog = false) {
+  if (!frame) return overDialog ? settingsOverDialog(page) : settings(page);
+  await page.keyboard.press('Control+,');
+  if (overDialog) {
+    expect(await page.evaluate(() => window.pullback.state.appSettingsOpen)).toBe(false);
+    await dispatch(page, { type: 'toggleAppSettings', open: true });
+  }
+  await expect(page.locator('[data-settings-frame]')).toBeVisible();
+}
+async function checkSettings(page: Page) {
+  if (!frame) return paint(page, 'settings');
+  const root = page.locator('[data-settings-frame]');
+  expect(await root.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
+  await page.keyboard.press('Control+f');
+  await expect(root.getByRole('searchbox', { name: 'Search settings', exact: true })).toBeFocused();
+}
+async function closeSettings(page: Page) {
+  await page.keyboard.press('Escape');
+  await expect.poll(() => names(page)).not.toContain('settings');
+  await expect(page.locator('[data-settings-frame]')).toHaveCount(0);
+}
+
+for (const reverse of [false, true]) test(`R24-H1 / R24-AUDIT BF-24: Watch a file below Settings reverse=${reverse}${suffix}`, async ({ page }) => {
   await dispatch(page, { type: 'showRoutines' });
   const watch = page.getByRole('button', { name: 'Watch a file', exact: true });
   await expect(watch).toBeEnabled(); await watch.focus();
-  if (reverse) { await settings(page); await watch.focus(); }
-  // Programmatic click exercises a lower owner's callback without focusing it.
-  await watch.evaluate(node => (node as HTMLButtonElement).click());
+  if (reverse) {
+    const trigger = await watch.elementHandle();
+    await openSettings(page);
+    if (!frame) await watch.focus();
+    // A lower owner's callback arrives after Settings opened.
+    await trigger.evaluate(node => (node as HTMLButtonElement).click());
+  } else await watch.click();
   const picker = page.getByRole('dialog', { name: 'Watch a file', exact: true });
-  await expect(picker).toBeVisible();
+  if (reverse && frame) await expect(page.locator('#watch-picker-title')).toBeAttached();
+  else await expect(picker).toBeVisible();
   if (!reverse) {
     await picker.getByRole('button', { name: 'Cancel', exact: true }).focus();
     await page.keyboard.press('c');
     expect((await names(page)).filter(name => name.startsWith('routine-') || name === 'new-routine-sheet')).toEqual(['routine-watch']);
-    await settings(page);
+    await openSettings(page, true);
   }
-  await paint(page, 'settings');
-  await page.keyboard.press('Escape'); await expect.poll(() => names(page)).not.toContain('settings');
+  await checkSettings(page);
+  await closeSettings(page);
+  await expect(picker).toBeVisible();
   await picker.getByRole('button', { name: 'Cancel', exact: true }).focus();
   const release = await hold(page, 'CommandPalette.tsx');
   try {
@@ -841,18 +978,18 @@ for (const reverse of [false, true]) test(`R24-H1 / R24-AUDIT BF-24: Watch a fil
   } finally { await release(); }
 });
 
-for (const higher of ['none', 'settings', 'palette']) test(`R24-HANDOFF BF-25: Quick More options under ${higher}`, async ({ page }) => {
+for (const higher of frame ? ['none', 'settings', 'palette'] : ['settings']) test(`R24-HANDOFF BF-25: Quick More options under ${higher}${suffix}`, async ({ page }) => {
   await dispatch(page, { type: 'showRoutines' });
   const opener = page.getByRole('button', { name: 'Watch a file', exact: true });
   await expect(opener).toBeEnabled(); await opener.focus();
-  const cell = page.getByRole('gridcell').first();
-  await cell.dispatchEvent('pointerdown', { button: 0, clientX: 100, clientY: 100 });
-  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 100, clientY: 100 })));
-  const quick = page.getByRole('dialog', { name: 'Quick create', exact: true });
-  await expect(quick).toBeVisible();
+  await page.keyboard.press('t');
+  await expect(page.getByRole('gridcell').first()).toBeVisible();
+  const quick = await openQuickForm(page);
+  const more = quick.getByRole('button', { name: 'More options', exact: true });
+  const button = await more.elementHandle();
   const release = higher === 'palette' ? await hold(page, 'CommandPalette.tsx') : null;
   try {
-    if (higher === 'settings') await settings(page);
+    if (higher === 'settings') { await openSettings(page); await checkSettings(page); }
     if (higher === 'palette') {
       await page.evaluate(() => window.pullback.palette());
       await expect.poll(() => names(page)).toContain('palette');
@@ -862,32 +999,41 @@ for (const higher of ['none', 'settings', 'palette']) test(`R24-HANDOFF BF-25: Q
       document.documentElement.dataset.pbFocusEvents = '0';
       document.addEventListener('focusin', () => { document.documentElement.dataset.pbFocusEvents = String(Number(document.documentElement.dataset.pbFocusEvents) + 1); });
     });
-    await quick.getByRole('button', { name: 'More options', exact: true }).evaluate(node => (node as HTMLButtonElement).click());
+    if (higher === 'none') await more.click();
+    else await button.evaluate(node => (node as HTMLButtonElement).click());
     const editor = page.getByRole('dialog', { name: 'New routine', exact: true });
-    await expect(editor).toBeVisible(); await expect(quick).toHaveCount(0);
+    if (frame && higher === 'settings') await expect(page.locator('[role="dialog"][aria-label="New routine"]')).toBeAttached();
+    else await expect(editor).toBeVisible();
+    await expect(page.locator('[role="dialog"][aria-label="Quick create"]')).toHaveCount(0);
     await expect(opener).not.toBeFocused();
     if (higher !== 'none') {
       expect(await page.evaluate(() => document.documentElement.dataset.pbFocusEvents)).toBe('0');
-      await page.keyboard.press('Escape'); await expect.poll(() => names(page)).not.toContain(higher);
+      if (higher === 'settings') { await checkSettings(page); await closeSettings(page); }
+      else { await page.keyboard.press('Escape'); await expect.poll(() => names(page)).not.toContain(higher); }
     }
-    await expect(editor.locator('input').first()).toBeFocused();
+    await expect(editor).toBeVisible();
+    await expect(editor.getByRole('textbox', { name: 'Title', exact: true })).toBeFocused();
     await editor.getByRole('button', { name: 'Close', exact: true }).focus();
     await page.keyboard.press('Escape'); await expect(editor).toHaveCount(0); await expect(opener).toBeFocused();
   } finally { await release?.(); }
 });
 
-test('R24-H1 BF-26: webhook editor Settings paint, editable Escape and opener return', async ({ page }) => {
+test(`R24-H1 BF-26: webhook editor Settings paint, editable Escape and opener return${suffix}`, async ({ page }) => {
   await dispatch(page, { type: 'showRoutines' });
-  await page.getByRole('button', { name: 'Webhooks', exact: true }).click();
+  await page.getByRole('tab', { name: 'Webhooks', exact: true }).click();
   const opener = page.getByRole('button', { name: 'New webhook', exact: true });
   await opener.click();
-  const editor = page.getByRole('dialog', { name: 'New local webhook', exact: true });
+  const editor = page.getByRole('dialog', { name: 'New webhook', exact: true });
   await expect(editor).toBeVisible();
   await expect(editor.locator('button').first()).toBeFocused();
-  await settings(page); await paint(page, 'settings');
-  await page.keyboard.press('Escape'); await expect.poll(() => names(page)).not.toContain('settings');
   await editor.getByText('Advanced options', { exact: true }).click();
-  await editor.locator('input').first().focus(); await page.keyboard.press('Escape'); await expect(editor).toBeVisible();
+  const draft = editor.locator('details input').first();
+  await draft.fill('Release updates');
+  await openSettings(page, true); await checkSettings(page);
+  await closeSettings(page);
+  await expect(draft).toHaveValue('Release updates');
+  await draft.focus(); await page.keyboard.press('Escape'); await expect(editor).toBeVisible();
   await editor.getByRole('button', { name: 'Cancel', exact: true }).focus();
   await page.keyboard.press('Escape'); await expect(editor).toHaveCount(0); await expect(opener).toBeFocused();
 });
+}

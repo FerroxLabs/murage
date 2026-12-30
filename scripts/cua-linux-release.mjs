@@ -1,3 +1,4 @@
+import { verifyGlibcFloor, verifyNeededLibraries } from "./linux-floor.mjs";
 import { isRetryableStatus, mirrorUrlFor } from "./download-retry.mjs";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -31,15 +32,15 @@ export const LICENSE_FILES = Object.freeze([
 ]);
 
 export const LINUX_CUA_RELEASE = Object.freeze({
-  version: "0.73.7",
-  archiveName: "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
-  archiveSize: 30_943_130,
-  archiveSha256: "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e",
-  driverSha256: "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25",
-  cursorThemeSha256: "6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574",
+  version: "0.84.1",
+  archiveName: "cua-driver-rs-0.84.1-linux-x86_64-binary.tar.gz",
+  archiveSize: 31_557_343,
+  archiveSha256: "264a2e629ecb3d3b5217d361f604f043cba6883fafc439c0deb0a02d48b40a3a",
+  driverSha256: "a2c1c2de1b92851b8a90d68b5a36c6731638a1ce0b6b6557e81b4b77a7112e23",
+  cursorThemeSha256: "833c6c4f51995e54a232c71776222f938da0681ad952c32dd3f83cc7ddb81b29",
   url:
-    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/" +
-    "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/" +
+    "cua-driver-rs-0.84.1-linux-x86_64-binary.tar.gz",
   maxArchiveBytes: 64 * MIB,
   maxExpandedBytes: 128 * MIB,
 });
@@ -50,32 +51,32 @@ export const LINUX_CUA_RELEASE = Object.freeze({
 const ARCHIVE_MEMBERS = Object.freeze({
   "cua-driver": Object.freeze({
     kind: "file",
-    size: 38_317_088,
+    size: 39_014_688,
     sha256: LINUX_CUA_RELEASE.driverSha256,
     staged: true,
     mode: 0o755,
   }),
   "cua-cursor-theme": Object.freeze({
     kind: "file",
-    size: 2_167_088,
+    size: 2_180_592,
     sha256: LINUX_CUA_RELEASE.cursorThemeSha256,
     staged: true,
     mode: 0o755,
   }),
   "libcua_driver_sdk.so": Object.freeze({
     kind: "file",
-    size: 33_083_976,
-    sha256: "fb286d9865f3203d3de2ac3046329350c09ecbe2ebfac775528402c9afcfc8b2",
+    size: 33_854_824,
+    sha256: "9aded998b06fda4a29227e7401c05eb2c22937bc55114432d777606a4c18672b",
   }),
   "cua_driver_node_runtime.node": Object.freeze({
     kind: "file",
-    size: 972_488,
-    sha256: "d7fb5d5ad1f53b535cc63c077d22d15d095bc2ed7eb2043446b1bf05be82f431",
+    size: 972_744,
+    sha256: "cb218c4e490b7447334fb57edfe5b115efae39e944ed50506822339ad15244e0",
   }),
   "cua_driver_abi.h": Object.freeze({
     kind: "file",
-    size: 7_762,
-    sha256: "e952620e41ac81b2d900886c7b0a24ebc6268a4edb8df88cc9971ae34af4ba0d",
+    size: 7_727,
+    sha256: "0d97f213cca9da10d20d02ff317dd017e29f7f9721b3cdaef581e83f5a65c5cd",
   }),
   "wayland-helper/": Object.freeze({ kind: "directory", size: 0 }),
   "wayland-helper/winrects@cua/": Object.freeze({ kind: "directory", size: 0 }),
@@ -240,7 +241,7 @@ function releaseManifest() {
       size: LINUX_CUA_RELEASE.archiveSize,
       sha256: LINUX_CUA_RELEASE.archiveSha256,
     },
-    sourceCommit: "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+    sourceCommit: "7146d0d8ae3869bc5ddff8738603231f3a50bcbc",
     files: {
       "cua-driver": {
         sha256: LINUX_CUA_RELEASE.driverSha256,
@@ -291,7 +292,7 @@ async function validateBinaryManifest(binary) {
     manifest.schema_version !== "1" ||
     manifest.binary_version !== LINUX_CUA_RELEASE.version ||
     invocationPath !== (await realpath(binary)) ||
-    JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(["mcp"])
+    JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(["mcp", "--legacy-mcp"])
   ) {
     throw new Error("staged CUA Driver returned an incompatible manifest");
   }
@@ -580,4 +581,14 @@ export async function stageLinuxCua({
   }
 
   return { stageDirectory, source: archivePath ? "archive" : "official-release", manifest: releaseManifest() };
+}
+
+export async function buildCuaDisplay(root) {
+  const display = path.join(root, "dist-native", "cua-x11.so");
+  await run("cc", [
+    "-std=gnu11", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "-Wl,-z,relro,-z,now",
+    path.join(root, "native/cua-x11/display.c"), "-o", display, "-Wl,--no-as-needed", "-l:libdl.so.2",
+  ]);
+  verifyGlibcFloor((await run("objdump", ["-T", display])).stdout);
+  verifyNeededLibraries((await run("readelf", ["-d", display])).stdout, ["libc.so.6", "libdl.so.2"]);
 }

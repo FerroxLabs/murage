@@ -3,7 +3,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
 import { inspectOwnerOperation } from '../no-limits-inspection.ts';
 import * as wipe from '../wipe-breaker.ts';
@@ -13,11 +13,38 @@ import { installReleaseContextReader, inspectReleaseWipes, releaseGuard, type Re
 import type { ApprovalRef } from './types.ts';
 import { guardEngineRelease } from './provider-release.ts';
 import { fixture, d, baseCard } from './fixture.ts';
-// On a Mac /etc is itself a link, and a delete through a link to a link never empties the folder. One link to the real folder does, on every system.
-const ETC = process.platform === 'win32' ? '/etc' : realpathSync('/etc');
+import { systemFile } from '../testing/no-limits-paths.ts';
+import { registeredWipeProjects } from '../wipe/registry.ts';
+import { projectReferents } from '../testing/no-limits-a4-fixture.ts';
+import { installWipeContextReader } from '../wipe/context.ts';
+import { fixturePathPort, linuxContext } from '../wipe/corpus/v3-context.fixture.ts';
 let dispose = () => {};
+let resetWipe = () => {};
 const roots: string[] = [];
-afterEach(async () => { dispose(); vi.restoreAllMocks(); for (const root of roots.splice(0)) await removeTempDir(root); });
+afterEach(async () => { dispose(); resetWipe(); vi.restoreAllMocks(); for (const root of roots.splice(0)) { registeredWipeProjects.drop(root); await removeTempDir(root); } });
+function protectedPair(cwd: string) {
+  const [first, second] = ['a', 'b'].map(name => realpathSync.native(projectReferents(cwd, name)[0]));
+  registeredWipeProjects.replace(cwd, [first, second]);
+  return { first, second };
+}
+// Windows removes or refuses a final link. A protected child beneath the link is a real wipe.
+function retargetPair(cwd: string, link: string, tool: string, variant: string) {
+  if (variant) {
+    // The POSIX roots exist only in the corpus filesystem. No host link points at them.
+    const first = '/etc', second = '/usr';
+    let target = first;
+    const context = linuxContext({ pathPort: { ...fixturePathPort,
+      realpath: path => path.replaceAll('\\', '/').replace(/\/$/, '').endsWith('/notes') ? target : null,
+    } });
+    resetWipe = installWipeContextReader(() => context);
+    return { first, second, suffix: '', retarget() { target = second; } };
+  }
+  const { first, second } = protectedPair(cwd);
+  const child = process.platform === 'win32' && tool !== 'Bash';
+  const point = (path: string) => symlinkSync(child ? dirname(path) : path, link, 'dir');
+  point(first);
+  return { first, second, suffix: child ? basename(first) + '/' : '', retarget() { unlinkSync(link); point(second); } };
+}
 function request(tool: string, input: unknown, cwd: string): ReleaseRequest {
   const result = extractInspectedOperation({ tool, input }, { cwd });
   if (result.kind === 'incomplete') throw Error('operation required');
@@ -27,41 +54,70 @@ it.each([
   ['python', 'py', "import os, shutil; shutil.rmtree(os.environ['HOME'])"],
   ['node', 'js', "require('fs').rmSync(process.env.HOME, {recursive:true})"],
 ] as const)('H1 %s code fingerprint binds the engine home used by the wipe verdict', (tool, lang, code) => {
-  const context={home:'/tmp',env:{HOME:'/etc'},cwd:'/tmp'};
+  const cwd = mkdtempSync(join(tmpdir(), 'release-r2-env-')); roots.push(cwd);
+  const { first } = protectedPair(cwd);
+  const context={home:'/tmp',env:{HOME:first},cwd};
   const r=request(tool,{code},context.cwd);
   expect(wipe.wipeBreaker(code,{...context,lang})?.rule).toBe('delete-system-folder');
-  expect(fingerprintReader.wipeFingerprint(r.exactOperation,'delete-system-folder',context).resolvedTargets).toEqual([ETC]);
+  expect(fingerprintReader.wipeFingerprint(r.exactOperation,'delete-system-folder',context).resolvedTargets).toEqual([first]);
 });
-it.each(['delete_file', 'Bash', 'python'] as const)('H1 %s approval cannot follow the same-class /etc to /usr retarget', tool => {
+const variants = ['', ' (virtual POSIX)'];
+it.each(['delete_file', 'Bash', 'python'].flatMap(tool => variants.map(variant => [tool, variant] as const)))('H1 %s approval cannot follow a same-class retarget%s', (tool, variant) => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-')); roots.push(cwd);
-  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync(ETC, link);
-  const input = tool === 'delete_file' ? { path: 'out/notes/' } : tool === 'Bash'
-    ? { command: 'rm -rf out/notes/' } : { code: "import shutil; shutil.rmtree('out/notes/')" };
+  mkdirSync(join(cwd, 'out'));
+  const pair = retargetPair(cwd, join(cwd, 'out/notes'), tool, variant);
+  const path = 'out/notes/' + pair.suffix;
+  const input = tool === 'delete_file' ? { path } : tool === 'Bash'
+    ? { command: 'rm -rf out/notes/' } : { code: `import shutil; shutil.rmtree('${path}')` };
   const r = request(tool, input, cwd), ref = {} as ApprovalRef;
   const initial = { decisions: [], wipes: inspectReleaseWipes(r.exactOperation) };
   dispose = installReleaseContextReader(() => ({ posture: 'owner-no-limits', operationHash: r.operationHash,
     inspect: () => ({ decisions: [] }), approved: candidate => candidate === ref ? { operationHash: r.operationHash, inspection: initial } : undefined }));
-  // MAIN RULING: REDESIGN-WIPE-NARROW §0 (Sean, 2026-11-13).: native Python is outside scope; shell/native deletes stay guarded.
-  // MAIN RULING WIPE-GATE-BAR / WIPE-V3 S6: native literal Python root deletion uses the same release guard.
-  const scoped=true;
-  expect(initial.wipes).toHaveLength(scoped?1:0);
-  if(scoped){expect(initial.wipes[0].hit.rule).toBe('delete-system-folder');expect(initial.wipes[0].resolvedTargets).toEqual([ETC]);}
-  expect(releaseGuard(r).kind).toBe(scoped?'hold':'release');
+  expect(initial.wipes).toHaveLength(1);
+  expect(initial.wipes[0].hit.rule).toBe('delete-system-folder');
+  expect(initial.wipes[0].resolvedTargets).toEqual([pair.first]);
+  expect(releaseGuard(r).kind).toBe('hold');
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('release');
-  unlinkSync(link); symlinkSync('/usr', link);
-  if(scoped){expect(inspectReleaseWipes(r.exactOperation)[0].hit.rule).toBe('delete-system-folder');expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual(['/usr']);}
-  expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe(scoped?'hold':'release');
+  pair.retarget();
+  const changed = inspectReleaseWipes(r.exactOperation);
+  expect(changed).toHaveLength(1);
+  expect(changed[0].hit.rule).toBe('delete-system-folder');
+  expect(changed[0].resolvedTargets).toEqual([pair.second]);
+  expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('hold');
 });
-// The rows above use one link on every system. A link to a link: Linux follows both and the delete empties the system folder; a Mac follows
-// only the first, so nothing there is emptied and nothing asks.
-it.skipIf(process.platform === 'win32').each(['delete_file', 'Bash', 'python'] as const)('H1 %s through a link to a link is judged by what the system would empty', tool => {
-  const cwd = mkdtempSync(join(tmpdir(), 'release-r2-chain-')); roots.push(cwd);
-  const hop = join(cwd, 'hop'); symlinkSync(ETC, hop); symlinkSync(hop, join(cwd, 'notes'));
+if (process.platform === 'win32') it.each(['junction', 'dir'] as const)('H1 final Windows %s needs no wipe approval even after retargeting', async kind => {
+  const cwd = mkdtempSync(join(tmpdir(), 'release-r2-final-')); roots.push(cwd);
+  mkdirSync(join(cwd, 'out'));
+  const { first, second } = protectedPair(cwd);
+  const link = join(cwd, 'out/notes');
+  symlinkSync(first, link, kind);
+  const input = { path: 'out/notes/', cwd };
+  const python = request('python', { code: "import shutil; shutil.rmtree('out/notes/')" }, cwd);
+  const native = request('delete_file', input, cwd);
+  expect(inspectReleaseWipes(python.exactOperation)).toEqual([]);
+  expect(inspectReleaseWipes(native.exactOperation)).toEqual([]);
+  const f = fixture();
+  try {
+    const h = f.open('final-link', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } });
+    expect(d.decide(h, baseCard).kind).toBe('run');
+    unlinkSync(link); symlinkSync(second, link, kind);
+    await d.deliverRequest(h);
+    expect(f.respond).toHaveBeenCalledOnce();
+    const [target, answer] = f.respond.mock.calls[0];
+    expect(answer.behavior).toBe('allow');
+    expect(guardEngineRelease(target)).toBe(true);
+    expect(d.openApprovals('t')).toHaveLength(0);
+  } finally { f.dispose(); }
+});
+it.skipIf(process.platform === 'win32').each(['delete_file', 'Bash', 'python'] as const)('H1 %s through a link to a link identifies the protected destination', tool => {
+  const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), 'release-r2-chain-'))); roots.push(cwd);
+  const { first, second } = protectedPair(cwd);
+  const hop = join(cwd, 'hop'); symlinkSync(first, hop); symlinkSync(hop, join(cwd, 'notes'));
   const r = request(tool, tool === 'delete_file' ? { path: 'notes/' } : tool === 'Bash' ? { command: 'rm -rf notes/' } : { code: "import shutil; shutil.rmtree('notes/')" }, cwd);
   const found = () => inspectReleaseWipes(r.exactOperation).map(w => [w.hit.rule, w.resolvedTargets]);
-  expect(found()).toEqual(process.platform === 'darwin' ? [] : [['delete-system-folder', [ETC]]]);
-  unlinkSync(hop); symlinkSync('/usr', hop);
-  expect(found()).toEqual(process.platform === 'darwin' ? [] : [['delete-system-folder', ['/usr']]]);
+  expect(found()).toEqual([['delete-system-folder', [first]]]);
+  unlinkSync(hop); symlinkSync(second, hop);
+  expect(found()).toEqual([['delete-system-folder', [second]]]);
 });
 const code = '('.repeat(201) + '0' + ')'.repeat(201);
 it('H2 the exact non-wipe Python cut releases after logging its diagnostic exception', () => {
@@ -94,17 +150,18 @@ it('H2 a wipe scan exception fails closed before protected diagnostics', () => {
   expect(inspect).not.toHaveBeenCalled();
 });
 
-it.each(['delete_file', 'Bash'] as const)('H1 product %s delivery recards /etc to /usr before consuming approval', async tool => {
+it.each(['delete_file', 'Bash'].flatMap(tool => variants.map(variant => [tool, variant] as const)))('H1 product %s delivery recards a changed target before consuming approval%s', async (tool, variant) => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-product-')); roots.push(cwd);
-  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync(ETC, link);
-  const input = tool === 'delete_file' ? { path: 'out/notes/', cwd } : { command: 'rm -rf out/notes/', cwd };
+  mkdirSync(join(cwd, 'out'));
+  const pair = retargetPair(cwd, join(cwd, 'out/notes'), tool, variant);
+  const input = tool === 'delete_file' ? { path: 'out/notes/' + pair.suffix, cwd } : { command: 'rm -rf out/notes/', cwd };
   const f = fixture();
   try {
     const h = f.open('retarget', input, { tool, toolCall: { name: tool, input } });
     const outcome = d.decide(h, baseCard); expect(outcome.kind).toBe('card');
     if (outcome.kind !== 'card') throw Error('wipe card required');
     await d.presentApproval(outcome.ref, { title: 'Wipe', subtitle: 'Inert fixture' });
-    unlinkSync(link); symlinkSync('/usr', link);
+    pair.retarget();
     await d.answerApproval(outcome.ref, { behavior: 'allow' });
     expect(f.respond).not.toHaveBeenCalled();
     const pending = d.openApprovals('t'); expect(pending).toHaveLength(1);
@@ -127,9 +184,10 @@ it.each(['delete_file', 'Bash'] as const)('H1 unchanged %s product wipe approval
 });
 it('H1 a shell wipe binds every resolved target in its canonical set', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-set-')); roots.push(cwd);
-  symlinkSync(ETC, join(cwd, 'a')); symlinkSync('/usr', join(cwd, 'b'));
+  const { first, second } = protectedPair(cwd);
+  symlinkSync(first, join(cwd, 'a'), 'dir'); symlinkSync(second, join(cwd, 'b'), 'dir');
   const r = request('Bash', { command: 'rm -rf b/ a/ a/' }, cwd);
-  expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual([ETC, '/usr']);
+  expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual([first, second].sort());
 });
 it('H2 a failing wipe scan produces a product card and no allow reply', async () => {
   vi.spyOn(wipe, 'wipeBreaker').mockImplementation(() => { throw Error('wipe scan failed'); });
@@ -148,25 +206,25 @@ it('H2 protected-only targets never change coverage of an approved wipe', () => 
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-diagnostic-')); roots.push(cwd);
   const r = request('Bash', { command: 'rm -rf /; printf fixture > notes' }, cwd), ref = {} as ApprovalRef;
   const initial = { decisions: [], wipes: inspectReleaseWipes(r.exactOperation) };
-  expect(initial.wipes[0].resolvedTargets).toEqual(['/']);
+  expect(initial.wipes[0].resolvedTargets).toEqual([realpathSync.native('/')]);
   dispose = installReleaseContextReader(() => ({ posture: 'owner-no-limits', operationHash: r.operationHash,
     inspect: () => inspectOwnerOperation(r.exactOperation), approved: candidate => candidate === ref ? { operationHash: r.operationHash, inspection: initial } : undefined }));
   // MAIN RULING 2026-11-12 release-guard fingerprint: a newly resolving argv/redirect token changes the approved fingerprint.
-  symlinkSync('/etc/hosts', join(cwd, 'notes'));
+  symlinkSync(systemFile, join(cwd, 'notes'));
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('hold');
 });
 
-it('H1 the native writer rechecks resolved targets after the approval delivery check', async () => {
+it.each(variants)('H1 the native writer rechecks resolved targets after the approval delivery check%s', async variant => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-writer-')); roots.push(cwd);
-  const link = join(cwd, 'notes'); symlinkSync(ETC, link);
-  const input = { path: 'notes/', cwd }, f = fixture(); let released: boolean | undefined;
+  const pair = retargetPair(cwd, join(cwd, 'notes'), 'delete_file', variant);
+  const input = { path: 'notes/' + pair.suffix, cwd }, f = fixture(); let released: boolean | undefined;
   try {
     const h = f.open('writer-retarget', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } });
     const outcome = d.decide(h, baseCard); expect(outcome.kind).toBe('card');
     if (outcome.kind !== 'card') throw Error('wipe card required');
     await d.presentApproval(outcome.ref, { title: 'Wipe', subtitle: 'Inert fixture' });
     f.respond.mockImplementation(async target => {
-      unlinkSync(link); symlinkSync('/usr', link);
+      pair.retarget();
       released = guardEngineRelease(target);
       return { state: 'failed' };
     });

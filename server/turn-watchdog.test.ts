@@ -577,3 +577,37 @@ describe("TurnWatchdog.setRunningLimit (LONGWORK-STALL-60-ROOMS)", () => {
     expect(dog.silenceLimitMs("room")).toBe(20 * 60_000);
   });
 });
+
+// up2-1225 #8907
+describe("a clock set back while a reply is stuck", () => {
+  it("still notices the silence after the usual time", () => {
+    const { dog, stalls, tick } = rig();
+    tick(3_600_000);
+    dog.watch("t1", "bot1");
+    tick(STALL / 2); dog.sweep();
+    tick(-3_600_000); dog.sweep(); // the clock is corrected by an hour
+    expect(stalls).toEqual([]);
+    tick(STALL / 2 - 1); dog.sweep();
+    expect(stalls).toEqual([]);
+    tick(1); dog.sweep();
+    expect(stalls.map((turn) => turn.threadId)).toEqual(["t1"]);
+  });
+});
+
+it("a full disk in one stall handler does not interrupt the sweep or hide unrelated faults", () => {
+  let now = 0;
+  const seen: string[] = [];
+  const dog = new TurnWatchdog({ stallMs: STALL, checkMs: STALL, now: () => now, onStall: turn => {
+    seen.push(turn.threadId);
+    if (turn.threadId === "full") throw Object.assign(new Error("storage"), { errcode: 13 });
+    if (turn.threadId === "broken") throw new Error("unrelated");
+  } });
+  dog.watch("full", "a");
+  dog.watch("next", "b");
+  now += STALL;
+  expect(() => dog.sweep()).not.toThrow();
+  expect(seen).toEqual(["full", "next"]);
+  dog.watch("broken", "c");
+  now += STALL;
+  expect(() => dog.sweep()).toThrow("unrelated");
+});

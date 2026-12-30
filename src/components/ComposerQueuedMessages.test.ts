@@ -30,7 +30,7 @@ describe("QueuedComposerMessages", () => {
     expect(html).toContain('aria-label="Queued messages"');
     expect(html).toContain("follow up after this");
     expect(html).toContain("Queued for the next turn");
-    expect(html).toContain('aria-label="Remove queued message"');
+    expect(html).toContain('aria-label="Remove queued message 1 · follow up after this"');
   });
 
   it("shows a line still being sent as Sending, with nothing to cancel yet", () => {
@@ -43,6 +43,29 @@ describe("QueuedComposerMessages", () => {
     expect(html).not.toContain("Remove queued message");
   });
 
+  it("distinguishes a stopped message from a restored reply held after Forget", () => {
+    const html = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [
+        { queueId: "stopped", text: "Still waiting", refused: { notice: "notConfirmed", stopGen: "stop" } },
+        { queueId: "restored", text: "Saved reply", refused: { notice: "forgotten", restoreGen: "restore" } },
+      ], onCancel: vi.fn(),
+    }));
+    expect(html).toContain("You stopped the turn. This message was still waiting.");
+    expect(html).toContain("Your reply is saved here and won’t be sent.");
+  });
+
+  it("explains an unreadable Forget record without offering to resend", () => {
+    const refused = { notice: "forgotten", forgetUnreadable: true } as const;
+    const html = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+      items: [{ queueId: "held", text: "My unsent reply", refused }], onCancel: vi.fn(), onResend: vi.fn(),
+    }));
+    expect(html).toContain("Murage couldn’t check what you asked it to forget. Only you can see this message. It won’t be sent.");
+    expect(html).toContain("My unsent reply");
+    expect(html).toContain("Dismiss");
+    expect(html).not.toContain("Send again");
+    expect(html).not.toContain("Some words in this message were forgotten");
+  });
+
   it("renders nothing at all when the queue is empty", () => {
     expect(renderToStaticMarkup(createElement(QueuedComposerMessages, {
       items: [],
@@ -52,19 +75,19 @@ describe("QueuedComposerMessages", () => {
 });
 
 describe("its place in the composer column", () => {
-  const columnAt = composerSource.indexOf(
-    'className={cn("relative z-[1] flex gap-1.5 bg-raised py-1.5"',
-  );
-  const queueAt = composerSource.indexOf("<QueuedComposerMessages");
+  const areaAt = composerSource.indexOf("<div data-composer-above");
+  const queueAt = composerSource.indexOf("<div data-composer-queue");
+  const rowAt = composerSource.indexOf("<div data-composer-row");
   const textareaAt = composerSource.indexOf("<textarea");
-  const controlsRowAt = composerSource.indexOf('<div className="ml-auto flex items-center gap-1">');
+  const controlsRowAt = composerSource.indexOf('className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">');
 
-  it("is inside the composer column at all", () => {
-    expect(columnAt).toBeGreaterThan(-1);
-    expect(queueAt).toBeGreaterThan(columnAt);
+  it("is inside the composer's one scrolling area", () => {
+    expect(areaAt).toBeGreaterThan(-1);
+    expect(queueAt).toBeGreaterThan(areaAt);
+    expect(rowAt).toBeGreaterThan(queueAt);
   });
 
-  it("is the first child of that column: above the textarea and above the controls row", () => {
+  it("is directly above the textarea and above the controls row", () => {
     expect(textareaAt).toBeGreaterThan(queueAt);
     expect(controlsRowAt).toBeGreaterThan(textareaAt);
   });
@@ -74,6 +97,7 @@ describe("its place in the composer column", () => {
     // cluster would no longer be the row's only ml-auto child.
     expect(controlsRowAt).toBeGreaterThan(-1);
     expect(composerSource.slice(controlsRowAt)).not.toContain("<QueuedComposerMessages");
+    expect(composerSource.slice(controlsRowAt)).not.toContain("{queue}");
   });
 
   it("no longer trails the transcript in either chat surface", () => {
@@ -224,7 +248,8 @@ describe("QueuedComposerMessages: the compact stack", () => {
     const html = renderToStaticMarkup(createElement(QueuedComposerMessages, { items: two, onCancel: vi.fn(), initialExpanded: true }));
     expect(html).toContain('aria-expanded="true"');
     expect(html.match(/data-queued-row/g)).toHaveLength(2);
-    expect(html.match(/aria-label="Remove queued message"/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="Remove queued message 1 · line 1 of a long follow-up');
+    expect(html).toContain('aria-label="Remove queued message 2 · and rename the files to match the brief"');
     // one line each: truncate (nowrap + ellipsis), never pre-wrap while closed
     expect(html.match(/class="[^"]*\btruncate\b[^"]*"/g)!.length).toBeGreaterThanOrEqual(3);
     expect(html).not.toContain("whitespace-pre-wrap");
@@ -252,12 +277,12 @@ describe("QueuedComposerMessages: the compact stack", () => {
     expect(html).not.toContain("attached-image");
   });
 
-  it("the stack never takes more than a quarter of the view and scrolls inside itself", () => {
+  it("the stack has no height of its own: it scrolls in the composer's one area, which never takes more than 40% of the view", () => {
     const html = renderToStaticMarkup(createElement(QueuedComposerMessages, { items: two, onCancel: vi.fn(), initialExpanded: true }));
     const stack = html.match(/<div class="([^"]*)" aria-label="Queued messages"/);
     expect(stack).not.toBeNull();
-    expect(stack![1]).toContain("max-h-[25dvh]");
-    expect(stack![1]).toContain("overflow-y-auto");
+    expect(stack![1]).not.toMatch(/max-h|overflow/);
+    expect(composerSource).toMatch(/const shared = "[^"]*max-h-\[calc\(0\.4\*var\(--vvh,100dvh\)\)\][^"]*overflow-y-auto/);
     // in the column's flow: nothing positions it over the transcript or the approval panel
     expect(source).not.toMatch(/className="[^"]*\b(fixed|absolute)\b[^"]*max-h/);
     expect(stack![1]).not.toMatch(/\b(fixed|absolute)\b/);
@@ -292,8 +317,8 @@ describe("QueuedComposerMessages: the compact stack", () => {
       walk(tree);
       return found;
     };
-    expect(byLabel("Remove queued message")).toHaveLength(1);
-    byLabel("Remove queued message")[0]!.onClick!();
+    expect(byLabel("Remove queued message 1 · and rename the files to match the brief")).toHaveLength(1);
+    byLabel("Remove queued message 1 · and rename the files to match the brief")[0]!.onClick!();
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onCancel).toHaveBeenCalledWith("q2");
   });
@@ -333,13 +358,15 @@ describe("Remove and Inject now are the only ways a waiting line leaves", () => 
 });
 
 describe("the queue next to a waiting approval", () => {
-  it("stays in the column below the approval panel and keeps the pill open only for itself", () => {
+  it("stays below the approval panel and outside the pill, including in Today", () => {
     const approvalAt = composerSource.indexOf("<PendingApprovalQueue");
-    const queueAt = composerSource.indexOf("<QueuedComposerMessages");
+    const queueAt = composerSource.indexOf("<div data-composer-queue");
     expect(approvalAt).toBeGreaterThan(-1);
     expect(queueAt).toBeGreaterThan(approvalAt);
-    // with a card waiting the pill shows only when lines are queued, and the textarea hides
-    expect(composerSource).toContain('approval && !shownQueued.length && "hidden"');
+    expect(composerSource).toMatch(/\{queueRows.length > 0 && \(\s*<div data-composer-queue/);
+    const pill = composerSource.slice(composerSource.indexOf("<div data-composer-pill"));
+    expect(pill).not.toContain("{queue}");
+    expect(pill).toMatch(/^<div data-composer-pill .*approval && "hidden"/);
     expect(composerSource).toMatch(/text-ink placeholder:text-ink-secondary focus:outline-none", phoneComposer && "w-auto min-w-0 flex-1 basis-\[8rem\]", approval && "hidden"/);
   });
 });
@@ -352,4 +379,13 @@ describe("QueuedComposerMessages: attachments a screen reader can hear", () => {
     }));
     expect(html).toContain("(1 attached)");
   });
+});
+
+it("each Remove names its queued message even when two begin alike", () => {
+  const html = renderToStaticMarkup(createElement(QueuedComposerMessages, {
+    items: [{ queueId: "a", text: "Send the map" }, { queueId: "b", text: "Send the map" }],
+    onCancel: vi.fn(), initialExpanded: true,
+  }));
+  expect(html).toContain('aria-label="Remove queued message 1 · Send the map"');
+  expect(html).toContain('aria-label="Remove queued message 2 · Send the map"');
 });

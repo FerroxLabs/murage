@@ -65,7 +65,7 @@ test.beforeAll(async () => {
       resolveId(id) { if (id === "/whats-new-fixture-store") return "\0whats-new-store"; },
       load(id) {
         // Ada and the Chief; dispatch only records.
-        if (id === "\0whats-new-store") return "window.__dispatched=[];export function useStoreIfAny(){return useStore();} export function useStore(){return {state:{bots:[{id:'ada',name:'Ada'},{id:'chief',name:'Chief',chiefOfStaff:true,chiefScope:'workspace'}],groups:[],selectedId:null},dispatch(action){window.__dispatched.push(action);}};}";
+        if (id === "\0whats-new-store") return "export async function api(path, init){const response=await fetch(path,{...init,headers:{'Content-Type':'application/json'}});if(!response.ok)throw Error(response.statusText);return response.json();} window.__dispatched=[];export function useStoreIfAny(){return useStore();} export function useStore(){return {state:{bots:[{id:'ada',name:'Ada'},{id:'chief',name:'Chief',chiefOfStaff:true,chiefScope:'workspace'}],groups:[],selectedId:null},dispatch(action){window.__dispatched.push(action);}};}";
       },
       configureServer(vite) { vite.middlewares.use((req, res, next) => {
         if (!(req.url === "/__whats-new" || req.url?.startsWith("/__whats-new?"))) return next();
@@ -108,6 +108,10 @@ const DISPATCHED: Partial<Record<WhatsNewAction, unknown[]>> = {
   engines: [{ type: "toggleAppSettings", open: true, section: "engines" }],
   gemini: [{ type: "toggleAppSettings", open: true, section: "models" }],
   backups: [{ type: "toggleAppSettings", open: true, section: "backups" }],
+  storage: [{ type: "toggleAppSettings", open: true, section: "storage" }],
+  general: [{ type: "toggleAppSettings", open: true, section: "general" }],
+  computer: [{ type: "toggleAppSettings", open: true, section: "computer" }],
+  routines: [{ type: "showRoutines" }],
   needsYou: [{ type: "showNeedsYou" }],
   health: [{ type: "showHealth" }],
 };
@@ -131,7 +135,10 @@ async function walkCards(page: Page, skin: string, dir: string, width = "") {
     // every image decoded and the display font in use, before the picture
     await page.waitForFunction(() => [...document.querySelectorAll("dialog[data-whats-new] img")].every((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0));
     await page.evaluate(() => document.fonts.ready);
-    expect(await page.evaluate(() => document.fonts.check('42px "Instrument Serif"'))).toBe(true);
+    const heading = card(page, name).getByRole("heading", { level: 2 });
+    await expect(heading).toHaveCSS("font-family", /^"?Inter"?,/);
+    await expect(heading).toHaveCSS("font-size", "22px");
+    expect(await page.evaluate(() => document.fonts.check('600 22px "Inter"'))).toBe(true);
     await expect(dialog(page).getByRole("group", { name: `Card ${index + 1} of ${CARDS.length}` })).toBeVisible();
     expect(await axe(page)).toEqual([]);
     await page.mouse.move(0, 0);
@@ -189,13 +196,20 @@ test("a 0.1.59 install updating sees the page once, walks every card, and a dism
   await expect(dialog(page)).toHaveCount(0);
 });
 
+// A new worker (including a retry) has its own install, without the update test's dismissal.
+async function visitAfterDismissal(page: Page, skin: string) {
+  const response = await fetch(harness.info.url + "/api/whats-new/seen", { method: "POST", headers, body: JSON.stringify({ version: VERSION }) });
+  expect(await response.json()).toEqual({ version: VERSION, show: false });
+  await page.goto(origin + `/__whats-new?skin=${skin}`);
+  await expect(page.getByText("The app behind the page.")).toBeVisible();
+}
+
 test("reopens from the sidebar menu in the light skin, closes on Escape, and each highlight goes somewhere", async ({ page }, info) => {
   test.skip(!HAS_PAGE, `${VERSION} has no What's new page`);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1280, height: 860 });
   const dir = shotsDir(info.outputPath("shots"));
-  await page.goto(origin + "/__whats-new?skin=light");
-  await expect(page.getByText("The app behind the page.")).toBeVisible();
+  await visitAfterDismissal(page, "light");
   await page.waitForTimeout(500);
   await expect(dialog(page)).toHaveCount(0);
 
@@ -248,8 +262,7 @@ test("fits the smallest main window without clipping a card", async ({ page }, i
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 900, height: 600 });
   const dir = shotsDir(info.outputPath("shots"));
-  await page.goto(origin + "/__whats-new?skin=dark");
-  await expect(page.getByText("The app behind the page.")).toBeVisible();
+  await visitAfterDismissal(page, "dark");
   await chooseFromAccountMenu(page, "What's new");
   for (const [index, name] of CARDS.entries()) {
     const box = await card(page, name).boundingBox();
@@ -270,8 +283,7 @@ for (const skin of ["dark", "light"]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 420, height: 860 });
     const dir = shotsDir(info.outputPath("shots"));
-    await page.goto(origin + `/__whats-new?skin=${skin}`);
-    await expect(page.getByText("The app behind the page.")).toBeVisible();
+    await visitAfterDismissal(page, skin);
     await chooseFromAccountMenu(page, "What's new");
     await walkCards(page, skin, dir, "-narrow");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(420);
@@ -286,8 +298,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width, height });
     const dir = shotsDir(info.outputPath("shots"));
-    await page.goto(origin + "/__whats-new?skin=dark");
-    await expect(page.getByText("The app behind the page.")).toBeVisible();
+    await visitAfterDismissal(page, "dark");
     await chooseFromAccountMenu(page, "What's new");
     await walkCards(page, "dark", dir, `-${width}`);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

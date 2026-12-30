@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { AcpLaunchMcpServer } from "./copilot-mcp-config.ts";
 import { kimiAcpSupport } from "./kimi.ts";
 import { createToolListNormalizer } from "../../mcp-tool-schema.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
@@ -30,6 +31,48 @@ it("the schema budget empties only the oversized server's list and never tool re
   expect(guarded.rewriteResponse(result)).toBe(result);
 });
 
+async function rpc(mount: AcpLaunchMcpServer, method = "tools/list") {
+  const child = spawn(mount.command, mount.args, { env: { ...process.env, ...Object.fromEntries(mount.env.map(entry => [entry.name, entry.value])) }, stdio: "pipe" });
+  children.push(child);
+  return await new Promise<any>((resolve, reject) => {
+    let buffer = "";
+    child.once("error", reject);
+    child.stdout.on("data", chunk => { buffer += chunk; if (buffer.includes("\n")) resolve(JSON.parse(buffer.slice(0, buffer.indexOf("\n")))); });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method }) + "\n");
+  });
+}
+
+const open = { type: "object", additionalProperties: true, description: "x".repeat(11_934) };
+const referenced = { type: "object", $ref: "#/$defs/input", $defs: { input: {
+  properties: { query: { type: "string", description: "x".repeat(7_000) } },
+} } };
+it.each([
+  { path: "bridge", schema: open, blocked: false },
+  { path: "writer", schema: open, blocked: false },
+  { path: "bridge", schema: referenced, blocked: true },
+  { path: "writer", schema: referenced, blocked: true },
+])("Kimi budgets the original $path schema before adding a map (blocked=$blocked)", async ({ path, schema, blocked }) => {
+  const tools = [small, { name: "sample", inputSchema: schema }];
+  const peer = `import {createInterface} from 'node:readline';
+    import {createMcpCatalogWriter} from './server/mcp-listed.ts';
+    const writer = createMcpCatalogWriter();
+    createInterface({input:process.stdin}).on('line', line => {
+      const m = JSON.parse(line);
+      const reply = {jsonrpc:'2.0', id:m.id, result:{tools:JSON.parse(process.env.FIXTURE_TOOLS)}};
+      if (process.env.FIXTURE_PATH === 'writer') writer.observeRequest(m).respond(reply);
+      else console.log(JSON.stringify(reply));
+    });`;
+  const args = ["--input-type=module", "-e", peer];
+  const bridge = `import {runMcpBridge} from './server/mcp-bridge.ts';
+    runMcpBridge({command:process.execPath,args:${JSON.stringify(args)},label:'fixture'});`;
+  const [mount] = kimiAcpSupport.sessionMcpServers!([{ name: "sample", command: process.execPath,
+    args: path === "writer" ? args : ["--input-type=module", "-e", bridge],
+    env: [{ name: "FIXTURE_TOOLS", value: JSON.stringify(tools) }, { name: "FIXTURE_PATH", value: path }] }]);
+  const listed = (await rpc(mount!)).result.tools;
+  expect(listed.map((tool: typeof small) => tool.name)).toEqual(blocked ? [] : ["search", "sample"]);
+  expect(listed).toEqual(blocked ? [] : tools);
+});
+
 it.each(["source", "packaged"])("Kimi's %s session mounts enforce the budget on independent MCP streams", async mode => {
   expect(typeof kimiAcpSupport.sessionMcpServers).toBe("function");
   root = mkdtempSync(join(tmpdir(), "murage-kimi-schema-"));
@@ -45,16 +88,6 @@ it.each(["source", "packaged"])("Kimi's %s session mounts enforce the budget on 
     const bundled = await import(pathToFileURL(file).href) as typeof import("../../mcp-tool-schema.ts");
     mounts = bundled.budgetMcpServers(original, 12_000);
   }
-  const rpc = async (mount: typeof mounts[number], method = "tools/list") => {
-    const child = spawn(mount.command, mount.args, { env: { ...process.env, ...Object.fromEntries(mount.env.map(entry => [entry.name, entry.value])) }, stdio: "pipe" });
-    children.push(child);
-    return await new Promise<any>((resolve, reject) => {
-      let buffer = "";
-      child.once("error", reject);
-      child.stdout.on("data", chunk => { buffer += chunk; if (buffer.includes("\n")) resolve(JSON.parse(buffer.slice(0, buffer.indexOf("\n")))); });
-      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method }) + "\n");
-    });
-  };
   expect((await rpc(mounts[0]!)).result.tools).toEqual([small]);
   expect((await rpc(mounts[1]!)).result.tools).toEqual([]);
 });

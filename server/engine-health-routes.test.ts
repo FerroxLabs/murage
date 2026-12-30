@@ -27,6 +27,10 @@ describe("the bundled Fuigo", () => {
 });
 
 describe("a sign-in check that did not answer", () => {
+  it("keeps an unanswered Codex version out of missing engines", () => {
+    const row = engineRow({ instanceId: "codex", displayName: "Codex", driverKind: "codex", snapshot: { state: "unavailable", authUnverified: true } });
+    expect(row.state).toBe("checking");
+  });
   it("reads Checking sign-in, never Signed in and ready", () => {
     const row = engineRow({ instanceId: "codex", displayName: "Codex", driverKind: "codex", snapshot: { state: "available", authUnverified: true } });
     expect(row).toMatchObject({ state: "checking", line: "Checking sign-in." });
@@ -96,7 +100,7 @@ describe("engineHealthRoute", () => {
     }
   });
 
-  it("says allowance used up when Flux reports the key blocked or spent", async () => {
+  it("says allowance used up when Flux reports the key spent", async () => {
     const used = await engineHealthRoute({ method: "GET", url: url() }, deps({ fluxKey: () => "k", refused: () => false, checkFlux: async () => ({ state: "valid", info: { blocked: false, expires: null, maxBudget: 30, spend: 30 } }) }));
     expect((used?.body as { flux: string }).flux).toBe("allowance-used-up");
   });
@@ -125,7 +129,7 @@ describe("fluxHealthFrom", () => {
     expect(fluxHealthFrom("  ", false, null)).toBe("none");
     expect(fluxHealthFrom("k", true, null)).toBe("key-problem");
     expect(fluxHealthFrom("k", false, { state: "invalid" })).toBe("key-problem");
-    expect(fluxHealthFrom("k", false, valid({ blocked: true }))).toBe("allowance-used-up");
+    expect(fluxHealthFrom("k", false, valid({ blocked: true }))).toBe("key-blocked");
     expect(fluxHealthFrom("k", false, valid({ maxBudget: 30, spend: 29.99 }))).toBe("ok");
     expect(fluxHealthFrom("k", false, valid({ maxBudget: 0, spend: 0 }))).toBe("ok");
     expect(fluxHealthFrom("k", false, { state: "unknown" })).toBe("ok");
@@ -222,4 +226,10 @@ describe("Health's Switch on, on the server", () => {
     expect(block.slice(guard, fence)).not.toContain("await");
     expect(block).toContain("dropEngineHealthMemo(engineHealthMemo);");
   });
+});
+
+it("DAYFIX13b Health names Claude without replacing an account name", () => {
+  const instance = { ...claude, driverKind: "claudeAgent", displayName: "claudeAgent" };
+  expect(engineRow(instance).label).toBe("Claude");
+  expect(engineRow({ ...instance, displayName: "Writing" }).label).toBe("Writing");
 });

@@ -202,6 +202,18 @@ describe("a file call inside an answer that hit the length limit", () => {
       }
     });
 
+  // Providers write the same end in their own words.
+  it.each([["model_length", LOCAL], ["MAX_TOKENS", LOCAL], ["model_length", HOSTED], ["content-filter", LOCAL], ["SAFETY", HOSTED]])("a call in an answer ended by %s (%s): not run, the old file stays", async (reason, url) => {
+    seed(OLD);
+    const args = JSON.stringify({ path: target, content: HALF });
+    script = [() => url === LOCAL ? said(`<tool_call>{"name":"files_write_file","arguments":${args}}</tool_call>`, reason) : sse(callFrames("write_file", args), end(reason)), () => said("ok")];
+    const turn = await run(await make(url));
+    expect(onDisk()).toBe(OLD);
+    expect(ran()).toEqual([]);
+    if (/length|TOKENS/.test(reason)) expect(toldBot()).toMatch(/cut off/);
+    else expect(turn.errors).toEqual(["Helper AI declined to continue, so this turn ended early. Reword the request, or switch this bot to another AI."]);
+  });
+
   it("a whole JSON reply (not streamed) is treated the same", async () => {
     seed(OLD);
     script = [() => Response.json({ choices: [{ finish_reason: "length", message: { content: null, tool_calls: [{ id: "w1", type: "function", function: { name: "files_write_file", arguments: JSON.stringify({ path: target, content: HALF }) } }] } }] }), () => said("ok")];
@@ -388,15 +400,31 @@ describe("a long reply without a tool", () => {
   it.each([
     ["length", "max_tokens", "Helper AI reached its reply length limit, so this turn ended early. Ask it to continue, or ask for a shorter answer."],
     ["content_filter", "refusal", "Helper AI declined to continue, so this turn ended early. Reword the request, or switch this bot to another AI."],
+    ["model_length", "max_tokens", "Helper AI reached its reply length limit, so this turn ended early. Ask it to continue, or ask for a shorter answer."],
   ])("ended by %s: the words stay, the owner reads that it is not complete, nothing is sent again", async (reason, stopReason, line) => {
     const instance = await make();
     script = [() => said(HALF, reason)];
     const turn = await run(instance, "tell me all", "long-reply");
     expect(turn.replies.map((reply) => reply.trim())).toEqual([HALF.trim()]);
-    expect(turn.completed).toMatchObject({ ok: false, stopReason });
+    expect(turn.completed).toMatchObject({ ok: false, stopReason, closingTextCut: true });
     expect(turn.errors).toEqual([line]);
     expect(bodies).toHaveLength(1);
     script = [() => said("And the rest.")];
     expect((await run(instance, "continue", "long-reply")).completed.ok).toBe(true);
+  });
+
+  it("a turn that ends because its calls keep being cut off lost more than its closing text", async () => {
+    fallback = () => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("length"));
+    const { completed } = await run(await make());
+    expect(completed).toMatchObject({ ok: false, stopReason: "max_tokens" });
+    expect(completed).not.toHaveProperty("closingTextCut");
+  });
+
+  it("a turn cut off while it was still thinking, or after one of its steps was cut, lost more than its closing text", async () => {
+    script = [() => sse(frame({ choices: [{ delta: { reasoning_content: "Now part two of the" } }] }), end("length"))];
+    const thinking = (await run(await make())).completed;
+    script = [() => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("length")), () => said("The report is", "length")];
+    const step = (await run(await make())).completed;
+    for (const completed of [thinking, step]) { expect(completed).toMatchObject({ ok: false, stopReason: "max_tokens" }); expect(completed).not.toHaveProperty("closingTextCut"); }
   });
 });

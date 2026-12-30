@@ -71,7 +71,7 @@ describe("the silence rule", () => {
     r.at(120 * S); expect(r.due()).toBe("silence");
   });
 
-  it("retries never reset the clock, on either rail, and there is no 45 s connect rule (tests 2, 5, 6)", () => {
+  it("live retries reset the clock, status thoughts alone do not, and there is no 45 s connect rule (tests 2, 5, 6)", () => {
     const r = rig();
     r.at(10 * S); r.feed(chunk("Thinking about it"));
     for (let t = 11; t < 130; t += 2) {
@@ -81,10 +81,28 @@ describe("the silence rule", () => {
       r.feed(connectRetry(1, "Connection problem; retrying request"));
       expect(r.due()).toBeNull();
     }
-    r.at(130 * S); expect(r.due()).toBe("silence");
+    r.at(130 * S); expect(r.due()).toBeNull();
+    r.at(248 * S); r.feed(retryThought(1)); expect(r.due()).toBeNull();
+    r.at(249 * S); expect(r.due()).toBe("silence");
   });
 
-  it("one blip, then the answer at 60 s: no fire (test 3); 429 and 5xx retries are not progress either (test 4)", () => {
+  it("a duplicate retry across rails buys no time, a new attempt or intervening progress does", () => {
+    const r = rig();
+    const retry = connectRetry(1, "connection reset");
+    r.at(10 * S); r.feed(retry);
+    r.at(90 * S); r.feed({ ...retry, method: "session/update" });
+    r.at(120 * S); r.feed({ ...retry, method: "_fuigo/session/update" });
+    r.at(129 * S); expect(r.due()).toBeNull();
+    r.at(130 * S); expect(r.due()).toBe("silence");
+    r.at(140 * S); r.feed(connectRetry(2, "connection reset"));
+    r.at(259 * S); expect(r.due()).toBeNull();
+    r.feed(chunk("Hello"));
+    r.at(310 * S); r.feed(connectRetry(2, "connection reset"));
+    r.at(429 * S); expect(r.due()).toBeNull();
+    r.at(430 * S); expect(r.due()).toBe("silence");
+  });
+
+  it("one blip, then the answer at 60 s: no fire (test 3); 429 and 5xx retries precede the answer (test 4)", () => {
     const r = rig();
     r.at(1 * S); r.feed(connectRetry(1, "Connection problem; retrying request"));
     r.at(30 * S); r.feed(note({ sessionUpdate: "retry_state", type: "retrying", attempt: 1, error_type: "rate_limited" }));
@@ -294,10 +312,12 @@ describe("the live M3 capture (Fuigo 1.0.32, refused port, pins 3/15; design r4 
     expect(r.due()).toBeNull();
   });
 
-  it("the same frames without the failed frame, turn_completed and the RPC result: the silence rule at 120 s", () => {
+  it("the same frames without the failed frame, turn_completed and the RPC result: the silence rule 120 s after the last live retry", () => {
     const r = rig();
     for (const [ms, attempt, reason] of RETRIES) { r.at(ms); r.feed(connectRetry(attempt, reason)); r.feed(retryThought(attempt)); }
     r.at(119_999); expect(r.due()).toBeNull();
-    r.at(120_000); expect(r.due()).toBe("silence");
+    r.at(120_000); expect(r.due()).toBeNull();
+    r.at(181_252); expect(r.due()).toBeNull();
+    r.at(181_253); expect(r.due()).toBe("silence");
   });
 });

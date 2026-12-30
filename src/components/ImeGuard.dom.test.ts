@@ -28,7 +28,9 @@ vi.mock("@/components/CalendarLayer", () => ({ useCalendarLayer: () => null }));
 vi.mock("@/components/LayerSlot", async importOriginal => ({
   ...await importOriginal<typeof import("@/components/LayerSlot")>(), useLayerContainer: () => null,
 }));
-vi.mock("@/components/FirstRunChrome", () => ({ useSetupView: () => ({ view: null, refresh: () => {} }) }));
+vi.mock("@/components/FirstRunChrome", async importOriginal => ({
+  ...await importOriginal<typeof import("@/components/FirstRunChrome")>(), useSetupView: () => ({ view: null, refresh: () => {} }),
+}));
 vi.mock("@/components/today/use-engine-health", () => ({ useEngineReading: () => ({ health: null, flux: "ready" }) }));
 vi.mock("@/lib/bot-skill-count", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/bot-skill-count")>(), useSkillCount: () => 0,
@@ -63,6 +65,12 @@ import { WidgetBody } from "./widget/WidgetBody";
 import { WidgetTimePicker } from "./widget/WidgetTimePicker";
 import { WidgetFormProvider, type WidgetForm } from "./widget/WidgetControls";
 import { AskAboutScreen } from "./help/HelpAskChief";
+import { FirstRunHelloCard } from "./FirstRunHelloCard";
+import { LearnedChip } from "./LearnedChip";
+import { RenameTitle } from "./RenameTitle";
+import { ConversationTaskPicker } from "./TaskPicker";
+import { ConfirmDelete } from "./ConfirmDelete";
+import { setChatListDocked, setChatListSlot } from "@/lib/chat-list-mode";
 import type { Bot, Group, Message } from "@/state/store";
 
 const bot = { id: "bot-a", name: "Aster", color: "green", messages: [], threadId: "thread-a", modelSelection: { instanceId: "engine-a", model: "model-a" } } as unknown as Bot;
@@ -112,6 +120,7 @@ beforeEach(() => {
   fixture.api.mockReset(); fixture.dispatch.mockReset(); fixture.ask.mockReset();
   fixture.state.bots = [bot]; fixture.state.config = null;
   fixture.api.mockImplementation(async (path: string) => {
+    if (path === "/api/bots/bot-a?routineSetup=thread-a") return { setupModel: bot.modelSelection };
     if (path.startsWith("/api/inbox?")) return { items: [], routines: [], counts: {}, total: 0 };
     if (path === "/api/team-library/catalog") return { teams: [] };
     if (path.includes("/skills")) return { skills: [], hits: [], total: 0, facets: [] };
@@ -156,10 +165,13 @@ describe("candidate confirmation stays in the text field", () => {
     }));
     await guarded(input(), () => fixture.ask.mock.calls.length);
   });
-  it("NewRoutineSheet: only ordinary Enter moves the sentence to chat", async () => {
-    await render(createElement(NewRoutineSheet, { onClose: () => {}, onChange: () => {}, onAskInChat: () => {} }));
+  it.each(["desktop", "phone"])("NewRoutineSheet: only ordinary Enter moves the sentence to chat on %s", async surface => {
+    const chatOnly = surface === "phone";
+    await render(createElement(NewRoutineSheet, { chatOnly, onClose: () => {}, onChange: () => {}, onAskInChat: () => {} }));
     await type(input("textarea"), "Read the weekly notes");
-    await guarded(input("textarea"), () => fixture.ask.mock.calls.length);
+    await guarded(input("textarea"), () => (chatOnly ? fixture.ask : fixture.dispatch).mock.calls.length);
+    if (chatOnly) expect(fixture.dispatch).not.toHaveBeenCalled();
+    else expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "send", botId: bot.id }));
   });
   it("GroupView: form defaults and the project shortcut ignore candidate Enter", async () => {
     const close = vi.fn();
@@ -279,5 +291,81 @@ describe("candidate confirmation stays in the text field", () => {
     }
     await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
     expect(fixture.ask).toHaveBeenCalledExactlyOnceWith("Where are my notes?");
+  });
+  it("FirstRunHelloCard: a candidate Enter never saves half of the owner's name", async () => {
+    await render(createElement(FirstRunHelloCard, { settled: false }));
+    await type(input(), "たな");
+    for (const signal of signals) { await enter(input(), signal); expect(input().disabled, JSON.stringify(signal)).toBe(false); }
+    await enter(input());
+    expect(input().disabled, "ordinary Enter saves").toBe(true);
+    // The save goes on after a paint: let it end inside this test.
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.querySelector("input:disabled")).toBeNull(); });
+  });
+  it("RenameTitle: only ordinary Enter renames", async () => {
+    await render(createElement(RenameTitle, { value: "Aster", onCommit: fixture.ask }));
+    await act(async () => host.querySelector("span")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await type(input(), "たなか");
+    await guarded(input(), () => fixture.ask.mock.calls.length);
+  });
+  it("ConfirmDelete: only ordinary Enter confirms", async () => {
+    await render(createElement(ConfirmDelete, { name: "Aster", kind: "bot", detail: "", onCancel: () => {}, onConfirm: fixture.ask }));
+    await type(input(), "Aster");
+    await guarded(input(), () => fixture.ask.mock.calls.length);
+  });
+  it("RenameTitle: an Escape that drops a candidate keeps the half-typed name", async () => {
+    await render(createElement(RenameTitle, { value: "Aster", onCommit: fixture.ask }));
+    await act(async () => host.querySelector("span")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await type(input(), "たなか");
+    for (const signal of signals) { await enter(input(), { ...signal, key: "Escape" }); expect(input().value).toBe("たなか"); }
+    await enter(input(), { key: "Escape" });
+    expect(host.querySelector("input")).toBeNull(); expect(fixture.ask).not.toHaveBeenCalled();
+  });
+  it("FirstRunHelloCard: a candidate Enter in the email box never saves, an ordinary one does", async () => {
+    await render(createElement(FirstRunHelloCard, { settled: false }));
+    await type(input(), "Aster");
+    const email = input('input[type="email"]');
+    await type(email, "aster@example.test");
+    for (const signal of signals) { await enter(email, signal); expect(input().disabled, JSON.stringify(signal)).toBe(false); }
+    await enter(email);
+    expect(input().disabled, "ordinary Enter saves").toBe(true);
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.querySelector("input:disabled")).toBeNull(); });
+  });
+  it("LearnedChip: Escape leaves the edit, then the sheet; a candidate's Escape leaves neither", async () => {
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    const item = { eventId: "e1", kind: "remembered", group: "remembered", template: 1, text: "Reads notes", state: "active", replyMessageId: "r1",
+      actions: { edit: true, undo: false, forget: true, notQuite: false, notExample: false, restorable: false } } as const;
+    const handlers = { undo: vi.fn(), keep: vi.fn(), edit: vi.fn(), keepSuggestion: vi.fn() };
+    try {
+      await render(createElement(LearnedChip, { botName: "Aster", items: [item], handlers, now: 1, defaultOpen: true } as never));
+      const chip = () => host.querySelector('[data-learned-focus="chip"]')!;
+      await act(async () => host.querySelector<HTMLElement>('[data-learned-focus="edit:e1"]')!.click());
+      for (const signal of signals) { await enter(input(), { ...signal, key: "Escape" }); expect(host.querySelector("input"), JSON.stringify(signal)).not.toBeNull(); }
+      await enter(input(), { key: "Escape" });
+      expect(host.querySelector("input")).toBeNull();
+      expect(chip().getAttribute("aria-expanded"), "the first Escape closes only the edit").toBe("true");
+      await enter(host.querySelector<HTMLElement>('[data-learned-focus="edit:e1"]')!, { key: "Escape" });
+      expect(chip().getAttribute("aria-expanded")).toBe("false");
+      expect(handlers.edit).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it.each(["menu", "column"])("TaskPicker (%s): a candidate's Escape keeps the picker and the search words; an ordinary one still closes", async mode => {
+    const column = mode === "column";
+    const slot = document.body.appendChild(document.createElement("div"));
+    // jsdom draws nothing: a pane wide enough for the column.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1600, 900));
+    if (column) act(() => { setChatListSlot(slot); setChatListDocked(true); });
+    try {
+      const tasks = [{ threadId: "t1", title: "Notes", createdAt: 1 }, { threadId: "t2", title: "Plans", createdAt: 2 }];
+      await render(createElement("main", null, createElement(ConversationTaskPicker, { threadId: "t1", tasks, busy: false, onNew: () => {}, onSwitch: fixture.ask, onRename: () => {}, onDelete: () => {}, initialOpen: !column, dockable: column })));
+      const search = () => (column ? slot : host).querySelector<HTMLInputElement>("input");
+      expect(search()).not.toBeNull();
+      await type(search()!, "たな");
+      for (const signal of signals) {
+        await enter(search()!, { ...signal, key: "Escape" });
+        expect(search()?.value, JSON.stringify(signal)).toBe("たな");
+      }
+      await enter(search()!, { key: "Escape" }); expect(search()?.value).toBe("");
+      await enter(search()!, { key: "Escape" }); expect(search()).toBeNull();
+    } finally { act(() => { setChatListDocked(false); setChatListSlot(null); }); slot.remove(); }
   });
 });

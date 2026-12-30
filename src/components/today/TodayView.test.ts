@@ -61,14 +61,20 @@ describe("Needs you on Today", () => {
     const checking = block(lines({ count: undefined }), { count: undefined });
     expect(checking).toContain("Checking what needs you.");
     expect(checking).not.toContain("Nothing needs you");
+    const known = block(lines({ count: undefined, rows: [row("a", "Post the update?")] }), { count: undefined });
+    expect(known).toContain("Post the update?");
+    expect(known).not.toContain("Checking what needs you.");
   });
 
-  it("a stale count says Checking over the rows as last read, and a stale zero never reads as Nothing needs you", () => {
+  it("a stale count marks the last read without restarting the loading state, and a stale zero never reads as Nothing needs you", () => {
     const zero = block(lines({ count: 0 }), { count: 0, stale: true });
-    expect(zero).toContain("Checking what needs you.");
+    expect(zero).toContain("Needs you, may be out of date");
+    expect(zero).not.toContain("Checking what needs you.");
     expect(zero).not.toContain("Nothing needs you");
     const held = block(lines({ count: 2, rows: [row("a", "Send the Dana email?"), row("b", "Post the update?")] }), { count: 2, stale: true });
-    expect(held).toContain("Checking what needs you.");
+    expect(held).toContain("Needs you, may be out of date");
+    expect(held).not.toContain("Checking what needs you.");
+    expect(held).not.toContain("Nothing needs you");
     expect(held).toContain("Send the Dana email?");
     expect(held).toContain("Post the update?");
     expect(read("./TodayView.tsx")).toContain("stale={needs.stale}");
@@ -220,7 +226,7 @@ describe("the Tell box", () => {
     expect(composer).toContain("if (!slashActive || !engineBotId) return;");
     expect(composer).toContain("useSlashSkills(group ? undefined : bot?.id, slashActive)");
     expect(composer).toMatch(/\{!compact && <>\s*\{!locked && !phoneComposer && \(/);
-    expect(composer).toContain("{!compact && phoneComposer && !locked && !approval && (");
+    expect(composer).toContain("const plus = !compact && phoneComposer && !locked && !approval;");
     expect(composer).toMatch(/\{!compact && <div\s+aria-hidden\s+className="absolute -left-5 -right-5 top-1\/2 h-\[50vh\] bg-app"/);
     expect(composer).toContain("{(!compact || attachments.length > 0) && <ComposerAttachments");
     expect(composer).toContain("if (compact) return;");
@@ -353,6 +359,15 @@ describe("Your day", () => {
 describe("Done today, the lead line and the team", () => {
   const done = (status: DoneRow["status"], extra: Partial<DoneRow> = {}): DoneRow => ({ id: `done:${status}`, runId: status, routineId: "r", botId: "b", title: "Inbox brief", line: null, status, tone: status === "completed" ? "ok" : "bad", botName: "Max", at: NOW, time: "10:00", ...extra });
   // The empty line is gone (1.0.27, owner: an empty block folds away): with nothing done the page has the last result or no card.
+  it.each(["failed", "missed", "cancelled"] as const)("keeps %s work visible without calling it done", status => {
+    const html = renderToStaticMarkup(createElement(DoneTodayCard, {
+      rows: [done(status), done("completed")], onOpen: vi.fn(), onOpenResults: vi.fn(),
+    }));
+    expect(html).toContain(">Results</h2>");
+    expect(html).not.toContain("Done today");
+    expect(html).toContain(`data-done="${status}"`);
+    expect(html).toContain('data-done="completed"');
+  });
   it("Done today: rows titled by routine; a quiet day shows the last result with its day", () => {
     const last = renderToStaticMarkup(createElement(DoneTodayCard, { last: true, when: () => "Tuesday 06:30", rows: [done("completed", { line: { raw: "Two invoices due" } })], onOpen: vi.fn(), onOpenResults: vi.fn() }));
     expect(last).toContain("Last result");
@@ -407,7 +422,7 @@ describe("Done today, the lead line and the team", () => {
     expect(html.match(/data-working=""/g)).toHaveLength(1);
     expect(html).toContain(">Max<");
     expect(html).toContain(">Ember<");
-    expect(html).toContain("Hire a bot");
+    expect(html).toContain("New bot");
     const view = read("./TodayView.tsx");
     for (const gone of ["TryNextCard", "ux.l2a.today.teamMore", "Intl.ListFormat", "ux.l2a.today.routinesTitle", "localStorage"]) expect(view, gone).not.toContain(gone);
     expect(view).toContain("<MonthCard onOpenUsage={nav.openUsage} />");
@@ -595,8 +610,8 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(html.match(/role="radio"/g)).toHaveLength(2);
     expect(html).toMatch(/aria-checked="true"[^>]*tabindex="0"[^>]*data-view-option="detailed"/);
     expect(html).toMatch(/aria-checked="false"[^>]*tabindex="-1"[^>]*data-view-option="calm"/);
-    expect(html).toContain(">Calm<");
-    expect(html).toContain(">Detailed<");
+    expect(html).toContain(">Less<");
+    expect(html).toContain(">More<");
     // the kit's segmented look: 44 px on a phone and under a finger is look.css's, measured by look-today.human.spec.ts
     expect(html).toContain('class="lk-seg"');
     expect(html).not.toContain("That did not save");
@@ -644,6 +659,17 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(html.match(/data-on=""/g)).toHaveLength(1);
     // nothing reported: no card at all (1.0.27: an empty block folds away; was a line saying so)
     expect(renderToStaticMarkup(createElement(SpendCard, { runs: [], now: NOW, onOpenUsage: vi.fn() }))).toBe("");
+  });
+
+  it("names the routine engine even when the run chat has its own pick", () => {
+    const run = { ...cost("d", 4, null), threadId: "pinned" };
+    const bots = [{ id: "a", name: "Max", modelSelection: { instanceId: "primary" },
+      tasks: [{ threadId: "pinned", modelSelection: { instanceId: "other" } }] }] as never[];
+    const rows = [{ id: "done:d", runId: "d", routineId: "r1", botId: "a", title: "Brief", line: null, status: "completed" as const, tone: "ran" as const, botName: "Max", at: NOW, time: "09:00" }];
+    const html = renderToStaticMarkup(createElement(DoneDetailed, { rows, runs: [run], bots,
+      instances: [{ instanceId: "primary", displayName: "Primary" }, { instanceId: "other", displayName: "Other" }],
+      onOpen: vi.fn(), onOpenResults: vi.fn() }));
+    expect(html).toContain("runs on Primary");
   });
 
   it("Your team today lists every visible bot with its state, last and next; Done today detailed has the detail line", () => {

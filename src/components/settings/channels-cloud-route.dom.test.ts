@@ -92,9 +92,16 @@ async function openMessaging() {
 const text = () => document.body.textContent ?? "";
 const saveButtons = () => [...document.querySelectorAll("button")].filter((node) => node.textContent === "Save keys");
 const patches = () => net.calls.filter((call) => call.path === "/api/config" && call.method === "PATCH");
+async function readyField(name: string) {
+  return vi.waitFor(() => {
+    const field = document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+    expect(field, name).not.toBeNull();
+    expect(field.disabled, name).toBe(false);
+    return field;
+  });
+}
 async function type(name: string, value: string) {
-  const field = document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
-  expect(field, name).not.toBeNull();
+  const field = await readyField(name);
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value); field.dispatchEvent(new Event("input", { bubbles: true })); });
 }
 
@@ -107,7 +114,7 @@ describe("Astra 1: Settings, Messaging apps in the paired Cloud window draws the
       expect(document.querySelector(`[data-testid="settings-stub-${anchor}"]`), `${anchor} is its real card`).toBeNull();
     }
     await vi.waitFor(() => expect(saveButtons()).toHaveLength(2));
-    for (const name of ["slack-app-token", "slack-bot-token", "discord-bot-token"]) expect(document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!.disabled, name).toBe(false);
+    for (const name of ["slack-app-token", "slack-bot-token", "discord-bot-token"]) await readyField(name);
     expect(document.querySelector('input[data-setting-control="telegram-settings-title"]'), "Telegram token box").not.toBeNull();
     expect(text()).not.toContain(DESKTOP_WARNING);
     // Opus M3 and the storage lines: the Cloud window never says the keys are kept on this computer.

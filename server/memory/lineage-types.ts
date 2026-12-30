@@ -25,6 +25,8 @@ export interface LineKey { readonly threadId: string; readonly lsn: number }
 /** A retained engine session (memory_session_lineage / memory_deny_session key). */
 export interface SessionKey { readonly threadId: string; readonly driverInstance: string; readonly nativeSession: string }
 
+export const SESSION_LOG_KEEP = 262144;
+
 /** The kinds of memory object a ref names. record, source, lesson and claim are memory tables; note, card, summary, skill and file are
  * Murage objects that hold words a bot wrote in a turn (a teammate's note or suggestion, a project card, a project summary, a learned skill,
  * a file written or read through a Murage tool). Each is one memory_deny_object key and one carry child (child_kind 'record'). */

@@ -6,13 +6,15 @@
 //   https://downloads.claude.ai/claude-code-releases/latest                         plain text, the version
 //   https://downloads.claude.ai/claude-code-releases/<version>/manifest.json        platforms[<target>] = { binary, checksum, size }
 //   https://downloads.claude.ai/claude-code-releases/<version>/<target>/claude[.exe]
-//   then `<binary> install stable`, which puts the launcher in ~/.local/bin. The download is deleted.
+//   then `<binary> install stable` (latest for an update), with a private home for the new version. The download is deleted.
 // Codex: the release of the version the registry names. api.github.com lists each asset with its sha256 digest. Mac and Linux
 // take codex-package-<target>.tar.gz, the asset the vendor's install.sh takes, and Windows the .exe.zip: both are the whole
 // package, whose codex-package.json names the entrypoint, with rg, the sandbox helpers and resources beside it. The bare
 // codex-<target>.tar.gz holds no rg and no bwrap, so it is not used. The package stays in place as it was built.
 // A temporary download lives in a folder only the owner can read, inside Murage's own data folder, and leaves on every path.
 // Nothing runs until its checksum has passed, and a file gets its execute bit only then.
+import { pinEngineAccount } from "./engine-account-env.ts";
+import { readCodexAppServerModelCatalog } from "./drivers/codex-catalog.ts";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "./counted-fs.ts";
 import { createReadStream, existsSync } from "node:fs";
@@ -35,15 +37,13 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const MAX_DOWNLOAD = 1024 * 1024 * 1024;
 const MAX_EXPANDED = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES = 512;
-/** A download that sends nothing for this long is stopped. There is no limit on a slow one that keeps moving. */
-const STALL_MS = 60_000;
 const METADATA_TIMEOUT_MS = 20_000;
 const DOWNLOAD_PREFIX = "download-";
 
 export interface NativeInstallProgress { phase: "download" | "check" | "install"; received: number; total: number }
 export type NativeRun = (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => Promise<string>;
 interface NativeInstallOptions {
-  root: string; platform: NodeJS.Platform; arch: string; fetcher: typeof fetch; run: NativeRun; envPath?: string;
+  root: string; platform: NodeJS.Platform; arch: string; fetcher: typeof fetch; run: NativeRun; envPath?: string; signal?: AbortSignal;
   onProgress?: (progress: NativeInstallProgress) => void;
 }
 
@@ -56,6 +56,7 @@ const PASSED_ENV = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoo
 export function nativeInstallEnv(options: { path?: string; temp: string; source?: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
   const source = options.source ?? process.env;
   const env: NodeJS.ProcessEnv = { PATH: options.path ?? "", TMPDIR: options.temp, TMP: options.temp, TEMP: options.temp };
+  pinEngineAccount(env);
   for (const name of PASSED_ENV) { const value = source[name]; if (value) env[name] = value; }
   return env;
 }
@@ -91,7 +92,7 @@ export function engineInstallFailure(engine: string, error: unknown, fallback: s
   for (let cause = error, depth = 0; cause && typeof cause === "object" && depth < 4; cause = (cause as { cause?: unknown }).cause, depth++) {
     const code = (cause as { code?: unknown }).code;
     if (code === "ENOSPC") return `${engine} could not be installed because this computer's disk is full.${tail} Free up some space, then try again.`;
-    if (code === "EACCES" || code === "EPERM") return `${engine} could not be installed because Murage was not allowed to write or run its files.${tail} If security software blocked the download, allow Murage there, then try again.`;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") return `${engine} could not be installed because Murage was not allowed to write or run its files.${tail} If security software blocked the download, allow Murage there, then try again.`;
     if (code === "ENGINE_DOWNLOAD_MISMATCH") return `${engine} could not be installed because the download did not match its published checksum, so Murage did not run it.${tail} Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software.`;
     if (code === "ENGINE_NO_BUILD") return `${engine} has no release for this computer, so Murage can't install it here.${tail} Use the engine's own setup guide instead.`;
   }
@@ -99,7 +100,7 @@ export function engineInstallFailure(engine: string, error: unknown, fallback: s
 }
 
 /** Writes the body to a new owner-only file while hashing it. Refuses a wrong size at the first byte past it. */
-async function saveVerified(response: Response, file: string, expected: { size: number; sha256: string }, stall: () => void, onBytes: (received: number) => void): Promise<void> {
+async function saveVerified(response: Response, file: string, expected: { size: number; sha256: string }, onBytes: (received: number) => void): Promise<void> {
   if (!response.ok || !response.body) throw new Error("The engine download was unavailable.");
   const announced = response.headers.get("content-length");
   if (announced !== null && Number(announced) !== expected.size) throw mismatch("The engine download has the wrong size.");
@@ -110,7 +111,6 @@ async function saveVerified(response: Response, file: string, expected: { size: 
   try {
     for (;;) {
       const { done, value } = await reader.read(); if (done) break;
-      stall();
       received += value.byteLength;
       if (received > expected.size) throw mismatch("The engine download has the wrong size.");
       hash.update(value);
@@ -123,15 +123,6 @@ async function saveVerified(response: Response, file: string, expected: { size: 
   if (hash.digest("hex") !== expected.sha256) throw mismatch("The engine download failed its checksum.");
 }
 
-/** One download with a stall limit around both the request and the body. */
-async function download(start: (signal: AbortSignal) => Promise<Response>, file: string, expected: { size: number; sha256: string }, onBytes: (received: number) => void): Promise<void> {
-  const control = new AbortController();
-  let timer = setTimeout(() => control.abort(), STALL_MS);
-  const stall = () => { clearTimeout(timer); timer = setTimeout(() => control.abort(), STALL_MS); };
-  try { await saveVerified(await start(control.signal), file, expected, stall, onBytes); }
-  finally { clearTimeout(timer); }
-}
-
 /** A folder for one install, removed on every path. */
 async function withDownloadFolder<T>(root: string, work: (folder: string) => Promise<T>): Promise<T> {
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -141,7 +132,8 @@ async function withDownloadFolder<T>(root: string, work: (folder: string) => Pro
   finally { await rm(folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch(() => {}); }
 }
 /** What a crash or a power cut left behind. Called with no install running. */
-export async function clearDownloads(root: string): Promise<void> {
+export async function clearDownloads(root: string, selected: readonly string[] | null = []): Promise<void> {
+  if (!selected || selected.some(path => relative(root, path).startsWith(DOWNLOAD_PREFIX))) return;
   const names = await readdir(root).catch(() => [] as string[]);
   await Promise.all(names.filter(name => name.startsWith(DOWNLOAD_PREFIX))
     .map(name => rm(join(root, name), { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch(() => {})));
@@ -157,7 +149,7 @@ export function claudeNativeTarget(platform: NodeJS.Platform, arch: string, musl
 }
 
 /** Downloads, checks and installs Claude Code. Returns the version downloaded; the launcher is Claude's own from here. */
-export async function installClaudeNative(options: NativeInstallOptions): Promise<string> {
+export async function installClaudeNative(options: NativeInstallOptions & { candidate: string; update?: boolean }): Promise<string> {
   const { root, platform, arch, fetcher, run } = options;
   const target = claudeNativeTarget(platform, arch);
   if (!target) throw noBuild("Claude Code has no native build for this computer.");
@@ -174,12 +166,15 @@ export async function installClaudeNative(options: NativeInstallOptions): Promis
   return withDownloadFolder(root, async (folder) => {
     const binary = join(folder, windows ? "claude.exe" : "claude");
     options.onProgress?.({ phase: "download", received: 0, total });
-    await download(signal => fetcher(https(`${CLAUDE_RELEASES}/${version}/${target}/${windows ? "claude.exe" : "claude"}`), { redirect: "error", signal }),
+    await saveVerified(await fetcher(https(`${CLAUDE_RELEASES}/${version}/${target}/${windows ? "claude.exe" : "claude"}`), { redirect: "error" }),
       binary, { size: total, sha256 }, received => options.onProgress?.({ phase: "download", received, total }));
     options.onProgress?.({ phase: "install", received: total, total });
     // The checksum passed above. Only now can this file run.
     if (!windows) await chmod(binary, 0o700);
-    await run(binary, ["install", "stable"], folder, nativeInstallEnv({ path: options.envPath, temp: folder }));
+    const home = options.candidate;
+    const env = { ...nativeInstallEnv({ path: options.envPath, temp: folder }), HOME: home, USERPROFILE: home,
+      APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local") };
+    await run(binary, ["install", options.update ? "latest" : "stable"], folder, env);
     return version;
   });
 }
@@ -209,7 +204,7 @@ async function codexAsset(version: string, name: string, fetcher: typeof fetch):
 }
 
 /** GitHub's one redirect, read by hand: HTTPS, its asset store, and no further hop. The digest then proves the bytes. */
-async function githubAsset(url: string, fetcher: typeof fetch, signal: AbortSignal): Promise<Response> {
+async function githubAsset(url: string, fetcher: typeof fetch, signal?: AbortSignal): Promise<Response> {
   const first = await fetcher(https(url), { redirect: "manual", signal });
   if (first.status < 300 || first.status >= 400) return first;
   await first.body?.cancel().catch(() => {});
@@ -312,8 +307,23 @@ async function packageEntrypoint(candidate: string, version: string, target: str
   return join(candidate, ...entrypoint.split("/"));
 }
 
-/** Downloads and checks one Codex release into its own new folder, and proves `--version` there. The caller activates it. */
-export async function stageCodexNative(options: NativeInstallOptions & { version: string }): Promise<{ cli: string; candidate: string }> {
+async function verifyCodex(cli: string, candidate: string, folder: string, run: NativeRun, path?: string, expected?: string, probe = readCodexAppServerModelCatalog) {
+  const home = join(folder, "home");
+  for (const directory of ["appdata", "localappdata", "codex-home"]) await mkdir(join(home, directory), { recursive: true });
+  const env = { ...nativeInstallEnv({ path, temp: folder, source: { SystemRoot: process.env.SystemRoot, windir: process.env.windir } }),
+    HOME: home, USERPROFILE: home, APPDATA: join(home, "appdata"), LOCALAPPDATA: join(home, "localappdata"), CODEX_HOME: join(home, "codex-home") };
+  const version = versionFrom(await run(cli, ["--version"], candidate, env));
+  if (!version || expected && version !== expected) throw new Error("version mismatch");
+  // A static picker fallback proves nothing about the staged app server.
+  if (!await probe(cli, env)) throw new Error("Codex did not answer its model list.");
+}
+
+export function verifyNpmCodex(cli: string, candidate: string, run: NativeRun, path: string) {
+  return withDownloadFolder(candidate, folder => verifyCodex(cli, candidate, folder, run, path));
+}
+
+/** Downloads and checks one Codex release into its own new folder, and starts the app server there. The caller activates it. */
+export async function stageCodexNative(options: NativeInstallOptions & { version: string; codexProbe?: typeof readCodexAppServerModelCatalog }): Promise<{ cli: string; candidate: string }> {
   const { root, version, platform, arch, fetcher, run } = options;
   const target = codexNativeTarget(platform, arch);
   if (!target) throw noBuild("Codex has no native build for this computer.");
@@ -322,7 +332,7 @@ export async function stageCodexNative(options: NativeInstallOptions & { version
   return withDownloadFolder(root, async (folder) => {
     const archive = join(folder, name), total = asset.size;
     options.onProgress?.({ phase: "download", received: 0, total });
-    await download(signal => githubAsset(asset.url, fetcher, signal), archive, asset, received => options.onProgress?.({ phase: "download", received, total }));
+    await saveVerified(await githubAsset(asset.url, fetcher, options.signal), archive, asset, received => options.onProgress?.({ phase: "download", received, total }));
     options.onProgress?.({ phase: "check", received: total, total });
     const candidate = await mkdtemp(join(await realpath(root), `codex-${version}-`));
     await chmod(candidate, 0o700);
@@ -336,11 +346,7 @@ export async function stageCodexNative(options: NativeInstallOptions & { version
       try { await handle.read(head, 0, head.length, 0); } finally { await handle.close(); }
       if (nativeFuigoTarget(head) !== `${platform}-${arch}`) throw new Error("The Codex executable is for another computer.");
       if (!windows) await chmod(cli, 0o700);
-      const home = join(folder, "home");
-      for (const directory of ["appdata", "localappdata", "codex-home"]) await mkdir(join(home, directory), { recursive: true });
-      const reported = await run(cli, ["--version"], candidate, { ...nativeInstallEnv({ path: options.envPath, temp: folder, source: { SystemRoot: process.env.SystemRoot, windir: process.env.windir } }),
-        HOME: home, USERPROFILE: home, APPDATA: join(home, "appdata"), LOCALAPPDATA: join(home, "localappdata"), CODEX_HOME: join(home, "codex-home") });
-      if (versionFrom(reported) !== version) throw new Error("version mismatch");
+      await verifyCodex(cli, candidate, folder, run, options.envPath, version, options.codexProbe);
       return { cli, candidate };
     } catch (error) { await rm(candidate, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch(() => {}); throw error; }
   });

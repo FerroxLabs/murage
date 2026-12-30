@@ -10,7 +10,7 @@ import { markOwnerWordsKept, OWNER_WORDS_KEPT, RESTORE_FANOUT_HELD } from "./roo
 import { sendFingerprint } from "./send-idempotency.ts";
 import type { SendStore } from "./send-store.ts";
 
-export interface FencedFanoutLine { id: string; role: string; kind?: string; text?: string | null; replyToId?: string | null; senderSubject?: string }
+export interface FencedFanoutLine { id: string; role: string; kind?: string; text?: string | null; replyToId?: string | null; origin?: string; senderSubject?: string }
 
 /** Makes the restore-held chip of every fenced root that has none yet. Returns how many chips were made.
  * A root whose chip was made is recorded as kept, so a chip the owner dismissed is never made again. */
@@ -32,9 +32,11 @@ export function holdFencedFanouts(db: DatabaseSync, sends: SendStore, linesOf: (
         kind: "group", ownerId: row.group_id, threadId: row.thread, text: message.text, status: "refused", notice: "refused", queueId: row.id,
         fingerprint: sendFingerprint(message.text, message.replyToId ?? undefined, "chat", row.pin ?? undefined),
         ...(message.replyToId ? { replyToId: message.replyToId } : {}), mode: "chat",
+        // who typed the line: without it the Send again runs as a line of unknown origin, whose words the room then hides from its owner
+        ...(message.origin ? { origin: message.origin } : {}),
         // q1026-h122-transcript: the held chip keeps its line's sender context, so Send again writes it in that context
         ...(typeof message.senderSubject === "string" ? { senderSubject: message.senderSubject } : {}),
-        ...(row.pin ? { responderId: row.pin } : {}), restoreHeld: true,
+        ...(row.pin ? { responderId: row.pin } : {}), restoreHeld: true, fromLine: message.id,
       });
       markOwnerWordsKept(db, row.id);
       made += 1;

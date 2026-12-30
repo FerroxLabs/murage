@@ -64,8 +64,13 @@ async function openPip(page: Page) {
     localStorage.setItem("help.seen.chat.level-chip", "1");
   });
   await page.goto(origin);
+  await selectPip(page);
+}
+
+async function selectPip(page: Page) {
   const sidebar = await openSidebar(page);
-  await sidebar.locator('[data-sidebar-bot-row="pip"]').click();
+  // The Chief's crown can sit over the button center. Press the face.
+  await sidebar.locator('[data-sidebar-select="pip"]').click({ position: { x: 20, y: 20 } });
   await expectChatHeader(page, "Pip");
 }
 
@@ -84,14 +89,14 @@ async function openGarden(page: Page) {
 
 async function pickInEditor(page: Page, button: string) {
   await openBotProfile(page, "Pip");
-  const dialog = page.getByRole("dialog", { name: "Bot settings: Pip", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Pip's settings", exact: true });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("navigation", { name: "Bot settings sections" }).getByRole("button", { name: "Identity & instructions", exact: true }).click();
+  await dialog.getByRole("navigation", { name: "Bot settings sections" }).getByRole("button", { name: "Name, face and instructions", exact: true }).click();
   const props = dialog.getByRole("group", { name: "Mascot prop", exact: true });
   await expect(props).toBeVisible();
   await props.getByRole("button", { name: button, exact: true }).click();
   await expect(props.getByRole("button", { name: button, exact: true })).toHaveAttribute("aria-pressed", "true");
-  await dialog.getByRole("button", { name: "Close bot settings", exact: true }).click();
+  await dialog.getByRole("button", { name: "Back to Work, chat with Pip", exact: true }).and(dialog.getByTitle("Back to chat", { exact: true })).click();
   await expect(dialog).toHaveCount(0);
 }
 
@@ -109,9 +114,7 @@ test("W1 pick Glasses in the avatar editor: saved on the bot, worn in the sideba
 
   // From the server's record, not the page's memory.
   await page.reload();
-  await openSidebar(page);
-  await page.locator('[data-sidebar-bot-row="pip"]').click();
-  await expectChatHeader(page, "Pip");
+  await selectPip(page);
   await expect(sidebarProp(page)).toHaveAttribute("data-mascot-prop", "glasses");
   await expect(headerProp(page)).toHaveAttribute("data-mascot-prop", "glasses");
   // The team faces of a channel Pip is in.
@@ -120,17 +123,14 @@ test("W1 pick Glasses in the avatar editor: saved on the bot, worn in the sideba
   await expect(emptyRoomProps(page)).toHaveAttribute("data-mascot-prop", "glasses");
   await expect(teamFaces(page).locator('span[title="Wren"] [data-mascot-prop]')).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("avatar-props-team-faces-1440.png") });
-  await (await openSidebar(page)).locator('[data-sidebar-bot-row="pip"]').click();
-  await expectChatHeader(page, "Pip");
+  await selectPip(page);
 
   await pickInEditor(page, "No prop");
   await expect.poll(() => storedProp("pip")).toBeNull();
   await expect(sidebarProp(page)).toHaveCount(0);
   await expect(headerProp(page)).toHaveCount(0);
   await page.reload();
-  await openSidebar(page);
-  await page.locator('[data-sidebar-bot-row="pip"]').click();
-  await expectChatHeader(page, "Pip");
+  await selectPip(page);
   await expect(sidebarProp(page)).toHaveCount(0);
   await expect(headerProp(page)).toHaveCount(0);
   await openGarden(page);

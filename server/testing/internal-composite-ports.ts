@@ -79,6 +79,7 @@ export function compositeFixturePorts(context: InternalPortContext): StatePort[]
       runFiles: production("routineDeliveryDeps.runFiles"),
       recordDelivery: production("routineDeliveryDeps.recordDelivery"),
       fullReport: production("routineDeliveryDeps.fullReport"),
+      reportRow: production("routineDeliveryDeps.reportRow"),
     } satisfies RoutineDeliveryDeps)),
     port("routineCardHooks", () => ({ opened: production("routineCardOpened"), closed: production("routineCardClosed") } satisfies RoutineCardHooks)),
     port("handoffAdmission", () => ({

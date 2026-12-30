@@ -61,21 +61,26 @@ test("a change elsewhere reaches the tab counts on every tab, not only Needs you
 test("a snoozed question is not announced as hidden on Approvals, where Show snoozed would show nothing", async ({ page }) => {
   await snoozeViaApi("req-ask");
   await page.goto(fx.origin + "/__needs");
-  // snoozed still counts on the umbrella and the badge, and is hidden from the list
-  await expect(badge(page)).toHaveText("6");
-  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (6)");
+  // A reminder leaves the live number until it returns, even if the owner shows it early.
+  await expect(badge(page)).toHaveText("5");
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (5)");
   await expect(rows(page)).toHaveCount(5);
-  await expect(page.getByText("1 snoozed. It still counts until you answer it.")).toBeVisible();
-  await page.getByRole("button", { name: "Show snoozed" }).click();
+  await expect(page.getByText(/1 more comes back at .+\d/)).toBeVisible();
+  const show = page.getByRole("button", { name: "Show snoozed" });
+  await show.scrollIntoViewIfNeeded();
+  await expect(show).toBeInViewport();
+  await show.click();
   await expect(rows(page)).toHaveCount(6);
+  await expect(badge(page)).toHaveText("5");
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (5)");
   await expect(row(page, "Post the launch thread now?")).toHaveCount(1);
   await page.getByRole("button", { name: "Hide snoozed" }).click();
   await expect(rows(page)).toHaveCount(5);
   await tab(page, "Decisions").click();
-  await expect(page.getByText("1 snoozed. It still counts until you answer it.")).toBeVisible();
+  await expect(page.getByText(/1 more comes back at .+\d/)).toBeVisible();
   await tab(page, "Approvals").click();
   await expect(rows(page)).toHaveCount(4);
-  await expect(page.getByText(/snoozed\. (It|They) still count/)).toHaveCount(0);
+  await expect(page.getByText(/1 more comes back at|1 snoozed/)).toHaveCount(0);
 });
 
 test("the rail's Needs you door brings Approvals back to the Needs you tab", async ({ page }) => {
@@ -96,9 +101,20 @@ test("Refresh reads the list again after an answer from another window", async (
   await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (3)");
 });
 
+async function openSearch(page: Page) {
+  const box = page.getByRole("searchbox", { name: "Search Inbox" });
+  const toggle = page.getByRole("button", { name: "Search Inbox", exact: true });
+  await expect(box.or(toggle)).toBeVisible();
+  if (await toggle.isVisible()) {
+    await toggle.click();
+    await expect(box).toBeFocused();
+  }
+  return box;
+}
+
 test("Search finds, a second Search with the same words reads again, and an empty Search shows everything", async ({ page }) => {
   await page.goto(fx.origin + "/__needs");
-  const box = page.getByRole("searchbox", { name: "Search Inbox" });
+  const box = await openSearch(page);
   await box.fill("orion");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(rows(page)).toHaveCount(2);
@@ -117,7 +133,7 @@ test("Search finds, a second Search with the same words reads again, and an empt
 // Keep the original suite title for comparison against the Train 11 receipt.
 test("KNOWN (not fixed here, the projection's search text): Search for the command a row shows finds nothing", async ({ page }) => {
   await page.goto(fx.origin + "/__needs");
-  await page.getByRole("searchbox", { name: "Search Inbox" }).fill("fly deploy");
+  await (await openSearch(page)).fill("fly deploy");
   // the list before the answer still shows the row, so the check waits for the searched list to arrive and render
   const searched = page.waitForResponse(response => response.url().includes("/api/inbox?") && new URL(response.url()).searchParams.get("query") === "fly deploy");
   await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -133,7 +149,7 @@ test("Approve all after command search applies only the two reviewed matches", a
   });
   await page.goto(fx.origin + "/__needs");
   await expect(rows(page)).toHaveCount(7);
-  const search = page.getByRole("searchbox", { name: "Search Inbox" });
+  const search = await openSearch(page);
   await search.fill("fly deploy");
   await search.press("Enter");
   await expect(rows(page)).toHaveCount(2);
@@ -170,6 +186,12 @@ test("Open expands the row with its verbs; Mark read, Open request and Remind me
   const id = await row(page, "rm -rf ~/Documents/old-drafts").locator("[data-needs-open]").getAttribute("data-needs-open");
   expect(id).toBeTruthy();
   const open = page.locator(`[data-needs-open="${id}"]`);
+  if (await page.evaluate(() => matchMedia("(min-width: 768px)").matches)) {
+    await expect(open).toHaveAccessibleName("Hide details");
+    await open.click();
+    await expect(open).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(`[id="needs-row-body-${id}"]`)).toHaveCount(0);
+  }
   await open.click();
   await expect(open).toHaveAttribute("aria-expanded", "true");
   const del = page.locator(`[id="needs-row-body-${id}"]`);
@@ -179,10 +201,14 @@ test("Open expands the row with its verbs; Mark read, Open request and Remind me
   await expect(del.getByRole("button", { name: "Mark unread" })).toBeVisible();
   await del.getByRole("button", { name: "Open request" }).click();
   await expect.poll(() => page.evaluate(() => window.opened)).toBeTruthy();
+  const reminder = page.waitForResponse(response => response.url().endsWith("/api/inbox/state") && response.request().method() === "POST");
   await del.getByRole("button", { name: /^Remind me/ }).click();
   await expect(del).toHaveCount(0);
-  // snoozing is not answering: the umbrella keeps counting it once the write lands (after the Undo window)
-  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (6)");
+  expect((await reminder).ok()).toBe(true);
+  // After the Undo window the reminder has its own line, outside the live total.
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (5)");
+  await expect(badge(page)).toHaveText("5");
+  await expect(page.getByRole("button", { name: "Show snoozed" })).toBeVisible();
 });
 
 test("Approve and Deny on a collapsed row answer it and the counts follow", async ({ page }) => {
@@ -210,7 +236,8 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
   await page.goto(fx.origin + "/__needs");
   const all = page.locator("button[data-approve-all]");
   // three plain approvals; the scoped delete stays one at a time and says why
-  await expect(all).toHaveText("Approve 3 · 1 need a look");
+  await expect(all).toHaveText("Approve all 3");
+  await expect(page.getByText("1 needs its own look.", { exact: true })).toBeVisible();
   await expect(row(page, "rm -rf ~/Documents/old-drafts")).toContainText("one at a time: deletes something");
   await all.click();
   const caution = page.getByRole("group", { name: "Before you approve them all" });

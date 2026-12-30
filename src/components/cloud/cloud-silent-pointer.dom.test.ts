@@ -48,9 +48,9 @@ describe("DW1 T1 the Cloud window banner on a silent home", () => {
     mount(createElement(CloudUnreachableBanner));
     await settle();
     await advance(150_000);
-    const shown = alerts().join(" ");
+    const shown = document.querySelector('[role="status"]')?.textContent;
     expect(shown).toContain(P1);
-    expect(shown).not.toMatch(FORBIDDEN);
+    expect(document.body.textContent).not.toMatch(FORBIDDEN);
   });
 
   it("G2 an answered refusal, a paused account or a disconnect never gets the pointer", () => {

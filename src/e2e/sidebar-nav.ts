@@ -22,6 +22,9 @@ export function accountMenuTrigger(scope: Scope): Locator {
 /** Open the footer menu and choose one of its items by its visible name. */
 export async function chooseFromAccountMenu(scope: Scope, item: string): Promise<void> {
   await accountMenuTrigger(scope).click();
+  if (item === "What's new" || item === "Keyboard shortcuts") {
+    await scope.getByRole("menuitem", { name: "More", exact: true }).click();
+  }
   await scope.getByRole("menuitem", { name: item, exact: true }).click();
 }
 

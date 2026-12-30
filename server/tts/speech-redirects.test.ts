@@ -90,8 +90,8 @@ describe("ElevenLabs requests refuse redirects", () => {
 });
 
 describe("OpenAI-shaped speech requests refuse redirects", () => {
-  const direct = (): VoiceEndpoint => ({ via: "openai", label: "OpenAI", baseUrl: `${redirectorBase}/v1`, key: "sk-secret", model: "gpt-4o-mini-tts" });
-  const viaFlux = (): VoiceEndpoint => ({ via: "flux", label: "Flux", baseUrl: `${redirectorBase}/v1`, key: "flux-secret", model: "gpt-4o-mini-tts" });
+  const direct = (): VoiceEndpoint => ({ via: "openai", label: "OpenAI", baseUrl: `${redirectorBase}/v1`, key: "sk-secret", model: "openai-speech-fixture" });
+  const viaFlux = (): VoiceEndpoint => ({ via: "flux", label: "Flux", baseUrl: `${redirectorBase}/v1`, key: "flux-secret", model: "openai-speech-fixture" });
 
   it.each(["openai", "flux"])("does not follow or replay a %s speech POST on redirect", async (provider) => {
     fresh();

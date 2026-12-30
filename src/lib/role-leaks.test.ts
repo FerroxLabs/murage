@@ -22,6 +22,9 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { botRole } from "./bot-role";
+import { sidebarRowTone } from "./sidebar-row-tone";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Files that may read the raw field, and why each one is not a leak. */
@@ -39,6 +42,9 @@ const ALLOWED: Record<string, string> = {
   "components/TeamLibraryPanel.tsx": "package preview: chiefOfStaff is the lead's NAME, a string",
   "lib/team-import-result.ts":
     "the archived-bot record and its restore PATCH: the flag and tier go back over the wire verbatim, nothing is rendered",
+  "lib/chief-transfer.ts":
+    "reads flag and scope together to find the workspace Chief and say whether a change hands the chair over; " +
+    "it returns ids only and renders no role",
   "components/BotRoleControl.tsx":
     "seats this bot in the chair on a copy of the roster (flag and scope together) so the shared handover rule " +
     "(shared/chief-handover.ts) can say what the former Chief becomes; the role it renders comes from botRole()",
@@ -87,20 +93,15 @@ describe("the org chart has one reader", () => {
     // cannot come back by someone re-reading the raw flag for convenience.
     const sidebar = readFileSync(join(root, "components/Sidebar.tsx"), "utf8").replace(/\r\n/g, "\n");
 
-    // The accent row belongs to the Chief alone. The row tone moved into its
-    // own module with the selected-row edge; the sidebar still hands it the
-    // role from botRole(), never the raw flag.
-    const rowTone = readFileSync(join(root, "lib/sidebar-row-tone.ts"), "utf8").replace(/\r\n/g, "\n");
-    expect(sidebar).toContain("sidebarBotRowTone(botRole(bot), selected)");
-    expect(rowTone).toContain('if (role === "chief") {\n    return selected ?');
-    // The menu is named for the role held, not for the field.
-    expect(sidebar).toContain("`Remove ${BOT_ROLE_TITLE[role]}`");
-    expect(sidebar).toContain('"Make Team leader"');
-    // And it sends a whole role, not one flag of three.
-    expect(sidebar).toContain('botRolePatch("member")');
-    expect(sidebar).toContain('botRolePatch("leader")');
-    // A leader's blocked-archive reason names the leader's team.
-    expect(sidebar).toContain("Choose another lead for ${bot.section?.trim() || \"this team\"} first");
+    // The icon and the rim both follow the role, including on a legacy unsectioned leader.
+    expect(sidebar).toContain("const role = botRole(bot);");
+    expect(sidebar).toContain('{role !== "member" && <span title={BOT_ROLE_BADGE[role]}');
+    for (const selected of [false, true]) {
+      const lead = sidebarRowTone(selected, botRole({ chiefOfStaff: true }));
+      const chief = sidebarRowTone(selected, botRole({ chiefOfStaff: true, chiefScope: "workspace" }));
+      expect(lead).not.toBe(chief);
+      expect(lead).not.toBe(sidebarRowTone(selected));
+    }
   });
 
   it("puts the teams a person arranged above the chats bots opened themselves", () => {

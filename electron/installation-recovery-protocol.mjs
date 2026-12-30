@@ -1,10 +1,12 @@
 import { skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
-const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised", "recovered-rows"]);
+const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised", "recovered-rows", "vm-workspace"]);
 /** A backup's list of left-out items, cleaned for display: odd names are
  * shown safely, unknown entries dropped, and only a broken count makes it
  * null. It never makes a good result invalid (Kimi audit #1). */
 export function backupSkippedSummary(value) {
-  if (!value || typeof value !== "object" || !Number.isSafeInteger(value.count) || value.count < 1) return null;
+  if (!value || typeof value !== "object" || !Number.isSafeInteger(value.count) || value.count < 0) return null;
+  // Nothing left out is an answer of its own, and only when the whole answer says so.
+  if (value.count === 0) return Array.isArray(value.items) && !value.items.length && value.bots && typeof value.bots === "object" ? { count: 0, items: [], bots: {} } : null;
   const items = [];
   for (const item of Array.isArray(value.items) ? value.items.slice(0, 50) : []) {
     const path = skippedDisplayPath(item?.path);
@@ -76,7 +78,7 @@ export function recoveryDesktopSummary(result) {
   }
   // What a backup left out of a bot's folder (audit A-01): a bounded list of
   // paths inside the data folder, so the page can list them in plain words.
-  if(result.skipped!==undefined&&["backup","backup-encrypted"].includes(result.operation)){
+  if(result.skipped!==undefined&&["backup","backup-encrypted","inspect-encrypted","plan-restore"].includes(result.operation)){
     const skipped=backupSkippedSummary(result.skipped);if(skipped)summary.skipped=skipped;
   }
   for (const key of fields) {

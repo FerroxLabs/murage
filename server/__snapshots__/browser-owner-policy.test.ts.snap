@@ -125,6 +125,7 @@ exports[`the tier answers (DESIGN 3) > snapshot of the tier table 1`] = `
   "plain      POST ^\\/api\\/(?:bots|groups)\\/[\\w-]+\\/tasks$",
   "plain      POST,DELETE ^\\/api\\/(?:bots|groups)\\/[\\w-]+\\/tasks\\/[\\w-]+$",
   "plain      POST ^\\/api\\/bots\\/[\\w-]+\\/(?:messages|interrupt|read|warm|typing|active-branch|avatar\\/generate)$",
+  "plain      POST ^\\/api\\/bots\\/[\\w-]+\\/earlier-run$",
   "plain      POST ^\\/api\\/bots\\/[\\w-]+\\/messages\\/[\\w-]+\\/edit$",
   "plain      POST ^\\/api\\/threads\\/[\\w-]+\\/messages\\/[\\w-]+\\/reactions$",
   "plain      POST ^\\/api\\/(?:bots|threads)\\/[\\w-]+\\/respond$",

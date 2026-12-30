@@ -13,8 +13,8 @@
 //  - An INSTANCE mark, for engines with their own login or their own key
 //    handling (OpenCode, the ACP engines, Claude, Codex): set when a turn on
 //    that engine fails with an authentication-class error, ended by the next
-//    successful turn on it or after a short while, so a sign-in done in a
-//    terminal heals without a restart.
+//    successful turn on it. A rejected sign-in needs proof of recovery.
+//    Other instance marks expire after a short while.
 import { createHash } from "node:crypto";
 
 import { providerErrorFields } from "./drivers/provider-error-body.ts";
@@ -51,11 +51,14 @@ export function rejectsKey(status: number, body: string): boolean {
   return KEY_WORDS.test(text);
 }
 
+/** A proxy challenge is about the network connection, not the engine's own login. */
+export const isProxyAuthChallenge = (text: string): boolean => /\bproxy(?: server)? authentication required\b|\b407\s*[: -]?\s*authentication required\b/i.test(text);
+
 /** A turn's failure text from an engine with its own login. Text-level on
  *  purpose (never tool recognition), and as careful as rejectsKey about quota. */
 export function looksLikeAuthFailure(message: string, options: { engineLevel?: boolean } = {}): boolean {
   const text = message.slice(0, 600);
-  if (NOT_THE_KEY_WORDS.test(text)) return false;
+  if (isProxyAuthChallenge(text) || NOT_THE_KEY_WORDS.test(text)) return false;
   // An engine with its own login fails at the engine, not inside a tool: a tool's (MCP) error that mentions 401 is that tool's account, not this sign-in.
   if (options.engineLevel && /\bmcp\b|\btool\b/i.test(text)) return false;
   return KEY_WORDS.test(text)
@@ -144,7 +147,7 @@ export function noteInstanceTurnOk(instanceId: string): void {
 export function instanceAuthFailed(instanceId: string, now = Date.now()): boolean {
   const at = instanceMarks.get(instanceId);
   if (at === undefined) return false;
-  if (now - at > INSTANCE_MARK_TTL_MS) { instanceMarks.delete(instanceId); signInMarks.delete(instanceId); return false; }
+  if (!signInMarks.has(instanceId) && now - at > INSTANCE_MARK_TTL_MS) { instanceMarks.delete(instanceId); return false; }
   return true;
 }
 

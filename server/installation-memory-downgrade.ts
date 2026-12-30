@@ -35,6 +35,7 @@ import { BOT_CREATE_JOURNAL_NAME } from "./data-dir-inventory.ts";
 import { queueFolderConfirmed } from "./narrow-denials.ts";
 import { settleRefusedSendsForStepBack } from "./refused-sends.ts";
 import { SendStore } from "./send-store.ts";
+import { closeClaimedOwnerSendsForStepBack } from "./room-requests.ts";
 import { finishCutOffNotebookForgets, owedNotebooksReachable, sweepKeptPasses } from "./memory/kept-passes.ts";
 import { parseSwitchMetadata } from "./skill-switch-bounds.ts";
 import { newForgetStamp } from "./memory/forget-stamp.ts";
@@ -555,11 +556,23 @@ function finishNotebookForgets(db: DatabaseSync, dataDir: string): void {
 }
 /** The one place that decides a folder's messages are ready for an older release. 1.0.27 keeps some refusals beside the database (refused-sends.ts) and
  * holds a waiting Send again at its start; an older start knows neither and would send the words. So this version's own start rule holds them first,
- * in one transaction and before any other change of the step back: if that cannot be done, or the refusals cannot be read, nothing is changed. */
+ * in one transaction and before any other change of the step back: if that cannot be done, or the refusals cannot be read, nothing is changed.
+ * A second message sent while the bot was working is settled in the same transaction, and this version's record of it leaves (holdForStepBack).
+ * A room message taken out of its queue without its line is closed first by the start's rule too: an older start puts it back and sends it. */
 export const STEP_BACK_NOT_SENT = "STEP_BACK_NOT_SENT";
 function holdRefusedSends(db: DatabaseSync, dataDir: string): void {
   if (!hasTable(db, "owner_sends")) return;
-  try { settleRefusedSendsForStepBack(dataDir, ids => new SendStore(() => db).holdForStepBack(ids)); }
+  try {
+    const sends = new SendStore(() => db);
+    settleRefusedSendsForStepBack(dataDir, ids => sends.within(() => {
+      if (hasTable(db, "room_requests")) closeClaimedOwnerSendsForStepBack(db);
+      sends.holdForStepBack(ids, {
+        line: row => db.prepare("SELECT text FROM messages WHERE thread_id=? AND id=?").get(row.threadId, row.messageId!) as { text: string } | undefined,
+        markUncertain: (row, lineId) => { db.prepare("UPDATE messages SET json=json_set(json,'$.steerUnconfirmed',json('true')) WHERE thread_id=? AND id=?").run(row.threadId, lineId); },
+        appendLine: () => { throw new Error("the older version's start writes a missing line"); },
+      });
+    }));
+  }
   catch (cause) {
     throw Object.assign(new Error("Step back stopped before any change: Murage could not make sure that messages shown as Not sent stay unsent in the older version. Free up some disk space, open this version again, then run this command again.", { cause }), { code: STEP_BACK_NOT_SENT });
   }

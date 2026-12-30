@@ -46,7 +46,7 @@ export type PlanReporting =
   | "service";
 
 export const PLAN_USAGE_MATRIX: ReadonlyArray<{ readonly route: import("../shared/plan-usage.ts").PlanRouteKind; readonly reporting: PlanReporting; readonly why: string }> = Object.freeze([
-  { route: "native-plan", reporting: "native", why: "an engine that reports plan windows natively (Codex) on a process Murage already runs; any other engine reports limits on refusal only" },
+  { route: "native-plan", reporting: "native", why: "an engine that reports plan windows natively (Codex) on a process Murage already runs; Claude Code adds its two windows while a turn runs (PlanUsageService.hearClaude); any other engine reports limits on refusal only" },
   { route: "connected-plan", reporting: "observed", why: "a connected ChatGPT or SuperGrok plan: its gateway's observed limit and pause, never a token callback" },
   { route: "api", reporting: "pay-per-use", why: "an API key bills each use, so there is no plan window; request limits stay visible as throttles" },
   { route: "flux", reporting: "observed", why: "Flux route and refusal facts until Flux publishes a verified allowance contract" },

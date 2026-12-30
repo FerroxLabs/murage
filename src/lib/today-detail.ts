@@ -153,32 +153,28 @@ export function botLines(
     || a.name.localeCompare(b.name));
 }
 
-type TaskSource = { threadId: string; modelSelection?: { instanceId: string }; followsBotModel?: boolean };
-type EngineBot = { id: string; name: string; modelSelection?: { instanceId: string }; tasks?: readonly TaskSource[] };
+type EngineBot = { id: string; name: string; modelSelection?: { instanceId: string } };
+type RunEngine = { instanceId: string; displayName: string; driverKind?: string };
 
-/** The engine a run's bot uses NOW (RoutineRun records no engine): the run thread's task model unless it follows
- *  the bot, else the bot's, named by the instance's display name. Labelled "runs on", never as the run's engine. */
+/** A receipt has no historical engine. Show the routine's current destination. */
 export function runEngine(
-  run: Pick<RoutineRun, "botId" | "executionThreadId" | "threadId">,
+  run: Pick<RoutineRun, "botId" | "executionThreadId" | "threadId"> & Partial<Pick<RoutineRun, "runOn">>,
   bots: readonly EngineBot[],
-  instances: readonly { instanceId: string; displayName: string }[],
+  instances: readonly RunEngine[],
 ): string | null {
-  const bot = bots.find((entry) => entry.id === run.botId);
+  const bot = bots.find(entry => entry.id === run.botId);
   if (!bot) return null;
-  const threadId = run.executionThreadId ?? run.threadId;
-  const task = threadId ? bot.tasks?.find((entry) => entry.threadId === threadId) : undefined;
-  const instanceId = (task && !task.followsBotModel ? task.modelSelection?.instanceId : undefined) ?? bot.modelSelection?.instanceId;
-  if (!instanceId) return null;
-  const name = instances.find((entry) => entry.instanceId === instanceId)?.displayName?.trim();
-  return name || null;
+  const engine = run.runOn === "cloud" ? instances.find(entry => entry.driverKind === "boxAgent")
+    : instances.find(entry => entry.instanceId === bot.modelSelection?.instanceId);
+  return engine?.displayName.trim() || null;
 }
 
 /** D2: the second line of a Done today row in Detailed, unknown parts dropped; a null cost says "no cost reported". */
 export function doneMeta(
-  run: Pick<RoutineRun, "botId" | "startedAt" | "finishedAt" | "cost" | "executionThreadId" | "threadId">,
+  run: Pick<RoutineRun, "botId" | "startedAt" | "finishedAt" | "cost" | "runOn">,
   row: { botName: string; time: string },
   bots: readonly EngineBot[],
-  instances: readonly { instanceId: string; displayName: string }[],
+  instances: readonly RunEngine[],
 ): TodayText[] {
   const parts: TodayText[] = [];
   if (row.botName) parts.push({ raw: row.botName });

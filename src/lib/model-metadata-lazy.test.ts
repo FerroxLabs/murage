@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { lookupModelMetadata, modelMetadataLoads, modelMetadataUpdatedAt, preloadModelMetadata } from "./model-metadata.ts";
-import { priceBandNote } from "./provider-model-picker.ts";
+import { priceBandNote } from "./provider-model-picker-dialog.ts";
 
 // The snapshot is its own chunk since 1.0.18; fetching it is not parsing it.
 beforeAll(() => preloadModelMetadata());

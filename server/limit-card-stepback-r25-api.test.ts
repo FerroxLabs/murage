@@ -5,16 +5,16 @@
 // Every limit card leaves an owner_limit_card_epochs row for good (the approval insert trigger), and nothing deletes it. Only an open card can act
 // on its epoch (cardCurrent's callers in server/index.ts all need the open approval), so once the owner settles the card the step back to 1.0.25
 // must go through; while the card is open it must still refuse. Real server, real routes: the owner's line meets the engine's limit and the
-// real limit card opens (fake-ask-driver.ts "limit"); the recovery command steps the folder back; the REAL 1.0.25 server (685e4130ed) starts on it.
+// real limit card opens (verification CLI 429 after submission); the recovery command steps the folder back; the REAL 1.0.25 server (685e4130ed) starts on it.
 // R25 CARD SETTLED is RED when any card epoch refuses (as before r6: REVERT) or the open-card check ignores the card's state (CARDSTATE).
 // R25 CARD OPEN: an open card is held twice on this path, by its own decision continuation (installation-decision-downgrade.ts) and by its epoch;
 // with the continuation check taken out it still refuses (NOCONT), and is RED when the epoch's check goes too (NOCONT_OPENCARD, NOCONT_NOOP).
 // The epoch's check alone is RED in installation-downgrade-restore-tables.test.ts (OPENCARD, NOOP).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
@@ -33,7 +33,6 @@ const api = async (method: string, path: string, body?: unknown) => {
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : {}) as any };
 };
-const askDir = () => join(fixture.info.dataDir, "ask");
 const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
 const busy = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id)?.busy;
 const recovery = (...args: string[]) => {
@@ -51,36 +50,23 @@ const cardRows = (threadId: string) => read(db => db.prepare("SELECT a.state FRO
 describe.skipIf(process.platform === "win32")("a limit card's epoch holds the step back to 1.0.25 only while the card is open", () => {
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
-      const fs=await import('node:fs');const path=await import('node:path');
-      // this build only: 1.0.25 starts on the folder as the owner would run it. The memory core is on, as in project-forget-engine-r25-api:
-      // with it off, the memory a turn leaves in messages.db refuses the step back on its own (checkpoint-schema.ts assertCheckpointDowngradeSafe)
-      const thisBuild = process.cwd() === ${JSON.stringify(TREE)};
-      process.env.MURAGE_MEMCORE = thisBuild ? '1' : '';
-      if (thisBuild) {
-        const dataDir=process.env.MURAGE_DATA_DIR;
-        const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(pathToFileURL(join(TREE, "server/drivers/builtIn.ts")).href)});
-        const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(TREE, "server/testing/fake-ask-driver.ts")).href)});
-        BUILT_IN_DRIVERS.push(makeAskDriver());
-        const askDir=path.join(dataDir,'ask');fs.mkdirSync(askDir,{recursive:true});
-        const file=path.join(dataDir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-        cfg.instances['src-p']={driver:'fakeAsk',displayName:'Source engine',environment:{FAKE_ASK_DIR:askDir}};
-        cfg.instances['bk-p']={driver:'fakeAsk',displayName:'Backup engine',environment:{FAKE_ASK_DIR:askDir}};
-        fs.writeFileSync(file,JSON.stringify(cfg));
-      }
+      // A limit reported after submission isolates the card. An unsent line independently blocks downgrade.
+      if (process.cwd() === ${JSON.stringify(TREE)}) {
+        process.env.MURAGE_MEMCORE = "1";
+        process.env.FAKE_CLAUDE_SCRIPT = JSON.stringify([[["limit429", String(Math.floor(Date.now() / 1000) + 3600)]]]);
+      } else process.env.MURAGE_MEMCORE = "";
     ` });
-    mkdirSync(askDir(), { recursive: true });
     await reconnect();
   }, 120_000);
   afterAll(async () => { await fixture?.close(); });
 
   it("R25 CARD: an open limit card refuses the step back; once the owner settles it the step back goes through and 1.0.25 starts", { timeout: 900_000 }, async () => {
     const old = r25Tree();
-    const created = await api("POST", "/api/bots", { name: "Limit card owner", modelSelection: { instanceId: "src-p", model: "ask-1" } });
+    const created = await api("POST", "/api/bots", { name: "Limit card owner", modelSelection: { instanceId: "verification", model: "claude-sonnet-5" } });
     expect(created.status, `setup: ${JSON.stringify(created.body)}`).toBe(201);
     const bot = created.body.bot as { id: string; threadId: string };
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
     // the owner's line meets the engine's limit: the real limit card opens (its approval's insert trigger writes the card epoch)
-    writeFileSync(join(askDir(), "limit"), "");
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "plan the harbour fair" })).status).toBe(202);
     const card = async () => (await messages(bot.threadId)).find(m => m.card?.tool === "murage_limit_offer")?.card;
     await expect.poll(async () => Boolean(await card()), { timeout: 60_000, message: "setup: the limit card opened" }).toBe(true);
@@ -89,7 +75,9 @@ describe.skipIf(process.platform === "win32")("a limit card's epoch holds the st
 
     // (b) the card is still open: the step back refuses and leaves the folder as it was
     await fixture.stop();
+    expect(read(db => db.prepare("SELECT delivery FROM send_attempts WHERE thread_id=?").all(bot.threadId))).toEqual([{ delivery: "submitted" }]);
     const refused = stepBack();
+    expect(refused.out).not.toContain("send-unsent");
     expect({ status: refused.status === 0 ? 0 : "refused", pending: refused.out.includes("DOWNGRADE_WORK_PENDING") }, `R25 CARD OPEN the step back with the limit card open ${refused.out}`).toEqual({ status: "refused", pending: true });
 
     // the owner answers the card: Wait (no backup chosen, so no limit application is left)

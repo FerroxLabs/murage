@@ -1,10 +1,17 @@
 import { Suspense } from "react";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 const ChatPickerSearch = retryableLazy(() => import("./ChatPickerSearch").then(module => ({ default: module.ChatPickerSearch })));
+const SnoozeChoices = retryableLazy(() => import("./SnoozeChoices").then(module => ({ default: module.SnoozeChoices })));
 import { useChatPreviews } from "@/lib/chat-previews";
+import { Menu, MenuLine, MenuRow } from "./ui/Menu";
+import { EmptyState } from "./ui/EmptyState";
+import { Select } from "./ui/Field";
+import { PANEL_OVER } from "./SidePanelHead";
+import { sidePanelRoom, useSidePanelRoom } from "@/lib/side-panel-room";
+import { useMediaQuery } from "@/lib/media-query";
 import { createPortal } from "react-dom";
 import { canHandleLayerEscape } from "@/lib/focus-trap";
-import { chooseChatListMode, setChatListDocked, useChatListDock, wideFits, WIDE_COLUMN_PX } from "@/lib/chat-list-mode";
+import { chooseChatListMode, setChatListDocked, useChatListDock, WIDE_COLUMN_PX } from "@/lib/chat-list-mode";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { t } from "@/lib/i18n";
@@ -19,10 +26,10 @@ import { unreadTaskLabel } from "@/lib/project-presentation";
 import { allHeldTasks, taskCount } from "@/lib/task-window";
 import { useOlderTasks } from "@/lib/use-ensure-task";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { BellOff, Check, ChevronDown, ChevronRight, Clock, CornerDownRight, Download, Link2Off, Loader2, Maximize2, PanelRight, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { Ellipsis, FolderPlus, ArrowUpDown, BellOff, Check, ChevronDown, ChevronRight, Clock, CornerDownRight, Download, Link2Off, Loader2, Maximize2, PanelRight, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import { api, useStore, type Bot, type Group, type Task } from "@/state/store";
 import { deletionConsequenceLines } from "@/lib/deletion-notes";
-import { useDeletionCounts } from "./ConfirmDelete";
+import { useDeletionCounts } from "@/lib/use-deletion-preview";
 import type { RoutineRun } from "@/lib/routines";
 import { cn } from "@/lib/cn";
 import { COMPACT_BUBBLE_LAST } from "@/lib/compact-chip";
@@ -51,22 +58,23 @@ import { formatSnoozedUntil, threadIsQuiet } from "@/lib/thread-snooze";
 import { changeThreadSnooze, useThreadAttention } from "@/lib/thread-attention";
 import { useRelativeNow } from "@/lib/relative-now";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { QuestionBadge, SnoozeChoices } from "./ConversationSnooze";
+import { QuestionBadge } from "./ConversationSnooze";
 import { startConversationPrefetch } from "@/lib/conversation-cache-host";
 import { MESSAGE_PAGE_SIZE } from "@/lib/scrollback";
 import { modShortcut } from "@/lib/mod-shortcut";
 import { chatSnippet, chatTitle } from "@/lib/all-chats";
+import { enterSaves, escapeCancels, imeComposing } from "@/lib/composer-enter";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
  * row before a double-click (or right-click) could start a rename. Linger
  * just long enough for the second click to land; rename cancels the close. */
 export const TASK_PICKER_DISMISS_MS = 500;
-const HEADER_BUTTON = "flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
+const HEADER_BUTTON = "lk-btn gap-1 px-1.5 text-[12.5px]";
 
 export const TASK_RENAME_HINT = "Click to switch · double-click or right-click to rename";
 
 /** The chat list's width (CHATS-FINDABILITY-DESIGN 2.1): a two-line row fits an ordinary title; the anchor maths reads the same number. */
-export const CHAT_LIST_WIDTH = 440;
+export const CHAT_LIST_WIDTH = 420;
 
 /** About two rows of the list (~46 px each): the least the list keeps before the whole pop-up scrolls instead. */
 export const CHAT_LIST_MIN_ROWS_PX = 92;
@@ -84,8 +92,8 @@ export function chatListMaxHeight(
   chrome: number = CHAT_LIST_CHROME_PX,
 ): { maxHeight: number; tight: boolean } | undefined {
   if (triggerBottom === undefined || !Number.isFinite(triggerBottom) || !Number.isFinite(viewportHeight)) return undefined;
-  // mt-1 (4 px) above the menu, 8 px clear of the bottom edge; never shorter than two rows' worth.
-  const maxHeight = Math.max(CHAT_LIST_MIN_ROWS_PX, Math.floor(viewportHeight - triggerBottom - 4 - 8));
+  // mt-2 (8 px) above the menu, 8 px clear of the bottom edge; never shorter than two rows' worth.
+  const maxHeight = Math.max(CHAT_LIST_MIN_ROWS_PX, Math.floor(viewportHeight - triggerBottom - 8 - 8));
   return { maxHeight, tight: maxHeight < chrome + CHAT_LIST_MIN_ROWS_PX };
 }
 
@@ -168,8 +176,6 @@ export function routineRunIndex<R extends Pick<RoutineRun, "threadId" | "routine
 }
 
 const NO_ROUTINES = () => undefined;
-
-const KIND_BADGE: Record<TaskKind, string | null> = { chat: null, routine: "Routine", bot: null };
 
 /** Exactly what a sidebar row says when it is the one waiting on you. */
 const TASK_WAITING_LABEL = sidebarMarkLabel({ kind: "waiting", count: 1 });
@@ -315,11 +321,9 @@ export function ConversationTaskPicker({
   onPrefetch?: (threadId: string) => () => void;
 }) {
   const [open, setOpen] = useState(initialOpen);
-  // Wide (H45 item 7): the column is open while the session says docked, this copy may dock, the slot is drawn and the
-  // transcript keeps its room. Only X, Escape inside, the chip, Mod+J, All chats and losing room close it.
   const dockState = useChatListDock();
-  const [room, setRoom] = useState(false);
-  const wide = dockable && dockState.docked && room && dockState.slot !== null;
+  const wide = dockable && dockState.docked && dockState.slot !== null;
+  const phone = useMediaQuery("(max-width: 519px)");
   const previewScope = { ...deleteScope, archived };
   const { rows: summaries, eligible: previewsEligible, partial: previewsPartial } = useChatPreviews(open || wide, previewScope,
     tasks.slice(0, 200).map(task => task.threadId).join(","),
@@ -356,11 +360,13 @@ export function ConversationTaskPicker({
   };
   useEffect(() => stopPrefetch, []);
   const [draft, setDraft] = useState("");
+  const { over, props } = useSidePanelRoom(WIDE_COLUMN_PX, wide);
   const [query, setQuery] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportResult, setExportResult] = useState<{ error: boolean; text: string } | null>(null);
   const [menuOffset, setMenuOffset] = useState(0);
   const [menuMaxHeight, setMenuMaxHeight] = useState<number | undefined>(undefined);
+  const [sheetBottom, setSheetBottom] = useState(0);
   const [menuTight, setMenuTight] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -391,15 +397,8 @@ export function ConversationTaskPicker({
   /** The transcript's own column (ChatView's chat-column, not its <main>, which also holds the workspace pane); a channel's
    * <main> is its transcript column. */
   const chatPane = () => ref.current?.closest<HTMLElement>('[data-testid="chat-column"]') ?? ref.current?.closest("main") ?? null;
-  /** The chat pane's width with the column in it: the room rule's input (CHAT_LIST_MODE wideFits). */
-  const paneFits = () => {
-    const pane = chatPane();
-    const column = dockState.slot?.querySelector("[data-chat-list-column]");
-    const docked = column ? column.getBoundingClientRect().width : 0;
-    const main = pane?.closest("main");
-    const workspace = main?.querySelector('[data-testid="workspace-pane"]') ? main : undefined;
-    return pane ? wideFits(pane.getBoundingClientRect().width + docked, workspace && workspace.getBoundingClientRect().width + docked) : false;
-  };
+  // Files can stay underneath when the list alone fits beside the chat.
+  const paneFits = () => !sidePanelRoom(ref.current?.closest("main")?.getBoundingClientRect().width ?? 0, [WIDE_COLUMN_PX]);
   const closeWide = (mode?: "popup") => {
     if (mode) chooseChatListMode(mode);
     setChatListDocked(false);
@@ -412,36 +411,17 @@ export function ConversationTaskPicker({
     setRenaming(null);
     setOpen(false);
     chooseChatListMode("wide");
-    setRoom(true);
     setChatListDocked(true);
   };
 
-  // The room rule follows the pane: a window resize, a sidebar drag or a density change. No room closes the column and
-  // keeps the mode, so it comes back with the next chip or Mod+J once there is room. A compact workspace pane draws over
-  // the transcript without changing its width; ChatView then marks the transcript aria-hidden, which re-checks too.
-  useEffect(() => {
-    if (!dockable) return;
-    const check = () => {
-      const fits = paneFits();
-      setRoom(fits);
-      if (!fits) setChatListDocked(false);
-    };
-    if (dockState.docked) check();
-    const pane = chatPane();
-    const watch = typeof ResizeObserver === "function" && pane ? new ResizeObserver(check) : null;
-    if (pane) watch?.observe(pane);
-    const covered = typeof MutationObserver === "function" && pane ? new MutationObserver(check) : null;
-    if (pane) covered?.observe(pane, { attributes: true, attributeFilter: ["aria-hidden"] });
-    window.addEventListener("resize", check);
-    return () => { watch?.disconnect(); covered?.disconnect(); window.removeEventListener("resize", check); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dockable, dockState.docked, dockState.slot]);
+  const placeMenu = () => {
+    const left = ref.current?.getBoundingClientRect().left ?? 0;
+    setMenuOffset(Math.min(0, window.innerWidth - CHAT_LIST_WIDTH - 8 - left));
+  };
 
   const openMenu = () => {
     if (dockable && dockState.mode === "wide" && dockState.slot && paneFits()) { dock(); return; }
-    const right = ref.current?.getBoundingClientRect().right ?? CHAT_LIST_WIDTH;
-    const width = Math.min(CHAT_LIST_WIDTH, window.innerWidth - 16);
-    setMenuOffset(Math.max(8, Math.min(right - width, window.innerWidth - width - 8)) - (right - width));
+    placeMenu();
     const fold = openFoldFor(threadId);
     if (fold) setExpanded((before) => (before.has(fold) ? before : new Set([...before, fold])));
     setOpen(true);
@@ -452,13 +432,15 @@ export function ConversationTaskPicker({
   useEffect(() => {
     if (!open) return;
     const measure = () => {
+      placeMenu();
       const view = window.visualViewport;
       const bottom = view ? view.offsetTop + view.height : window.innerHeight;
       // the chrome is everything in the pop-up but the list (plus its 1 px borders), measured live
       const box = menu.current, rows = list.current;
       const chrome = box && rows ? box.scrollHeight - rows.offsetHeight + 2 : CHAT_LIST_CHROME_PX;
       const next = chatListMaxHeight(ref.current?.getBoundingClientRect().bottom, bottom, chrome);
-      setMenuMaxHeight(next?.maxHeight);
+      if (phone) setSheetBottom(window.innerHeight - bottom);
+      setMenuMaxHeight(phone ? Math.floor((view?.height ?? window.innerHeight) * 0.78) : Math.min(next?.maxHeight ?? Infinity, Math.max(CHAT_LIST_MIN_ROWS_PX, bottom - 80)));
       setMenuTight(next?.tight ?? false);
     };
     // one measure per frame: the keyboard animation and pinch-zoom fire scroll and resize many times a frame
@@ -468,17 +450,21 @@ export function ConversationTaskPicker({
       frame = requestAnimationFrame(() => { frame = 0; measure(); });
     };
     measure();
+    // The chip also moves without the window: a bot list or a panel that opens, a bar that folds.
+    const moved = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    for (const box of [ref.current, chatPane()]) if (box) moved?.observe(box);
     const view = window.visualViewport;
     window.addEventListener("resize", schedule);
     view?.addEventListener("resize", schedule);
     view?.addEventListener("scroll", schedule);
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      moved?.disconnect();
       window.removeEventListener("resize", schedule);
       view?.removeEventListener("resize", schedule);
       view?.removeEventListener("scroll", schedule);
     };
-  }, [open]);
+  }, [open, phone]);
 
   // Mod+J opens or closes this list (focus lands in its search box); Mod+Shift+N starts a new chat here. Checked against every
   // app shortcut (App.tsx, CommandPalette, keyboard-shortcuts.ts): Mod+N stays "new bot", Mod+K the palette.
@@ -488,7 +474,7 @@ export function ConversationTaskPicker({
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       const action = chatListShortcut(event);
-      if (!action || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      if (!action || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [data-settings-covered]')) return;
       const current = shortcutState.current;
       event.preventDefault();
       if (action === "toggle") {
@@ -548,7 +534,7 @@ export function ConversationTaskPicker({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || imeComposing(e)) return;
       if (renaming) return;
       if (dismissTimer.current) {
         clearTimeout(dismissTimer.current);
@@ -565,12 +551,12 @@ export function ConversationTaskPicker({
     };
   }, [open, renaming, wide]);
 
-  const exportCurrent = async () => {
+  const exportChat = async (id = threadId, title = current?.title) => {
     if (exportPending.current) return;
     clearDismiss();
     exportPending.current = true; setExporting(true); setExportResult(null);
     try {
-      const filename = await downloadConversation(threadId, current?.title ?? "Conversation");
+      const filename = await downloadConversation(id, title ?? "Conversation");
       setExportResult({ error: false, text: `Download started: ${filename}` });
     } catch (error) {
       setExportResult({ error: true, text: error instanceof Error ? error.message : "Could not export this conversation. Try again." });
@@ -591,7 +577,9 @@ export function ConversationTaskPicker({
   // the picker button stays as-is — a token count next to a truncated title
   // and count would crowd it; the open task's tally rides the hover title
   const currentTokens = formatTaskTokenLabel(current?.usage ? { ...current.usage, costUsd: null } : undefined, locale);
-  const switchTitle = currentTokens ? `Switch chat · ${currentTokens.detail}` : `Switch chat${shortcuts ? ` (${modShortcut("J")})` : ""}`;
+  const chatTotal = total ?? tasks.length;
+  const chatCount = t(chatTotal === 1 ? "chatHeader.chatCountOne" : "chatHeader.chatCount", { n: chatTotal });
+  const switchTitle = currentTokens ? `${chatCount} · ${currentTokens.detail}` : `${chatCount}${shortcuts ? ` (${modShortcut("J")})` : ""}`;
   const looking = query.trim();
   const clock = { timeZone, locale };
   // One shared 30-second clock keeps "5 min ago" honest (lib/relative-now).
@@ -632,6 +620,7 @@ export function ConversationTaskPicker({
   /** Arrow keys walk every row, across group headers and into open folds;
    * Home/End jump; Up from the first row returns to search. */
   const navigate = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented) return;
     const items = [...(list.current?.querySelectorAll<HTMLElement>("[data-task-nav]") ?? [])];
     const at = items.indexOf(document.activeElement as HTMLElement);
     const focus = (index: number) => {
@@ -662,6 +651,7 @@ export function ConversationTaskPicker({
     }
   };
 
+  const routineBadge = t("ux.face-g4.routine");
   const renderTask = (task: PickerTask, kind: TaskKind, inFold?: string) => {
     const active = task.threadId === threadId;
     const readable = readableTaskTitle(task.title);
@@ -671,7 +661,7 @@ export function ConversationTaskPicker({
       task.lastActivityAt !== undefined ? `Last message ${formatTaskMoment(task.lastActivityAt, clock)}` : null,
       `Created ${formatTaskMoment(task.createdAt, clock)}`,
     ].filter(Boolean).join(" · ");
-    const badge = readable.via === "delegation" ? "Delegated" : readable.via === "message" ? "Message" : inFold ? null : KIND_BADGE[kind];
+    const badge = readable.via === "delegation" ? "Delegated" : readable.via === "message" ? "Message" : !inFold && kind === "routine" ? routineBadge : null;
     // A waiting task is also busy, so without this the row that is blocked on
     // the owner reads "Working" — the exact contradiction that sent him
     // scrolling a transcript looking for the approval.
@@ -691,13 +681,12 @@ export function ConversationTaskPicker({
       <div key={task.threadId}>
       <div
         className={cn(
-          "group flex items-center gap-2 py-2 pr-2.5",
+          "group relative flex min-h-12 items-center gap-2 rounded-[10px] py-1 pr-2.5 max-[520px]:min-h-14 [&>.lk-menu]:w-[232px] [&>.lk-menu]:min-w-0",
           inFold ? "pl-6" : "pl-2.5",
           // Amber is spent on one meaning here too: this row is waiting on you.
-          waiting ? "bg-warning/10 hover:bg-warning/15" : active ? "bg-raised/60" : "hover:bg-raised/40",
+          waiting ? "bg-warning/10 hover:bg-warning/15" : active ? "bg-(--sel) [box-shadow:inset_0_0_0_1px_var(--sel-line)]" : "hover:bg-(--tile)",
         )}
       >
-        <Check size={13} className={cn("shrink-0", active ? "text-accent" : "opacity-0")} />
         {renaming === task.threadId ? (
           <input dir="auto"
             autoFocus
@@ -710,12 +699,12 @@ export function ConversationTaskPicker({
             onMouseDown={(e) => e.stopPropagation()}
             onBlur={() => commitRename(task.threadId, true)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (enterSaves(e)) {
                 e.preventDefault();
                 e.stopPropagation();
                 commitRename(task.threadId, true);
               }
-              if (e.key === "Escape") {
+              if (escapeCancels(e)) {
                 e.preventDefault();
                 e.stopPropagation();
                 commitRename(task.threadId, false);
@@ -754,10 +743,10 @@ export function ConversationTaskPicker({
             <div className="flex min-w-0 items-center gap-1.5">
               {/* decoration: the row's accessible name carries the words */}
               {waiting && <span data-task-mark="waiting" aria-hidden="true" className="size-2 shrink-0 rounded-full bg-warning" />}
-              <div className="truncate text-[13px] text-ink">{name}</div>
+              <div className="truncate text-[13.5px] font-medium text-ink">{name}</div>
               <QuestionBadge count={questionCount} />
             </div>
-            <div className="flex min-w-0 items-center gap-1 text-[11px] text-ink-secondary">
+            <div className="flex min-w-0 items-center gap-1 text-[12.5px] text-ink-secondary">
               {badge && (
                 <span className="shrink-0 rounded border border-hairline/60 px-1 text-[10px] leading-[14px]">{badge}</span>
               )}
@@ -780,97 +769,39 @@ export function ConversationTaskPicker({
             dir="ltr"
             title={task.link}
             aria-label={t("task.openLink", { link: threadLinkLabel(task.link) ?? task.link })}
-            className="shrink-0 rounded px-1 font-mono text-[11px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus [unicode-bidi:isolate]"
+            className="max-w-24 shrink-0 truncate rounded px-1 font-mono text-[11px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus [unicode-bidi:isolate]"
           >
             {threadLinkLabel(task.link) ?? t("task.link")}
           </a>
         )}
-        {task.link && onRemoveLink && renaming !== task.threadId && (
-          <button
-            type="button"
-            onClick={() => { clearDismiss(); onRemoveLink(task.threadId); }}
-            aria-label={t("task.removeLink")}
-            title={t("task.removeLink")}
-            className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-          >
-            <Link2Off size={13} />
-          </button>
-        )}
-        {renaming !== task.threadId && (
-          <button
-            type="button"
-            onClick={() => startRename(task)}
-            aria-label={`Rename ${name}`}
-            title={`Rename this ${chatNoun(kind)}`}
-            className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-          >
-            <Pencil size={13} />
-          </button>
-        )}
-        {onContinue && renaming !== task.threadId && (
-          <button
-            type="button"
-            onClick={() => { clearDismiss(); onContinue(task.threadId); }}
-            aria-label={`Continue ${name} in a new chat`}
-            title="Continue in a new chat"
-            className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-          >
-            <CornerDownRight size={13} />
-          </button>
-        )}
-        {onTogglePin && renaming !== task.threadId && (
-          <button
-            type="button"
-            onClick={() => {
-              clearDismiss();
-              onTogglePin(task.threadId, !task.pinned);
-            }}
-            aria-label={task.pinned ? `Unpin ${name}` : `Pin ${name}`}
-            aria-pressed={Boolean(task.pinned)}
-            title={task.pinned ? `Unpin this ${chatNoun(kind)}` : `Pin this ${chatNoun(kind)} to the top`}
-            className={cn(
-              "rounded p-1 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100",
-              task.pinned ? "text-accent" : "text-ink-secondary opacity-0",
-            )}
-          >
-            <Pin size={13} className={task.pinned ? "fill-current" : undefined} />
-          </button>
-        )}
-        {canSnooze && renaming !== task.threadId && (snoozedUntil !== undefined ? (
-          <button
-            type="button"
-            onClick={() => { clearDismiss(); unsnooze(task.threadId); }}
-            disabled={unsnoozing !== null}
-            aria-busy={unsnoozing === task.threadId}
-            aria-label={unsnoozing === task.threadId ? `Unsnoozing ${name}` : `Unsnooze ${name}`}
-            title={`${snoozedText}. Unsnooze`}
-            className="rounded p-1 text-accent hover:bg-raised hover:text-ink focus-visible:opacity-100 disabled:opacity-50"
-          >
-            {unsnoozing === task.threadId ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <BellOff size={13} />}
-          </button>
-        ) : !owed && (
-          <button
-            type="button"
-            onClick={() => { clearDismiss(); setSnoozing((before) => (before === task.threadId ? null : task.threadId)); }}
-            aria-label={`Snooze ${name}`}
-            aria-expanded={snoozing === task.threadId}
-            title="Snooze this conversation"
-            className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100"
-          >
-            <Clock size={13} />
-          </button>
-        ))}
-        <button
-          type="button"
-          onClick={() => { clearDismiss(); setConfirmingDelete((before) => (before === task.threadId ? null : task.threadId)); }}
-          disabled={Boolean(task.busy)||(busy && active)}
-          aria-expanded={confirmingDelete === task.threadId}
-          aria-label={`Delete ${chatNoun(kind)}`}
-          title={`Delete this ${chatNoun(kind)} and its conversation`}
-          className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-20"
-        >
-          <Trash2 size={13} />
-        </button>
+        {task.pinned && <Pin size={14} aria-hidden="true" />}
+        {renaming !== task.threadId && <Menu label={t("ux.face-g4.actions", { name })} trigger={props => (
+          <span className="relative grid size-8 shrink-0 place-items-center pointer-coarse:size-11 max-[520px]:size-11">
+            {!props["aria-expanded"] && <span className="group-hover:invisible group-focus-within:invisible [@media(hover:none)]:hidden">
+              {active ? <Check size={15} aria-hidden /> : unreadTaskLabel(task) && <span className="block size-2 rounded-full bg-accent" />}
+            </span>}
+            <button type="button" {...props} aria-label={t("ux.face-g4.actions", { name })} title={t("ux.face-g4.actions", { name })}
+              className="lk-btn absolute inset-0 h-full w-full opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 [@media(hover:none)]:opacity-100" data-kind="quiet" data-icon-only="">
+              <Ellipsis size={16} aria-hidden />
+            </button>
+          </span>
+        )}>
+          <MenuRow icon={Pencil} label={t("ux.face-g4.rename")} aria-label={`Rename ${name}`} onSelect={() => startRename(task)} />
+          {onContinue && <MenuRow icon={CornerDownRight} label={t("ux.face-g4.continue")} aria-label={`Continue ${name} in a new chat`}
+            onSelect={() => { clearDismiss(); onContinue(task.threadId); }} />}
+          {onTogglePin && <MenuRow icon={Pin} label={t(task.pinned ? "ux.face-g4.unpin" : "ux.face-g4.pin")} checked={!!task.pinned}
+            onSelect={() => { clearDismiss(); onTogglePin(task.threadId, !task.pinned); }} />}
+          {task.link && onRemoveLink && <MenuRow icon={Link2Off} label={t("task.removeLink")} onSelect={() => { clearDismiss(); onRemoveLink(task.threadId); }} />}
+          {canSnooze && (snoozedUntil !== undefined ?
+            <MenuRow icon={unsnoozing === task.threadId ? Loader2 : BellOff} label={t("ux.face-g4.unsnooze")} aria-label={`Unsnooze ${name}`} off={unsnoozing !== null}
+              onSelect={() => { clearDismiss(); unsnooze(task.threadId); }} /> :
+            !owed && <MenuRow icon={Clock} label={t("ux.face-g4.snooze")} aria-label={`Snooze ${name}`}
+              onSelect={() => { clearDismiss(); setSnoozing(before => before === task.threadId ? null : task.threadId); }} />)}
+          <MenuRow icon={Download} label={t("ux.face-g4.export")} off={exporting} onSelect={() => void exportChat(task.threadId, name)} />
+          <MenuLine />
+          <MenuRow icon={Trash2} danger label={t("ux.face-g4.delete")} aria-label={`Delete ${chatNoun(kind)}`} off={Boolean(task.busy) || (busy && active)}
+            onSelect={() => { clearDismiss(); setConfirmingDelete(before => before === task.threadId ? null : task.threadId); }} />
+        </Menu>}
       </div>
       {confirmingDelete === task.threadId && (
         <ConfirmTaskDelete
@@ -892,8 +823,10 @@ export function ConversationTaskPicker({
       )}
       {canSnooze && snoozing === task.threadId && (
         <div className="border-y border-hairline/40 bg-inset/40 px-1 py-1">
-          <SnoozeChoices threadId={task.threadId} name={name} until={snoozedUntil} untilActivity={waitsForNews} blocked={owed} now={nowAt} clock={clock}
-            onDone={() => setSnoozing(null)} />
+          <LazyBoundary inline onRetry={SnoozeChoices.retry}><Suspense fallback={<Loader2 role="status" className="animate-spin" />}>
+            <SnoozeChoices.Component threadId={task.threadId} name={name} until={snoozedUntil} untilActivity={waitsForNews} blocked={owed} now={nowAt} clock={clock}
+              onDone={() => setSnoozing(null)} />
+          </Suspense></LazyBoundary>
         </div>
       )}
       </div>
@@ -910,6 +843,7 @@ export function ConversationTaskPicker({
     closeWide();
   };
 
+  const folder = () => { onNewInFolder?.(); closeMenu(); };
   return (
     <div className="relative" ref={ref}>
       <button
@@ -926,62 +860,57 @@ export function ConversationTaskPicker({
           // `w-full`: a button is shrink-to-fit, so on the chat header's
           // labelled second row it must follow its root down to the floor
           // the header sets, truncating the title, rather than run past it.
-          "flex w-full max-w-[220px] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink",
+          "flex h-8 w-full min-w-[72px] min-[520px]:chip-fold:min-w-0 max-w-[220px] max-[520px]:min-w-11 items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium text-ink transition-[background-color] duration-[120ms] [box-shadow:inset_0_0_0_1px_var(--lk-line)] hover:bg-(--tile) motion-reduce:transition-none in-data-[chat-header-short]:max-w-[118px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus",
+          (open || wide) && "bg-(--sel) [box-shadow:inset_0_0_0_1px_var(--sel-line)] hover:bg-(--sel)",
           COMPACT_BUBBLE_LAST,
         )}
       >
         <span className="truncate chip-fold:hidden">{current ? chatTitle(current.title, Boolean(routineOf(current.threadId))) : "Chat"}</span>
-        {/* folded: just the count in the bubble — the title rides the tooltip */}
-        <span className="shrink-0 tabular-nums opacity-60 chip-fold:opacity-100">{total ?? tasks.length}</span>
-        <ChevronDown size={12} className="shrink-0 chip-fold:hidden" />
+        {/* folded (a phone): just the count in the bubble; everywhere else the count is the tooltip's */}
+        <span className="hidden shrink-0 tabular-nums chip-fold:inline">{total ?? tasks.length}</span>
+        <ChevronDown size={14} className="shrink-0 text-ink-secondary chip-fold:hidden" />
       </button>
 
       {(open || wide) && placePanel(
-        <div ref={menu} data-chat-list-menu={wide ? undefined : ""} data-chat-list-column={wide ? "" : undefined}
+        <div ref={menu} {...props} data-chat-list-menu={wide ? undefined : ""} data-chat-list-column={wide ? "" : undefined}
           role={wide ? "complementary" : undefined} aria-label={wide ? (heading ?? "Chats") : undefined}
           onKeyDown={wide ? onWideKey : undefined}
-          style={wide ? { width: WIDE_COLUMN_PX } : { transform: `translateX(${menuOffset}px)`, maxHeight: menuMaxHeight }}
-          className={wide ? "flex h-full shrink-0 flex-col overflow-y-auto overflow-x-hidden border-l border-hairline/40 bg-card py-1"
-            : cn("absolute right-0 top-full z-40 mt-1 flex w-[440px] max-w-[calc(100vw-16px)] flex-col rounded-xl", menuTight ? "overflow-y-auto overflow-x-hidden overscroll-contain" : "overflow-hidden", "border border-hairline/50 bg-card py-1 shadow-2xl shadow-black/50")}>
-          {(heading || onExpand || wide) && (
-            <div className="flex shrink-0 items-center gap-2 px-3 pb-0.5 pt-1.5">
-              <div className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
+          style={wide ? { width: WIDE_COLUMN_PX } : phone ? { bottom: sheetBottom, height: menuMaxHeight } : { transform: `translateX(${menuOffset}px)`, maxHeight: menuMaxHeight }}
+          className={wide ? cn("flex h-full shrink-0 flex-col overflow-x-hidden border-r border-(--lk-line) bg-panel p-1.5", over && PANEL_OVER)
+            : cn("lk-menu z-40 flex flex-col rounded-2xl", phone ? "fixed inset-x-0 bottom-0 h-[78dvh] w-full max-w-none rounded-b-none" : "absolute left-0 top-full mt-2 w-[420px] max-w-[calc(100vw-16px)]", menuTight ? "overflow-y-auto overscroll-contain" : "overflow-hidden")}>
+          {(heading || onExpand || wide || phone) && (
+            <div className={cn("flex shrink-0 items-center gap-1 px-2", wide ? "min-h-14 flex-wrap" : "min-h-12")}>
+              <div className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink max-[520px]:text-base">
                 {heading ?? "Chats"}
                 <span className="ml-1.5 font-normal tabular-nums text-ink-secondary">{total ?? tasks.length}</span>
               </div>
-              {wide ? (
-                <>
-                  {onExpand && (
-                    <button type="button" onClick={() => { closeWide(); onExpand(); }} aria-label="Expand to All chats"
-                      title={`All chats, filtered here (${modShortcut("K", { shift: true })} for every chat)`} className={HEADER_BUTTON}>
-                      <Maximize2 size={13} aria-hidden="true" /> All chats
-                    </button>
-                  )}
-                  <button type="button" onClick={() => closeWide("popup")} aria-label="Close the docked list (back to the pop-up)" title="Close the docked list (back to the pop-up)" className={HEADER_BUTTON}>
-                    <X size={13} aria-hidden="true" />
+              {phone ? <>
+                <Menu label={t("ux.face-g4.actions", { name: heading ?? "Chats" })} align="end" trigger={props =>
+                  <button type="button" {...props} className="lk-btn" data-icon-only="" data-kind="quiet" title={t("chatHeader.more")} aria-label={t("chatHeader.more")}><Ellipsis size={16} /></button>}>
+                  {onExpand && <MenuRow icon={Maximize2} label={t("ux.face-g4.all")} onSelect={() => { closeMenu(); onExpand(); }} />}
+                  {onNewInFolder && <MenuRow icon={FolderPlus} label={t("ux.face-g4.folder")} off={newHeld} onSelect={folder} />}
+                  <MenuRow icon={Download} label={t("ux.face-g4.exportCurrent")} detail={t("ux.face-g4.exportHelp")} off={exporting} onSelect={() => void exportChat()} />
+                </Menu>
+                <button type="button" data-kind="quiet" data-icon-only="" className="lk-btn" onClick={closeMenu} title={t("allChats.close")} aria-label={t("allChats.close")}><X size={16} /></button>
+              </> : <>
+                {onExpand && <button type="button" data-kind="quiet" onClick={() => { if (wide) closeWide(); else closeMenu(); onExpand(); }} aria-label="Expand to All chats"
+                  title={`All chats, filtered here (${modShortcut("K", { shift: true })} for every chat)`} className={HEADER_BUTTON}>
+                  <Maximize2 size={14} aria-hidden /> {t("ux.face-g4.all")}
+                </button>}
+                {wide ? <button type="button" data-kind="quiet" onClick={() => closeWide("popup")} aria-label="Close the docked list (back to the pop-up)" className={HEADER_BUTTON}>
+                  <PanelRight size={14} aria-hidden /> {t("ux.face-g4.undock")}
+                </button> : dockable && dockState.slot && open && paneFits() && (
+                  <button type="button" data-kind="quiet" onClick={dock} aria-label="Dock the chat list beside the chat" className={HEADER_BUTTON}>
+                    <PanelRight size={14} aria-hidden /> {t("ux.face-g4.dock")}
                   </button>
-                </>
-              ) : dockable && dockState.slot && open && paneFits() ? (
-                <button type="button" onClick={dock} aria-label="Dock the chat list beside the chat" title="Dock: keep this list open beside the chat" className={HEADER_BUTTON}>
-                  <PanelRight size={13} aria-hidden="true" /> Dock
-                </button>
-              ) : onExpand && (
-                <button
-                  type="button"
-                  onClick={() => { closeMenu(); onExpand(); }}
-                  aria-label="Expand to All chats"
-                  title={`Expand: All chats, filtered here (${modShortcut("K", { shift: true })} for every chat)`}
-                  className={HEADER_BUTTON}
-                >
-                  <Maximize2 size={13} aria-hidden="true" /> Expand
-                </button>
-              )}
+                )}
+              </>}
             </div>
           )}
           <div className="flex shrink-0 items-center gap-2 px-2 pb-1.5 pt-1.5">
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 focus-within:border-accent/60">
-              <Search size={13} className="shrink-0 text-ink-secondary" />
-              <input dir="auto"
+            <label className="lk-field h-8 flex-1 max-[520px]:h-11">
+              <Search aria-hidden="true" className="lk-ico" />
+              <input dir="auto" aria-label={t("ux.face-g4.search")}
                 ref={search}
                 autoFocus
                 value={query}
@@ -989,7 +918,7 @@ export function ConversationTaskPicker({
                 onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") {
+                  if (escapeCancels(e)) {
                     e.preventDefault();
                     e.stopPropagation();
                     if (looking) setQuery("");
@@ -1002,7 +931,7 @@ export function ConversationTaskPicker({
                     list.current?.querySelector<HTMLElement>("[data-task-nav]")?.focus();
                     return;
                   }
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (enterSaves(e)) {
                     e.preventDefault();
                     const first = view.navigable[0];
                     if (!first) return;
@@ -1010,25 +939,18 @@ export function ConversationTaskPicker({
                     closeMenu();
                   }
                 }}
-                placeholder="Search chats"
-                aria-label="Search chats"
-                className="w-full min-w-0 bg-transparent text-[12.5px] text-ink placeholder:text-ink-secondary focus:outline-none"
+                placeholder={t("ux.face-g4.search")}
               />
-            </div>
-            <label className="flex shrink-0 items-center gap-1 text-[11px] text-ink-secondary">
-              <span aria-hidden="true">Sort</span>
-              <select
-                aria-label="Sort chats"
+            </label>
+            <Select icon={ArrowUpDown} className="h-8 max-w-[44%] max-[520px]:h-11" label={t("ux.face-g4.sort")}
                 value={sort}
                 onChange={(e) => chooseSort(e.target.value === "created" ? "created" : "activity")}
                 onMouseDown={(e) => e.stopPropagation()}
-                className="rounded bg-transparent py-0.5 text-[11px] text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
               >
                 {TASK_SORTS.map((option) => (
                   <option key={option.id} value={option.id}>{option.label}</option>
                 ))}
-              </select>
-            </label>
+            </Select>
           </div>
           <div className="shrink-0 px-2 pb-1.5">
             <div role="group" aria-label="Filter chats" className="flex flex-wrap gap-1">
@@ -1043,12 +965,7 @@ export function ConversationTaskPicker({
                     setFilter(chip.id);
                     setQuery("");
                   }}
-                  className={cn(
-                    "rounded-full border px-1.5 py-0.5 text-[11px] leading-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus",
-                    filter === chip.id && !looking
-                      ? "border-accent/60 bg-accent/15 text-ink"
-                      : "border-hairline/50 text-ink-secondary hover:bg-raised hover:text-ink",
-                  )}
+                  className="lk-chip px-2 text-[12.5px]"
                 >
                   {chip.label}
                 </button>
@@ -1058,7 +975,7 @@ export function ConversationTaskPicker({
           <div
             ref={list}
             onKeyDown={navigate}
-            className={cn("max-h-[min(60vh,640px)] overflow-y-auto overflow-x-hidden border-t border-hairline/40", menuTight ? "min-h-[92px] shrink-0" : "min-h-0")}
+            className={cn("max-h-[min(60vh,640px)] overflow-y-auto overflow-x-hidden", wide || phone ? "min-h-0 max-h-none flex-1" : menuTight ? "min-h-[92px] shrink-0" : "min-h-0")}
             role="group"
             aria-label={looking ? `${view.navigable.length} matching ${view.navigable.length === 1 ? "chat" : "chats"}` : "Chats"}
           >
@@ -1066,16 +983,14 @@ export function ConversationTaskPicker({
               <LazyBoundary inline onRetry={ChatPickerSearch.retry}><Suspense fallback={<p role="status">Searching messages…</p>}><ChatPickerSearch.Component query={query} scope={previewScope} onOpen={hit => { closeMenu(); onOpenHit(hit); }} /></Suspense></LazyBoundary>}
             {previewsPartial && <p role="status" className="px-3 py-2 text-[12px] text-ink-secondary">{t("chats.previews.partial")}</p>}
             {view.sections.length === 0 ? (
-              <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">
-                {looking ? `Nothing matches “${looking}”` : filter === "all" ? "No chats yet" : "No chats in this view"}
-              </div>
+              <EmptyState icon={Search} title={t("ux.face-g4.empty")} text={looking ? `Nothing matches “${looking}”` : undefined} />
             ) : view.sections.map((section) => {
               const headerId = `${baseId}-${section.key}`;
               return (
                 <div key={section.key} role="group" aria-labelledby={headerId}>
                   <div
                     id={headerId}
-                    className="sticky top-0 z-10 bg-card px-3 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-ink-secondary"
+                    className="sticky top-0 z-10 bg-panel px-3 pb-1 pt-2 text-[12px] font-semibold text-ink-secondary"
                   >{section.label}</div>
                   {section.entries.map((entry) => {
                     if (entry.type === "task") return renderTask(entry.task, entry.kind);
@@ -1091,7 +1006,7 @@ export function ConversationTaskPicker({
                     ].filter(Boolean).join(" · ");
                     return (
                       <div key={`fold-${entry.id}`}>
-                        <div className={cn("flex items-center gap-2 px-2.5 py-2", holdsActive && !entry.expanded ? "bg-raised/60" : "hover:bg-raised/40")}>
+                        <div className={cn("flex min-h-12 items-center gap-2 rounded-[10px] px-2.5 py-1 max-[520px]:min-h-14", holdsActive && !entry.expanded ? "bg-(--sel)" : "hover:bg-(--tile)")}>
                           {holdsActive && !entry.expanded
                             ? <Check size={13} className="shrink-0 text-accent" />
                             : <ChevronRight size={13} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform", entry.expanded && "rotate-90")} />}
@@ -1103,15 +1018,18 @@ export function ConversationTaskPicker({
                             aria-controls={entry.expanded ? runsId : undefined}
                             onClick={() => toggleFold(entry.id)}
                             className="min-w-0 flex-1 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                            title={entry.expanded ? "Hide the runs" : "Show every run"}
+                            title={t(entry.expanded ? "ux.face-g4.hideRuns" : "ux.face-g4.runs")}
                           >
                             <div className="truncate text-[13px] text-ink">{`${entry.name} · ${entry.runs.length} runs`}</div>
                             <div className="flex min-w-0 items-center gap-1 text-[11px] text-ink-secondary">
-                              <span className="shrink-0 rounded border border-hairline/60 px-1 text-[10px] leading-[14px]">Routine</span>
+                              <span className="shrink-0 rounded border border-hairline/60 px-1 text-[10px] leading-[14px]">{routineBadge}</span>
                               <span className="min-w-0 truncate">
                                 <time dateTime={new Date(at).toISOString()} title={`Latest run ${formatTaskMoment(at, clock)}`}>{summary}</time>
                               </span>
                             </div>
+                          </button>
+                          <button type="button" className="min-h-8 text-[12.5px] underline underline-offset-4" onClick={() => toggleFold(entry.id)}>
+                            {t(entry.expanded ? "ux.face-g4.hideRuns" : "ux.face-g4.runs")}
                           </button>
                         </div>
                         {entry.expanded && (
@@ -1135,48 +1053,30 @@ export function ConversationTaskPicker({
                   onClick={() => { clearDismiss(); older.onLoadMore(); }}
                   className="w-full rounded px-2 py-1.5 text-left text-[13px] text-ink hover:bg-raised/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-60"
                 >
-                  {older.loading ? "Loading older chats…" : "Show older chats"}
+                  {older.loading ? "Loading older chats…" : t("ux.face-g4.older")}
                 </button>
                 {older.failed && !older.loading && <p role="alert" className="px-2 pt-1 text-[12px] text-danger">Could not load older chats. Try again.</p>}
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => void exportCurrent()}
-            disabled={exporting}
-            className="mt-1 flex w-full shrink-0 items-center gap-2 border-t border-hairline/40 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50 disabled:opacity-40"
-          >
-            <Download size={13} className="shrink-0 text-ink-secondary" />
-            {exporting ? "Exporting conversation…" : "Export conversation (Markdown)"}
-          </button>
-          <p className="shrink-0 px-3 pb-2 text-[11px] text-ink-secondary">Current conversation only. Not an importable bot package.</p>
-          {exportResult && <p role={exportResult.error ? "alert" : "status"} className={cn("shrink-0 break-words px-3 pb-2 text-[12px]", exportResult.error ? "text-danger" : "text-ink-secondary")}>{exportResult.text}</p>}
-          <button
-            type="button"
-            onClick={() => {
-              onNew();
-              closeMenu();
-            }}
-            disabled={newHeld}
-            className="mt-1 flex w-full shrink-0 items-center gap-2 border-t border-hairline/40 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50 disabled:opacity-40"
-          >
-            <Plus size={13} className="text-ink-secondary" /> New chat
-            {shortcuts && <span aria-hidden="true" className="ml-auto text-[11px] text-ink-secondary">{modShortcut("N", { shift: true })}</span>}
-          </button>
-          {onNewInFolder && (
-            <button
-              type="button"
-              onClick={() => {
-                onNewInFolder();
-                closeMenu();
-              }}
-              disabled={newHeld}
-              className="flex w-full shrink-0 items-center gap-2 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50 disabled:opacity-40"
-            >
-              <Plus size={13} className="text-ink-secondary" /> New chat in a folder...
+          <div className="mt-1 shrink-0 border-t border-(--lk-line-soft) pt-1">
+            <button type="button" onClick={() => { onNew(); closeMenu(); }} disabled={newHeld}
+              className={phone ? "lk-btn w-full" : "lk-menu-row"} data-kind={phone ? "primary" : undefined}>
+              <Plus size={16} aria-hidden /> {t("ux.face-g4.new")}
+              {!phone && shortcuts && <kbd className="lk-meta ml-auto">{modShortcut("N", { shift: true })}</kbd>}
             </button>
-          )}
+            {!phone && onNewInFolder && <button type="button" className="lk-menu-row" disabled={newHeld} onClick={folder}>
+              <FolderPlus size={16} aria-hidden /> {t("ux.face-g4.folder")}
+            </button>}
+            {!phone && <button type="button" className="lk-menu-row" data-two="" onClick={() => void exportChat()} disabled={exporting}>
+              <Download size={16} aria-hidden />
+              <span className="lk-pick-main">
+                <span className="lk-menu-label">{exporting ? "Exporting conversation…" : t("ux.face-g4.exportCurrent")}</span>
+                <span className="lk-pick-meta">{t("ux.face-g4.exportHelp")}</span>
+              </span>
+            </button>}
+            {exportResult && <p role={exportResult.error ? "alert" : "status"} className={cn("break-words px-3 pb-2 text-[12px]", exportResult.error ? "text-danger" : "text-ink-secondary")}>{exportResult.text}</p>}
+          </div>
         </div>
       )}
     </div>
@@ -1251,7 +1151,7 @@ export function TaskPicker({ bot, dock = false }: { bot: Bot; dock?: boolean }) 
       onTogglePin={(threadId, pinned) => dispatch({ type: "pinTask", botId: bot.id, threadId, pinned })}
       onRemoveLink={(threadId) => dispatch({ type: "updateTask", botId: bot.id, threadId, patch: { link: null } })}
       onContinue={desktop ? (threadId) => void continueInNewChat(bot, threadId, dispatch) : undefined}
-      heading={`Chats with ${bot.name}`}
+      heading={t("ux.face-g4.chats", { bot: bot.name })}
       onExpand={() => dispatch({ type: "showAllChats", botId: bot.id })}
       dockable={dock}
       shortcuts
@@ -1323,7 +1223,7 @@ export function ConfirmTaskDelete({ name, preview, onCancel, onConfirm, savedFil
   return (
     <div role="group" aria-label={`Delete ${name}?`} className="border-y border-hairline/40 bg-inset/40 px-2 py-2 text-[12.5px] text-ink">
       <p className="font-medium">Delete this conversation?</p>
-      <p className="mt-0.5 text-ink-secondary">Its messages, files and history are removed from this computer.</p>
+      <p className="mt-0.5 text-ink-secondary">Its messages, files and history are removed from this computer. What a bot repeated from it in another chat stays in that chat.</p>
       {deletionConsequenceLines(savedFiles, messages, fetched?.engines).map((line) => <p key={line} className="mt-0.5 text-ink-secondary">{line}</p>)}
       <div className="mt-1.5 flex justify-end gap-1.5">
         <button type="button" onClick={onCancel} className="rounded px-2 py-1 text-ink-secondary hover:bg-raised hover:text-ink">Cancel</button>

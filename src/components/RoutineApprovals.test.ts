@@ -29,3 +29,11 @@ it('F7 renaming preserves inherited fallback and explicit levels; only a changed
  expect(routinePermissionPatch('inherit',{permissionMode:'ask',permissionExplicit:true})).toEqual({permissionMode:'inherit'});
  expect(routinePermissionPatch('inherit')).toEqual({permissionMode:'inherit'});
 });
+
+it("explains the saved approval limit and the No limits exception", async () => {
+  const host = document.createElement("div"), root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(RoutineApprovalLevel, { value: "inherit", onChange: vi.fn(), botName: "Fixture", botMode: "full" })));
+    expect(host.textContent).toContain("Uses the lower of the bot’s current level and the level saved with this routine. If the bot has No limits, the routine follows it.");
+  } finally { await act(async () => root.unmount()); }
+});

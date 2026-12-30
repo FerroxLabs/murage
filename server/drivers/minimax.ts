@@ -11,6 +11,7 @@ import { createOpenAIChatRuntime } from "./openai-chat.ts";
 
 const DRIVER_KIND = "minimax";
 const API_KEY_ENV = "MINIMAX_API_KEY";
+const CHECK_LOGIN = "The MiniMax login changed. Check the key and server address.";
 const DEFAULT_URL = "https://api.minimax.io/v1";
 const CN_URL = "https://api.minimaxi.com/v1";
 const MODELS: ModelCatalog = {
@@ -37,14 +38,14 @@ const US_HOST = "api-us.minimax.io";
 
 function isUsAddress(url: string): boolean {
   try {
-    return new URL(url).hostname === US_HOST;
+    return new URL(url).hostname.replace(/\.$/, "") === US_HOST;
   } catch {
     return false;
   }
 }
 
 export interface MinimaxConfig {
-  url: string;
+  url?: string;
 }
 
 interface LocalMiniMaxConfig {
@@ -85,9 +86,7 @@ export function loadLocalMiniMaxConfig(home = homedir()): LocalMiniMaxConfig {
 export function decodeMinimaxConfig(raw: unknown): MinimaxConfig {
   const parsed = driverConfigSchema.safeParse(raw ?? {});
   const config = parsed.success ? parsed.data : {};
-  return {
-    url: normalizedApiUrl(config.url?.trim() || process.env.MINIMAX_BASE_URL?.trim() || DEFAULT_URL),
-  };
+  return config.url?.trim() ? { url: normalizedApiUrl(config.url) } : {};
 }
 
 export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
@@ -109,27 +108,46 @@ export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
   defaultConfig: () => decodeMinimaxConfig({}),
 
   async create(input) {
-    const local = loadLocalMiniMaxConfig();
-    const apiKey =
-      input.environment[API_KEY_ENV]?.trim() ||
-      process.env[API_KEY_ENV]?.trim() ||
-      local.apiKey;
-    const apiUrl = input.config.url === DEFAULT_URL && local.url !== DEFAULT_URL
-      ? local.url
-      : input.config.url;
-    const offered = isUsAddress(apiUrl)
-      ? { ...MODELS, options: MODELS.options.filter((model) => !PRICIER_THAN_DEFAULT.has(model.id)) }
-      : MODELS;
-    const models = local.defaultModel && !PRICIER_THAN_DEFAULT.has(local.defaultModel) && offered.options.some((model) => model.id === local.defaultModel)
-      ? { ...offered, default: local.defaultModel }
-      : offered;
-
+    const account = () => {
+      const instanceKey = input.environment[API_KEY_ENV]?.trim();
+      const instanceUrl = input.config.url || input.environment.MINIMAX_BASE_URL?.trim();
+      const envKey = process.env[API_KEY_ENV]?.trim();
+      const envUrl = process.env.MINIMAX_BASE_URL?.trim();
+      const local = loadLocalMiniMaxConfig();
+      // An address can constrain a lower-priority login, never redirect its key.
+      const fixed = instanceUrl || envUrl;
+      const login = instanceKey ? { key: instanceKey, url: instanceUrl || DEFAULT_URL }
+        : envKey ? { key: envKey, url: envUrl || DEFAULT_URL }
+        : { key: local.apiKey, url: local.url };
+      const apiUrl = normalizedApiUrl(fixed || login.url);
+      const mismatch = !!login.key && apiUrl !== normalizedApiUrl(login.url);
+      const defaultModel = instanceKey || envKey || mismatch ? "" : local.defaultModel;
+      // Preserve the advertised US prices even when mmx has only a region set.
+      const us = isUsAddress(apiUrl) || (!fixed && !local.apiKey && isUsAddress(local.url));
+      return { apiUrl, apiKey: mismatch ? "" : login.key, defaultModel, us, mismatch };
+    };
     return createOpenAIChatRuntime({
       input,
       driverKind: DRIVER_KIND,
-      apiKey,
-      apiUrl,
-      models: () => models,
+      readEndpoint() {
+        const { apiKey, apiUrl, defaultModel, us, mismatch } = account();
+        return {
+          apiKey, apiUrl, problem: mismatch ? CHECK_LOGIN : undefined,
+          customEndpoint: ![DEFAULT_URL, CN_URL, `https://${US_HOST}/v1`].includes(apiUrl),
+          models() {
+            const offered = us
+              ? { ...MODELS, options: MODELS.options.filter(model => !PRICIER_THAN_DEFAULT.has(model.id)) }
+              : MODELS;
+            return defaultModel && !PRICIER_THAN_DEFAULT.has(defaultModel) && offered.options.some(row => row.id === defaultModel)
+              ? { ...offered, default: defaultModel } : offered;
+          },
+          check(model: string) {
+            const current = account();
+            if (!apiKey || current.apiKey !== apiKey || current.apiUrl !== apiUrl) throw new Error(CHECK_LOGIN);
+            if (current.us && PRICIER_THAN_DEFAULT.has(model)) throw new Error("Choose another model for this bot.");
+          },
+        };
+      },
       requestBody: (model, messages, stream) => ({
         model,
         messages,

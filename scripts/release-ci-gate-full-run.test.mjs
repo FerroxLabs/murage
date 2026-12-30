@@ -35,7 +35,7 @@ const job = (name, conclusion = "success") => ({ name, conclusion });
 /** A complete run, as the jobs API listed 41242047729: the non-blocking and scoped jobs are there too. */
 const fullJobs = () => [
   ...neededJobs.map(name => job(name)),
-  ...[1, 2, 3, 4, 5].map(shard => job(`extended (non-blocking) ${shard}/5 (Ubuntu)`)),
+  ...ci.jobs.extended.strategy.matrix.extended_shard.map(id => job(ci.jobs.extended.name.replace("${{ matrix.extended_shard }}", id))),
   job("Scoped Ubuntu human confirmation", "skipped"),
   job(ci.jobs.required.name),
 ];
@@ -48,12 +48,12 @@ const redJobs = () => fullJobs().map(item => {
 const scopedJobs = () => [
   ...oses.map(os => job(`quality gates (${os})`)),
   ...oses.map(os => job(`Scoped Vitest confirmation (${os})`)),
-  ...[1, 2, 3, 4, 5, 6].map(shard => job(`human specs ${shard}/6 (Ubuntu)`)),
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map(shard => job(`human specs ${shard}/8 (Ubuntu)`)),
   job("S4 power block (Linux arm64)"),
   job("control-plane check + workerd tests + dry run"),
   job("phone app shell contracts (Ubuntu)"),
   job("package + smoke (Ubuntu 24.04 x64)"),
-  job("extended (non-blocking) ${{ matrix.extended_shard }}/5 (Ubuntu)", "skipped"),
+  job(ci.jobs.extended.name, "skipped"),
   job("Scoped Ubuntu human confirmation", "skipped"),
   job(ci.jobs.required.name, "skipped"),
 ];
@@ -62,7 +62,7 @@ const scopedJobs = () => [
 const windowsOnlyJobs = () => [
   job("quality gates (windows-latest)"),
   ...Array.from({ length: 60 }, (_, i) => job(`Vitest shard ${i + 1}/60 (windows-latest)`)),
-  job("human specs ${{ matrix.human_shard }}/6 (Ubuntu)", "skipped"),
+  job("human specs ${{ matrix.human_shard }}/8 (Ubuntu)", "skipped"),
   job(ci.jobs.required.name, "skipped"),
 ];
 /** A human_files dispatch: everything skipped but the human confirmation. */
@@ -151,6 +151,10 @@ describe("what the gate refuses", () => {
   it("a green run whose required job did not pass, or that lacks one needed job", () => {
     const noRequired = fullJobs().filter(item => item.name !== ci.jobs.required.name);
     const noShard = fullJobs().filter(item => item.name !== "Vitest shard 12/60 (windows-latest)");
+    for (const shard of ci.jobs.human.strategy.matrix.human_shard) {
+      const name = `human specs ${shard}/8 (Ubuntu)`;
+      expect(decide([run(1)], { 1: fullJobs().filter(item => item.name !== name) }).state).toBe("fail");
+    }
     const skippedRequired = fullJobs().map(item => (item.name === ci.jobs.required.name ? job(item.name, "skipped") : item));
     for (const jobs of [noRequired, noShard, skippedRequired]) expect(decide([run(1)], { 1: jobs }).state).toBe("fail");
   });

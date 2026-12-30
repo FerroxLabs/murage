@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The REAL native addon (native/engine-exclusion/exclusion.c), against REAL second processes: a flock held by another process, a
-// running process that IS an engine (a copy of `sleep` named claude or codex), the list of processes, and the executor's refusal to
+// running process that IS an engine (a copy of Node named claude or codex), the list of processes, and the executor's refusal to
 // change a file while either is true. The addon is built by
 // scripts/build-engine-exclusion.mjs (Linux, gcc, in the Hetzner container); where it is not built these tests are skipped, and the
 // executor is covered against a model of the same behaviour (engine-exclusion-r17.test.ts).
@@ -28,14 +28,13 @@ const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-excl-")))
 afterAll(() => removeTempDirSync(scratch));
 
 const children: ChildProcess[] = [];
-/** Ends the holder and every process it started (a sleep inherits the descriptor, so killing only the shell would not let go). */
-const stop = (child: ChildProcess) => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* already gone */ } };
+const stop = (child: ChildProcess) => { if (!child.killed) child.kill("SIGKILL"); };
 afterEach(() => { for (const child of children.splice(0)) stop(child); });
 
 /** A second process that prints `ready` once it holds what it was asked to hold, and then waits. */
-function holder(script: string, env: Record<string, string> = {}): Promise<ChildProcess> {
+function holder(program: string, args: string[], env: Record<string, string> = {}): Promise<ChildProcess> {
   return new Promise((resolve, reject) => {
-    const child = spawn("sh", ["-c", script], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], detached: true, env: { ...process.env, ...env } });
+    const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...env } });
     children.push(child);
     child.on("error", reject);
     child.stdout!.once("data", () => resolve(child));
@@ -46,13 +45,7 @@ function holder(script: string, env: Record<string, string> = {}): Promise<Child
  * macOS has no flock(1). */
 function lockHolder(file: string): Promise<ChildProcess> {
   const code = `const fs=require("fs");const a=require(process.argv[1]);const fd=fs.openSync(process.argv[2],"r+");if(!a.lock(fd))process.exit(2);console.log("ready");setInterval(()=>{},1000);`;
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["-e", code, built!, file], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], detached: true });
-    children.push(child);
-    child.on("error", reject);
-    child.stdout!.once("data", () => resolve(child));
-    child.on("exit", () => reject(new Error("the lock holder exited before it was ready")));
-  });
+  return holder(process.execPath, ["-e", code, built!, file]);
 }
 const exited = (child: ChildProcess) => new Promise<void>((resolve) => { if (child.exitCode !== null || child.signalCode) setTimeout(resolve, 100); else child.once("exit", () => setTimeout(resolve, 100)); });
 const job = (fx: Fixture, extra: Record<string, unknown> = {}) => ({ homes: fx.homes, folders: fx.folders, memoryFolders: fx.memoryFolders, sessions: fx.sessions, kind: "plan" as const, ...extra });
@@ -96,22 +89,17 @@ describe.skipIf(!built || !posix)("the real addon, with real second processes", 
     closeSync(second);
   }, 20_000);
 
-  /** A copy of `sleep` under the engine's name: a real second process whose program is `claude` (or `codex`, ...). */
+  // macOS can terminate a relocated system executable before it runs.
   const engineBinary = (name: string): string => {
-    const dir = mkdtempSync(join(scratch, "bin-"));
+    const dir = mkdtempSync(join(scratch, "engine bin-"));
     const file = join(dir, name);
-    copyFileSync("/bin/sleep", file);
+    copyFileSync(process.execPath, file);
     chmodSync(file, 0o755);
     return file;
   };
-  /** The process is running as the engine's program (the shell has started it, which is not the same as it having become it). */
-  // `env`: the engine's own home variable, so the process runs ON the home a test checks (engine-closed.ts homeScope)
-  const running = async (file: string, env: Record<string, string> = {}): Promise<ChildProcess> => {
-    const child = await holder(`${file} 30 & echo ready; wait`, env);
-    const addon = loadExclusionAddon()!;
-    for (let waited = 0; waited < 5000 && !addon.processes().some((item) => item.exe === file); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
-    return child;
-  };
+  const engineCode = 'console.log("ready"); setTimeout(() => {}, Number(process.argv[1]) * 1000)';
+  const running = (file: string, env: Record<string, string> = {}) =>
+    holder(file, ["-e", engineCode, "30"], env);
 
   it("processes: a second process is listed with its pid, parent, owner, program and arguments, and is gone from the list once it ends", async () => {
     const addon = loadExclusionAddon()!;
@@ -119,8 +107,9 @@ describe.skipIf(!built || !posix)("the real addon, with real second processes", 
     const other = await running(binary);
     const mine = addon.processes().find((item) => item.exe === binary);
     expect(mine).toBeDefined();
+    expect(mine!.pid).toBe(other.pid);
     expect(mine!.mine).toBe(true);
-    expect(mine!.argv).toEqual([binary, "30"]);
+    expect(mine!.argv).toEqual([binary, "-e", engineCode, "30"]);
     expect(mine!.start).toBeGreaterThan(0);
     expect(typeof mine!.ppid).toBe("number");
     expect(addon.processes().some((item) => item.pid === process.pid)).toBe(true); // this process too: the caller leaves itself out
@@ -136,7 +125,7 @@ const python = process.platform === "linux" && spawnSync("python3", ["-V"], { wi
   it.skipIf(!python)("processes: a process of this user that cannot be looked into is listed with null, never left out", async () => {
     const addon = loadExclusionAddon()!;
     // PR_SET_DUMPABLE 0: its /proc/<pid>/exe answers EACCES to other processes of this user
-    const closed = await holder("exec python3 -c \"import ctypes,sys,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print('ready'); sys.stdout.flush(); time.sleep(30)\"");
+    const closed = await holder("python3", ["-c", "import ctypes,sys,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print('ready'); sys.stdout.flush(); time.sleep(30)"]);
     const opaque = spawnSync("sh", ["-c", `readlink /proc/${closed.pid}/exe >/dev/null 2>&1`], { windowsHide: true }).status !== 0;
     const item = addon.processes().find((entry) => entry.pid === closed.pid);
     expect(item).toBeDefined();
@@ -166,7 +155,7 @@ const python = process.platform === "linux" && spawnSync("python3", ["-V"], { wi
 
   it.skipIf(!python)("a process whose program cannot be read is judged by the name and arguments the system still gives; only one with none of them leaves the engine unknown", async () => {
     const fx = buildFixture("claude", scratch);
-    const closed = await holder("exec python3 -c \"import ctypes,sys,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print('ready'); sys.stdout.flush(); time.sleep(30)\"");
+    const closed = await holder("python3", ["-c", "import ctypes,sys,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print('ready'); sys.stdout.flush(); time.sleep(30)"]);
     // its name (comm) and its arguments are readable and are not the engine's, so it is a bystander, not an unknown
     expect(engineState("claude", fx.homes[0]!.home).state).toBe("closed");
     stop(closed);

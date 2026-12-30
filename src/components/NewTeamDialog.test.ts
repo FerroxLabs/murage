@@ -1,11 +1,11 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-// The store's import graph reads `window` at module scope; this suite runs in node.
-(globalThis as unknown as { window?: unknown }).window ??= {};
+import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 const { NewTeamDialogBody, newTeamBotDetail } = await import("./NewTeamDialog");
-const { SidebarCreateMenu } = await import("./Sidebar");
+const { SidebarCreateMenu } = await import("./SidebarMenus");
 import type { Bot } from "@/state/store";
 
 const bot = (id: string, extra: Partial<Bot> = {}): Bot =>
@@ -14,7 +14,13 @@ const moss = bot("moss");
 const rex = bot("rex", { section: "Operations" });
 const kessler = bot("kessler", { section: "Operations", chiefOfStaff: true });
 
-const text = (html: string) => html.replace(/<[^>]+>/g, "\n").split("\n").map((s) => s.trim()).filter(Boolean);
+afterAll(installDOMHarness());
+afterEach(cleanup);
+
+function createButton(html: string) {
+  const box = new DOMParser().parseFromString(html, "text/html");
+  return Array.from(box.querySelectorAll("button")).find(b => b.textContent?.startsWith("Create Team"));
+}
 
 function body(overrides: Partial<Parameters<typeof NewTeamDialogBody>[0]> = {}) {
   return renderToStaticMarkup(createElement(NewTeamDialogBody, {
@@ -30,23 +36,37 @@ function body(overrides: Partial<Parameters<typeof NewTeamDialogBody>[0]> = {}) 
 }
 
 describe("the + menu", () => {
-  const menu = (archivedCount: number) => renderToStaticMarkup(createElement(SidebarCreateMenu, {
-    archivedCount, onNewBot: vi.fn(), onNewTeam: vi.fn(), onNewChannel: vi.fn(), onNewProject: vi.fn(), onExport: vi.fn(), onArchived: vi.fn(),
-  }));
-
-  it("names each thing it makes, in order, with the rest below a line", () => {
-    const html = menu(3);
-    // "New Project" sits next to "New Channel", because a project IS a
-    // channel with a purpose and the two are chosen in the same breath.
-    expect(text(html)).toEqual(["New Bot", "New Team", "New Channel", "A chat with some bots.",
-      "New Project", "A place for work, files and chat. A goal is optional.", "Export bots…", "Archived bots", "3"]);
-    expect(html.indexOf("New Project")).toBeLessThan(html.indexOf('role="separator"'));
-    expect(html.indexOf('role="separator"')).toBeLessThan(html.indexOf("Export bots…"));
+  it("offers every creation and archive action from the keyboard", () => {
+    const actions = {
+      onNewChat: vi.fn(), onNewBot: vi.fn(), onNewTeam: vi.fn(), onNewChannel: vi.fn(), onNewProject: vi.fn(),
+      onBrowseTemplates: vi.fn(), onExport: vi.fn(), onArchived: vi.fn(), onArchivedChannels: vi.fn(),
+    };
+    const { container } = mount(createElement(SidebarCreateMenu, { ...actions, archivedCount: 3, archivedChannelCount: 1 }));
+    for (const [action, label, detail] of [
+      [actions.onNewChat, "New chat", "Choose a bot. Ctrl+Shift+N uses the current bot."], [actions.onNewBot, "New bot", "Ctrl+N creates a blank bot."], [actions.onNewTeam, "New team", ""],
+      [actions.onNewChannel, "New channel", "A chat with several bots"], [actions.onNewProject, "New project", "Work, files and chat in one place"],
+      [actions.onBrowseTemplates, "Browse the Library", "Ready-made bots, teams and skills"], [actions.onExport, "Export bots", ""],
+      [actions.onArchived, "Archived bots", "3"], [actions.onArchivedChannels, "Archived channels", "1"],
+    ] as const) {
+      const row = document.activeElement as HTMLButtonElement;
+      expect(row.textContent).toContain(label);
+      expect(row.textContent).toContain(detail);
+      act(() => row.click());
+      expect(action).toHaveBeenCalledOnce();
+      act(() => { row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    }
+    expect(container.querySelector('[role="separator"]')).not.toBeNull();
+    expect(document.activeElement?.textContent).toContain("New chat");
   });
 
-  it("shows Archived bots only when there are some", () => {
-    expect(text(menu(0))).toEqual(["New Bot", "New Team", "New Channel", "A chat with some bots.",
-      "New Project", "A place for work, files and chat. A goal is optional.", "Export bots…"]);
+  it("hides unavailable project and archive actions without losing channel creation or export", () => {
+    const { container } = mount(createElement(SidebarCreateMenu, {
+      archivedCount: 0, onNewBot: vi.fn(), onNewTeam: vi.fn(), onNewChannel: vi.fn(), onNewProject: vi.fn(), showNewProject: false, onExport: vi.fn(), onArchived: vi.fn(),
+    }));
+    expect(container.textContent).not.toMatch(/Archived|New project/);
+    expect(container.textContent).toContain("New channel");
+    expect(container.textContent).toContain("Export bots");
+    expect(document.activeElement?.textContent).toContain("New bot");
   });
 });
 
@@ -57,7 +77,7 @@ describe("the New Team dialog", () => {
     expect(html).toContain("Bots in this team");
     expect(html).not.toContain('aria-label="Team lead"');
     expect(html).toContain("Give the team a name.");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Create Team<\/button>/);
+    expect(createButton(html)?.disabled).toBe(true);
   });
 
   it("refuses a name that is already a team", () => {
@@ -83,8 +103,8 @@ describe("the New Team dialog", () => {
     expect(html).toContain('<option value="moss" disabled="">Moss (can&#x27;t lead yet)</option>');
     expect(html).toContain('<option value="rex">Rex</option>');
     expect(html).toContain("Moss can&#x27;t lead yet. Choose an engine with Murage delegation support first.");
-    expect(html).toMatch(/<button[^>]*>Create Team · 2 bots<\/button>/);
-    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Create Team · 2 bots/);
+    expect(createButton(html)?.textContent).toBe("Create Team · 2 bots");
+    expect(createButton(html)?.disabled).toBe(false);
   });
 
   it("defaults the lead to a chosen bot that already leads", () => {

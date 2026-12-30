@@ -20,7 +20,7 @@ const ADVISORIES = {
   "cross-spawn": [["7.0.0", "7.1.1", "GHSA cross-spawn Windows command and argument injection"]],
   minimatch: [["7.4.0", "11.0.8", "GHSA minimatch quadratic compile (<=11.0.6) and escape() (<=11.0.7)"]],
   dompurify: [["0.0.0", "3.5.0", "GHSA-hrxw-jjj6-2g2j DOMPurify SAFE_FOR_TEMPLATES bypass"]],
-  ws: [["8.0.0", "8.23.0", "GHSA-37g9-w4hg-h9qr ws pong memory DoS"]],
+  ws: [["8.0.0", "8.23.4", "GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr ws remote DoS"]],
   // GitHub advisories (pnpm audit) on 2026-12-25.
   domutils: [["1.0.0", "4.1.0", "GHSA-42h4-gpjh-8xhf and five more: deep or wide documents"]],
   parse5: [["7.0.0", "8.1.1", "GHSA-wp8c-jm64-5g84 parse5 surrogate pairing DoS"]],
@@ -91,7 +91,7 @@ describe("build-time advisory pins (q1026-deps)", () => {
   // Every pnpm lockfile in the repository (SITES.md). scripts/dbus-next/package-lock.json is NOT-APPLICABLE there:
   // its tar sits under the optional usocket add-on, which the bundle keeps external and npm ci --ignore-scripts never runs.
   const BUILD = ["tar", "cross-spawn", "minimatch"];
-  const LOCKS = [["pnpm-lock.yaml", [...BUILD, "dompurify", "ws", "domutils", "parse5", "vite", "es-toolkit", "http-cache-semantics", "semver"]], ["apps/mobile/pnpm-lock.yaml", [...BUILD, "vite", "semver"]], ["cloudflare/push-relay/pnpm-lock.yaml", ["ws", "semver"]]];
+  const LOCKS = [["pnpm-lock.yaml", [...BUILD, "dompurify", "ws", "domutils", "parse5", "vite", "es-toolkit", "http-cache-semantics", "semver"]], ["apps/mobile/pnpm-lock.yaml", [...BUILD, "vite", "semver"]], ["cloudflare/push-relay/pnpm-lock.yaml", ["ws", "semver"]], ["tools/typecheck7/pnpm-lock.yaml", []]];
   // The npm lockfiles carry none of these (cloud-portal, remote-relay) or are NOT-APPLICABLE (dbus-next, above); SITES.md has their rows.
   const NPM_LOCKS = ["cloud-portal/package-lock.json", "cloudflare/remote-relay/package-lock.json", "scripts/dbus-next/package-lock.json"];
   it("every lockfile in the repository has a row here", () => {
@@ -148,7 +148,7 @@ describe("build-time advisory pins (q1026-deps)", () => {
     "electron/vendor/ws.cjs": () => createRequire(import.meta.url)("../electron/vendor/ws.cjs"),
     "server ws": () => createRequire(path.join(ROOT, "server", "bot-calls-routes.ts"))("ws"),
   };
-  // Miniflare (wrangler's local runtime) carries its own ws copy, the one the ws@>=8 <8.23.0 override moves; each
+  // Miniflare (wrangler's local runtime) carries its own ws copy, the one the ws@>=8 <8.23.4 override moves; each
   // installed miniflare resolves ws from its own directory, as it does when wrangler runs it.
   const MINIFLARES = globSync("node_modules/.pnpm/miniflare@*/node_modules/miniflare/package.json", { cwd: ROOT }).sort();
   for (const pkg of MINIFLARES) WS_COPIES[`miniflare ws (${pkg.split("/")[2]})`] = () => createRequire(path.join(ROOT, pkg))("ws");
@@ -190,10 +190,10 @@ describe("build-time advisory pins (q1026-deps)", () => {
     return terminated;
   }
   it("the installed miniflare copies are found", () => expect(MINIFLARES.length).toBeGreaterThan(0));
-  // cloudflare/push-relay is installed on its own; its lockfile must name the same ws 8.23.0 bytes the rows below drive.
+  // cloudflare/push-relay is installed on its own; its lockfile must name the same ws 8.23.4 bytes the rows below drive.
   it("cloudflare/push-relay locks the same ws bytes as the root", () => {
-    const integrity = (file) => readFileSync(path.join(ROOT, file), "utf8").match(/^  ws@8\.23\.0:\n    resolution: \{integrity: (\S+)\}/m)?.[1];
-    expect(integrity("cloudflare/push-relay/pnpm-lock.yaml")).toBe(integrity("pnpm-lock.yaml") ?? "root ws@8.23.0 missing");
+    const integrity = (file) => readFileSync(path.join(ROOT, file), "utf8").match(/^  ws@8\.23\.4:\n    resolution: \{integrity: (\S+)\}/m)?.[1];
+    expect(integrity("cloudflare/push-relay/pnpm-lock.yaml")).toBe(integrity("pnpm-lock.yaml") ?? "root ws@8.23.4 missing");
   });
   it.each([["electron/vendor/ws.cjs", "client"], ["server ws", "server"], ["server ws", "client"],
     ...MINIFLARES.flatMap((pkg) => ["server", "client"].map((role) => [`miniflare ws (${pkg.split("/")[2]})`, role]))])("%s as a %s terminates a peer that floods pings", async (copy, role) => {

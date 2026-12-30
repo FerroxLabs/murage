@@ -5,6 +5,7 @@ import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { CHILD_IO_ACK_MS, isObservedChild, isObservedChildIoMessage } from "../sentinel/io-child-receipts.ts";
 import { onServerQuit, serverQuitting } from "../quit-latch.ts";
 import { cliStdinEnd } from "./cli-stdin-eof.ts";
+import { knownModelVision, omitPictures } from "../model-vision.ts";
 import { probeFolder } from "../probe-folder.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -28,6 +29,7 @@ import { CRED_FILE_ENV, CRED_SERVER_ENV } from "../turn-credential.ts";
 import { unavailableLabels } from "./mcp-readiness.ts";
 import { isConnectedAppsServer } from "../../shared/connected-app-names.ts";
 import { admittedMcpMount, assertConsumingMountAdmission, type AdmittedMcpMount } from "./mcp-mounts.ts";
+import { ownMcpEntry } from "../../shared/mount-identity.ts";
 import { bindCredentialPath, type TurnCredentialStore, type TurnSecrets } from "./turn-credentials.ts";
 import { ChatMcpDescendants, chatMcpTeardown, chatMcpChildEnv } from "./chat-mcp-client.ts";
 /** The most bytes read from a connection before it has shown its ticket (the one small line the relay client writes first). It bounds a
@@ -36,7 +38,47 @@ const TICKET_LINE_MAX_BYTES = 2 * 1024 * 1024;
 /** P15: MCP requests that read no owner data and act on nothing; every other request of a scoped dispatch needs a current origin. */
 const UNSCOPED_MCP_METHODS: ReadonlySet<string> = new Set(["initialize", "ping", "tools/list", "resources/list", "resources/templates/list", "prompts/list"]);
 
-type MountLoss = "spawn" | "exit" | "stdin" | "stdout" | "ipc" | "socket" | "duplicate" | "server";
+export type MountLoss = "spawn" | "exit" | "stdin" | "stdout" | "ipc" | "socket" | "duplicate" | "server";
+/** Why a server of the owner is missing, in the words the owner and the bot read. */
+export const MOUNT_LOSS_WORDS = { closed: "its program closed by itself", "not-found": "its program was not found on this computer",
+  "not-started": "its program could not be started", unreadable: "it sent an answer Murage could not read",
+  newer: "it needs a newer kind of tool connection than Murage has", silent: "it did not answer",
+  late: "it was not ready in time", held: "its earlier run has not stopped yet", lost: "the connection to it was lost" } as const;
+export function mountLossWords(cause: MountLoss, reason?: string): string {
+  if (cause === "server") return MOUNT_LOSS_WORDS[(Object.hasOwn(MOUNT_LOSS_WORDS, reason ?? "") ? reason : "closed") as keyof typeof MOUNT_LOSS_WORDS];
+  // retireSettledMount: the engine gave up on it, and `reason` is the engine's own status word.
+  if (cause === "exit" && reason !== undefined) return MOUNT_LOSS_WORDS.late;
+  return cause === "spawn" ? MOUNT_LOSS_WORDS["not-started"] : MOUNT_LOSS_WORDS.lost;
+}
+type OptionalMountTurn = Pick<SendTurnInput, "integrations" | "warmIdentity">;
+const proxyOf = (entry: Record<string, unknown>): string | undefined => entry.command === process.execPath ? (entry.args as string[])[0] : undefined;
+/** Murage's own box, permission or ledger-refused proxy: no turn may answer without it. */
+function murageOwnMount(name: string, entry: Record<string, unknown>): boolean {
+  return name === "muragebox" || admittedMcpMount(entry).ingress.ledgerRefused || proxyOf(entry) === SPAWNED_PROXIES.permission;
+}
+/** The owner's own name of a custom server mounted as `name`: Antigravity mounts it as "murage-custom-<name>"
+ * (antigravity.ts ANTIGRAVITY_CUSTOM_MCP_PREFIX), the other drivers under its own name. */
+function customMountName(turn: OptionalMountTurn, name: string): string | undefined {
+  const custom = turn.integrations?.custom ?? {};
+  const own = name.startsWith("murage-custom-") && !Object.hasOwn(custom, name) ? name.slice("murage-custom-".length) : name;
+  return Object.hasOwn(custom, own) ? own : undefined;
+}
+/** The one rule of every engine: a mount this turn may answer without, an integration or optional tool, never Murage's own box, permission
+ * or ledger-refused proxy. */
+function mountDroppable(turn: OptionalMountTurn, name: string, entry: Record<string, unknown>): boolean {
+  if (murageOwnMount(name, entry)) return false;
+  // 1.0.24 winfirst (MAIN: owner turns pass; memory not ready = answer without memory, never write past the fence): a decided owner's
+  // turn lets its Fuigo memory alias go like the plain "murage-memory" (its gate retires it unproven, a dead child drops it); dropping
+  // closes its ingress and connection, so nothing reaches memory past the fence, and the bot is told. Any other audience keeps it required.
+  const ownerMemory = fuigoMemoryAlias.test(name) && turn.warmIdentity?.audience === "owner" && turn.warmIdentity.decidedOwner === true;
+  return optionalMountNames.has(name) || ownerMemory || isConnectedAppsServer(name) || turn.integrations?.agents?.serverName === name
+    || customMountName(turn, name) !== undefined;
+}
+/** Whether the turn goes on without this mount after this loss. Only the wipe proxy itself can report loss of the server behind it. */
+export function mountLossDrops(turn: OptionalMountTurn, name: string, entry: Record<string, unknown>, cause: MountLoss): boolean {
+  return mountDroppable(turn, name, entry) && (cause !== "server" || proxyOf(entry) === SPAWNED_PROXIES.wipeMcp);
+}
+export const mountsUnusedLine = (list: string): string => `Murage couldn't use the ${list} for this reply.`;
 type McpHandshakeMethod = "initialize" | "tools/list";
 type McpHandshake = { id?: string | number; params: unknown; result?: string };
 /** The per-chat name Fuigo mounts Murage memory by (acp/fuigo-memory-permission.ts fuigoMemoryAliasFor). */
@@ -82,8 +124,10 @@ export class RelayedMount {
   #handshake?: Map<McpHandshakeMethod, McpHandshake>;
   #replay = new Map<string, (result?: string) => void>();
   rememberHandshake(): void { this.#handshake ??= new Map(); }
-  /** The engine asked this server to start during this reply and it never answered. */
-  get silent(): boolean { return this.#unanswered !== undefined; }
+  /** A whole tool list of this server reached the engine. */
+  #listed = false;
+  /** The engine asked this server to start, or for its first tool list, during this reply and it never answered. */
+  get silent(): boolean { return this.#unanswered !== undefined || !this.#listed && this.toolsAsked === "waiting"; }
   constructor(child: ChildProcess, mount: AdmittedMcpMount,
     write: (frame: string) => void, failed: (nativeError?: unknown, refusal?: unknown) => void, accepted: () => void = () => {}, pendingBarrier: () => boolean = () => false,
     drop: (cause: MountLoss, reason?: string) => boolean = () => false, flow: () => Promise<void> | undefined = () => undefined) {
@@ -97,7 +141,7 @@ export class RelayedMount {
       if (isObservedChildIoMessage(child, message)) return;
       // Name only the shape: a frame or token never reaches the log.
       const shape = message && typeof message === "object" ? message as Record<string, unknown> : {};
-      if (shape.type === "mcp-server-unavailable" && this.drop("server")) return;
+      if (shape.type === "mcp-server-unavailable" && this.drop("server", typeof shape.reason === "string" ? shape.reason : undefined)) return;
       // Bundled proxies also use terminal IPC when their own backend disappears.
       // The parent denial and approval-broker guards in dropMount still take precedence.
       if (shape.type === "turn-release-terminal" && shape.instanceId === mount.ingress.identity.proxyInstanceId && this.drop("ipc", terminalReasonWord(shape.reason))) return;
@@ -181,10 +225,10 @@ export class RelayedMount {
       if (this.stopping || signal.aborted) { resolve(undefined); return; }
       const id = randomBytes(16).toString("hex");
       this.#replay.set(id, resolve);
-      this.request(JSON.stringify({ jsonrpc: "2.0", method, id, params }));
+      NotModelRequest("Replays the local MCP handshake to a remounted tool server.", this.request(JSON.stringify({ jsonrpc: "2.0", method, id, params })));
     });
     if (await replay("initialize", initialize.params) !== initialize.result || this.stopping || signal.aborted) return false;
-    this.request('{"jsonrpc":"2.0","method":"notifications/initialized"}');
+    NotModelRequest("Replays the local MCP handshake to a remounted tool server.", this.request('{"jsonrpc":"2.0","method":"notifications/initialized"}'));
     if (await replay("tools/list", list.params) !== list.result || this.stopping || signal.aborted) return false;
     this.#handshake = new Map(previous.#handshake);
     return true;
@@ -294,7 +338,7 @@ export class RelayedMount {
         && (handshake.get("initialize")?.id !== undefined || handshake.get("tools/list")?.id !== undefined || frame.includes("notifications/tools/list_changed")))) {
         const { id, result, method } = JSON.parse(frame);
         if (!method && id === this.#unanswered) this.#unanswered = undefined;
-        if (!method && this.#listing !== undefined && id === this.#listing) { this.#listing = undefined; this.toolsAsked = result ? "answered" : "failed"; }
+        if (!method && this.#listing !== undefined && id === this.#listing) { this.#listing = undefined; this.toolsAsked = result ? "answered" : "failed"; if (result && !result.nextCursor) this.#listed = true; }
         const replay = !method && this.#replay.get(id);
         if (replay) { this.#replay.delete(id); replay(JSON.stringify(result)); enter(); return; }
         if (method === "notifications/tools/list_changed") handshake?.delete("tools/list");
@@ -395,7 +439,7 @@ function heldMounts(turn: SendTurnInput): Array<{ name: string; launch: string }
  * run under the server uid; custom commands keep the existing power block. */
 const spawnMount = (command: string, args: string[], env: Record<string, string>, cwd: string, ownerTurn = false): ChildProcess =>
   spawnCli(command, args, { cwd, env, stdio: env.MURAGE_RELEASE_INSTANCE ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"] },
-    engineJob({ posixHostPower: !env.MURAGE_RELEASE_INSTANCE, ownerTurn }), { serverTool: "mcp" }); // OVERREACH #5: the owner's own turn mounts unwrapped
+    engineJob({ posixHostPower: !env.MURAGE_RELEASE_INSTANCE || args[0] === SPAWNED_PROXIES.wipeMcp, ownerTurn }), { serverTool: "mcp" }); // OVERREACH #5: the owner's own turn mounts unwrapped
 
 declare const preparedMountBrand: unique symbol;
 export interface PreparedCliMounts { readonly [preparedMountBrand]: true }
@@ -412,7 +456,7 @@ function allocateMounts(turn: SendTurnInput, servers: Record<string, unknown>, s
     if (!name || Buffer.byteLength(name) > 128) refuseEngineOwnTurn(turn.releaseBinding!);
     const spec = entry as Record<string, unknown>;
     if (spec?.env !== undefined && (!spec.env || typeof spec.env !== "object" || Array.isArray(spec.env) || Object.values(spec.env).some(value => typeof value !== "string"))) refuseEngineOwnTurn(turn.releaseBinding!);
-    entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...secrets[name] } }));
+    entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...ownMcpEntry(secrets, name) } }));
   }
   return entries;
 }
@@ -431,6 +475,15 @@ const socketOwners = new WeakMap<Socket, { owner: CliMountRelay }>();
 /** Chat id -> the owner's tool servers already named there as not working. */
 const toldDownServers = new Map<string, Set<string>>();
 export function resetToldDownServersForTests(): void { toldDownServers.clear(); }
+/** Which of the owner's servers in `down` this chat has not been told about. One in `working` is named again if it goes off later. */
+export function ownerServersToName(threadId: string, down: readonly string[], working: readonly string[]): Set<string> {
+  const told = toldDownServers.get(threadId) ?? new Set<string>();
+  for (const name of working) told.delete(name);
+  const fresh = new Set(down.filter(name => !told.has(name)));
+  for (const name of down) told.add(name);
+  if (told.size) toldDownServers.set(threadId, told); else toldDownServers.delete(threadId);
+  return fresh;
+}
 
 export class CliMountRelay {
   #ticket = randomBytes(32).toString("base64url");
@@ -439,7 +492,8 @@ export class CliMountRelay {
   get socketPath(): string { return this.#socketPath; }
   readonly servers: Record<string, unknown> = {};
   readonly mounts = new Map<string, RelayedMount>();
-  readonly #unavailable = new Set<string>();
+  /** Each mount this reply goes without, and why (MOUNT_LOSS_WORDS). */
+  readonly #unavailable = new Map<string, string>();
   readonly #entries = new Map<string, Record<string, unknown>>();
   readonly #connections = new Map<string, Socket>();
   /** r3.5 R2: the pid each mount's shim reported in its authenticated hello (kept after the connection closes). */
@@ -645,10 +699,11 @@ export class CliMountRelay {
       const bootstrap = { MURAGE_RELAY_TICKET: relay.ticket, MURAGE_RELAY_SOCKET: relay.socketPath };
       const fileSecrets = { ...secrets };
       for (const [name, entry] of relay.#entries) {
-        fileSecrets[name] = { ...secrets[name], ...bootstrap };
+        fileSecrets[name] = { ...ownMcpEntry(secrets, name), ...bootstrap };
         relay.servers[name] = { command: process.execPath, args: [SPAWNED_PROXIES.cliMountShim, "--server", name],
           ...(entry.timeout !== undefined ? { timeout: entry.timeout } : {}),
           ...(entry.scope !== undefined ? { scope: entry.scope } : {}),
+          ...(entry.alwaysLoad === true ? { alwaysLoad: true } : {}), // Claude's own mark: offered from the first request
           env: relay.#shimEnv(name) };
       }
       cred?.write(fileSecrets);
@@ -658,13 +713,15 @@ export class CliMountRelay {
         const ingress = admittedMcpMount(entry).ingress;
         if (ingress.sealed || ingress.retired) throw new Error("MEMORY_CONTEXT_REVOKED");
       }
+      const textOnly = turn.imageInput?.textOnly ?? (!turn.providerRoute && knownModelVision(turn.model) === false);
       for (const [name, entry] of relay.#entries) {
         if (relay.#skipHeldMount(name)) continue;
         const admitted = admittedMcpMount(entry);
         let child: ChildProcess;
         try { child = launchMount(entry.command as string, entry.args as string[], chatMcpChildEnv(entry.env), turn.cwd ?? probeFolder(), turn.hostPowerOwnerTurn === true); }
         catch (error) {
-          if (["ENOENT", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException | null)?.code ?? "") && relay.dropMount(name, "spawn")) continue;
+          // Whatever code the system gives for a process it would not start (Windows also says UNKNOWN, EBUSY, EMFILE), it is this one mount's.
+          if (typeof (error as NodeJS.ErrnoException | null)?.code === "string" && !isMemoryRefusal(error) && relay.dropMount(name, "spawn")) continue;
           throw error;
         }
         const descendants = new ChatMcpDescendants(child);
@@ -673,7 +730,17 @@ export class CliMountRelay {
           if (relay.#checkingKept) return;
           const socket = relay.#connections.get(name);
           // MAIN-RULING cause22-no-transport-caps: a busy engine connection never seals a turn. The write is taken and the child waits (flow).
-          if (!socket || socket.destroyed) throw new Error("MEMORY_CONTEXT_REVOKED");
+          // Nobody is listening on this mount: that ends the mount, and the reply only when it cannot run without it.
+          if (!socket || socket.destroyed) { relay.dropConnection(name, "socket"); throw new Error("MEMORY_CONTEXT_REVOKED"); }
+          // The verified reply enters the engine's own session here, including on a reused connection.
+          if (textOnly) {
+            const rpc = JSON.parse(frame);
+            const count = rpc.result && omitPictures(rpc.result, "mcp");
+            if (count) {
+              frame = JSON.stringify(rpc) + "\n";
+              queueMicrotask(() => turn.imageInput?.leftOut(count));
+            }
+          }
           NotModelRequest("Local MCP relay delivers a capability-bound tool response.", socket.write(frame));
         }, (error, refusal) => {
           // Name the mount whose child, IPC or frame sealed the relay (name and cause kind only).
@@ -792,42 +859,46 @@ export class CliMountRelay {
   mountToolsAsked(name: string): RelayedMount["toolsAsked"] { return this.mounts.get(name)?.toolsAsked; }
   hasUnavailableMounts(): boolean { return this.#unavailable.size !== 0; }
   rememberHandshake(): void { for (const mount of this.mounts.values()) mount.rememberHandshake(); }
-  reportUnavailable(base: () => Pick<RuntimeEvent, "eventId" | "provider" | "threadId" | "turnId" | "createdAt">, emit: (event: RuntimeEvent) => void): void {
+  reportUnavailable(base: () => Pick<RuntimeEvent, "eventId" | "provider" | "threadId" | "turnId" | "createdAt">, emit: (event: RuntimeEvent) => void, missing: string[] = []): void {
     if (this.#sealed) return;
     this.#nameSilentServers();
     // A tool server the owner added is named once per chat until it works again; Murage's own tools are named on every reply without them.
-    const told = toldDownServers.get(this.turn.threadId) ?? new Set<string>();
-    toldDownServers.set(this.turn.threadId, told);
     // On Antigravity an owner server called "murage-browser" sits beside Murage's own one, as "murage-custom-murage-browser".
     const ownerName = (name: string) => this.#entries.has(`murage-custom-${name}`) ? undefined : this.#customName(name);
-    const unnamed = [...this.#unavailable].filter(name => !told.has(ownerName(name) ?? ""));
+    const down: string[] = [], working: string[] = [];
     for (const name of this.#entries.keys()) {
       const own = ownerName(name);
-      if (own !== undefined) { if (this.#unavailable.has(name)) told.add(own); else told.delete(own); }
+      if (own !== undefined) (this.#unavailable.has(name) ? down : working).push(own);
     }
-    if (!told.size) toldDownServers.delete(this.turn.threadId);
-    if (!unnamed.length) return;
-    const labels = unavailableLabels(unnamed.map(name => fuigoMemoryAlias.test(name) ? "murage-memory" : (this.#customName(name) ?? name).replace(/[\p{C}\p{Z}]+/gu, " ").trim()));
-    const list = new Intl.ListFormat("en").format(labels);
-    const title = `Murage couldn't use the ${list} for this reply.`;
+    const fresh = ownerServersToName(this.turn.threadId, down, working);
+    const unnamed = [...this.#unavailable.keys()].filter(name => { const own = ownerName(name); return own === undefined || fresh.has(own); });
+    if (!unnamed.length && !missing.length) return;
+    const labels = unavailableLabels(unnamed.map(name => fuigoMemoryAlias.test(name) ? "murage-memory" : ownerName(name) !== undefined
+      ? `${this.#label(name)} (${this.#unavailable.get(name)})` : this.#label(name)));
+    // A server can be missing at prompt time even while its transport stays open.
+    const list = new Intl.ListFormat("en").format(new Set([...labels, ...missing]));
+    const title = mountsUnusedLine(list);
     const event = base();
     const itemId = `mount-unavailable-${event.turnId}`;
     emit({ ...event, type: "item.started", itemType: "tool", origin: "murage", toolKind: "notice", itemId, title });
     emit({ ...base(), type: "item.completed", itemType: "tool", itemId, ok: false });
+  }
+  #label(name: string): string { return (this.#customName(name) ?? name).replace(/[\p{C}\p{Z}]+/gu, " ").trim(); }
+  /** The owner's own servers this reply goes without so far, and why: what the bot is told in front of its message. */
+  ownerServersDown(): Array<{ name: string; why: string }> {
+    return [...this.#unavailable].filter(([name]) => this.#customName(name) !== undefined).map(([name, why]) => ({ name: this.#label(name), why }));
   }
   /** The engine reports this mount settled without coming up (unavailable, failed...): an optional mount is retired for the turn, like one
    * whose child exited (dropMount decides which names may be dropped; a name it refuses stays, and the caller's gate refuses). */
   retireSettledMount(name: string, status: string): boolean { return this.dropMount(name, "exit", status); }
   private dropMount(name: string, cause: MountLoss, reason?: string, stopChild?: () => void): boolean {
     if (this.#unavailable.has(name)) return true;
-    if (this.#stopping || this.#sealed || this.#onTicketFailure || !this.#droppable(name)) return false;
     const entry = this.#entries.get(name)!;
+    if (this.#stopping || this.#sealed || this.#onTicketFailure || !mountLossDrops(this.turn, name, entry, cause)) return false;
     const mount = admittedMcpMount(entry);
-    const proxy = entry.command === process.execPath ? (entry.args as string[])[0] : undefined;
-    // Only the wipe proxy itself can report loss of the server behind it.
-    if (cause === "server" && proxy !== SPAWNED_PROXIES.wipeMcp) return false;
-    this.#unavailable.add(name);
-    this.mounts.get(name)?.retire();
+    const running = this.mounts.get(name);
+    this.#unavailable.set(name, cause !== "server" && (running?.silent || running?.toolsAsked === "waiting") ? MOUNT_LOSS_WORDS.silent : mountLossWords(cause, reason));
+    running?.retire();
     mount.ingress.retire();
     this.mounts.delete(name);
     this.#connections.get(name)?.destroy();
@@ -837,43 +908,17 @@ export class CliMountRelay {
     return true;
   }
   /** KILLLIST-1025 L2 keeps no start deadline, so a server of the owner that never answered `initialize` is otherwise named only once
-   * the engine gives up on it (MCP_TIMEOUT), long after a short reply has ended. The reply went without it, so it is named with the
+   * the engine gives up on it (MCP_TIMEOUT), long after a short reply has ended. The same for one that never listed its tools. The reply went without it, so it is named with the
    * reply (the relay is already stopping here; its stop ends the child). Only the wipe proxy's server, as for cause=server. */
   #nameSilentServers(): void {
     if (this.#onTicketFailure) return;
     for (const [name, mount] of this.mounts) {
-      const entry = this.#entries.get(name)!;
-      const proxy = entry.command === process.execPath ? (entry.args as string[])[0] : undefined;
-      if (!mount.silent || proxy !== SPAWNED_PROXIES.wipeMcp || this.#unavailable.has(name) || !this.#droppable(name)) continue;
-      this.#unavailable.add(name);
+      if (!mount.silent || this.#unavailable.has(name) || !mountLossDrops(this.turn, name, this.#entries.get(name)!, "server")) continue;
+      this.#unavailable.set(name, MOUNT_LOSS_WORDS.silent);
       console.warn(`[mount-relay] mount unavailable mount=${JSON.stringify(name.slice(0, 64))} cause=server reason=silent`);
     }
   }
-  /** A mount this turn may answer without: an integration or optional tool, never Murage's own box, permission or ledger-refused proxy. */
-  #droppable(name: string): boolean {
-    if (this.#murageOwn(name)) return false;
-    const integrations = this.turn.integrations;
-    // 1.0.24 winfirst (MAIN: owner turns pass; memory not ready = answer without memory, never write past the fence): a decided owner's
-    // turn lets its Fuigo memory alias go like the plain "murage-memory" (its gate retires it unproven, a dead child drops it); dropping
-    // closes its ingress and connection, so nothing reaches memory past the fence, and the bot is told. Any other audience keeps it required.
-    const ownerMemory = fuigoMemoryAlias.test(name) && this.turn.warmIdentity?.audience === "owner" && this.turn.warmIdentity.decidedOwner === true;
-    return optionalMountNames.has(name) || ownerMemory || isConnectedAppsServer(name) || integrations?.agents?.serverName === name
-      || this.#customName(name) !== undefined;
-  }
-  /** The owner's own name of a custom server mounted as `name`: Antigravity mounts it as "murage-custom-<name>"
-   * (antigravity.ts ANTIGRAVITY_CUSTOM_MCP_PREFIX), the other drivers under its own name. */
-  #customName(name: string): string | undefined {
-    const custom = this.turn.integrations?.custom ?? {};
-    const own = name.startsWith("murage-custom-") && !Object.hasOwn(custom, name) ? name.slice("murage-custom-".length) : name;
-    return Object.hasOwn(custom, own) ? own : undefined;
-  }
-  /** Murage's own box, permission or ledger-refused proxy: no turn may answer without it. */
-  #murageOwn(name: string): boolean {
-    if (name === "muragebox") return true;
-    const entry = this.#entries.get(name)!;
-    const proxy = entry.command === process.execPath ? (entry.args as string[])[0] : undefined;
-    return admittedMcpMount(entry).ingress.ledgerRefused || proxy === SPAWNED_PROXIES.permission;
-  }
+  #customName(name: string): string | undefined { return customMountName(this.turn, name); }
   /** q1024-steerquar H2 / q1024-relayquar: a turn of a held bot never starts a second copy of an integration whose earlier mount
    * child is not gone, since that child may still run with the same env and secrets. The mount is dropped for this reply, the turn
    * runs without it, and the owner is told (reportUnavailable). Murage's own proxies, which no turn may drop, still start:
@@ -883,8 +928,8 @@ export class CliMountRelay {
     // "murage-agents", "murage-custom-<name>"; Codex/ACP "computer", "agents", "<name>"), so a bot switched between them would
     // otherwise relaunch the computer integration beside its unconfirmed earlier child.
     const launch = mountLaunch(this.#entries.get(name));
-    if (!heldMounts(this.turn).some(held => held.name === name || held.launch === launch) || this.#murageOwn(name)) return false;
-    this.#unavailable.add(name);
+    if (!heldMounts(this.turn).some(held => held.name === name || held.launch === launch) || murageOwnMount(name, this.#entries.get(name)!)) return false;
+    this.#unavailable.set(name, MOUNT_LOSS_WORDS.held);
     admittedMcpMount(this.#entries.get(name)!).ingress.retire();
     console.warn(`[mount-relay] mount unavailable mount=${JSON.stringify(name.slice(0, 64))} cause=held`);
     return true;

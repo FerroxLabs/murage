@@ -1,9 +1,10 @@
-// Company that receives the phone's data for an engine, shown in the phone sheet (A9, App Store 5.1.2(i)). In-app only.
-// It names whoever actually receives the data, never the router in between, and never Ferrox Labs.
+// Receiver shown on the phone consent sheet (A9, App Store 5.1.2(i)).
+import { localPickerModel } from "./local-models.ts";
+
 type Company = { id: string; name: string };
 const co = (id: string, name: string): Company => ({ id, name });
 
-/** Engines tied to one vendor: that vendor receives the data whatever the model. */
+/** Default recipients for single-vendor engines. */
 const FIXED: Record<string, Company> = {
   claude: co("anthropic", "Anthropic"),
   claudeAgent: co("anthropic", "Anthropic"),
@@ -51,18 +52,40 @@ function makerOfModel(model: string | undefined): Company | null {
   return null;
 }
 
-/**
- * A fixed-vendor engine names its company whatever the model. Every other kind is a router: it names the model's maker,
- * else the endpoint host (lower case, no port), else a neutral name.
- */
+// Native catalogs also use host/model and Hermes uses host:model. Only the leading provider counts.
+function localModelId(kind: string, id: string): boolean {
+  if (localPickerModel(id) || localPickerModel(id.replace("/", "::"))) return true;
+  if (kind === "hermesAgent" && localPickerModel(id.replace(":", "::"))) return true;
+  if (kind === "droidAgent" || kind === "hermesAgent") return id.startsWith("custom:");
+  if (kind === "codex") return id.includes("::") && !id.startsWith("openai::") && !id.startsWith("flux::flux-");
+  if (kind === "deepseekAgent") {
+    // The picker carries provider/model, the ACP session a JSON pair.
+    const provider = id.match(/^\[\s*"([^"]+)"\s*,/)?.[1] ?? id.split("/", 2)[0];
+    return (id.startsWith("[") || id.includes("/")) && provider !== "deepseek-official";
+  }
+  return false;
+}
+
+/** Capture the native selection before session.started can replace it with a bare model. */
+export function phoneLocalPick(kind: string, model: string | undefined, models: {
+  default: string; options: readonly { id: string; custom?: boolean }[];
+}): boolean {
+  const selected = model || models.default;
+  const id = selected.trim();
+  if (localModelId(kind, id) || (kind === "fuigoAgent" && id.startsWith("murage-local-"))) return true;
+  // Other drivers also mark ordinary hosted rows custom for the picker.
+  return ["droidAgent", "claudeAgent", "grokAgent", "kimiAgent", "opencodeGo"].includes(kind)
+    && models.options.some(row => row.id === selected && row.custom === true);
+}
+
+/** Drivers can report a bare model or alias after dispatch. Only the current turn knows it was a local pick. */
 export function aiProviderName(
   driverKind: string,
-  opts?: { model?: string; endpointHost?: string },
-): { id: string; name: string } {
+  opts?: { model?: string; endpointHost?: string; localPick?: boolean },
+): Company {
+  if (opts?.localPick || opts?.endpointHost?.trim() || localModelId(driverKind, opts?.model?.trim() ?? "")) {
+    return co("unknown", "a local or added model");
+  }
   if (Object.hasOwn(FIXED, driverKind)) return { ...FIXED[driverKind] };
-  const maker = makerOfModel(opts?.model);
-  if (maker) return maker;
-  const host = (opts?.endpointHost ?? "").trim().toLowerCase().replace(/:\d+$/, "").slice(0, 120);
-  if (host.length > 0) return { id: `host:${host}`.slice(0, 64), name: host };
-  return { id: "unknown", name: "another AI service" };
+  return makerOfModel(opts?.model) ?? co("unknown", "another AI service");
 }

@@ -651,6 +651,10 @@ describe("the owner's own MCP servers (MCP-LINK T14)", () => {
     expect(text.length).toBeLessThan(2600);
   });
 
+  it("says the owner may have to allow a phone tool, not that each one is confirmed", () => {
+    expect(primer({ mounted: { phoneJobs: true } })).toContain("use the phone tools listed for you; the owner may have to allow each one on their phone");
+  });
+
   it("obeys the copy rules", () => {
     const text = primer({ ownerAudience: true, customMcpEngine: false });
     expect(text).not.toContain("\u2014");

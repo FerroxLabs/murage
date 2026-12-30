@@ -13,6 +13,7 @@ import { holdsForgottenPhrase } from "../memory/forgotten-phrases.ts";
 import { recallVisible } from "../memory/recall-visibility.ts";
 import { recallStopword } from "../memory/index-reader.ts";
 import { rowToMessage } from "../transcript-seq.ts";
+import { notTheOwnersWords } from "../whose-line.ts";
 import { rewriteFtsSegments } from "./index.ts";
 
 export const BUCKET = 16;
@@ -98,8 +99,8 @@ function captureEligible(message: Message): boolean {
   if (marks.emailDerived || marks.externalContent || marks.outsideDerived) return false;
   // this slice indexes the owner's own typed lines only: a bot's reply can rest on outside content (mail, a page) whose mark lives per turn in
   // process memory (email/external-marks.ts), so it is left out until the outside bit is built (self-review H3; fails closed)
-  const typed = message as Message & { automation?: unknown; via?: unknown };
-  return message.role === "user" && !message.queued && !typed.automation && !typed.via;
+  const typed = message as Message & { automation?: unknown };
+  return message.role === "user" && !message.queued && !typed.automation && !notTheOwnersWords(message);
 }
 /** The part of `eligible` no later state of the row can change (its role and kind): a row failing it is never indexed, whatever happens to it.
  * A forget by id reads every row passing it (chatWindowsNotesForgotten B1), so widening `eligible` past it widens that read too. */
@@ -455,6 +456,13 @@ export function chatWindowsAlsoRemembered(notes: ReadonlyArray<{ place: string; 
     }
   }
   return [...out.values()];
+}
+/** Whether a line was hidden for good (win_hidden): by "Forget these too" or with a forgotten note. undefined when the core cannot be read now. */
+export function chatLineHidden(id: string): boolean | undefined {
+  const core = host?.core();
+  if (!core) return undefined;
+  schema(core);
+  return Boolean(core.prepare("SELECT 1 FROM win_hidden WHERE id=?").get(id));
 }
 /** The owner's "Forget these too" (section C): exactly the listed lines are hidden for good and each window holding one is cut again without it,
  * in one transaction, then the truncate checkpoint (as chatWindowsNotesForgotten B1, by id: no word match). A listed id that is not an owner

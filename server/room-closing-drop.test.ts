@@ -23,7 +23,7 @@ const INSTANCE = "roomdrop";
 const HELD = "roomdropheld"; // each submit is held while the hold file exists (let go at once when the close begins)
 // a coordinator's engine: every submit is written to the turns file; held while its own hold file exists (let go when the close begins)
 const COORD = "roomdropcoord";
-const GATED = "roomdropgated"; // the engine has the turn and holds it until the engine-gate file exists (fd-roomclose6-ARB S4)
+const GATED = "roomdropgated"; // the engine has the turn and holds it until the engine-gate file exists and confirms a Stop (fd-roomclose6-ARB S4)
 const SELFSTOP = "roomdropselfstop"; // the engine has the turn, then ends it by itself as stopped once the self-stop file exists (S4)
 const REPLY = "Hello from late";
 const CLOSE_LINE = "stopped: Murage closed while this was running";
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")("an owner's room send as the serve
       cfg.instances.${INSTANCE}={driver:'fakeLateTerminal',environment:{FAKE_LATE_PLAIN_SESSION:'1'}};
       cfg.instances.${HELD}={driver:'fakeLateTerminal',environment:{HOLD_PREFIX:'${INSTANCE}-hold-',FAKE_LATE_PLAIN_SESSION:'1'}};
       // fd-roomclose6-ARB S4: an engine that has the turn written (onEngineWrite) and says nothing until "engine-gate" exists; a Stop ends it at once
-      cfg.instances.${GATED}={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_RESEND_GATE:path.join(dir,'${INSTANCE}-engine-gate'),FAKE_LATE_TEARDOWN:'1',FAKE_LATE_PLAIN_SESSION:'1'}};
+      cfg.instances.${GATED}={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_RESEND_GATE:path.join(dir,'${INSTANCE}-engine-gate'),FAKE_LATE_TEARDOWN:'1',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_STOP_PROOF:'1'}};
       // fd-roomclose6-ARB S4 (keyed fold): an engine that has the turn written and then stops it by itself (stopReason cancelled, no Stop pressed)
       cfg.instances.${SELFSTOP}={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SELF_STOP:path.join(dir,'${INSTANCE}-self-stop'),FAKE_LATE_TEARDOWN:'1',FAKE_LATE_PLAIN_SESSION:'1'}};
       cfg.instances.${COORD}={driver:'fakeLateTerminal',environment:{HOLD_PREFIX:'${INSTANCE}-coordhold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_DUMP:path.join(dir,'${INSTANCE}-coord-turns')}};

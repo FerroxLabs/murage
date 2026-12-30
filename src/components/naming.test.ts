@@ -4,7 +4,7 @@
 // are 500–2,500 lines each, and what matters is that the workspace has one
 // word for each idea — not how any one screen lays it out. A second word for
 // the same thing is the defect this file exists to catch.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -35,6 +35,10 @@ function visibleWords(source: string): string[] {
   return found.map((text) => text.trim()).filter(PROSE);
 }
 
+const calendarFiles = readdirSync(new URL("./routines/", import.meta.url))
+  .filter(file => file.endsWith(".tsx") && !file.includes(".test."))
+  .map(file => `./routines/${file}`);
+
 const saysRoom = (file: string) =>
   visibleWords(read(file)).filter((text) => /\broom\b/i.test(text));
 
@@ -42,7 +46,7 @@ describe("a chat with bots is a channel, everywhere", () => {
   it.each([
     "./GroupView.tsx",
     "./Composer.tsx",
-    "./RoutineCalendarPage.tsx",
+    ...calendarFiles,
     "./TeamExportDialog.tsx",
     "./TeamLibraryPanel.tsx",
     "./MemorySettings.tsx",
@@ -69,7 +73,7 @@ describe("a chat with bots is a channel, everywhere", () => {
 });
 
 describe("a bot is a bot, never an agent", () => {
-  it.each(["./RenameTitle.tsx", "./ChatHeader.tsx", "./Sidebar.tsx", "./CallView.tsx", "./CallControls.tsx", "./SpeakButton.tsx", "./ChatView.tsx"])(
+  it.each(["./RenameTitle.tsx", "./ChatHeader.tsx", "./Sidebar.tsx", "./SidebarRowMenus.tsx", "./CallView.tsx", "./CallControls.tsx", "./SpeakButton.tsx", "./ChatView.tsx"])(
     "%s says bot in the words a person reads",
     (file) => {
       expect(visibleWords(read(file)).filter((text) => /\bagents?\b/i.test(text))).toEqual([]);
@@ -81,12 +85,11 @@ describe("a bot is a bot, never an agent", () => {
   });
 
   it("opens one dialog under one name", () => {
-    expect(read("./RenameTitle.tsx")).toContain('title="Bot settings"');
-    expect(read("./RenameTitle.tsx")).toContain('title="Rename bot"');
-    expect(read("./ChatHeader.tsx")).toContain('title="Bot settings"');
-    expect(read("./Sidebar.tsx")).toContain('"Bot settings"');
+    expect(read("./ChatHeader.tsx")).toContain('title={withPossessive(t("chatHeader.allSettings", { name: bot.name }), bot.name)}');
+    expect(read("./SidebarRowMenus.tsx")).not.toContain('"Edit Profile"');
     expect(read("./Sidebar.tsx")).not.toContain('"Edit Profile"');
-    expect(en["chatHeader.usageDetail"]).toContain("Bot settings");
+    // The words behind the bar and the phone menu row for the same window.
+    expect(en["settings.bot.header.title"]).toBe("Bot settings");
   });
 });
 
@@ -101,18 +104,13 @@ describe("skills are skills, and 'Add a skill' opens them", () => {
     // The sidebar opens that bot's window at Skills with the picker open; the
     // window's own button opens the same picker in place. Neither sends the
     // owner to a library behind the window they are in.
-    expect(read("./Sidebar.tsx")).toContain('intent: { section: "skills", addSkill: true }');
+    expect(read("./SidebarRowMenus.tsx")).toContain('intent: { section: "skills", addSkill: true }');
     expect(read("./BotSkillsPanel.tsx")).toContain("onBrowse={() => setAdding(true)}");
     expect(read("./BotSkillsPanel.tsx")).toContain("<SkillPicker");
     expect(settingsPanelSource()).not.toContain('showTeamLibrary", botId: bot.id, view: "skills"');
   });
 
-  it("titles the dialog by where you came from, and says Close", () => {
-    const library = read("./TeamLibraryPanel.tsx");
-    expect(library).toContain('const entryTitle = initialView === "skills" ? "Skills" : initialView === "bots" ? "Templates" : "Library";');
-    expect(library).toContain('aria-label="Close"');
-    expect(library).not.toContain('aria-label="Close teams"');
-  });
+
 });
 
 describe("routines are routines", () => {
@@ -122,20 +120,22 @@ describe("routines are routines", () => {
     expect(read("./shell/RailDoors.tsx")).toContain('routines: "ux.l2a.door.routines"');
     expect(en["ux.l2a.door.routines"]).toBe("Routines");
     expect(sidebar).not.toContain(">Calendar</span>");
-    expect(Object.values(en)).not.toContain("Calendar");
-    expect(read("./RoutineCalendarPage.tsx")).toContain(">Routines</h1>");
+    const { "ux.face-g1b.calendar": calendarTab, ...otherLabels } = en;
+    expect(calendarTab).toBe("Calendar");
+    expect(Object.values(otherLabels)).not.toContain("Calendar");
+    expect(read("./routines/CalendarPage.tsx")).toContain(">Routines</h1>");
   });
 
   it("stops calling the same thing a scheduled task or a calendar event", () => {
     const computer = read("./ComputerPanel.tsx");
     expect(visibleWords(computer).filter((text) => /scheduled tasks?|create schedule/i.test(text))).toEqual([]);
-    const page = read("./RoutineCalendarPage.tsx");
+    const page = calendarFiles.map(read).join("\n");
     expect(visibleWords(page).filter((text) => /calendar event/i.test(text))).toEqual([]);
   });
 
   it("offers Repeat in the quick form, not only under More options", () => {
-    const page = read("./RoutineCalendarPage.tsx");
-    const quick = page.slice(page.indexOf("function QuickComposer("), page.indexOf("function CalendarEventCard("));
+    const page = read("./routines/RoutineEditor.tsx");
+    const quick = page.slice(page.indexOf("function QuickComposer("), page.indexOf("interface RoutineEditorProps"));
     expect(quick).toContain('aria-label="Repeat"');
     expect(quick).toContain('<option value="daily">Daily</option>');
     // and what it chose is what gets saved, not a hardcoded one-off
@@ -153,7 +153,8 @@ describe("connected apps", () => {
       expect(text, key).not.toMatch(/\b(?:cheap|cheaper|discount|wholesale|affordable|free daily allowance)\b/i);
       expect(text, key).not.toMatch(/\d+\+ models/i);
     }
-    expect(panel).toContain(">Connected apps</h2>");
+    expect(en["settings.l1.card.connections.apps"]).toBe("Connected apps");
+
     expect(visibleWords(panel).filter((text) => /\bplugins?\b/i.test(text))).toEqual([]);
   });
 
@@ -190,16 +191,19 @@ describe("the copy quick wins", () => {
     expect(starter).not.toContain("{profile.members} bots ·");
   });
 
-  it("asks about a bot's actions in possessive English", () => {
-    expect(read("./PermissionModeMenu.tsx")).toContain("How should {botName}’s actions be approved?");
+  it("names the chat and the bot whose default applies", () => {
+    const words = JSON.parse(read("../locales/lazy/levels/en.json"));
+    expect(words.title).toBe("Approvals for this chat");
+    expect(words.scope).toBe("This chat only. New chats with {bot} start at {level}.");
   });
 
   it("spells an effort level the same way in both places", () => {
     expect(effortLabel("xhigh")).toBe("X-High");
     expect(effortLabel("medium")).toBe("Medium");
     expect(effortLabel(undefined)).toBe("Default");
-    expect(read("./ModelPickerDialog.tsx")).toContain("{effortLabel(level)}");
-    expect(settingsPanelSource()).toContain("{effortLabel(level)}");
+    // one list of choices for the picker, a bot's settings and new bots (behaviour: effort-label.test.ts)
+    expect(read("./ModelPickerDialog.tsx")).toContain("effortChoices(");
+    expect(settingsPanelSource()).toContain("effortChoices(");
     expect(settingsPanelSource()).not.toContain("(Default: no level is sent)");
   });
 });

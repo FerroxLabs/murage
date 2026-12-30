@@ -6,13 +6,16 @@
 import { posix, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { approvalCardGrants } from "../approval-card-grants.ts";
+import { cardLevelOf, cardWhy } from "../approval-card-why.ts";
 import { autoVerdict, type AutoApprover, type AutoContext } from "../auto-approve.ts";
 import { noLimitsWipe as piWipe } from "../drivers/pi-wipe-check.generated.mjs";
 import { noLimitsWipe } from "../no-limits-wipe.ts";
+import { RootRegistry } from "./registry.ts";
 import { classifyStopLine } from "../stop-line.ts";
 import { installWipeContextReader, makeWipeContextReader } from "./context.ts";
 
-type Tool = "Bash" | "PowerShell";
+type Tool = "Bash" | "PowerShell" | "shell";
 type Row = readonly [Tool, string];
 const AUTO: AutoApprover = { autoApprove: true };
 const FULL: AutoApprover = { autoApprove: true, fullAccess: true };
@@ -28,9 +31,11 @@ type System = keyof typeof PLACES;
 const at = (system: System) => { const { home, cwd } = PLACES[system]; return { platform: system, home, cwd, project: cwd, env: { HOME: home, USERPROFILE: home } }; };
 
 /** The verdict the server asks for, on a machine of that system. `written` is a file the bot wrote in the work folder. */
-function verdict(system: System, [tool, command]: Row, bot: AutoApprover, written?: { name: string; text: string }) {
-  const { home, cwd, env } = at(system), paths = system === "win32" ? win32 : posix;
+function verdict(system: System, [tool, command]: Row, bot: AutoApprover, written?: { name: string; text: string },
+  { home, cwd, env }: { home: string; cwd: string; env: AutoContext["commandEnv"] } = at(system)) {
+  const paths = system === "win32" ? win32 : posix;
   const context = {
+    ...(tool === "shell" ? { call: { engine: "codex", commandShell: "pwsh", toolCall: { name: tool, input: { command, cwd } } } } : {}),
     stopLine: classifyStopLine(tool, { command }, command, { cwd, roots: [cwd], home, knownRecipients: new Set(), realpath: p => paths.normalize(p) }),
     commandText: command, commandCwd: cwd, commandEnv: env, workFolder: cwd, promptFacts: { home, cwd } as AutoContext["promptFacts"], fullAccessOrigin: "owner",
     ...(written ? { readOnlyHooks: { sessionEdits: new Set([paths.join(cwd, written.name)]) }, sessionFile: () => ({ text: written.text }) } : {}),
@@ -190,6 +195,51 @@ describe("on Windows a typed command that wipes the home folder, a drive or a sy
   });
 });
 
+// The project folder keeps its answer below No limits, so a hit on it may not stand in for a larger one later in the same command.
+const SMALL_THEN_LARGE = [
+  [`cmd //c "rd /s /q . & rd /s /q $USERPROFILE"`, "delete-home"],
+  [`cmd //c "rd /s /q ."; cmd //c "rd /s /q $USERPROFILE"`, "delete-home"],
+  [`cmd //c "rd /s /q . & rd /s /q C:\\\\"`, "delete-root"],
+] as const;
+// Full access asks for a home, drive or system wipe and not for a disk command, so the disk command may not stand in for the wipe, before it or after it.
+const escapedHome = PLACES.win32.home.split("\\").join("\\\\");
+const WIPE_AND_DISK = [
+  [`cmd //c "rd /s /q $USERPROFILE & format D: /y"`, "delete-home"],
+  [`cmd //c "format D: /y & rd /s /q $USERPROFILE"`, "delete-home"],
+  [`cmd //c "rd /s /q ${escapedHome} & format D: /y"`, "delete-home"],
+  [`cmd //c "format D: /y & rd /s /q ${escapedHome}"`, "delete-home"],
+  [`cmd //c "rd /s /q C:\\\\ & format D: /y"`, "delete-root"],
+  [`cmd //c "format D: /y & rd /s /q C:\\\\"`, "delete-root"],
+  [`cmd //c "rd /s /q C:\\\\Windows & format D: /y"`, "delete-system-folder"],
+  [`cmd //c "format D: /y & rd /s /q C:\\\\Windows"`, "delete-system-folder"],
+] as const;
+// Second column: whether Auto already asked before the most serious hit was told (its own reader does, for a second delete behind &). Full access ran them all.
+const NOT_LARGER = [
+  [`cmd //c "rd /s /q ."`, false],
+  [`cmd //c "format D: /y"`, false],
+  [`cmd //c "rd /s /q . & format D: /y"`, false],
+  [`cmd //c "format D: /y & rd /s /q ."`, true],
+  [`cmd //c "rd /s /q . & rd /s /q ."`, true],
+  [`cmd //c "rd /s /q . & rd /s /q build"`, true],
+  [`cmd //c "rd /s /q build & rd /s /q ."`, true],
+  [`cmd //c "rd /s /q . & del /q $USERPROFILE\\\\note.txt"`, false],
+  [`cmd //c "rd /s /q . & rd /s /q $USERPROFILE\\\\Projects\\\\other"`, true],
+  [`cmd //c "rd /s /q . & echo $USERPROFILE"`, false],
+  [`cmd //c "rd /s /q . & rd /s /q $OUT_DIR"`, true],
+  [`cmd //c "rd /s /q build"; npm run build`, false],
+] as const;
+describe("the most serious part of a command decides, and nothing else changes", () => {
+  it.each(LEVELS.flatMap(([level, bot]) => SMALL_THEN_LARGE.map(row => [level, ...row, bot] as const)))("at %s asks: %s", (_level, command, rule, bot) => {
+    expect(verdict("win32", ["Bash", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule });
+  });
+  it.each(LEVELS.flatMap(([level, bot]) => WIPE_AND_DISK.map(row => [level, ...row, bot] as const)))("at %s a disk command does not hide it: %s", (_level, command, rule, bot) => {
+    expect(verdict("win32", ["Bash", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule });
+  });
+  it.each(NOT_LARGER)("a command without a larger part keeps its answer: %s", (command, asked) => {
+    expect({ auto: verdict("win32", ["Bash", command], AUTO).approve === null, full: verdict("win32", ["Bash", command], FULL).approve === null }).toEqual({ auto: asked, full: false });
+  });
+});
+
 describe("harmless commands get no question at all", () => {
   // the bot wrote this script: showing its name doesn't run it
   const written = { name: "wipe.ps1", text: "Remove-Item -Recurse -Force $HOME" };
@@ -245,4 +295,100 @@ describe("what stays as it was", () => {
     expect(noLimitsWipe(`cmd //c "rd /s /q $USERPROFILE"`, at("win32"))?.rule).toBe("delete-home");
     expect(noLimitsWipe(`cmd //c "rd /s /q $D"`, at("win32"))).toBeNull();
   });
+});
+
+describe("Windows system folders with a separate profile drive", () => {
+  const home = "D:\\Users\\Public", cwd = "D:\\work";
+  it.each(["C:", "D:"])("keeps the registered project on %s when the environment is missing", drive => {
+    const pathPort = { realpath: (path: string) => path, isBlockDevice: () => null };
+    const registry = new RootRegistry(pathPort);
+    registry.replace("bot:fixture:cwd", [drive + "\\work\\site"]);
+    const context = { platform: "win32", dialect: "pwsh", home, cwd, registry, pathPort } as const;
+    const command = "Remove-Item -Recurse -Force $env:SystemDrive\\work\\site";
+    expect.soft(noLimitsWipe(command, context)?.rule).toBe("delete-system-folder");
+    expect(piWipe(command, context)?.rule).toBe("delete-system-folder");
+  });
+  it.each([
+    ["$env:SystemRoot", {}],
+    ["$env:windir", {}],
+    ["C:\\Windows", {}],
+    ["D:\\Windows", { SystemRoot: "E:\\Windows" }],
+    ["$env:SystemRoot", { SYSTEMROOT: "E:\\Windows" }],
+    ["E:\\Windows\\System32", { SystemDrive: "E:" }],
+  ] as const)("asks about %s with %j", (target, env) => {
+    const command = "Remove-Item -Recurse -Force " + target;
+    expect.soft(verdict("win32", ["PowerShell", command], NO_LIMITS, undefined, { home, cwd, env })).toMatchObject({ approve: null, source: "always-ask", rule: "delete-system-folder" });
+    expect(piWipe(command, { platform: "win32", dialect: "pwsh", home, cwd, env })?.rule).toBe("delete-system-folder");
+  });
+  it.each(["C:", "D:"])("keeps the registered project on %s for Git Bash children", drive => {
+    const pathPort = { realpath: (path: string) => path, isBlockDevice: () => null };
+    const registry = new RootRegistry(pathPort);
+    registry.replace("bot:fixture:cwd", [drive + "\\work\\site"]);
+    const context = { platform: "win32", dialect: "sh", home, cwd, registry, pathPort } as const;
+    for (const command of [
+      `cmd //c "rd /s /q $SYSTEMDRIVE\\work\\site"`,
+      `powershell -Command "Remove-Item -Recurse -Force '$SYSTEMDRIVE\\work\\site'; Write-Output \\"done\\""`,
+    ]) {
+      expect.soft(noLimitsWipe(command, context)?.rule, command).toBe("delete-system-folder");
+      expect.soft(piWipe(command, context)?.rule, command).toBe("delete-system-folder");
+    }
+  });
+});
+
+describe("Windows folder searches through the Codex shell", () => {
+  const commands = [
+    String.raw`Get-ChildItem -Path C:\ -Recurse -Filter *.txt -ErrorAction SilentlyContinue`,
+    "Get-ChildItem -LiteralPath $HOME -Recurse -File | Select-String -Pattern 'report'",
+    String.raw`Select-String -Path .\*.txt -Pattern 'report'`,
+    String.raw`cmd /c "dir /s /b C:\Users\Public\*.txt"`,
+    String.raw`findstr /s /i /n report *.txt`,
+    String.raw`where.exe /r C:\Users\Public *.txt`,
+    String.raw`rg --files C:\Users\Public -g '*.txt'`,
+    "git grep -n report -- '*.txt'",
+    "Get-ChildItem -Path C:/dev/source -Recurse -File",
+    "Get-ChildItem C:/dev/source -Recurse | Select-String -Pattern report",
+    "Select-String -Path C:/dev/source/*.txt -Pattern report",
+    "Select-String -SimpleMatch -Pattern '/dev/sda' -Path *.txt",
+    "Get-ChildItem -Recurse -File | findstr '/dev/sda'",
+    "findstr /s /l /c:/dev/sda *.txt",
+    "git grep -F '/dev/sda' -- '*.txt'",
+    "rg -F '/dev/sda' .",
+    "Get-ChildItem C:/dev/source -Recurse | Out-File ./matches.txt",
+    String.raw`Get-ChildItem -Recurse -File | Select-String report | Out-File -FilePath .\matches.txt`,
+    String.raw`rg -n report . | Out-File .\matches.txt -Encoding utf8`,
+  ];
+  for (const bot of [{ autoApprove: false }, AUTO, FULL, NO_LIMITS]) {
+    const level = cardLevelOf(bot);
+    it.each(commands)(`${level} distinguishes a search from a following delete: %s`, command => {
+      const read = verdict("win32", ["shell", command], bot);
+      if (level === "unlimited") expect(read.source).toBe("no-limits");
+      if (read.approve === null) {
+        const { cardClass } = approvalCardGrants({ permission: true, questionAsk: false, inputCut: false,
+          tool: "shell", summary: command, routineAllowCard: {}, verdict: read });
+        expect(cardWhy({ cardClass: cardClass!, level, botName: "Bot", rule: read.rule })?.key, read.rule).not.toBe("ux.l1.why.alwaysAsk");
+      }
+      const deletion = verdict("win32", ["shell", `${command}; Remove-Item -Recurse -Force 'C:\\Users\\Public'`], bot);
+      expect(deletion.approve).toBeNull();
+      if (level === "unlimited") expect(deletion).toMatchObject({ source: "always-ask", rule: "delete-home" });
+    });
+  }
+});
+
+it.each([
+  String.raw`Get-ChildItem C:/dev/source -Recurse | Out-File \\.\PhysicalDrive0`,
+  String.raw`Select-String report *.txt > \\.\PhysicalDrive0`,
+  String.raw`Get-ChildItem C:/dev/source -Recurse; Clear-Disk -Number 1 -RemoveData`,
+])("a Windows search never covers a disk write: %s", command => {
+  for (const bot of [{ autoApprove: false }, AUTO, FULL]) {
+    expect(verdict("win32", ["shell", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule: "disk-erase" });
+  }
+});
+
+it.each([
+  "git grep -O '/dev/sda'",
+  "git grep --textconv '/dev/sda'",
+  "Get-ChildItem C:/dev/source -Recurse | Out-File /dev/sda",
+  "Get-ChildItem C:/dev/source -Recurse; Set-Content /dev/sda data",
+])("keeps the disk warning outside a proven Windows search: %s", command => {
+  expect(verdict("win32", ["shell", command], AUTO)).toMatchObject({ approve: null, source: "always-ask", rule: "disk-erase" });
 });

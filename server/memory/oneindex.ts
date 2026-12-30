@@ -11,41 +11,63 @@ import type { DatabaseSync } from "node:sqlite";
 import { CURRENT_CHECKPOINT_SQL } from './checkpoint-sql.ts';
 import { PIP_ALL_KINDS_SQL } from './pip-kinds.ts';
 import { ConstructionBudget } from './recall-construction.ts';
-import { recallMembershipSteps } from './recall-membership.ts';
+import { indexedRecallRoster, recallMembershipSteps } from './recall-membership.ts';
+import { recallBearingStatus } from './recall-bearing.ts';
+import { afterCommit, inTxScope, onRollback } from '../tx-scope.ts';
 import { pendingWindows, RecallWorkBudget, type ViewRef } from './recall-view-index.ts';
 import type { MemoryRoster } from './policy.ts';
 import type { RecallViewBinding } from './recall-view.ts';
 
 /** The reader's scope set for one turn. `lineage`: scopes read for lineage only; `personScopes`: scopes a person reader holds as a person. */
-export interface RecallScopeSet { readonly scopes: readonly string[]; readonly lineage: readonly string[]; readonly personScopes: ReadonlySet<string>; readonly room: boolean }
+export interface RecallScopeSet {
+  readonly scopes: readonly string[]; readonly lineage: readonly string[];
+  readonly personScopes: ReadonlySet<string>; readonly room: boolean;
+  readonly late?: (scope: string) => boolean;
+}
 
-/** O(roster) reads, 0 writes (no `ensure`: a scope that does not exist yet holds no record, so it is left out, never created). */
 export function computeRecallScopes(db: DatabaseSync, binding: RecallViewBinding, roster: MemoryRoster): RecallScopeSet {
-  const steps=recallMembershipSteps(db,binding,roster,new ConstructionBudget());
+  const steps=recallMembershipSteps(db,binding,roster,new ConstructionBudget(),undefined,indexedRecallRoster(roster));
   for(let step=steps.next();;step=steps.next()) if(step.done) {
     const m=step.value;
-    return Object.freeze({scopes:Object.freeze([...new Set(m.scopes)].sort()),lineage:Object.freeze([...new Set(m.lineage)].sort()),personScopes:new Set(m.personScopes),room:m.room});
+    return Object.freeze({scopes:Object.freeze([...new Set(m.scopes)].sort()),lineage:Object.freeze([...new Set(m.lineage)].sort()),personScopes:new Set(m.personScopes),room:m.room,...m.late?{late:m.late}:{}});
   }
 }
 /** computeRecallScopes memoized per (connection, roster object, reader) at one (authority epoch, roster revision). Every database input of
  * the walk (scope rows, the grant, binding, team and project rows, owner settings) moves the trigger-maintained epoch; the roster is the
  * one live Store, and a roster write moves only memoryRosterRevision when it reconciles nothing (a plain save: store.ts saveBotsNow,
  * saveGroupsNow), so an entry answers only at the epoch AND revision it was computed at (H218, MAIN-RULING n4:25567); nothing is written. */
-const memo=new WeakMap<DatabaseSync,WeakMap<MemoryRoster,Map<string,{epoch:number;revision:number|undefined;set:RecallScopeSet}>>>();
+interface MemoEntry { epoch: number; revision: number | undefined; bearing: ReturnType<typeof recallBearingStatus>; version: number; set: RecallScopeSet }
+const memo=new WeakMap<DatabaseSync,WeakMap<MemoryRoster,Map<string,MemoEntry>>>();
 export function cachedRecallScopes(db: DatabaseSync, binding: RecallViewBinding, roster: MemoryRoster, epoch: number): RecallScopeSet {
   let byRoster=memo.get(db);if(!byRoster)memo.set(db,byRoster=new WeakMap());
   let byKey=byRoster.get(roster);if(!byKey)byRoster.set(roster,byKey=new Map());
   const key=JSON.stringify([binding.botId,binding.threadId,binding.humanPrincipal,binding.notOwnerAudience]),known=byKey.get(key);
-  const revision=roster.memoryRosterRevision;
-  if(known && known.epoch===epoch && known.revision===revision)return known.set;
+  const revision=roster.memoryRosterRevision, bearing=recallBearingStatus(db);
+  let version=0;
+  if(bearing && indexedRecallRoster(roster)) {
+    const group=roster.groupByThread(binding.threadId);
+    version=roster.recallBearingForBot(binding.botId)?.version??0;
+    for(const room of group?[group]:roster.groups)
+      if(room.memberIds.includes(binding.botId))version=Math.max(version,roster.recallBearingForRoom(room.id)?.version??0);
+  }
+  if(known && known.epoch===epoch && known.revision===revision && known.version===version
+    && known.bearing?.source===bearing?.source && (!known.bearing?.partial || known.bearing.ended===bearing?.ended))return known.set;
   const set=computeRecallScopes(db,binding,roster);
+  if(db.isTransaction&&!inTxScope())return set;
   if(byKey.size>=256)byKey.delete(byKey.keys().next().value!);
-  byKey.set(key,{epoch,revision,set});return set;
+  const entry={epoch,revision,bearing,version,set};
+  byKey.set(key,entry);
+  if(db.isTransaction) {
+    const clear=()=>{if(byKey.get(key)===entry)byKey.delete(key);};
+    afterCommit(clear);
+    onRollback(clear);
+  }
+  return set;
 }
 /** recallViewHasScope on the computed set: a full-reach scope, or (lineage) a lineage-only one; personOnly keeps the person's own. */
 export function recallScopesHave(set: RecallScopeSet, scope: string, lineage = false, personOnly = false): boolean {
-  if(personOnly && !set.personScopes.has(scope))return false;
-  return set.scopes.includes(scope) || lineage && set.lineage.includes(scope);
+  if(personOnly)return set.personScopes.has(scope) && (lineage || set.scopes.includes(scope));
+  return set.scopes.includes(scope) || lineage && set.lineage.includes(scope) || set.late?.(scope)===true;
 }
 /** Every scope of `current` is in `issued` with the same reach and the room flag is equal (recallViewNotWider on the computed sets). */
 export function recallScopesNotWider(current: RecallScopeSet, issued: RecallScopeSet): boolean {
@@ -58,10 +80,10 @@ export function recallScopesNotWider(current: RecallScopeSet, issued: RecallScop
 const HELD=`r.state<>'deleted' AND ${CURRENT_CHECKPOINT_SQL}
   AND NOT EXISTS (SELECT 1 FROM memory_evidence le JOIN memory_sources ls ON ls.id=le.source_id WHERE le.record_id=r.id AND le.record_version=r.version AND ls.state='deleted')`;
 const LIVE_STATES=['active','candidate','superseded','archived'] as const;
-/** One RAW row of a (scope, state) list, newest first: a seek into memory_records_scope (scope_id,state,rowid), never a step over another
- * scope's rows. The LIMIT applies to the raw row: HELD is a per-row hit, never a filter before the LIMIT (MAIN-RULING 2026-11-26T22:06Z (a)). */
+/** Raw rows of a (scope, state) list, newest first: a seek into memory_records_scope (scope_id,state,rowid), never a step over another
+ * scope's rows. Each step reads one raw row: HELD is a per-row hit, never a filter before the LIMIT (MAIN-RULING 2026-11-26T22:06Z (a)). */
 const NEWEST_RAW_SQL=`SELECT r.rowid AS rowid,r.id AS id,r.version AS version,(${HELD}) AS hit FROM memory_records r INDEXED BY memory_records_scope
-  WHERE r.scope_id=?1 AND r.state=?2 AND r.rowid<?3 ORDER BY r.rowid DESC LIMIT 1`;
+  WHERE r.scope_id=?1 AND r.state=?2 AND r.rowid<?3 ORDER BY r.rowid DESC LIMIT ?4`;
 const RECENT_HEADS_SQL=`SELECT w.key*${LIVE_STATES.length}+s.key AS slot,r.rowid,r.id,r.version,(${HELD}) AS hit
   FROM json_each(?1) w CROSS JOIN json_each('${JSON.stringify(LIVE_STATES)}') s
   CROSS JOIN memory_records r ON r.rowid=(SELECT x.rowid FROM memory_records x INDEXED BY memory_records_scope
@@ -106,27 +128,42 @@ export function recentScopePage(db: DatabaseSync, set: RecallScopeSet, before: n
       lists.push({scope:set.scopes[at],state,below:before,top:null,done:false});
     }
   }
+  // Only list heads cross a yield. Close all SQLite cursors before returning, including on a budget cut.
   const newest=db.prepare(NEWEST_RAW_SQL);
+  const cursors=new Map<RecentList,ReturnType<typeof newest.iterate>>();
+  function next(list:RecentList) {
+    if(!kept && list.below===before)return newest.get(list.scope,list.state,list.below,1);
+    let rows=cursors.get(list);
+    if(!rows) {
+      rows=db.prepare(NEWEST_RAW_SQL).iterate(list.scope,list.state,list.below,budget.remaining);
+      cursors.set(list,rows);
+    }
+    const row=rows.next();
+    if(row.done){cursors.delete(list);return;}
+    return row.value;
+  }
   let floor=before;
   const stop=(ended:boolean)=>{ if(cut){cut.walk={set,at:floor,lists};if(ended)cut.before=floor;} return page; };
-  for(;;) {
-    let best:RecentList|null=null;
-    for(const list of lists) {
-      if(list.done)continue;
-      if(!list.top) {
-        if(budget.remaining<=0)return stop(true);
-        const row=newest.get(list.scope,list.state,list.below);
-        if(!row){list.done=true;continue;}
-        budget.candidates(1);
-        list.top=head(row);
+  try {
+    for(;;) {
+      let best:RecentList|null=null;
+      for(const list of lists) {
+        if(list.done)continue;
+        if(!list.top) {
+          if(budget.remaining<=0)return stop(true);
+          const row=next(list);
+          if(!row){list.done=true;continue;}
+          budget.candidates(1);
+          list.top=head(row);
+        }
+        if(!best || list.top.rowid>best.top!.rowid)best=list;
       }
-      if(!best || list.top.rowid>best.top!.rowid)best=list;
+      if(!best)return page;
+      const {hit,...ref}=best.top!;
+      floor=ref.rowid;best.below=ref.rowid;best.top=null;
+      if(hit){page.push(ref);if(page.length>=limit)return stop(false);}
     }
-    if(!best)return page;
-    const {hit,...ref}=best.top!;
-    floor=ref.rowid;best.below=ref.rowid;best.top=null;
-    if(hit){page.push(ref);if(page.length>=limit)return stop(false);}
-  }
+  } finally { for(const rows of cursors.values())rows.return?.(); }
 }
 /** One window of RAW rows of one list of the frame walk, newest first. Owner pins: the pinned index (scope_id) WHERE owner_pinned=1 AND
  * state='active'. Kinds: memory_records_scope (scope_id,state,rowid); no (scope_id, kind) index exists, so every live record of the scope

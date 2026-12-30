@@ -85,9 +85,10 @@ function world() {
     bootAt: Date.now(), TURN_INTERRUPTED_NOTE, directTurnLiveAtRecovery: () => false,
     // the drain holds a line the Forget recorded before it starts (42b3c9f01b5 FORGET FENCE SENDS-2/3/5): the real record reader on the real db
     database, forgottenForEngine,
+    holdMovedSends: () => false, meantFor: () => undefined, typedNow: undefined, // none of these chats is on a limit backup
   };
   // 1.0.27 full disk: what a chat still owes the database is settled first, by index.ts's own code on the real store
-  Object.assign(env, { isLowDisk, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
+  Object.assign(env, { isLowDisk, storeUnstoredLine: () => {}, waitsForDiskRoom: () => false, settleOwedEndsSoon: () => {}, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
   // 1.0.27: a typed message asks whether an earlier engine of the chat may still be left (SendStore.startHeld); this is a desktop
   Object.assign(env, { cloudHome: false });
   for (const name of ["owedSendKey", "unconfirmedSendError", "notRecordedError", "typedStartHeld"]) {
@@ -95,6 +96,7 @@ function world() {
     expect(node, name).toBeDefined(); env[name] = evaluate(`return (${node.initializer!.getText(ast)});`, env);
   }
   env.settleOwedSends = fn("settleOwedSends", env);
+  env.directSendMustWait = fn("directSendMustWait", env);
   const drain = fn("drainQueuedSends", env); env.drainQueuedSends = drain;
   const admit = fn("admitDirectSend", env);
   const run = async () => {

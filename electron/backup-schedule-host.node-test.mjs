@@ -51,6 +51,85 @@ function fixture(overrides={}){
     async arm(){await this.enable();now=Date.parse("2026-09-13T09:01:00Z");await controller.tick();},
     cleanup(){controller.stopPolling();safeWipeSync(root);}};
 }
+for (const action of ["daily", "prepared", "runNow", "requestUpgrade", "selectReferences", "setUpBackups", "resumeOffline", "verifyUpgrade", "configure", "runClosedDue"]) {
+  test(`tool readiness on ${action} waits for verification before proceeding`, async () => {
+    const f = fixture();
+    try {
+      const candidate = updateCandidate();
+      if (action === "resumeOffline") await f.arm();
+      else if (action === "verifyUpgrade") {
+        await f.enable(true);
+        await f.controller.requestUpgrade(candidate);
+        await f.create().resumeOffline();
+      } else if (action === "configure") await f.controller.selectReferences();
+      else if (!["selectReferences", "setUpBackups"].includes(action)) {
+        await f.enable(action === "requestUpgrade", action === "runClosedDue");
+        f.setNow(Date.parse("2026-09-13T09:01:00Z"));
+      }
+      const gate = Promise.withResolvers();
+      let ready = action === "prepared";
+      const host = f.create({
+        supported: () => ready, checking: () => !ready,
+        ...(action === "prepared" && { prepare: async () => { ready = false; return async () => {}; } }), assertClosedStartup: async () => {},
+        verifyEncrypted: async () => { await gate.promise; ready = true; },
+      });
+      const status = await host.status();
+      const run = {
+        daily: () => host.tick(), prepared: () => host.tick(), runNow: () => host.runNow(status.revision),
+        requestUpgrade: () => host.requestUpgrade(candidate), verifyUpgrade: () => host.verifyUpgrade(candidate),
+        selectReferences: () => host.selectReferences(), setUpBackups: () => host.setUpBackups({ existingKey: true }),
+        resumeOffline: () => host.resumeOffline(), runClosedDue: () => host.runClosedDue(),
+        configure: () => host.configure(0, { ...choices, preUpgrade: true, allowIdleRestart: true,
+          ...Object.fromEntries(["installationRef", "destinationRef", "recoveryRef"].map(key => [key, status.refs[key]])) }),
+      };
+      const before = f.calls.slice();
+      let settled = false;
+      const result = run[action]().catch(error => ({ error: error.message })).finally(() => { settled = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual({ settled, calls: f.calls }, { settled: false, calls: before });
+      gate.resolve();
+      const answer = await result;
+      host.stopPolling();
+      assert.equal(answer?.error ?? null, null);
+      if (["daily", "prepared", "runNow", "requestUpgrade"].includes(action)) assert.equal(f.coordinator().status().phase, "handoff-armed");
+      else if (action === "verifyUpgrade") assert.equal(answer.candidate.candidateId, candidate.candidateId);
+      else if (["resumeOffline", "runClosedDue"].includes(action)) assert.ok(f.coordinator().status().lastVerified);
+      else if (action === "configure") assert.equal(answer.enabled, true);
+      else assert.ok(answer.refs);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("failed readiness stays closed and a fresh runNow can try again", async () => {
+  const f = fixture();
+  try {
+    await f.enable();
+    let attempts = 0, ready = false;
+    const host = f.create({ supported: () => ready, verifyEncrypted: async () => {
+      if (++attempts === 1) throw Error("BACKUP_UNAVAILABLE");
+      ready = true;
+    } });
+    const status = await host.status();
+    assert.equal(attempts, 0);
+    await assert.rejects(host.runNow(status.revision), /BACKUP_UNAVAILABLE/);
+    assert.deepEqual({ attempts, calls: f.calls }, { attempts: 1, calls: [] });
+    await host.runNow(status.revision);
+    assert.deepEqual(f.calls, ["prepare", "cleanup", "backup"]);
+  } finally { f.cleanup(); }
+});
+
+test("Stop during tool readiness keeps the armed backup from starting capture", async () => {
+  const f = fixture();
+  try {
+    await f.arm();
+    f.calls.length = 0;
+    let ready = false;
+    const host = f.create({ supported: () => ready, verifyEncrypted: async () => { host.noteStop(); ready = true; } });
+    await host.resumeOffline().catch(() => {});
+    assert.deepEqual({ ready, captured: f.calls.includes("capture"), verified: !!host.internalStatus().lastVerified }, { ready: true, captured: false, verified: false });
+  } finally { f.cleanup(); }
+});
+
 test("destination permission failure keeps its named code through the host and coordinator",async()=>{
   const f=fixture();try{
     await f.arm();
@@ -151,7 +230,7 @@ function recoveryReturn(host,onReturn){
   const controller=createInstallationRecoveryController({isTrustedSender:()=>true,isAvailable:()=>true,retry});
   const elements=new Map();
   const context={document:{documentElement:{dataset:{}},querySelectorAll:()=>[],getElementById:id=>{
-    if(!elements.has(id))elements.set(id,{dataset:{}});return elements.get(id);
+    if(!elements.has(id))elements.set(id,{dataset:{},focus(){assert.equal(id,"page-heading");}});return elements.get(id);
   }}};
   vm.createContext(context);
   vm.runInContext(readFileSync(new URL("./recovery/messages.js",import.meta.url),"utf8"),context);
@@ -498,6 +577,7 @@ test("pre-upgrade rotated, missing or mismatched receipt stays pending without i
 test("pre-upgrade explicit return preserves receipt and a new owner request creates fresh capture identity",async()=>{
   const f=fixture();try{await f.enable(true);await f.controller.requestUpgrade(updateCandidate());await f.create().resumeOffline();const old=f.coordinator().status().job;
     f.create().returnUpgradeToWorkspace();assert.equal(f.coordinator().status().phase,"upgrade-cancelled");assert.deepEqual(f.coordinator().status().job.receipt,old.receipt);
+    f.setNow(old.receipt.verifiedAt+86400001);
     await f.create().requestUpgrade(updateCandidate());assert.notEqual(f.coordinator().status().job.id,old.id);await f.create().resumeOffline();assert.equal(f.calls.filter(x=>x==="capture").length,2);
   }finally{f.cleanup();}
 });
@@ -538,7 +618,7 @@ test("closed owner, locked store, missing key and changed destination refuse cap
     await f.enable(false,true);f.setNow(Date.parse("2026-09-13T09:01:00Z"));
     if(mode==="key")rmSync(f.keyFile);if(mode==="destination"){renameSync(f.destination,f.destination+"-original");mkdirSync(f.destination);}
     const closed=f.create({assertClosedStartup:mode==="unproven"?undefined:async()=>{if(mode==="owner")throw Object.assign(Error("owner busy"),{code:"BACKUP_CLOSED_BUSY"});},...(mode==="locked"?{readProtected:async()=>{throw Error("private locked store diagnostic");}}:{})});
-    const result=await closed.runClosedDue();assert.equal(result.status,mode==="owner"?"busy":["key","destination"].includes(mode)?"needs-review":"unavailable");assert.equal(f.calls.includes("capture"),false);
+    const result=await closed.runClosedDue();assert.equal(result.status,mode==="owner"?"busy":mode==="key"?"not-due":mode==="destination"?"needs-review":"unavailable");assert.equal(f.calls.includes("capture"),false);
     assert.deepEqual(f.coordinator().status().lastClosedResult,result);assert.equal(JSON.stringify(result).includes("private"),false);
   }finally{f.cleanup();}}
 });
@@ -603,7 +683,7 @@ test("real isolated private worker verifies an encrypted handoff under delegated
       const exit=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{void child.terminate().then(()=>reject(Error("fixture timeout")));},30000);child.once("error",error=>{diagnostic.workerErrorCode=typeof error.code==="string"&&/^ERR_[A-Z0-9_]{1,100}$/.test(error.code)?error.code:null;clearTimeout(timer);reject(error);});child.once("exit",code=>{diagnostic.exitCode=code;diagnostic.stages.push("worker-exited");clearTimeout(timer);resolve(code);});});
       diagnostic.privateLogDetected=logs.includes("AGE-SECRET")||logs.includes("FAKE-CREDENTIAL-CANARY");assert.equal(logs.includes("AGE-SECRET"),false);assert.equal(logs.includes("FAKE-CREDENTIAL-CANARY"),false);assert.equal(exit,0);assert.equal(inputs,1);assert.equal(result?.ok,true);assert.throws(()=>acquireDataDirLease(data.data));diagnostic.stages.push("worker-result-verified");return result;
     }});
-    await next.resumeOffline();const s=f.coordinator().status();assert.equal(s.phase,"return-pending");assert.equal(digest(readFileSync(path.join(f.destination,s.job.id+".age"))),s.lastVerified.sha256);assert.equal(readFileSync(path.join(data.data,"config.json")).equals(original),true);next.completeReturn();assert.equal(f.coordinator().status().phase,"returned");diagnostic.stages.push("host-return-verified");success=true;
+    await next.resumeOffline();const s=f.coordinator().status();assert.equal(s.phase,"return-pending");assert.equal(digest(readFileSync(path.join(f.destination,s.job.id+".age"))),s.lastVerified.sha256);assert.deepEqual([s.lastSkipped?.count,s.lastSkipped?.items],[0,[]],"the real worker says that nothing was left out");assert.equal(readFileSync(path.join(data.data,"config.json")).equals(original),true);next.completeReturn();assert.equal(f.coordinator().status().phase,"returned");diagnostic.stages.push("host-return-verified");success=true;
   }finally{owner?.release();rmSync(f.keyFile,{force:true});console.log("B21 safe worker diagnostic:",JSON.stringify(diagnostic));if(success){f.cleanup();safeWipeSync(data.parent);}else{writeFileSync(path.join(f.root,"safe-worker-diagnostic.json"),JSON.stringify(diagnostic),{mode:0o600});f.controller.stopPolling();console.error("B21 isolated failure artifacts retained:",f.root,data.parent);}}
 });
 test("back up now hands off through the armed restart and records the receipt a daily run would",async()=>{
@@ -960,9 +1040,8 @@ test("a folder the backup can't use is refused at folder choice, before anything
 });
 // D3 (0.1.60 Windows re-test 3): with the backup folder or the recovery key
 // gone, Back up now said only "Backup settings could not be updated" and a
-// due daily backup waited silently as "busy". Both now stop for review with
-// the named reason, which the Inbox and one notification carry.
-for(const [what,code] of [["folder","BACKUP_FOLDER_MISSING"],["key","BACKUP_RECOVERY_KEY_MISSING"]])test(`a missing backup ${what} is named, recorded for review and announced (daily and Back up now)`,async()=>{
+// due daily backup waited silently as "busy". Both now name the missing item and wait for it.
+for(const [what,code] of [["folder","BACKUP_FOLDER_MISSING"],["key","BACKUP_RECOVERY_KEY_MISSING"]])test(`a missing backup ${what} is named and waits for reconnection (daily and Back up now)`,async()=>{
   for(const occasion of ["daily","manual"]){
     let announced=0,controller;const f=fixture();
     try{
@@ -972,20 +1051,15 @@ for(const [what,code] of [["folder","BACKUP_FOLDER_MISSING"],["key","BACKUP_RECO
       for(let attempt=0;attempt<100&&controller.isPreparing();attempt++)await new Promise(resolve=>setImmediate(resolve));f.calls.length=0;
       const moved=`${what==="folder"?f.destination:f.keyFile}.moved`;renameSync(what==="folder"?f.destination:f.keyFile,moved);
       if(occasion==="daily"){f.setNow(Date.parse("2026-09-13T09:01:00Z"));await controller.tick();}
-      else if(what==="folder")await controller.runNow(f.coordinator().status().revision);
-      else await assert.rejects(controller.runNow(f.coordinator().status().revision),new RegExp(`^Error: ${code}$`));
+      else await controller.runNow(f.coordinator().status().revision);
       const s=f.coordinator().status();
-      if(what==="folder"){
-        assert.equal(s.phase,"waiting",occasion);assert.equal(s.reviewReason,undefined);
-        assert.equal(s.captureFailure,undefined);assert.equal(s.waiting.code,code);
-        assert.equal(announced,0,occasion);assert.deepEqual(f.calls,[],"nothing was prepared or relaunched");
-        assert.equal((await controller.status()).waiting.cause,"drive");continue;
-      }
-      assert.equal(s.phase,"needs-review",occasion);assert.equal(s.reviewReason,"references-unavailable");
-      assert.deepEqual(s.captureFailure,{stage:"references",code});
-      assert.equal(announced,1,occasion);assert.deepEqual(f.calls,[],"nothing was prepared or relaunched");
-      assert.match(captureFailureSentence(s.captureFailure),what==="folder"?/couldn't find your backup folder/:/couldn't find your recovery key/);
-      assert.equal((await controller.status()).lastError??code,code);
+      assert.equal(s.phase,"waiting",occasion);assert.equal(s.reviewReason,undefined);
+      assert.equal(s.captureFailure,undefined);assert.equal(s.waiting.code,code);
+      assert.equal(announced,what==="key"?1:0,occasion);assert.deepEqual(f.calls,[],"nothing was prepared or relaunched");
+      assert.equal((await controller.status()).waiting.cause,"drive");
+      assert.match(captureFailureSentence({stage:"references",code}),what==="folder"?/couldn't find your backup folder/:/couldn't find your recovery key/);
+      renameSync(moved,what==="folder"?f.destination:f.keyFile);
+      await f.create().tick();assert.equal(f.coordinator().status().phase,"handoff-armed");
     }finally{controller?.stopPolling?.();f.cleanup();}
   }
 });
@@ -1386,7 +1460,7 @@ const inbox=f=>{const posted=[],shown=[],userData=path.join(f.root,"user-data");
   return{posted,shown,announce:status=>announceBackupFailure({status,userData,post:async body=>{posted.push(body);return body.action==="report"?{reported:true,sentence:"said"}:{cleared:true};},showNotice:sentence=>shown.push(sentence)})};};
 const restart=async f=>{const host=f.create();await host.tick();return host;};
 
-test("BACKUP-SILENT-STOP: one crash mid-capture stops the schedule and the owner is told, with the reason in plain words",async()=>{
+test("BACKUP-SILENT-STOP: one crash mid-capture keeps a silent retry row with the reason in plain words",async()=>{
   const f=fixture();try{await f.arm();crashMidCapture(f);const notices=inbox(f);
     // The commit that finds the crash is the one the desktop announces on.
     const stops=[];const host=f.create({coordinator:new BackupCoordinator({stateDirectory:path.join(f.root,"control"),now:()=>Date.parse("2026-09-13T09:02:00Z"),onCommitted:state=>stops.push(backupStopCommitted(state))})});
@@ -1394,22 +1468,22 @@ test("BACKUP-SILENT-STOP: one crash mid-capture stops the schedule and the owner
     const status=host.internalStatus();
     assert.equal(status.phase,"needs-review");assert.equal(status.reviewReason,"interrupted");assert.equal(status.enabled,true);
     await notices.announce(status);
-    assert.equal(notices.posted[0].action,"report");assert.equal(notices.posted[0].next,"paused");assert.equal(notices.shown.length,1);
+    assert.equal(notices.posted[0].action,"report");assert.equal(notices.posted[0].next,"automatic");assert.equal(notices.shown.length,0);
     const sentence=captureFailureSentence(status.captureFailure);
     assert.match(sentence,/stopped without finishing/);assert.doesNotMatch(sentence,/BACKUP_|RECOVERY_|—/);
     // Every later start keeps the row and sends no second notification.
     await notices.announce((await restart(f)).internalStatus());
-    assert.deepEqual(notices.posted.map(body=>body.action),["report","report"]);assert.equal(notices.posted[1].notify,false);assert.equal(notices.shown.length,1);
+    assert.deepEqual(notices.posted.map(body=>body.action),["report","report"]);assert.equal(notices.posted[1].notify,false);assert.equal(notices.shown.length,0);
   }finally{f.cleanup();}
 });
-test("BACKUP-SILENT-STOP: two crashes in a row each tell the owner, and nothing clears the notice until a backup succeeds",async()=>{
+test("BACKUP-SILENT-STOP: two crashes keep the row until a checked backup, and nothing clears the notice until a backup succeeds",async()=>{
   const f=fixture();try{await f.arm();const first=f.coordinator().status().job.id;crashMidCapture(f);const notices=inbox(f);
     const host=await restart(f);await notices.announce(host.internalStatus());
     // The owner presses Clear and try again. The schedule runs again, but nothing is protected yet.
     await host.clearReview(host.internalStatus().revision);
     const cleared=host.internalStatus();assert.equal(cleared.phase,"idle");assert.equal(cleared.captureFailure,undefined);
     await notices.announce(cleared);
-    assert.equal(notices.posted.at(-1).action,"report");assert.equal(notices.posted.at(-1).next,"retry");assert.equal(notices.posted.at(-1).notify,false);assert.equal(notices.shown.length,1);
+    assert.equal(notices.posted.at(-1).action,"report");assert.equal(notices.posted.at(-1).next,"retry");assert.equal(notices.posted.at(-1).notify,false);assert.equal(notices.shown.length,0);
     // A restart in between loses the server's memory of the row, not the row.
     await notices.announce((await restart(f)).internalStatus());
     assert.equal(notices.posted.at(-1).action,"report");assert.equal(notices.posted.at(-1).next,"retry");
@@ -1418,7 +1492,7 @@ test("BACKUP-SILENT-STOP: two crashes in a row each tell the owner, and nothing 
     assert.notEqual(f.coordinator().status().job.id,first);crashMidCapture(f);
     const second=await restart(f);assert.equal(second.internalStatus().reviewReason,"interrupted");
     await notices.announce(second.internalStatus());
-    assert.equal(notices.posted.at(-1).next,"paused");assert.equal(notices.shown.length,2);
+    assert.equal(notices.posted.at(-1).next,"automatic");assert.equal(notices.shown.length,1);
     // Only a backup that verifies takes it down.
     await second.clearReview(second.internalStatus().revision);
     await notices.announce(second.internalStatus());assert.equal(notices.posted.at(-1).action,"report");
@@ -1469,6 +1543,95 @@ test("BACKUP-SILENT-STOP: a failed reopen after a verified backup is not a stopp
   }finally{f.cleanup();}
 });
 
+// The Backups page's green sign asks the desktop app; each answer below is read from the real status.
+const NOTHING_LEFT_OUT={count:0,items:[],bots:{}};
+async function backedUp(f){
+  await f.arm();const capture=async request=>({...await f.host.capture(request),skipped:NOTHING_LEFT_OUT});
+  await f.create({capture}).resumeOffline();f.create().completeReturn();
+  f.setNow(Date.parse("2026-09-13T10:00:00Z"));
+  const s=await f.create().status();assert.equal(s.phase,"returned");assert.ok(s.lastVerified);return s;
+}
+test("backup status: a finished backup answers every question the green sign asks",async()=>{
+  const f=fixture();try{const s=await backedUp(f);
+    assert.equal(s.binding,"current");assert.equal(s.file,"there");assert.equal(s.lastAttempt,"succeeded");assert.equal(s.lastSkipped.count,0);assert.deepEqual(s.lastSkipped.items,[]);
+  }finally{f.cleanup();}
+});
+test("backup status: a worker that says nothing about what it left out is not read as nothing left out",async()=>{
+  const f=fixture();try{await f.arm();await f.create().resumeOffline();f.create().completeReturn();
+    const s=await f.create().status();assert.ok(s.lastVerified);assert.equal(s.lastSkipped,undefined);
+  }finally{f.cleanup();}
+});
+test("backup status: a folder, key or data folder that changed, went away or can't be checked is said",async()=>{
+  for(const [name,change,want] of [
+    ["folder renamed",f=>renameSync(f.destination,f.destination+"-old"),"folder-missing"],
+    ["folder replaced",f=>{renameSync(f.destination,f.destination+"-old");mkdirSync(f.destination);},"changed"],
+    ["key gone",f=>rmSync(f.keyFile),"key-missing"],
+    ["key edited",f=>appendFileSync(f.keyFile,"# more\n"),"changed"],
+    ["data folder replaced",f=>{renameSync(f.installation,f.installation+"-old");mkdirSync(f.installation);},"changed"],
+  ]){const f=fixture();try{await backedUp(f);change(f);assert.equal((await f.create().status()).binding,want,name);}finally{f.cleanup();}}
+  const f=fixture();try{await backedUp(f);assert.equal((await f.create({readProtected:async()=>{throw Error("locked");}}).status()).binding,"unknown");}finally{f.cleanup();}
+});
+test("backup status: Back up now refused after a good backup is remembered, also after a restart, until a new backup succeeds",async()=>{
+  const f=fixture();try{await backedUp(f);const host=f.create();
+    renameSync(f.destination,f.destination+"-old");mkdirSync(f.destination);
+    await assert.rejects(host.runNow(host.internalStatus().revision),/BACKUP_REFERENCE_CHANGED/);
+    assert.equal((await host.status()).lastAttempt,"refused");assert.equal((await f.create().status()).lastAttempt,"refused");
+    // The folder is put back: it matches again, but the refused run still has no good one after it.
+    safeWipeSync(f.destination);renameSync(f.destination+"-old",f.destination);
+    const back=await f.create().status();assert.equal(back.binding,"current");assert.equal(back.lastAttempt,"refused");
+    f.setNow(Date.parse("2026-09-13T10:05:00Z"));const again=f.create();await again.runNow(again.internalStatus().revision);await f.create().resumeOffline();f.create().completeReturn();
+    assert.equal((await f.create().status()).lastAttempt,"succeeded");
+  }finally{f.cleanup();}
+});
+test("backup status: Back up now refused because a bot works, then a restart: still not answered",async()=>{
+  const f=fixture();try{await backedUp(f);const host=f.create({prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}});
+    await assert.rejects(host.runNow(host.internalStatus().revision),/BACKUP_WORK_ACTIVE/);
+    assert.equal((await f.create().status()).lastAttempt,"refused");
+  }finally{f.cleanup();}
+});
+test("backup status: clearing a failed backup hides the stop but the failure stays until a new backup succeeds",async()=>{
+  const f=fixture();try{await backedUp(f);
+    f.setNow(Date.parse("2026-09-14T09:01:00Z"));appendFileSync(f.keyFile,"# more\n");
+    await f.create().tick();assert.equal((await f.create().status()).phase,"needs-review");
+    const host=f.create();await host.clearReview(host.internalStatus().revision);
+    const s=await f.create().status();assert.equal(s.phase,"idle");assert.equal(s.captureFailure,undefined);assert.equal(s.lastAttempt,"refused");
+    // A record that can't be read is no proof that the last attempt ended well.
+    writeFileSync(path.join(f.root,"control","backup-last-attempt.json"),"{");
+    assert.equal((await f.create().status()).lastAttempt,"unknown");
+  }finally{f.cleanup();}
+});
+test("backup status: a Back up now that waited is still open after the schedule is saved again and the folder is back",async()=>{
+  const f=fixture();try{await backedUp(f);const host=f.create();
+    renameSync(f.destination,f.destination+"-old");await host.runNow(host.internalStatus().revision);host.stopPolling();
+    assert.equal((await f.create().status()).phase,"waiting");assert.notEqual((await f.create().status()).lastAttempt,"succeeded");
+    for(const enabled of [false,true]){const {schedule,revision}=f.coordinator().status(),saving=f.create();await saving.configure(revision,{...schedule,enabled,allowIdleRestart:true});saving.stopPolling();assert.equal(f.coordinator().status().revision,revision+1);}
+    renameSync(f.destination+"-old",f.destination);
+    const s=await f.create().status();assert.equal(s.phase,"idle");assert.equal(s.binding,"current");assert.ok(s.lastVerified);assert.equal(s.lastAttempt,"refused");
+  }finally{f.cleanup();}
+});
+test("backup status: a backup before an update that was refused is remembered after a restart",async()=>{
+  const f=fixture();try{await f.enable(true);f.setNow(Date.parse("2026-09-13T09:01:00Z"));await f.controller.tick();
+    const capture=async request=>({...await f.host.capture(request),skipped:NOTHING_LEFT_OUT});await f.create({capture}).resumeOffline();f.create().completeReturn();
+    f.setNow(Date.parse("2026-09-13T10:00:00Z"));renameSync(f.destination,f.destination+"-old");
+    await assert.rejects(f.create().requestUpgrade(updateCandidate()),/BACKUP_FOLDER_MISSING/);renameSync(f.destination+"-old",f.destination);
+    const s=await f.create().status();assert.equal(s.binding,"current");assert.equal(s.lastAttempt,"refused");
+  }finally{f.cleanup();}
+});
+test("backup status: one failed read of the saved folder and key is over when the next read works",async()=>{
+  const f=fixture();try{await backedUp(f);let locked=true;const host=f.create({readProtected:async key=>{if(locked)throw Error("locked");return f.host.readProtected(key);}});
+    const first=await host.status();assert.equal(first.binding,"unknown");assert.equal(first.error,"BACKUP_BINDINGS_UNAVAILABLE");
+    locked=false;const next=await host.status();assert.equal(next.binding,"current");assert.equal(next.error,null);
+  }finally{f.cleanup();}
+});
+test("backup status: a daily run that was due and never made is still open after the schedule is saved again",async()=>{
+  const f=fixture();try{await backedUp(f);f.setNow(Date.parse("2026-09-14T09:01:00Z"));
+    await f.create({prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}}).tick();
+    assert.notEqual((await f.create().status()).lastAttempt,"succeeded");
+    const c=f.coordinator(),{schedule,revision}=c.status();c.configure(revision,{...schedule,time:"09:30"});
+    const s=await f.create().status();assert.equal(s.phase,"idle");assert.ok(s.lastVerified);assert.equal(s.lastAttempt,"refused");
+  }finally{f.cleanup();}
+});
+
 import {observeRequestedInstall,decideRequestedInstall} from "./mac-install-guard.mjs";
 async function requestedHostFixture(){const f=fixture();await f.enable(true);const candidate=updateCandidate();await f.controller.requestUpgrade(candidate);await f.create().resumeOffline();const host=f.create();await host.markUpgradeInstallRequested(candidate);return {...f,candidate,host,file:path.join(f.root,"control","backup-coordinator.json")};}
 function factsObserver(version,order=[]){return ()=>observeRequestedInstall({execPath:"/Applications/Murage.app/Contents/MacOS/Murage",home:"/Users/fixture",supported:true,read:()=>{order.push("plist");return Buffer.from("fixture");},exec:command=>{if(command==="/bin/ps"){order.push("ps");return Buffer.from("/sbin/launchd\n");}return JSON.stringify({CFBundleIdentifier:"com.murage.app",CFBundleShortVersionString:version});}});}
@@ -1513,7 +1676,7 @@ async function nativeHostUpdater(f,options={}){
  const updater=new EventEmitter(),events=new EventEmitter(),authority=createReturnAuthority(),timers=new Map(),calls={native:0,recover:0,errors:0};
  updater.on('error',()=>{});updater.downloadedUpdateHelper={cacheDir:f.root,file,versionInfo:info,fileInfo:{info:info.files[0]}};
  updater.checkForUpdates=async()=>({isUpdateAvailable:true,updateInfo:info});updater.downloadUpdate=async()=>{updater.emit('update-downloaded',info);return [file];};updater.quitAndInstall=()=>{calls.native++;};
- const coordinator=createUpdaterCoordinator(updater,state=>{if(state.status==='error')calls.errors++;},{returnAuthority:authority,installerFallback:{blocked:()=>null,events,offer:()=>({}),persist(){},recover(){calls.recover++;}},setTimer:(fn,ms)=>{const key={fn,ms};timers.set(key,key);return key;},clearTimer:key=>timers.delete(key),...options});
+ const coordinator=createUpdaterCoordinator(updater,state=>{calls.action=state.action;if(state.status==='error')calls.errors++;},{returnAuthority:authority,installerFallback:{blocked:()=>null,events,offer:()=>({}),persist(){},recover(){calls.recover++;}},setTimer:(fn,ms)=>{const key={fn,ms};timers.set(key,key);return key;},clearTimer:key=>timers.delete(key),...options});
  return {updater:coordinator,candidate:await captureUpdateCandidate(updater),calls,events,timers,authority};
 }
 for(const stop of [true,false])test(`F12 T17 real native continuation persists one request before held cleanup stop=${stop}`,async()=>{
@@ -1791,6 +1954,7 @@ for(const phase of ['quit','handoff-prepared','offline-claimed','capturing'])tes
   // Keep a real prior verified backup through both restarts and review clearing.
   await f.controller.requestUpgrade(updateCandidate());await f.create().resumeOffline();
   f.coordinator().cancelUpgrade(f.coordinator().status().job.handoff.id);
+  f.setNow(f.host.now()+86400001);
   const prior=f.coordinator().status().lastVerified;
   const archives=readdirSync(f.destination).map(name=>[name,readFileSync(path.join(f.destination,name))]);
   const p=productionReturn(f,async()=>{revokeReturn(p.authority);});
@@ -1820,6 +1984,7 @@ for(const field of ['landedHops','installerOffer'])test(`BF-G1 corrupt ${field} 
  const f=fixture();try{
   await f.enable(true);await f.controller.requestUpgrade(updateCandidate());await f.create().resumeOffline();
   f.coordinator().cancelUpgrade(f.coordinator().status().job.handoff.id);
+  f.setNow(f.host.now()+86400001);
   const prior=f.coordinator().status().lastVerified;
   const archives=readdirSync(f.destination).map(name=>[name,readFileSync(path.join(f.destination,name))]);
   const p=productionReturn(f,async()=>{revokeReturn(p.authority);});
@@ -1844,6 +2009,7 @@ test('native kill seed', {skip:!process.env.MURAGE_MACWD_SEED}, async()=>{
  const f=fixture();try{
   await f.enable(true);await f.controller.requestUpgrade(updateCandidate());await f.create().resumeOffline();
   f.coordinator().cancelUpgrade(f.coordinator().status().job.handoff.id);
+  f.setNow(f.host.now()+86400001);
   const p=productionReturn(f,async()=>{revokeReturn(p.authority);});
   await f.create({restartForBackup:p.restartForBackup}).requestUpgrade(updateCandidate('10.0.0'));
   const target=process.env.MURAGE_MACWD_SEED;
@@ -2028,4 +2194,1037 @@ test("SP15 a handoff a 1.0.20 host armed finishes on 1.0.26, and after it a re-p
       assert.deepEqual(await f.create().resumeOffline().catch(error=>({refused:error.message})),{verified:true},"and finishes");
     }finally{replug.restore();}
   }finally{f.cleanup();}
+});
+
+test("BACKUPCHANGEDFILE retries the entire scheduled snapshot within the original window",async()=>{
+  const {writeEncryptedInstallationBackup}=await import("../server/installation-encrypted-backup.ts");
+  const data=backupFixture(),keys=testAgeKeys();data.db.close();
+  const f=fixture({installation:()=>data.data}),budgets=[],failures=[],pauses=[];
+  try{
+    writeFileSync(f.keyFile,keys.identity);
+    await f.arm();
+    let time=Date.parse("2026-09-13T09:01:00Z");
+    const next=f.create({pause:async ms=>{pauses.push(ms);f.setNow(time+=ms);},capture:async request=>{
+      budgets.push(request.maxDurationMs);
+      const identity=await request.readIdentity();
+      try{
+        const result=await writeEncryptedInstallationBackup(data.data,request.output,{...keys,identity,selection:choices.selection,
+          onProgress:step=>{if(step==="inventory"&&budgets.length===1)appendFileSync(path.join(data.data,"config.json")," ");}});
+        return {ok:true,operation:"backup-encrypted",...result};
+      }catch(error){failures.push(error.code);throw error;}
+    }});
+    await next.resumeOffline().catch(()=>{});
+    assert.deepEqual(failures,["SOURCE_CHANGED"]);
+    assert.equal(budgets.length,2);
+    assert.ok(pauses[0]>0 && budgets[1]===budgets[0]-pauses[0]);
+    const state=f.coordinator().status();
+    assert.equal(state.phase,"return-pending");
+    assert.deepEqual(readdirSync(f.destination),[state.job.id+".age"]);
+    assert.equal(digest(readFileSync(path.join(f.destination,state.job.id+".age"))),state.lastVerified.sha256);
+  }finally{f.cleanup();safeWipeSync(data.parent);}
+});
+
+test("BACKUPCHANGEDFILE stops on persistent change, deadline or changed key without a receipt",async()=>{
+  for(const mode of ["persistent","deadline","key","reference"]){
+    const f=fixture();let calls=0;
+    try{
+      await f.arm();
+      const next=f.create({pause:async()=>{},capture:async request=>{
+        calls++;
+        if(mode==="deadline")f.setNow(Date.parse("2026-09-13T09:01:00Z")+request.maxDurationMs);
+        if(mode==="key")appendFileSync(f.keyFile,"# changed\n");
+        throw Error(mode==="reference"?"BACKUP_REFERENCE_CHANGED":"SOURCE_CHANGED");
+      }});
+      await assert.rejects(next.resumeOffline(),/REVIEW_REQUIRED/);
+      const state=f.coordinator().status();
+      assert.equal(calls,mode==="persistent"||mode==="reference"?3:1);
+      assert.equal(state.captureFailure.code,mode==="key"||mode==="reference"?"BACKUP_REFERENCE_CHANGED":"SOURCE_CHANGED");
+      if(mode!=="key"&&mode!=="reference")assert.match(captureFailureSentence(state.captureFailure),/workspace changed/i);
+      assert.ok(!state.lastVerified);
+      assert.deepEqual(readdirSync(f.destination),[]);
+    }finally{f.cleanup();}
+  }
+});
+
+// Exercise the desktop callbacks and copy IPC with native dialogs answered here.
+async function desktopKeys(f) {
+  const keys=await import("./backup-recovery-key.mjs");
+  const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const copy=path.join(f.root,"copy.txt"), first=path.join(f.root,"first.txt"), second=path.join(f.root,"second.txt");
+  for(const file of [first,second])keys.createRecoveryKeyFile({file,installation:f.installation});
+  const handlers=new Map();
+  const context=vm.createContext({...keys,path,Error,app:{getPath:()=>f.root},mainWindow:null,backupKeysUsable:()=>true,
+    ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},backupMode:{isPreparing:()=>false},ownedDesktopDataDir:()=>f.installation,
+    dialog:{showSaveDialog:async()=>({filePath:copy})},choose:async()=>context.pick,pick:first});
+  vm.runInContext(source.slice(source.indexOf("const backupRecoveryKeys=createRecoveryKeyFlow"),source.indexOf('ipcMain.handle("backup-schedule:status"')),context);
+  const picker=vm.runInContext("({"+source.slice(source.indexOf("chooseKey:",source.indexOf("backupScheduleHost=createBackupScheduleHost")),source.indexOf("confirmReferences:async summary"))+"})",context);
+  const host=context.backupScheduleHost=f.create({...picker,confirmReferences:async()=>context.pick===first});
+  const shown=await host.setUpBackups({existingKey:true});
+  assert.equal(shown.refs.recoveryLabel,path.basename(first));
+  return {host,context,first,second,copy,save:()=>handlers.get("backup-mode:save-recovery-key-copy")({})};
+}
+
+test("Cancel keeps the displayed key and Save a copy exports it",async()=>{
+  const f=fixture();try{
+    const {host,context,first,second,copy,save}=await desktopKeys(f);
+    context.pick=second;
+    assert.equal((await host.setUpBackups({existingKey:true})).cancelled,true);
+    assert.equal((await host.status()).refs.recoveryLabel,path.basename(first));
+    const saved=await save();
+    assert.ok(saved.saved && readFileSync(copy).equals(readFileSync(first)));
+    assert.equal(vm.runInContext("backupRecoveryKeys.lastKeyFile()",context),realpathSync(first));
+  }finally{f.cleanup();}
+});
+
+for(const kind of ["another valid key","another secret with the original header","a missing key"]){
+  test("Save a copy refuses before writing for "+kind,async()=>{
+    const f=fixture();try{
+      const {context,first,second,copy,save}=await desktopKeys(f);
+      if(kind==="a missing key"){
+        vm.runInContext("backupRecoveryKeys.rememberKeyFile(pick)",Object.assign(context,{pick:second}));
+        renameSync(first,first+".away");
+      }else if(kind==="another valid key")copyFileSync(second,first);
+      else {
+        const secret=readFileSync(second,"utf8").trim().split("\n").at(-1);
+        writeFileSync(first,readFileSync(first,"utf8").trim().split("\n").slice(0,-1).concat(secret,"").join("\n"));
+      }
+      const result=await save();
+      assert.ok(result.refused && !readdirSync(f.root).includes(path.basename(copy)));
+    }finally{f.cleanup();}
+  });
+}
+
+for(const method of ["setUpBackups","selectReferences"]){
+  test(method+" keeps an existing key outside the selected folder",async()=>{
+    const f=fixture();try{
+      const nested=path.join(f.destination,"nested"), file=path.join(nested,"existing.txt");
+      mkdirSync(nested);copyFileSync(f.keyFile,file);
+      let confirmations=0;
+      const host=f.create({chooseKey:async()=>file,confirmReferences:async()=>{confirmations++;return true;}});
+      const result=await host[method]({existingKey:true}).then(()=>"accepted",error=>error.message);
+      assert.equal(result,"BACKUP_RECOVERY_KEY_INSIDE_DESTINATION");
+      assert.equal(confirmations,0);
+      assert.equal((await host.status()).refs,undefined);
+    }finally{f.cleanup();}
+  });
+}
+
+test("Save a copy ignores an earlier launch's stale picker location",async()=>{
+  const f=fixture();try{
+    const {context,first,second,copy,save}=await desktopKeys(f);
+    context.pick=second;
+    vm.runInContext("backupRecoveryKeys.rememberKeyFile(pick)",context);
+    const saved=await save();
+    assert.ok(saved.saved && readFileSync(copy).equals(readFileSync(first)));
+  }finally{f.cleanup();}
+});
+
+test("the first copy waits for setup, an idle owner and idle work, then verifies before the daily time",async()=>{
+  let next="flow",idle=180,busy=true;
+  const f=fixture({setupView:async()=>({conversationLive:true,next}),idleSeconds:()=>idle,
+    prepare:async()=>{if(busy)throw Error("BACKUP_WORK_ACTIVE");return async()=>{};}});
+  try{
+    await f.enable();
+    f.setNow(f.host.now()+180000);
+    await f.controller.tick();
+    next=null;idle=1;await f.controller.tick();
+    idle=180;await f.controller.tick();
+    assert.deepEqual(f.calls,[]);
+    busy=false;
+    const reopened=f.create();
+    await reopened.tick();
+    assert.deepEqual(f.calls,["cleanup","backup"]);
+    await f.create().resumeOffline();
+    const returned=f.create();returned.completeReturn();await returned.tick();
+    assert.equal((await returned.status()).file,"there");
+    assert.deepEqual(f.calls,["cleanup","backup","capture","normal"]);
+  }finally{f.cleanup();}
+});
+
+for(const [age,expected] of [[86400000,"continue"],[86400001,"deferred"],[-1,"deferred"]]){
+  test(`restart with a verified local backup aged ${age}ms`,async()=>{
+    const f=fixture();try{
+      await f.enable(true);await f.controller.runNow(1);await f.create().resumeOffline();
+      const returned=f.create();returned.completeReturn();
+      f.setNow(f.coordinator().status().lastVerified.verifiedAt+age);
+      const result=await returned.requestUpgrade(updateCandidate());
+      assert.equal(result.status,expected);
+      assert.equal(f.calls.filter(call=>call==="backup").length,expected==="continue"?1:2);
+    }finally{f.cleanup();}
+  });
+}
+
+test("failed safety copy warns before another restart press may proceed",async()=>{
+  const f=fixture({freeBytes:async()=>0});try{
+    writeFileSync(path.join(f.installation,"messages.db"),Buffer.alloc(4096));
+    await f.enable(true);
+    let cleanups=0;
+    const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{
+      backup:f.controller,withoutBackup,prepareNormal:async()=>{cleanups++;},
+    })});
+    await h.updater.download();
+    await h.updater.install();
+    assert.equal(h.calls.native,0);assert.equal(cleanups,0);
+    assert.equal(h.calls.action,"backup-failed");
+    await h.updater.install(true);
+    assert.equal(cleanups,1);assert.equal(h.calls.native,1);
+  }finally{f.cleanup();}
+});
+
+test("input during first backup preparation releases the workspace before closing",async()=>{
+  let idle=180,released=0;
+  const f=fixture({setupView:async()=>({next:null}),idleSeconds:()=>idle,
+    prepare:async()=>{idle=0;return async()=>{released++;};}});
+  try{
+    await f.enable();await f.controller.tick();
+    assert.deepEqual(f.calls,[]);assert.equal(released,1);
+  }finally{f.cleanup();}
+});
+
+test("the first copy defers even at the daily time during a setup step or typing",async()=>{
+  let next="flow",idle=180;
+  const f=fixture({setupView:async()=>({conversationLive:true,next}),idleSeconds:()=>idle});
+  try{
+    await f.enable();f.setNow(f.host.now()+3660000);
+    await f.controller.tick();assert.deepEqual(f.calls,[]);
+    next=null;idle=5;await f.controller.tick();assert.deepEqual(f.calls,[]);
+    idle=180;await f.controller.tick();assert.equal(f.calls.at(-1),"backup");
+  }finally{f.cleanup();}
+});
+
+test("a recent receipt for a changed archive cannot skip the safety copy",async()=>{
+  const f=fixture();try{
+    await f.enable(true);await f.controller.runNow(1);await f.create().resumeOffline();
+    const host=f.create();host.completeReturn();
+    const receipt=f.coordinator().status().lastVerified;
+    writeFileSync(path.join(f.destination,receipt.jobId+".age"),Buffer.alloc(receipt.bytes));
+    assert.equal((await host.requestUpgrade(updateCandidate())).status,"deferred");
+  }finally{f.cleanup();}
+});
+
+test("the closed job changes only its own choice and rejects a stale Undo",async()=>{
+  const f=fixture();try{
+    const refs=(await f.controller.selectReferences()).refs;
+    await f.controller.configure(0,{...choices,installationRef:refs.installationRef,destinationRef:refs.destinationRef,recoveryRef:refs.recoveryRef,allowIdleRestart:true});
+    f.controller.stopPolling();
+    const host=f.create();
+    await host.changeClosed(1,true);
+    await assert.rejects(host.changeClosed(1,false),/SCHEDULE_CHANGED/);
+    const on=host.internalStatus();
+    assert.equal(on.schedule.closedApp,true);
+    await host.changeClosed(on.revision,false);
+    assert.deepEqual(host.internalStatus().schedule,{...on.schedule,closedApp:false});
+    await assert.rejects(host.changeClosed(on.revision+1,true),/SCHEDULE_CHANGED/);
+  }finally{f.cleanup();}
+});
+
+test("existing bound references cannot acquire a default by enabling daily again",async()=>{
+  let defaults=0;
+  const f=fixture({applyClosedDefault:()=>{defaults++;}});
+  try{
+    await f.enable();
+    const s=f.controller.internalStatus();
+    await f.controller.configure(s.revision,{...s.schedule,enabled:false});
+    const host=f.create(),off=host.internalStatus();
+    const {closedApp,...schedule}=off.schedule;
+    await host.configure(off.revision,{...schedule,enabled:true,allowIdleRestart:true});host.stopPolling();
+    assert.equal(defaults,0);
+  }finally{f.cleanup();}
+});
+
+for(const waiting of ["space","drive","quiet","key","review"])test("Undo preserves daily work waiting for "+waiting,async()=>{
+  const f=fixture({freeBytes:async()=>waiting==="space"?0:1e12,prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}});
+  try{
+    writeFileSync(path.join(f.installation,"messages.db"),Buffer.alloc(4096));
+    await f.enable(false,true);
+    if(waiting==="drive")renameSync(f.destination,f.destination+".away");
+    if(waiting==="key"||waiting==="review")renameSync(f.keyFile,f.keyFile+".away");
+    if(waiting==="review")writeFileSync(f.keyFile,"changed");
+    f.setNow(f.host.now()+3660000);await f.controller.tick();
+    const s=f.controller.internalStatus();
+    assert.equal(s.waiting?.cause??s.phase,({quiet:"waiting-backup-mode",key:"drive",review:"needs-review"})[waiting]??waiting);
+    if(waiting==="key")assert.equal(s.waiting.code,"BACKUP_RECOVERY_KEY_MISSING");
+    const error=await f.controller.changeClosed(s.revision,false).catch(e=>e.message);
+    const after=f.create().internalStatus();
+    assert.deepEqual([error,after.enabled,after.schedule.closedApp,after.job?.id,after.phase,after.waiting,JSON.parse(await f.host.readProtected()).allowClosedApp],
+      [undefined,true,false,s.job.id,s.phase,s.waiting,false]);
+  }finally{f.cleanup();}
+});
+
+test("remembered off yields to a re-enabled schedule before its first receipt",async()=>{
+  const f=fixture();try{
+    await f.enable();const on=f.controller.internalStatus();
+    await f.controller.configure(on.revision,{...on.schedule,enabled:false});
+    const host=f.create();await host.configure(host.internalStatus().revision,{...on.schedule,allowIdleRestart:true});host.stopPolling();
+    assert.equal((await f.create().status()).firstRun.completed,null);
+  }finally{f.cleanup();}
+});
+test("reopening reveals the bound key folder label without its parent path",async()=>{
+  const f=fixture();try{
+    await f.enable();const status=await f.create().status();
+    assert.equal(status.recoveryFolder,path.basename(f.root));
+    assert.equal(JSON.stringify(status).includes(f.root),false);
+  }finally{f.cleanup();}
+});
+test("unguided workspace tries the first copy again when the bot finishes",async()=>{
+  let busy=true;
+  const f=fixture({setupOwed:false,setupView:async()=>({firstRun:false,next:"flow",conversationLive:false}),idleSeconds:()=>180,
+    prepare:async()=>{if(busy)throw Error("BACKUP_WORK_ACTIVE");return async()=>{};}});
+  try{
+    await f.enable();await f.controller.runNow(1).catch(()=>{});
+    busy=false;f.setNow(f.host.now()+180000);await f.controller.tick();
+    assert.equal(f.calls.at(-1),"backup");
+  }finally{f.cleanup();}
+});
+test("unavailable Wayland idle measurement cannot starve the daily copy",async()=>{
+  const f=fixture({idleSeconds:()=>null,setupView:async()=>({next:null})});
+  try{await f.enable();f.setNow(f.host.now()+3660000);await f.controller.tick();assert.equal(f.calls.at(-1),"backup");}
+  finally{f.cleanup();}
+});
+test("first warning gives a minute, Not now defers until quiet and a verified return says when the next copy runs",async()=>{
+  const notices=[];let idle=180;
+  const f=fixture({setupView:async()=>({next:null}),idleSeconds:()=>idle,firstNotice:message=>notices.push(message)});
+  try{
+    await f.enable();await f.controller.tick();
+    assert.deepEqual([notices.at(-1)?.kind,f.calls.includes("backup")],["warning",false]);
+    f.controller.deferFirst(notices.at(-1).id);assert.equal(notices.at(-1)?.kind,"clear");idle=0;
+    f.setNow(f.host.now()+60000);await f.controller.tick();
+    assert.equal(f.calls.includes("backup"),false);
+    idle=180;f.setNow(f.host.now()+180000);await f.controller.tick();
+    assert.equal(notices.filter(n=>n.kind==="warning").length,2);
+    f.setNow(f.host.now()+59999);await f.controller.tick();assert.equal(f.calls.includes("backup"),false);
+    f.setNow(f.host.now()+1);await f.controller.tick();assert.equal(f.calls.at(-1),"backup");
+    await f.create().resumeOffline();const host=f.create();host.completeReturn();
+    const {announceBackupResult}=await import("./backup-failure-notice.mjs");
+    const options={status:host.internalStatus(),userData:f.root};
+    assert.equal(announceBackupResult(options)?.firstTime,"09:00");
+    assert.equal(announceBackupResult(options),null);
+  }finally{f.cleanup();}
+});
+
+for(const phase of ["waiting-backup-mode","needs-review"])test("daily "+phase+" still offers a way to update",async()=>{
+  const f=fixture();try{
+    await f.enable(true);f.setNow(f.host.now()+3660000);
+    if(phase==="needs-review"){
+      await f.controller.tick();
+      await f.create({capture:async()=>{throw Error("failed");}}).resumeOffline().catch(()=>{});
+    }else await f.coordinator().tick();
+    const host=f.create();assert.equal(host.internalStatus().phase,phase);
+    const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup:host,withoutBackup,prepareNormal:async()=>{}})});
+    await h.updater.download();await h.updater.install();
+    assert.equal(h.calls.action,"backup-failed");
+    await h.updater.install(true);assert.equal(h.calls.native,1);
+  }finally{f.cleanup();}
+});
+test("refusing restart for active work leaves the next daily backup runnable",async()=>{
+  const f=fixture();try{
+    await f.enable(true);
+    const host=f.create({prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}});
+    await assert.rejects(host.requestUpgrade(updateCandidate()),/WORK_ACTIVE/);
+    f.setNow(f.host.now()+3660000);await f.create().tick();
+    assert.equal(f.calls.at(-1),"backup");
+  }finally{f.cleanup();}
+});
+test("a missing drive warns again on repeated restart and explicit retry checks the drive",async()=>{
+  const f=fixture();try{
+    await f.enable(true);renameSync(f.destination,f.destination+".away");
+    const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup:f.controller,withoutBackup,prepareNormal:async()=>{}})});
+    await h.updater.download();
+    for(let i=0;i<2;i++){h.calls.action=null;await h.updater.install();assert.deepEqual([h.calls.action,h.calls.native],["backup-failed",0]);}
+    renameSync(f.destination+".away",f.destination);
+    await h.updater.install();assert.equal(f.calls.at(-1),"backup");
+  }finally{f.cleanup();}
+});
+test("metered continuation uses the already chosen update",async()=>{
+  const f=fixture();try{
+    const h=await nativeHostUpdater(f,{isMetered:async()=>true});
+    await h.updater.resumeInstall(h.candidate,{beforeInstall:async()=>({status:"continue"})}).catch(()=>{});
+    assert.equal(h.calls.native,1);
+  }finally{f.cleanup();}
+});
+
+test("failed offline safety copy opens the update choice on restart",async()=>{
+  const f=fixture();try{
+    await f.enable(true);await f.controller.requestUpgrade(updateCandidate());
+    await assert.rejects(f.create({capture:async()=>{throw Error("failed");}}).resumeOffline());
+    const {backupStartupDispatch}=await import("./backup-startup.mjs");
+    assert.equal(backupStartupDispatch({host:f.create()}).route,"upgrade-failed");
+  }finally{f.cleanup();}
+});
+
+for(const label of ["Try again","Update without a backup"])test("recovery page installs through "+label,async()=>{
+  const {JSDOM}=await import("jsdom");
+  const {updateRecoveryWords}=await import("./update-recovery-copy.mjs");
+  const continuation=await import("./preupgrade-continuation.mjs");
+  const read=name=>readFileSync(new URL("./recovery/"+name,import.meta.url),"utf8");
+  const dom=new JSDOM(read("index.html"),{runScripts:"outside-only"});
+  const f=fixture();try{
+    const h=await nativeHostUpdater(f);
+    await f.enable(true);await f.controller.requestUpgrade(h.candidate);
+    await assert.rejects(f.create({capture:async()=>{throw Error("failed");}}).resumeOffline());
+    const backup=f.create(),failed=backup.internalStatus();
+    assert.equal(failed.phase,"needs-review");
+    let confirmations=0,cleanup=0,answer,allow=false;
+    const main=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+    const start=main.indexOf("    updateBackup:descriptor.");
+    const attempt={};
+    const scope={attempt,recoveryAttempt:attempt,recoveryStatus:failed,descriptor:{backupFailed:true},
+      desktopShutdownStarted:false,desktopDataOwner:{},backupScheduleHost:backup,desktopUpdater:h.updater,
+      requireDesktopBackupTool:async()=>{},returnAuthority:h.authority,refusal:code=>Error(code),
+      recoverBackedUpInstall:continuation.recoverBackedUpInstall,
+      resumedUpdate:{cleanup:async()=>{cleanup++;scope.desktopDataOwner=null;}}};
+    const options=start<0?{}:vm.runInNewContext("({"+main.slice(start,main.indexOf("    relaunchAfterRestore:",start))+"})",scope);
+    const controller=createInstallationRecoveryController({
+      isTrustedSender:()=>true,isAvailable:()=>true,updatePause:()=>true,
+      confirmUpdate:async()=>{confirmations++;return allow;},
+      ...options,
+    });
+    const context={updatePause:true,updateMessages:updateRecoveryWords("en")};
+    dom.window.murageRecovery={action:name=>answer=controller.handle(null,{action:name}).then(state=>({...state,context}))};
+    for(const name of ["messages.js","renderer.js"])vm.runInContext(read(name),dom.getInternalVMContext());
+    const rendered=async()=>{await answer;await new Promise(resolve=>setImmediate(resolve));};
+    await rendered();
+    const find=()=>[...dom.window.document.querySelectorAll("button[data-action]")].find(b=>!b.disabled&&!b.closest("[hidden]")&&b.textContent.trim()===label);
+    assert.ok(find(),label);
+    const bypass=label.startsWith("Update");
+    if(bypass){
+      find().click();await rendered();
+      assert.deepEqual([confirmations,cleanup,h.calls.native],[1,0,0]);
+      allow=true;confirmations=0;
+    }
+    find().click();await rendered();
+    assert.deepEqual([confirmations,cleanup,h.calls.native,f.calls.filter(c=>c==="capture").length],[+bypass,1,1,+!bypass]);
+    if(!bypass)assert.equal(backup.internalStatus().phase,"install-requested");
+    assert.equal(h.calls.errors,0);
+  }finally{dom.window.close();f.cleanup();}
+});
+test("first automatic success is announced only once after verified return",async()=>{
+  const {announceBackupResult}=await import("./backup-failure-notice.mjs");
+  const f=fixture({setupView:async()=>({next:null}),idleSeconds:()=>180});
+  try{
+    await f.enable();await f.controller.tick();await f.create().resumeOffline();
+    const host=f.create();host.completeReturn();
+    const options={status:host.internalStatus(),userData:f.root};
+    assert.equal(announceBackupResult(options)?.firstTime,"09:00");
+    assert.equal(announceBackupResult(options),null);
+  }finally{f.cleanup();}
+});
+
+test("no default on first enable with folder and key saved before upgrade",async()=>{
+  const f=fixture();try{
+    const {installationRef,destinationRef,recoveryRef}=(await f.controller.selectReferences()).refs;
+    let defaults=0;
+    const host=f.create({applyClosedDefault:()=>{defaults++;}});
+    await host.configure(0,{...choices,installationRef,destinationRef,recoveryRef,allowIdleRestart:true});host.stopPolling();
+    assert.equal(defaults,0);
+  }finally{f.cleanup();}
+});
+
+test("the first setup alone applies the supported background job default",async()=>{
+  let defaults=0;
+  const f=fixture({applyClosedDefault:()=>{defaults++;}});try{
+    const {installationRef,destinationRef,recoveryRef}=(await f.controller.selectReferences()).refs;
+    await f.controller.configure(0,{...choices,installationRef,destinationRef,recoveryRef,allowIdleRestart:true});
+    f.controller.stopPolling();
+    assert.equal(defaults,1);
+  }finally{f.cleanup();}
+});
+
+test("recovery never authorizes a revoked return",async()=>{
+  let revoked=false,requests=0;
+  const controller=createInstallationRecoveryController({isTrustedSender:()=>true,isAvailable:()=>true,
+    updatePause:()=>true,returnRevoked:()=>revoked,confirmUpdate:async()=>{revoked=true;return true;},updateBackup:()=>{requests++;}});
+  await controller.handle(null,{action:"update-without-backup"});
+  assert.equal(requests,0);
+  assert.deepEqual((await controller.handle(null,{action:"state"})).allowedActions,["state","diagnostics"]);
+});
+
+test("daily cuts back off across restarts, announce the second and preserve the old copy",async()=>{
+ const f=fixture();try{
+  await f.arm();await f.create().resumeOffline();f.create().completeReturn();
+  const prior=f.coordinator().status().lastVerified,file=path.join(f.destination,prior.jobId+".age"),bytes=readFileSync(file);
+  const notices=inbox(f);f.setNow(f.host.now()+86400000);await f.create().tick();
+  for(const minutes of [15,60]){
+   const id=f.coordinator().status().job.id;crashMidCapture(f);
+   const host=await restart(f);await notices.announce(host.internalStatus());
+   f.setNow(f.host.now()+minutes*60000-1);await f.create().tick();
+   assert.equal(f.coordinator().status().job.id,id);
+   f.setNow(f.host.now()+1);await f.create().tick();
+   const s=f.coordinator().status();
+   assert.deepEqual([s.phase,s.job.id!==id,notices.shown.length],["handoff-armed",true,minutes===15?0:1]);
+   assert.deepEqual(s.lastVerified,prior);
+  }
+  await f.create().resumeOffline();f.create().completeReturn();await notices.announce(f.coordinator().status());
+  assert.equal(notices.posted.at(-1).action,"clear");assert.deepEqual(readFileSync(file),bytes);
+  assert.notEqual(f.coordinator().status().lastVerified.jobId,prior.jobId);
+ }finally{f.cleanup();}
+});
+for(const what of ["keyFile","destination"])test("drive returns to daily backup: "+what,async()=>{
+ const f=fixture();try{
+  await f.enable();renameSync(f[what],f[what]+".away");f.setNow(Date.parse("2026-09-13T09:01Z"));
+  await f.controller.tick();const waiting=await f.controller.status();
+  assert.deepEqual(f.calls,[]);
+  renameSync(f[what]+".away",f[what]);await f.create().tick();
+  assert.deepEqual([waiting.phase,waiting.waiting?.code,f.coordinator().status().phase],["waiting",what==="keyFile"?"BACKUP_RECOVERY_KEY_MISSING":"BACKUP_FOLDER_MISSING","handoff-armed"]);
+  await f.create().resumeOffline();assert.ok(f.coordinator().status().lastVerified);
+ }finally{f.cleanup();}
+});
+test("closed wake retries after an interrupted capture",async()=>{
+ const f=fixture();try{
+  await f.enable(false,true);f.setNow(Date.parse("2026-09-13T09:01Z"));await f.controller.tick();crashMidCapture(f);
+  f.setNow(f.host.now()+3600000);
+  const closed=f.create({assertClosedStartup:async()=>{}});
+  assert.equal((await closed.runClosedDue()).status,"verified");
+  assert.equal(f.coordinator().status().lastVerified.verifiedAt,f.host.now());
+ }finally{f.cleanup();}
+});
+test("installed version settles without archive or key on restart",async()=>{
+ const f=await requestedHostFixture();try{
+  const prior=f.host.internalStatus().lastVerified;
+  renameSync(f.keyFile,f.keyFile+".away");renameSync(f.destination,f.destination+".away");
+  const result=await resumeBackedUpInstall({backup:f.create(),currentVersion:f.candidate.version}).catch(()=>null);
+  assert.deepEqual([result?.status,f.coordinator().status().phase],["completed","upgrade-complete"]);
+  assert.deepEqual(f.coordinator().status().lastVerified,prior);
+ }finally{f.cleanup();}
+});
+for(const platform of ["linux","win32"])test("old version opens after install cut: "+platform,async()=>{
+ const f=await requestedHostFixture();try{
+  const main=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const start=main.indexOf("  const upgrade=backupScheduleHost?.pendingUpgrade()"),end=main.indexOf("  if(!process.argv.includes(BACKUP_MODE_ARGUMENT))",start);
+  const scope={desktopRecoveryMode:false,startupDecisionPending:false,backupScheduleHost:f.create(),ensureDesktopUpdater:()=>({}),app:{getVersion:()=>"8.0.0"},process:{platform},startupSplash:null,showDesktopRecovery(){},workspace:false};
+  await vm.runInNewContext("(async()=>{"+main.slice(start,end)+"workspace=true;})()",scope);
+  assert.deepEqual([scope.workspace,f.coordinator().status().phase],[true,"upgrade-cancelled"]);
+  assert.ok(f.coordinator().status().lastVerified);
+ }finally{f.cleanup();}
+});
+for(const bypass of [false,true])test("backup failure choice on update: "+(bypass?"without":"retry"),async()=>{
+ const f=fixture();try{
+  await f.enable(true);f.setNow(Date.parse("2026-09-13T09:01Z"));await f.controller.tick();crashMidCapture(f);
+  const backup=await restart(f);let prepared=0;
+  const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup,withoutBackup,prepareNormal:async()=>{prepared++;}})});
+  await h.updater.download();await h.updater.install();
+  assert.deepEqual([h.calls.action,h.calls.native,prepared],["backup-failed",0,0]);
+  await h.updater.install(bypass);
+  assert.deepEqual([h.calls.native,prepared,backup.internalStatus().phase],bypass?[1,1,"needs-review"]:[0,0,"handoff-armed"]);
+  if(!bypass){await f.create().resumeOffline();assert.equal(f.coordinator().status().lastVerified.candidateId,h.candidate.candidateId);}
+ }finally{f.cleanup();}
+});
+test("an offline timeout retries without Clear",async()=>{
+ const f=fixture();try{
+  await f.arm();
+  const worker=f.create({capture:async()=>{throw Error("RECOVERY_WORKER_TIMEOUT");}});
+  await assert.rejects(worker.resumeOffline());
+  f.setNow(f.host.now()+15*60000);await f.create().tick();
+  assert.equal(f.coordinator().status().phase,"handoff-armed");
+  await f.create().resumeOffline();assert.ok(f.coordinator().status().lastVerified);
+ }finally{f.cleanup();}
+});
+test("no automatic restart during setup, activity, or a return while preparing",async()=>{
+ const f=fixture();try{
+  await f.enable();
+  let idle=120,setup={next:"setup",conversationLive:true};
+  const host=f.create({idleSeconds:()=>idle,setupView:async()=>setup});
+  await host.tick();assert.deepEqual(f.calls,[]);
+  setup={next:null};idle=119;await host.tick();assert.deepEqual(f.calls,[]);
+  idle=120;
+  const interrupted=f.create({idleSeconds:()=>idle,setupView:async()=>setup,chooseBudget:async s=>{idle=0;return s.schedule.maxDurationMs;}});
+  await interrupted.tick();assert.equal(f.coordinator().status().phase,"waiting-backup-mode");
+  idle=120;await host.tick();assert.equal(f.coordinator().status().phase,"handoff-armed");
+  await f.create().resumeOffline();f.create().completeReturn();
+  f.setNow(f.host.now()+36*3600000);idle=119;await host.tick();
+  assert.equal(f.coordinator().status().phase,"returned");
+  idle=120;await host.tick();assert.equal(f.coordinator().status().phase,"handoff-armed");
+ }finally{f.cleanup();}
+});
+test("an update cannot skip backup on first press or reuse a stale choice",async()=>{
+ const f=fixture();try{
+  await f.enable(true);f.setNow(Date.parse("2026-09-13T09:01Z"));await f.controller.tick();crashMidCapture(f);
+  const backup=await restart(f),h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup,withoutBackup,prepareNormal:async()=>{}})});
+  await h.updater.download();await h.updater.install(true);
+  assert.deepEqual([h.calls.action,h.calls.native],["backup-failed",0]);
+  const {revision,job}=backup.internalStatus();
+  for(const stale of [{revision:revision+1},{jobId:"stale"},{candidateId:"stale"}]){
+   await assert.rejects(backup.requestUpgrade(h.candidate,{revision,jobId:job.id,candidateId:h.candidate.candidateId,proceed:true,...stale}),/BACKUP_REVIEW_REQUIRED/);
+  }
+  assert.equal(backup.internalStatus().job.id,job.id);
+ }finally{f.cleanup();}
+});
+
+async function slowDrive(code,days){
+ const f=fixture(),tries=[],alerts=[],limits=[];
+ try{
+  let arg;
+  const notices=inbox(f),host=()=>f.create({relaunch:async(mode,value)=>{if(mode==="backup")arg=value;},argv:()=>[arg],capture:async request=>{
+   limits.push(request.maxDurationMs);
+   f.setNow(f.host.now()+request.maxDurationMs);
+   throw Error(code);
+  }});
+  await f.enable(false,true);
+  const start=Date.parse("2026-09-13T09:00Z");
+  for(let day=0;day<days;day++){
+   const count=limits.length,shown=notices.shown.length;
+   for(let hour=0;hour<24;hour++){
+    const at=start+day*86400000+hour*3600000;
+    if(at<f.host.now())continue;
+    f.setNow(at);
+    const closed=f.coordinator().closedEligibility().status;
+    const h=host();await h.tick();
+    if(h.internalStatus().phase==="handoff-armed"){
+     await assert.rejects(host().resumeOffline(),/REVIEW_REQUIRED|BACKUP_WAITING/);
+     await notices.announce(host().internalStatus());
+     await notices.announce(host().internalStatus());
+    }else if(closed==="due")tries.push("extra closed wake");
+   }
+   tries.push(limits.length-count);alerts.push(notices.shown.length-shown);
+  }
+  return {tries,alerts,limits};
+ }finally{f.cleanup();}
+}
+test("R2 slow week has three tries and one alert each day",async()=>{
+ const {tries,alerts}=await slowDrive("RECOVERY_WORKER_TIMEOUT",7);
+ assert.deepEqual(tries,Array(7).fill(3));
+ assert.deepEqual(alerts,Array(7).fill(1));
+});
+test("R2 restart after retry keeps one alert",async()=>{
+ assert.deepEqual((await slowDrive("RECOVERY_OPERATION_FAILED",1)).alerts,[1]);
+});
+test("R2 timeout lengthens next capture",async()=>{
+ const {limits}=await slowDrive("RECOVERY_WORKER_TIMEOUT",1);
+ assert.ok(limits[1]>limits[0]&&limits[2]>limits[1]);
+});
+for(const code of ["BACKUP_FILE_IN_USE","AGE_TOOL_TIMEOUT"])test("R2 wait cap "+code,async()=>{
+ const {tries,alerts}=await slowDrive(code,2);
+ assert.deepEqual(tries,[3,3]);
+ assert.deepEqual(alerts,[1,1]);
+});
+test("R2 evening missing key alerts immediately and once each day",async()=>{
+ const f=fixture();try{
+  const notices=inbox(f),s=await f.controller.selectReferences();
+  await f.controller.configure(0,{...choices,time:"02:00",catchupMs:12*3600000,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(k=>[k,s.refs[k]])),allowIdleRestart:true});
+  f.controller.stopPolling();while(f.controller.isPreparing())await new Promise(resolve=>setImmediate(resolve));
+  renameSync(f.keyFile,f.keyFile+".away");
+  const counts=[];
+  for(const date of [14,14,15,16]){
+   f.setNow(Date.parse("2026-09-"+date+"T20:00Z"));
+   await f.create({announceFailure:()=>notices.announce(f.coordinator().status())}).tick();
+   counts.push(notices.shown.length);
+   await notices.announce(f.coordinator().status());
+  }
+  assert.deepEqual(counts,[1,1,2,3]);
+  assert.ok(notices.posted.every(body=>body.code==="BACKUP_RECOVERY_KEY_MISSING"&&body.next==="automatic"));
+ }finally{f.cleanup();}
+});
+test("R2 zero idle on Linux falls back only while the timer never rises",async()=>{
+ const f=fixture();try{
+  await f.enable();f.setNow(Date.parse("2026-09-13T09:01Z"));
+  let seconds=0;
+  const h=f.create({platform:"linux",idleSeconds:()=>seconds});
+  await h.tick();assert.deepEqual(f.calls,[]);
+  f.setNow(f.host.now()+120000);await h.tick();
+  assert.equal(h.internalStatus().phase,"handoff-armed");
+  await f.create().resumeOffline();f.create().completeReturn();
+  f.setNow(f.host.now()+86400000);seconds=1;await h.tick();seconds=0;
+  f.setNow(f.host.now()+180000);await h.tick();assert.equal(h.internalStatus().phase,"returned");
+ }finally{f.cleanup();}
+});
+test("R2 manual wait with daily off protects typing on reconnection",async()=>{
+ const f=fixture({idleSeconds:()=>0});try{
+  await f.enable();const s=f.coordinator().status();
+  await f.controller.configure(1,{...s.schedule,enabled:false});
+  renameSync(f.keyFile,f.keyFile+".away");await f.controller.runNow(2);f.controller.stopPolling();
+  while(f.controller.isPreparing())await new Promise(resolve=>setImmediate(resolve));
+  renameSync(f.keyFile+".away",f.keyFile);await f.controller.tick();
+  assert.equal(f.coordinator().status().phase,"waiting");
+  await f.create({idleSeconds:()=>120}).tick();assert.equal(f.coordinator().status().phase,"handoff-armed");
+ }finally{f.cleanup();}
+});
+test("R2 Clear leaves the first archive alone",async()=>{
+ const f=fixture({idleSeconds:()=>120,setupView:async()=>({next:null})});try{
+  await f.enable();await f.controller.tick();
+  const file=path.join(f.destination,f.coordinator().status().job.id+".age");
+  writeFileSync(file,"leftover");crashMidCapture(f);const h=await restart(f);
+  await h.clearReview(1);await f.controller.tick();
+  await f.create().resumeOffline().catch(()=>{});
+  assert.ok(f.coordinator().status().lastVerified);
+  assert.equal(readFileSync(file,"utf8"),"leftover");
+ }finally{f.cleanup();}
+});
+for(const mode of ["waiting","tool"])for(const bypass of [true,false])test("R2 update "+mode+" "+(bypass?"without":"retry"),async()=>{
+ const f=fixture();try{
+  await f.enable(true);let available=mode!=="tool";
+  const backup=f.create({supported:()=>available,unavailableReason:()=>"tool",prepare:async()=>{if(!available)throw Error("BACKUP_WORK_ACTIVE");return async()=>{};}});
+  if(mode==="waiting"){
+   f.setNow(Date.parse("2026-09-13T09:01Z"));
+   await f.create({prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}}).tick();
+   assert.equal(backup.internalStatus().phase,"waiting-backup-mode");
+  }
+  const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup,withoutBackup,prepareNormal:async()=>{}})});
+  await h.updater.download();await h.updater.install();
+  assert.deepEqual([h.calls.action,h.calls.native],["backup-failed",0]);
+  if(!bypass)available=true;
+  await h.updater.install(bypass);
+  assert.deepEqual([h.calls.native,backup.internalStatus().phase],bypass?[1,mode==="tool"?"idle":"waiting-backup-mode"]:[0,"handoff-armed"]);
+ }finally{f.cleanup();}
+});
+test("R2 refused restart leaves daily running without Clear",async()=>{
+ const f=fixture();try{
+  await f.enable(true);
+  const refused=f.create({prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}});
+  f.setNow(Date.parse("2026-09-13T08:59Z"));
+  await assert.rejects(refused.requestUpgrade(updateCandidate()),/BACKUP_WORK_ACTIVE/);
+  assert.notEqual(f.coordinator().status().phase,"needs-review");
+  f.setNow(Date.parse("2026-09-13T09:01Z"));await f.create().tick();
+  assert.equal(f.coordinator().status().phase,"handoff-armed");
+ }finally{f.cleanup();}
+});
+for(const phase of ["recording","review","during check","did-navigate","render-process-gone","destroyed"]){
+ const lost=["did-navigate","render-process-gone","destroyed"].includes(phase);
+ test((lost?"Daily repair releases recording on ":"R2 Mac recording is kept through update ")+phase,async()=>{
+ const f=fixture();try{
+  await f.enable(true);renameSync(f.keyFile,f.keyFile+".away");
+  const {prepareUpdaterRestart}=await import("./updater-restart.mjs");
+  const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const handlers={},sender=Object.assign(new EventEmitter(),{isDestroyed:()=>false});let options,active=false,closed=0;
+  const scope={process:{platform:"darwin",env:{}},app:Object.assign(new EventEmitter(),{getPath:()=>f.root}),path,createMacInstallerFallback:()=>null,
+   Notification:class{},notificationAuthorization:{},powerMonitor:{},returnAuthority:createReturnAuthority(),
+   backupScheduleHost:f.controller,backupMode:{isPreparing:()=>false},prepareBackedUpInstall,prepareUpdaterRestart,
+   startUpdater:value=>{options=value;return {};},desktopShutdownStarted:false,cuaCleanedUp:false,serverReady:true,desktopSurfaceSecret:true,SERVER_PORT:1,AbortSignal,
+   backupRemoteOperations:new Set(),credentialWrites:new Set(),companionStarts:new Set(),speechActive:()=>false,recorderActive:()=>active,
+   ipcMain:{handle:(name,fn)=>{handlers[name]=fn;}},BrowserWindow:{fromWebContents:()=>({webContents:sender})},
+   startRecorder:()=>{active=true;},stopRecorder:async()=>{active=false;},reportNativeHelperStop:(_,operation)=>operation,ownedMainRenderer:{},activeNativeDataRoot:()=>f.root,
+   createSkillRecordingSaveHandler:()=>async()=>({}),saveSkillRecording:()=>{},
+   fetch:async()=>({ok:true,json:async()=>{if(phase==="during check")active=true;return {bots:[],groups:[]};}}),
+   serverStopReason:{note(){}},cleanupDesktopForExit:async()=>{closed++;}};
+  const updater=source.slice(source.indexOf("function ensureDesktopUpdater("),source.indexOf("async function prepareDesktopBackup("));
+  const recorder=source.slice(source.indexOf('ipcMain.handle("skill-recorder:permissions"'),source.indexOf("// ── companion sidecar"));
+  vm.runInNewContext("let desktopUpdater;"+updater+recorder+desktopSection("let lastDesktopInput","function createWindow(")+";ensureDesktopUpdater(false);",scope);
+  scope.app.emit("web-contents-created",{},sender);
+  const c=updateCandidate(),choice=await options.beforeInstall(c);
+  assert.equal(choice.status,"backup-failed");
+  if(phase!=="during check")await handlers["skill-recorder:start"]({sender});
+  if(phase==="review"||phase==="did-navigate")await handlers["skill-recorder:stop"]({sender},"review");
+  const proceed=()=>options.beforeInstall(c,{...choice,candidateId:c.candidateId,proceed:true}).catch(error=>error.message);
+  sender.emit("did-navigate-in-page",{},"#review",true);
+  const result=await proceed();
+  assert.deepEqual([closed,result],[0,"Save or discard your skill recording before restarting."]);
+  if(phase!=="during check"){
+   assert.equal(await options.beforeInstall(c).catch(error=>error.message),result);
+   if(lost)sender.emit(phase);
+   else if(phase==="review")await handlers["skill-recorder:save"]({sender},{});
+   else await handlers["skill-recorder:stop"]({sender});
+   assert.equal((await proceed()).status,"continue");assert.equal(closed,1);
+  }
+ }finally{f.cleanup();}
+});
+}
+test("R2 changing failures share the same daily cap and alert",async()=>{
+ const f=fixture();try{
+  await f.arm();
+  const notices=inbox(f),counts=[];
+  for(const code of ["RECOVERY_OPERATION_FAILED","RECOVERY_WORKER_TIMEOUT","BACKUP_FILE_IN_USE"]){
+   await assert.rejects(f.create({capture:async()=>{throw Error(code);}}).resumeOffline(),/REVIEW_REQUIRED|BACKUP_WAITING/);
+   await notices.announce(f.coordinator().status());
+   counts.push(notices.shown.length);
+   f.setNow(f.host.now()+3600000);await f.create().tick();
+  }
+  assert.deepEqual([counts,f.calls.filter(mode=>mode==="backup").length],[[0,1,1],3]);
+ }finally{f.cleanup();}
+});
+test("R2 a refusal of Try again preserves today's pending copy",async()=>{
+ const f=fixture();try{
+  await f.enable(true);f.setNow(Date.parse("2026-09-13T09:01Z"));
+  const busy=f.create({prepare:async()=>{throw Error("BACKUP_WORK_ACTIVE");}});
+  await busy.tick();
+  const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup:busy,withoutBackup,prepareNormal:async()=>{}})});
+  await h.updater.download();await h.updater.install();const offered=h.calls.action;await h.updater.install(false);
+  f.setNow(f.host.now()+60000);await f.create().tick();
+  assert.deepEqual([offered,h.calls.native,f.coordinator().status().phase],["backup-failed",0,"handoff-armed"]);
+ }finally{f.cleanup();}
+});
+
+test("R2 a key warning persists through a change of failure",async()=>{
+ const f=fixture();try{
+  await f.enable();renameSync(f.keyFile,f.keyFile+".away");f.setNow(Date.parse("2026-09-13T09:01Z"));
+  const notices=inbox(f);
+  await f.create({announceFailure:()=>notices.announce(f.coordinator().status())}).tick();
+  renameSync(f.keyFile+".away",f.keyFile);await f.create().tick();
+  await assert.rejects(f.create({capture:async()=>{throw Error("ENCRYPTED_BACKUP_FAILED");}}).resumeOffline(),/REVIEW_REQUIRED/);
+  await notices.announce(f.coordinator().status());
+  await notices.announce(f.coordinator().status());
+  assert.equal(notices.posted[0].code,"BACKUP_RECOVERY_KEY_MISSING");
+  assert.deepEqual(notices.posted.filter(body=>body.notify).map(body=>body.next),["automatic","paused"]);
+  assert.equal(notices.shown.length,2);
+ }finally{f.cleanup();}
+});
+
+const desktopSource=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+function desktopSection(from,to){
+  const start=desktopSource.indexOf(from),end=desktopSource.indexOf(to,start);
+  assert.ok(start>=0&&end>start);
+  return desktopSource.slice(start,end);
+}
+
+for(const [reason,block] of [
+  ["missing tool",{supported:()=>false,unavailableReason:()=>"tool"}],
+  ["administrator",{elevated:()=>true}],
+  ["unreadable settings",{readProtected:async()=>{throw Error("BACKUP_BINDINGS_UNAVAILABLE");}}],
+  ["invalid settings",{readProtected:async()=>"{"}],
+  ["relaunch unavailable",{relaunchBlocked:()=>"BACKUP_RELAUNCH_BLOCKED"}],
+])test("Backup buttons offer retry and skip for "+reason,async()=>{
+  const f=fixture();try{
+    await f.enable(true);
+    const backup=f.create(block);
+    let prepared=0;
+    const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{
+      backup,withoutBackup,prepareNormal:()=>{prepared++;},
+    })});
+    await h.updater.download();
+    for(let i=0;i<2;i++){
+      h.calls.action=null;
+      await h.updater.install();
+      assert.deepEqual([h.calls.action,h.calls.native,prepared],["backup-failed",0,0]);
+    }
+    await h.updater.install(true);
+    assert.deepEqual([h.calls.native,prepared,backup.internalStatus().lastVerified],[1,1,undefined]);
+    assert.deepEqual(f.calls,[]);
+  }finally{f.cleanup();}
+});
+
+test("Backup buttons skip retires only the failed upgrade after a manual space wait",async()=>{
+  const f=fixture({freeBytes:async()=>0});try{
+    await f.enable(true);
+    writeFileSync(path.join(f.installation,"messages.db"),Buffer.alloc(4096));
+    const backup=f.controller;
+    assert.equal((await backup.runNow(1)).phase,"waiting");
+    backup.stopPolling();
+    const h=await nativeHostUpdater(f,{beforeInstall:(candidate,withoutBackup)=>prepareBackedUpInstall(candidate,{backup,withoutBackup,prepareNormal:async()=>{}})});
+    await h.updater.download();await h.updater.install();
+    assert.equal(h.calls.action,"backup-failed");
+    assert.equal(backup.internalStatus().job.handoff.upgrade.candidateId,h.candidate.candidateId);
+    await h.updater.install(true);
+    const next=f.create().internalStatus();
+    assert.deepEqual([h.calls.native,next.phase,next.job,next.lastVerified],[1,"idle",undefined,undefined]);
+  }finally{f.cleanup();}
+});
+
+for(const version of ["1.0.28","1.0.30"])test("Backup buttons hand install "+version+" opens the workspace",async()=>{
+  const {backupStartupDispatch}=await import("./backup-startup.mjs");
+  const f=fixture();try{
+    await f.enable(true);await f.controller.requestUpgrade(updateCandidate("1.0.28"));
+    await assert.rejects(f.create({capture:async()=>{throw Error("failed");}}).resumeOffline());
+    const route=running=>vm.runInNewContext(desktopSection("const backupDispatch=backupStartupDispatch","  if(backupDispatch.blocked)")+"backupDispatch.route",{
+      backupStartupDispatch,backupScheduleHost:f.create(),app:{getVersion:()=>running},process:{argv:[]},BACKUP_MODE_ARGUMENT:"--backup",
+    });
+    assert.equal(route("1.0.27"),"upgrade-failed");
+    assert.equal(route(version),"workspace");
+    assert.equal(f.create().internalStatus().phase,"idle");
+    assert.equal(route("1.0.27"),"workspace");
+  }finally{f.cleanup();}
+});
+
+for(const interrupted of [false,true])test("Backup buttons first result waits for the loaded page, interrupted="+interrupted,async()=>{
+  const {announceBackupResult}=await import("./backup-failure-notice.mjs");
+  const {createAppReadiness}=await import("./app-readiness.mjs");
+  const f=fixture({setupView:async()=>({next:null}),idleSeconds:()=>180});
+  try{
+    await f.enable();await f.controller.tick();await f.create().resumeOffline();
+    const host=f.create();host.completeReturn();
+    const origin="http://127.0.0.1:8799",sent=[],marker="backup-result-announced.json";
+    const appReadiness=createAppReadiness({origin:()=>origin});
+    const wc=Object.assign(new EventEmitter(),{isLoadingMainFrame:()=>false,send:(channel,message)=>sent.push([channel,message.kind,message.time])});
+    appReadiness.track(wc);
+    let gone=false;
+    const announce=vm.runInNewContext(desktopSection("function sendWhenLoaded(","function openTarget(")+
+      desktopSection("async function announceLastBackupResult()","/** Backups can't run")+"announceLastBackupResult",{
+      backupScheduleHost:host,appReadiness,announceBackupResult,app:{getPath:()=>f.root},
+      mainWindow:{webContents:wc,isDestroyed:()=>gone},serverReady:true,desktopRecoveryMode:false,desktopShutdownStarted:false,
+    });
+    await announce();
+    wc.emit("did-navigate",{},origin+"/",503);appReadiness.flush(wc);
+    assert.deepEqual([sent.length,readdirSync(f.root).includes(marker)],[0,false]);
+    gone=interrupted;
+    wc.emit("did-navigate",{},origin+"/",200);appReadiness.flush(wc);
+    assert.equal(readdirSync(f.root).includes(marker),!interrupted);
+    gone=false;await announce();
+    assert.deepEqual(sent,[["backup-schedule:first","done","09:00"]]);
+    assert.ok(readdirSync(f.root).includes(marker));
+    assert.equal(JSON.parse(readFileSync(path.join(f.root,marker))).key,host.internalStatus().lastVerified.jobId);
+  }finally{f.cleanup();}
+});
+
+for(const initiallyOpen of [false,true])test("Backup buttons background first copy at daily time, initially open="+initiallyOpen,async()=>{
+  const messages=[];
+  const scope={lastDesktopInput:0,mainWindow:initiallyOpen?{isVisible:()=>true,isDestroyed:()=>false,webContents:{send:(_,msg)=>messages.push(msg)}}:null,
+    desktopShutdownStarted:false,readBackupActivity:async()=>({bots:[],groups:[]})};
+  scope.BrowserWindow={getAllWindows:()=>scope.mainWindow?[scope.mainWindow]:[]};
+  const hooks=vm.runInNewContext("({"+desktopSection('    setupView:()=>harnessJson("/api/setup','    reportOutcome:line=>')+"})",scope);
+  const f=fixture({...hooks,setupView:async()=>({next:null}),idleSeconds:()=>180});
+  try{
+    await f.enable();await f.controller.tick();
+    assert.equal(messages.length,Number(initiallyOpen));
+    if(initiallyOpen)scope.mainWindow.isVisible=()=>false;
+    f.setNow(f.host.now()+60000);await f.controller.tick();
+    assert.deepEqual(f.calls,[]);
+    f.setNow(Date.parse("2026-09-13T09:00:00Z"));await f.controller.tick();
+    assert.equal(f.calls.at(-1),"backup");
+    assert.deepEqual(await f.create().resumeOffline(),{verified:true});
+    const returned=f.create();returned.completeReturn();
+    assert.equal(returned.internalStatus().lastVerified.jobId,returned.internalStatus().job.id);
+  }finally{f.cleanup();}
+});
+
+for(const phase of ["first","daily","during preparation"])test("Backup buttons Wayland protects an unsaved field "+phase,async()=>{
+  const {JSDOM}=await import("jsdom");
+  const {linuxSessionType}=await import("./notify-capabilities.mjs");
+  const dom=new JSDOM("<input value='saved'>"),field=dom.window.document.querySelector("input");
+  const messages=[];
+  let seconds=phase==="during preparation"?180:0;
+  const scope={process:{platform:"linux",env:{XDG_SESSION_TYPE:"wayland"}},linuxSessionType,idleClockSeen:false,lastDesktopInput:0,
+    powerMonitor:{getSystemIdleTime:()=>seconds},harnessJson:async()=>({next:null}),
+    mainWindow:{isVisible:()=>true,isDestroyed:()=>false,webContents:{send:(_,msg)=>messages.push(msg.kind)}},
+    desktopShutdownStarted:false,readBackupActivity:async()=>({bots:[],groups:[]})};
+  scope.BrowserWindow={getAllWindows:()=>scope.mainWindow?[scope.mainWindow]:[]};
+  const hooks=vm.runInNewContext("({"+desktopSection('    setupView:()=>harnessJson("/api/setup','    reportOutcome:line=>')+"})",scope);
+  const f=fixture();try{
+    await f.enable();
+    if(phase==="daily"){
+      await f.controller.runNow(1);await f.create().resumeOffline();f.create().completeReturn();
+      f.calls.length=0;
+    }
+    const host=f.create({...hooks,prepare:async()=>{
+      if(phase==="during preparation")seconds=null;
+      return async()=>f.calls.push("release");
+    },relaunch:async()=>{field.value=field.defaultValue;f.calls.push("restart");}});
+    f.setNow(Date.parse("2026-09-13T09:00:00Z"));
+    field.value="unsaved edit";
+    await host.tick();f.setNow(f.host.now()+60000);await host.tick();
+    if(phase!=="during preparation"){f.setNow(f.host.now()+180000);await host.tick();f.setNow(f.host.now()+60000);await host.tick();}
+    assert.deepEqual([field.value,f.calls.includes("restart"),host.internalStatus().phase==="handoff-armed"],["unsaved edit",false,false]);
+    if(phase==="during preparation")assert.deepEqual(f.calls,["release"]);
+    else assert.deepEqual(messages,["waiting"]);
+    if(phase==="first"){
+      seconds=180;await host.tick();
+      assert.equal(messages.at(-1),"warning");
+      f.setNow(f.host.now()+60000);await host.tick();
+      assert.equal(f.calls.at(-1),"restart");
+    }
+  }finally{dom.window.close();f.cleanup();}
+});
+
+test("Backup buttons recovery Try again checks space before capture",async()=>{
+  const {recoverBackedUpInstall}=await import("./preupgrade-continuation.mjs");
+  const f=fixture();try{
+    await f.enable(true);const h=await nativeHostUpdater(f);
+    await f.controller.requestUpgrade(h.candidate);
+    await assert.rejects(f.create({capture:async()=>{throw Error("failed");}}).resumeOffline());
+    writeFileSync(path.join(f.installation,"messages.db"),Buffer.alloc(4096));
+    const backup=f.create({freeBytes:async()=>0}),failed=backup.internalStatus();
+    const result=await recoverBackedUpInstall({backup,failed,updater:h.updater,proceed:false,cleanup:async()=>{}}).catch(error=>error.message);
+    assert.deepEqual([result,f.calls.includes("capture"),h.calls.native],["BACKUP_DISK_FULL",false,0]);
+    assert.equal(backup.internalStatus().job.id,failed.job.id);
+    assert.equal(backup.internalStatus().phase,"needs-review");
+    assert.deepEqual(readdirSync(f.destination),[]);
+  }finally{f.cleanup();}
+});
+
+for(const type of ["browserView","window"])test("Daily repair typing in "+type+" holds a due restart",async()=>{
+  const f=fixture();
+  try{
+    await f.enable();
+    f.setNow(Date.parse("2026-09-13T09:01Z"));
+    const app=new EventEmitter(),contents=Object.assign(new EventEmitter(),{getType:()=>type});
+    const scope={app,Date:{now:f.host.now},powerMonitor:{getSystemIdleTime:()=>180},
+      BrowserWindow:{getAllWindows:()=>[{isVisible:()=>true,isDestroyed:()=>false}]}};
+    const hooks=vm.runInNewContext(desktopSection("let lastDesktopInput","function createWindow(")+
+      "({"+desktopSection("    hasWindow:()=>BrowserWindow.getAllWindows","    firstNotice:async message=>")+"})",scope);
+    app.emit("web-contents-created",{},contents);
+    const typeKey=()=>contents.emit("before-input-event",{},{type:"keyDown",key:"a"});
+    let during=false;
+    const host=f.create({...hooks,prepare:async()=>{if(during)typeKey();return async()=>f.calls.push("release");}});
+    typeKey();await host.tick();
+    assert.deepEqual(f.calls,[]);
+    f.setNow(f.host.now()+120000);during=true;await host.tick();
+    assert.deepEqual(f.calls,["release"]);
+    f.setNow(f.host.now()+120000);during=false;await host.tick();
+    assert.equal(f.calls.at(-1),"backup");
+  }finally{f.cleanup();}
+});
+
+test("a closed wake leaves a timed-out update backup for the owner's choice",async()=>{
+  const {backupStartupDispatch}=await import("./backup-startup.mjs");
+  const f=fixture();try{
+    await f.enable(true,true);
+    await f.controller.requestUpgrade(updateCandidate("1.0.28"));
+    await assert.rejects(f.create({capture:async()=>{throw Error("RECOVERY_WORKER_TIMEOUT");}}).resumeOffline());
+    const route=()=>backupStartupDispatch({host:f.create(),runningVersion:"1.0.27"}).route;
+    assert.equal(route(),"upgrade-failed");
+    f.setNow(f.host.now()+3600000);
+    await f.create({assertClosedStartup:async()=>{}}).runClosedDue();
+    assert.equal(route(),"upgrade-failed");
+  }finally{f.cleanup();}
+});
+
+test("QUITWHILEBUSY an encrypted backup in flight commits its receipt without reopening",async()=>{
+  const {writeEncryptedInstallationBackup}=await import("../server/installation-encrypted-backup.ts");
+  const data=backupFixture(),keys=testAgeKeys();data.db.close();
+  const f=fixture({installation:()=>data.data});
+  try{
+    writeFileSync(f.keyFile,keys.identity);
+    await f.arm();
+    let closing=false;
+    const host=f.create({shutdownStarted:()=>closing,capture:async request=>{
+      const result=await writeEncryptedInstallationBackup(data.data,request.output,{...keys,identity:await request.readIdentity(),selection:choices.selection,
+        onProgress:step=>{if(step==="inventory"){closing=true;host.noteStop({quit:true});}}});
+      return {ok:true,operation:"backup-encrypted",...result};
+    }});
+    await host.resumeOffline().catch(()=>{});
+    const state=f.coordinator().status();
+    assert.equal(closing,true);
+    const archive=readFileSync(path.join(f.destination,state.job.id+".age"));
+    assert.deepEqual([state.phase,state.lastVerified?.sha256,f.calls.includes("normal")],["return-pending",digest(archive),false]);
+  }finally{f.cleanup();safeWipeSync(data.parent);}
+});
+
+test("QUITBOUND Quit can interrupt legacy artifact readback before receipt",async()=>{
+  const f=fixture();
+  try{
+    await f.arm();
+    let phase;
+    const host=f.create({reportProgress(step){
+      if(step==="artifact-readback")setImmediate(()=>{
+        phase=f.coordinator().status().phase;
+        host.noteStop({quit:true});
+      });
+    }});
+    await host.resumeOffline().catch(()=>{});
+    await new Promise(resolve=>setImmediate(resolve));
+    const state=f.coordinator().status();
+    assert.deepEqual([phase,!!state.lastVerified,f.calls.includes("normal")],["capturing",false,false]);
+  }finally{f.cleanup();}
+});
+
+test("QUITBOUND desktop upgrade refuses a truncated receipt artifact",async()=>{
+  const f=fixture(),candidate=updateCandidate();
+  try{
+    await f.enable(true);
+    await f.controller.requestUpgrade(candidate);
+    await f.create().resumeOffline();
+    const next=f.create(),file=path.join(f.destination,f.coordinator().status().job.id+".age");
+    await next.verifyUpgrade(candidate);
+    truncateSync(file);
+    await assert.rejects(next.verifyUpgrade(candidate),/BACKUP_RECEIPT_MISMATCH/);
+  }finally{f.cleanup();}
+});
+
+test("desktop off-site selection checks the binding without reading the whole archive",async()=>{
+ const f=fixture(),fs=createRequire(import.meta.url)("node:fs"),open=fs.openSync;
+ try{
+  await f.arm();const resumed=f.create();await resumed.resumeOffline();resumed.completeReturn();
+  const expected=await resumed.latestVerifiedArtifact();
+  const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const select=new Function("backupScheduleHost","return ({"+source.slice(source.indexOf("latestVerified:()=>backupScheduleHost"),source.indexOf("latestReceipt:()=>backupScheduleHost"))+"}).latestVerified")(resumed);
+  let opens=0;fs.openSync=(file,...args)=>{if(file===expected.archivePath)opens++;return open(file,...args);};syncBuiltinESMExports();
+  assert.deepEqual(await select(),expected);
+  assert.equal(opens,0);
+ }finally{fs.openSync=open;syncBuiltinESMExports();f.cleanup();}
 });

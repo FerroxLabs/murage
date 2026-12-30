@@ -5,8 +5,8 @@
 // absorbed the whole shortage, the bot's name measured 0px in a 390px column,
 // and the role pill wrapped to three lines and overlapped the Find button.
 // No source contract can fail on that, so this file renders the REAL
-// ChatHeader — with the real TaskPicker, ModelPicker, CallButton, RoleBadge,
-// UsagePopover, MemoryLauncher and working-folder chip inside it — and reads
+// ChatHeader — with the real TaskPicker, ModelPicker, CallButton and
+// MemoryLauncher inside it — and reads
 // the boxes back out of Chromium.
 //
 // It drives the CHAT CONTAINER's width, not the viewport's, because that is
@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 
 /** The acceptance matrix's container widths. */
-const WIDTHS = [320, 390, 480, 640, 820, 1024] as const;
+const WIDTHS = [320, 390, 480, 640, 720, 820, 1024, 1232] as const;
 const SKINS = ["light", "dark"] as const;
 /** chat-header-layout.ts HEADER_HYSTERESIS_PX, restated so the browser check does not import the thing it checks. */
 const HEADER_BAND_PX = 16;
@@ -89,7 +89,7 @@ if(q.get('labels')==='long'){
 const LONG='Quarterly Revenue Reconciliation & Board Narrative';
 const bot={
   id:'analyst',
-  name:q.get('name')==='short'?'Ada':LONG,
+  name:q.get('name')==='short'?'Ada':q.get('name')||LONG,
   color:'blue',
   threadId:'thread-1',
   chiefOfStaff:q.get('role')!=='member',
@@ -99,6 +99,7 @@ const bot={
   busy:q.get('busy')!=='0',
   activity:'working',
   cwd:'/Users/fixture/Murage/analyst',
+  browserMounted:true,computer:'browser',
   modelSelection:{instanceId:'fixture',model:q.get('catalog')==='1'?'claude-sonnet-5-5':'fixture-model'},
   messages:[],
   tasks:[
@@ -112,27 +113,30 @@ const state={...initialState,
   bots:[bot],selectedId:bot.id,connected:true,
   instances:[{instanceId:'fixture',displayName:'Fixture Engine',driverKind:'claude',enabled:true,
     models:{options:[{id:'fixture-model',label:'Fixture Model'}]},
-    snapshot:{billing:'metered'},capabilities:{}}],
-  config:{features:{},box:{configured:true},tts:{configured:false}},
+    snapshot:{billing:'metered'},capabilities:{browserMcp:true}}],
+  config:{features:{browser:true},box:{configured:true},tts:{configured:false}},
 };
 window.actions=[];window.filesOpened=[];
 window.addEventListener('murage:open-files',event=>window.filesOpened.push(event.detail));
 const publish=()=>{window.fixtureStore={state:{...state},dispatch,refreshInstances:async()=>{}};listeners.forEach(fn=>fn());};
 const dispatch=action=>{window.actions.push(action);
-  if(action.type==='toggleComputer')state.computerOpen=!state.computerOpen;
+  if(action.type==='toggleComputer')state.computerOpen=action.open??!state.computerOpen;
   if(action.type==='toggleInspector')state.inspectorOpen=!state.inspectorOpen;
   if(action.type==='updateBot')Object.assign(bot,action.patch);
   if(action.type==='interrupt')bot.busy=false;
+  if(action.type==='workspacePane')state.workspacePane={...state.workspacePane,open:action.action.open};
   publish();};
 publish();
+window.showChat=threadId=>{bot.threadId=threadId;publish();};
+window.showFiles=filesRequest=>{state.workspacePane={...state.workspacePane,open:true,section:'files',filesRequest};publish();};
 function HeaderFixture(){
-  const [findOpen,setFindOpen]=React.useState(false);
+  const [findOpen,setFindOpen]=React.useState(false);const [panel,setPanel]=React.useState(false);
   const {state:live}=window.fixtureStore;
   const [,force]=React.useReducer(n=>n+1,0);
   React.useEffect(()=>window.subscribeFixture(force),[]);
   void live;
   return React.createElement(ChatHeader,{bot,messages:[],mascotMotion:null,findOpen,
-    onToggleFind:()=>setFindOpen(open=>!open)});
+    onToggleFind:()=>setFindOpen(open=>!open),settingsPanelOpen:panel,onToggleSettingsPanel:()=>setPanel(open=>!open)});
 }
 window.setColumnWidth=width=>{document.getElementById('column').style.width=width+'px';};
 // ?drawer=1: mounted the way App.tsx mounts it, with a bot list to open, so
@@ -177,6 +181,8 @@ interface Fixture {
   actions: Array<{ type: string }>;
   filesOpened: Array<{ botId?: string; threadId?: string }>;
   setColumnWidth: (width: number) => void;
+  showChat: (threadId: string) => void;
+  showFiles: (request: object) => void;
   fixtureStore: { state: Record<string, unknown> };
 }
 /** A render error would leave a half-built header whose rectangles mean
@@ -257,8 +263,7 @@ function intersection(a: Rect, b: Rect): number {
 const headerBox = (page: Page) =>
   page.evaluate(() => {
     const header = document.querySelector("[data-chat-header]") as HTMLElement;
-    // A phone draws the name as plain text, a rename target (role=button), as measureHeader reads it.
-    const name = header.querySelector<HTMLElement>("[data-chat-header-name] :is(button, input, [role=button])");
+    const name = header.querySelector<HTMLElement>("[data-chat-header-name]");
     const style = getComputedStyle(header);
     const box = header.getBoundingClientRect();
     const left = box.left + parseFloat(style.paddingLeft || "0");
@@ -277,8 +282,8 @@ const headerBox = (page: Page) =>
       escape = Math.max(escape, left - rect.left, rect.right - right);
     }
     return {
-      rows: header.getAttribute("data-chat-header-rows"),
-      relocated: Number(header.getAttribute("data-chat-header-relocated")),
+      height: box.height,
+      step: Number(header.getAttribute("data-chat-header-step")),
       escape,
       chips: header.getAttribute("data-chat-header-chips"),
       clientWidth: header.clientWidth,
@@ -294,8 +299,7 @@ const headerBox = (page: Page) =>
 
 /** The guarantee from src/lib/chat-header-layout.ts, restated here so the
  *  browser check cannot drift from the arithmetic the unit test pins. */
-const nameTrackMinimum = (contentWidth: number, natural: number) =>
-  Math.min(natural, Math.min(200, Math.max(96, contentWidth * 0.25)));
+const nameTrackMinimum = (natural: number) => Math.min(natural, 96);
 
 const more = (page: Page) => page.getByRole("button", { name: "More actions", exact: true });
 const menu = (page: Page) => page.getByRole("menu", { name: "More header actions" });
@@ -306,7 +310,7 @@ for (const skin of SKINS) {
     info,
   ) => {
     await open(page, { skin });
-    const rows: number[] = [];
+    const steps: number[] = [];
     for (const width of WIDTHS) {
       await setWidth(page, width);
       const box = await headerBox(page);
@@ -321,7 +325,7 @@ for (const skin of SKINS) {
 
       // 2. THE REGRESSION: the bot name must still be readable. This is the
       //    assertion the shipped header fails at 390px with nameWidth 0.
-      const minimum = nameTrackMinimum(box.contentWidth, box.nameNatural);
+      const minimum = nameTrackMinimum(box.nameNatural);
       expect(box.nameWidth, `${width}px: name track ${box.nameWidth}px < ${minimum}px`).toBeGreaterThanOrEqual(
         minimum - 0.5,
       );
@@ -339,42 +343,44 @@ for (const skin of SKINS) {
         }
       }
 
-      // 4. Identity and Stop are never the thing that gets sacrificed.
-      await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: /profile$/ }).first()).toBeVisible();
+      // 4. One row, 56 high, at every width; the bot is always in it.
+      expect(box.height, `${width}px: the bar is not one row`).toBe(56);
+      await expect(page.locator("[data-chat-header-name]")).toBeVisible();
 
-      // 5. A wider column never needs MORE rows than a narrower one.
-      rows.push(Number(box.rows));
+      // 5. A wider column never folds MORE than a narrower one.
+      steps.push(box.step);
 
       // Printed so the chosen layout is on the record, not just a boolean.
       // eslint-disable-next-line no-console
       console.log(
-        `[chat header] ${skin} ${width}px → rows ${box.rows}, chips ${box.chips}, name ${Math.round(box.nameWidth)}px of ${Math.round(
+        `[chat header] ${skin} ${width}px → step ${box.step}, chips ${box.chips}, name ${Math.round(box.nameWidth)}px of ${Math.round(
           box.nameNatural,
         )}px natural, ${found.length} controls, header scrollWidth ${box.scrollWidth}/${box.clientWidth}`,
       );
       await page.screenshot({ path: info.outputPath(`header-${skin}-${width}.png`), fullPage: false });
     }
-    for (let i = 1; i < rows.length; i++) {
-      expect(rows[i], `${WIDTHS[i]}px takes more rows than ${WIDTHS[i - 1]}px`).toBeLessThanOrEqual(rows[i - 1]!);
+    for (let i = 1; i < steps.length; i++) {
+      expect(steps[i], `${WIDTHS[i]}px folds more than ${WIDTHS[i - 1]}px`).toBeLessThanOrEqual(steps[i - 1]!);
     }
   });
 }
 
-test("every width from 320 to 1024, eight pixels at a time: no threshold is a cliff", async ({ page }) => {
-  // 89 widths, each measured after a layout settle: real work that takes
+for (const name of ["Ember", "Chief of Staff", "Marketing Assistant", ""]) test(`every width from 320 to 1800, eight pixels at a time: no threshold is a cliff (${name || "long name"})`, async ({ page }) => {
+  // 186 widths, each measured after a layout settle: real work that takes
   // minutes on a loaded runner.
   test.setTimeout(240_000);
-  // The layout has no fixed breakpoints to test either side of; every
-  // threshold is where the measurement tips. So this walks the whole range
+  // Two thresholds are the drawing's (1000 and 800); every other one is
+  // where the measurement tips. So this walks the whole range
   // at 8px steps, which puts a sample within 4px of every transition, and
   // holds the same three rules at each: nothing escapes, the name keeps its
   // track, and nothing overlaps. Widening then never costs a control or a
   // row that narrowing did not.
-  await open(page);
+  await open(page, { query: `?name=${encodeURIComponent(name)}` });
+  await page.setViewportSize({ width: 1920, height: 900 });
+  if (name) await expect(page.locator("[data-chat-header-name]")).toHaveText(name);
   const widths: number[] = [];
-  for (let width = 320; width <= 1024; width += 8) widths.push(width);
-  let previous = { relocated: 0, rows: 0 };
+  for (let width = 320; width <= 1800; width += 8) widths.push(width);
+  let previous = 0;
   const transitions: string[] = [];
   for (const width of [...widths].reverse()) {
     await setWidth(page, width);
@@ -382,7 +388,7 @@ test("every width from 320 to 1024, eight pixels at a time: no threshold is a cl
     expect(box.scrollWidth, `${width}px: the header overflows`).toBeLessThanOrEqual(box.clientWidth + 1);
     expect(box.escape, `${width}px: a control runs past the header's edge`).toBeLessThanOrEqual(1);
     expect(box.nameWidth, `${width}px: name track ${box.nameWidth}px`).toBeGreaterThanOrEqual(
-      nameTrackMinimum(box.contentWidth, box.nameNatural) - 0.5,
+      nameTrackMinimum(box.nameNatural) - 0.5,
     );
     const found = await controls(page);
     for (let i = 0; i < found.length; i++)
@@ -391,18 +397,10 @@ test("every width from 320 to 1024, eight pixels at a time: no threshold is a cl
           intersection(found[i]!.rect, found[j]!.rect),
           `${width}px: "${found[i]!.name}" overlaps "${found[j]!.name}"`,
         ).toBeLessThanOrEqual(1);
-    // Narrowing: never a control back out of the menu, never fewer rows.
-    // (Raw button counts are not monotonic on purpose: the labelled second
-    // row has room for the rename pencil that the compact one-row header
-    // folds away.)
-    const rowsNow = Number(box.rows);
-    expect(box.relocated, `${width}px has fewer controls in the menu than ${width + 8}px`).toBeGreaterThanOrEqual(
-      previous.relocated,
-    );
-    expect(rowsNow, `${width}px has fewer rows than ${width + 8}px`).toBeGreaterThanOrEqual(previous.rows);
-    if (box.relocated !== previous.relocated || rowsNow !== previous.rows)
-      transitions.push(`${width}px: ${box.relocated} in the menu, ${rowsNow} row(s), chips ${box.chips}, ${found.length} controls`);
-    previous = { relocated: box.relocated, rows: rowsNow };
+    // Narrowing never brings a word or a control back.
+    expect(box.step, `${width}px folds less than ${width + 8}px`).toBeGreaterThanOrEqual(previous);
+    if (box.step !== previous) transitions.push(`${width}px: step ${box.step}, chips ${box.chips}, ${found.length} controls`);
+    previous = box.step;
   }
   // eslint-disable-next-line no-console
   console.log(`[chat header] transitions, narrowing → ${transitions.join(" | ")}`);
@@ -410,22 +408,19 @@ test("every width from 320 to 1024, eight pixels at a time: no threshold is a cl
   // growth keeps the leaner layout until HEADER_HYSTERESIS_PX past where a layout last failed. So the invariant is
   // a band: widening is never RICHER than narrowing at a width, and where it differs it shows exactly the layout
   // narrowing showed within one band below that width, never an unrelated one.
-  const rank = (cell: string) => {
-    const [, relocated = "0", rows = "1", chips = "full"] = /^\d+:(\d+)\/(\d+)\/(\w+)$/.exec(cell) ?? [];
-    return Number(relocated) * 1000 + Number(rows) * 10 + ["full", "titled", "compact"].indexOf(chips);
-  };
+  const rank = (cell: string) => Number(cell.slice(cell.indexOf(":") + 1));
   const widening: string[] = [];
   for (const width of widths) {
     await setWidth(page, width);
     const box = await headerBox(page);
-    widening.push(`${width}:${box.relocated}/${box.rows}/${box.chips}`);
+    widening.push(`${width}:${box.step}`);
   }
   const narrowing: string[] = [];
   for (const width of widths) {
-    await setWidth(page, 1024);
+    await setWidth(page, 1800);
     await setWidth(page, width);
     const box = await headerBox(page);
-    narrowing.push(`${width}:${box.relocated}/${box.rows}/${box.chips}`);
+    narrowing.push(`${width}:${box.step}`);
   }
   const layoutOf = (cell: string) => cell.slice(cell.indexOf(":") + 1);
   widening.forEach((cell, i) => {
@@ -452,25 +447,28 @@ async function reachable(page: Page): Promise<string> {
   return names.join(" | ");
 }
 
-/** How many controls the header has moved into its menu. */
-async function relocatedCount(page: Page): Promise<number> {
-  return (await headerBox(page)).relocated;
+/** How far the bar has folded. */
+async function foldStep(page: Page): Promise<number> {
+  return (await headerBox(page)).step;
 }
 
 test("every control is reachable at every width — relocated, never removed", async ({ page }, info) => {
   await open(page);
-  // Lower-cased, because the same control is named "Memory" in the menu and
-  // "Open memory for <bot>" in the header — the point is that it is THERE.
+  // Lower-cased, because a control may be named in more words in the row than
+  // in the menu — the point is that it is THERE.
   const EVERY = [
     "usage",
     "inspector",
     "computer",
-    "find in conversation",
+    "find in this chat",
     "memory",
     "task's files",
-    "stop this turn",
+    "board narrative's browser",
+    "new chat",
     "chat list",
-    "thread model",
+    "model",
+    "settings",
+    "call",
   ];
   const counts: number[] = [];
   for (const width of WIDTHS) {
@@ -479,14 +477,14 @@ test("every control is reachable at every width — relocated, never removed", a
     for (const control of EVERY) {
       expect(names, `${width}px: "${control}" is neither in the header nor in the menu`).toContain(control);
     }
-    counts.push(await relocatedCount(page));
+    counts.push(await foldStep(page));
   }
-  // Priority, not chance: a wider column never has MORE in the menu.
+  // Priority, not chance: a wider column never folds MORE.
   for (let i = 1; i < counts.length; i++) {
-    expect(counts[i], `${WIDTHS[i]}px relocates more than ${WIDTHS[i - 1]}px`).toBeLessThanOrEqual(counts[i - 1]!);
+    expect(counts[i], `${WIDTHS[i]}px folds more than ${WIDTHS[i - 1]}px`).toBeLessThanOrEqual(counts[i - 1]!);
   }
   // eslint-disable-next-line no-console
-  console.log(`[chat header] controls in the menu by width: ${WIDTHS.map((w, i) => `${w}:${counts[i]}`).join(" ")}`);
+  console.log(`[chat header] fold step by width: ${WIDTHS.map((w, i) => `${w}:${counts[i]}`).join(" ")}`);
 
   await setWidth(page, 320);
   await more(page).click();
@@ -499,25 +497,36 @@ test("every control is reachable at every width — relocated, never removed", a
   await expect(menu(page)).toHaveCount(0);
 });
 
-test("Stop stops the selected task only, at every width", async ({ page }) => {
-  // The fixture bot has two tasks and thread-1 open. Stop must name that
-  // thread in its interrupt, whether it is a labelled pill or a folded icon.
-  await open(page);
-  for (const width of [1024, 320]) {
-    await setWidth(page, width);
-    const before = await page.evaluate(() => (window as unknown as Fixture).actions.length);
-    await page.getByRole("button", { name: "Stop this turn", exact: true }).click();
-    const actions = await page.evaluate(
-      (from) => (window as unknown as Fixture).actions.slice(from),
-      before,
-    );
-    expect(actions).toEqual([{ type: "interrupt", botId: "analyst", threadId: "thread-1" }]);
-    // The fixture marks the bot idle on interrupt; put it back for the next width.
-    await page.evaluate(() => {
-      (window as unknown as { fixtureStore: { dispatch: (a: unknown) => void } }).fixtureStore.dispatch({ type: "updateBot", botId: "analyst", patch: { busy: true } });
-    });
-    await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toBeVisible();
+test("the drawn bar: what is worded at each width, and nothing leaves the row at 720", async ({ page }) => {
+  await open(page, { query: "?name=short" });
+  const words = async () => (await page.locator("[data-chat-header]").innerText()).split("\n").map((word) => word.trim()).filter(Boolean);
+  await setWidth(page, 1232);
+  expect(await words()).toEqual(expect.arrayContaining(["Ada", "Files", "Browser", "Computer", "Ada's settings"]));
+  const wide = (await controls(page)).map((control) => control.name);
+  await setWidth(page, 900);
+  expect(await words()).toContain("Ada's settings");
+  expect(await words()).not.toContain("Files");
+  expect((await controls(page)).map((control) => control.name)).toEqual(wide);
+  await setWidth(page, 720);
+  expect(await words()).not.toContain("Ada's settings");
+  expect((await controls(page)).map((control) => control.name)).toEqual(wide);
+  // Every target is 32 px or more, counting the hit area round the chips in the trough.
+  // The model button is the picker's own (its height is that lane's).
+  for (const control of (await controls(page)).filter((one) => !one.name.startsWith("Thread model"))) {
+    expect(control.rect.width, control.name).toBeGreaterThanOrEqual(31.5);
+    expect(control.rect.height, control.name).toBeGreaterThanOrEqual(control.name.match(/files|browser|computer/i) ? 28 : 31.5);
   }
+});
+
+test("the settings button shows that its panel is open, from the bar and from the menu", async ({ page }) => {
+  await open(page, { query: "?name=short" });
+  const button = page.locator("[data-chat-header]").getByRole("button", { name: "Ada's settings", exact: true });
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await more(page).click();
+  await menu(page).getByRole("menuitemcheckbox", { name: /^Ada's settings/ }).click();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
 });
 
 test("the menu is operable from the keyboard and gives focus back", async ({ page }) => {
@@ -593,7 +602,7 @@ test("the folder control opens the effective workspace, not settings", async ({ 
   if (!(await control.isVisible())) {
     await more(page).click();
     await expect(menu(page)).toBeVisible();
-    control = menu(page).getByRole("menuitem", { name: /Open this task's files/ });
+    control = menu(page).getByRole("menuitemcheckbox", { name: /Open this task's files/ });
   }
   await expect(control).toHaveAccessibleName(/Open this task's files/);
   expect(
@@ -602,6 +611,35 @@ test("the folder control opens the effective workspace, not settings", async ({ 
   ).toContain("/Users/fixture/Murage/analyst/tasks/q3-revenue-reconciliation");
   await control.click();
   expect(await page.evaluate(() => (window as unknown as Fixture).filesOpened.length)).toBe(2);
+});
+
+test("Files is pressed for the chat on screen, and goes along when another chat is shown", async ({ page }) => {
+  await open(page);
+  await setWidth(page, 1232);
+  const files = page.locator("[data-chat-header-tools] button").first();
+  const go = (chat: string) => page.evaluate((id) => (window as unknown as Fixture).showChat(id), chat);
+  const show = (request: object) => page.evaluate((value) => (window as unknown as Fixture).showFiles(value), request);
+  const asked = () => page.evaluate(() => (window as unknown as Fixture).filesOpened);
+  await show({ botId: "analyst", threadId: "thread-1" });
+  await expect(files).toHaveAttribute("aria-pressed", "true");
+  await go("thread-2");
+  expect(await asked(), "the pane is asked for the chat now on screen").toEqual([{ botId: "analyst", threadId: "thread-2" }]);
+  // Until the pane has turned, the button never claims the other chat's files as this chat's.
+  await expect(files).toHaveAttribute("aria-pressed", "false");
+  await show({ botId: "analyst", threadId: "thread-2" });
+  await expect(files).toHaveAttribute("aria-pressed", "true");
+  // The file library of one chat was opened for itself: it stays, unpressed, and a press turns it to this chat.
+  await show({ botId: "analyst", threadId: "thread-2", library: true });
+  await go("thread-1");
+  await expect(files).toHaveAttribute("aria-pressed", "false");
+  expect(await asked()).toHaveLength(1);
+  await files.click();
+  expect((await asked()).at(-1)).toEqual({ botId: "analyst", threadId: "thread-1" });
+  // A saved file opened from Needs you names no bot: not this chat's, so a press turns to this chat's.
+  await show({ artifactId: "saved-elsewhere" });
+  await expect(files).toHaveAttribute("aria-pressed", "false");
+  await files.click();
+  expect(await asked()).toHaveLength(3);
 });
 
 test("a task with no folder of its own falls back to the bot's, and says which", async ({ page }) => {
@@ -623,46 +661,34 @@ test("resizing changes no state: not the task, not the turn, not an open memory 
   for (const width of [...[...WIDTHS].reverse(), 280]) {
     await setWidth(page, width);
     const box = await headerBox(page);
-    closedLayouts.set(width, `${box.rows}/${box.chips}/${box.relocated}`);
+    closedLayouts.set(width, `${box.step}`);
   }
   await setWidth(page, 1024);
 
-  // Open the memory dialog while its trigger is in the header, type into it,
-  // then narrow the column until the trigger has to move into the menu. The
-  // launcher stays mounted and only the trigger moves, so neither the dialog
-  // nor the half-written note may be discarded.
-  await page.getByRole("button", { name: "Open memory for Quarterly Revenue Reconciliation & Board Narrative", exact: true }).click();
+  // Open the memory dialog from the menu, type into it, then narrow the
+  // column through every layout. The launcher stays mounted, so neither the
+  // dialog nor the half-written note may be discarded.
+  await more(page).click();
+  await menu(page).getByRole("menuitem", { name: /^Memory/ }).click();
   const dialog = page.locator("dialog[open]");
   await expect(dialog).toBeVisible();
   const draft = dialog.getByRole("textbox", { name: "Memory draft" });
   await draft.fill("half-written note");
-  // TEACH-ENTRY D7a: Memory never leaves the row at any desktop-form width, so narrowing the column to the
-  // narrowest desktop column (280 px, content 240) keeps the trigger and the open edit through every relayout.
-  // Read from the DOM, not a role query: while the modal dialog is open the rest of the page is inert and a role
-  // query would report the trigger gone at every width, proving nothing.
-  const triggerInHeader = () =>
-    page.evaluate(
-      () => document.querySelector('[data-chat-header] button[aria-label^="Open memory for"]') !== null,
-    );
-  expect(await triggerInHeader()).toBe(true);
   for (const width of [...[...WIDTHS].reverse(), 280]) {
     await setWidth(page, width);
     // The open dialog must not change the header's decision: it is not in
     // the row, so the layout at this width is the same as with it closed.
     const withDialog = await headerBox(page);
     expect(
-      `${withDialog.rows}/${withDialog.chips}/${withDialog.relocated}`,
+      `${withDialog.step}`,
       `${width}px: the header laid out differently because a dialog is open`,
     ).toBe(closedLayouts.get(width));
-    expect(await triggerInHeader(), `${width}px: the memory trigger left the desktop-form row`).toBe(true);
     await expect(dialog, `${width}px: narrowing the column closed an open memory edit`).toBeVisible();
     await expect(draft, `${width}px: narrowing the column discarded a memory edit in progress`).toHaveValue("half-written note");
   }
-  // The trigger's "left" half: on the phone viewport its trigger is in the ••• menu, and the launcher (so the
-  // open edit) is still mounted.
+  // And on the phone viewport.
   await page.setViewportSize({ width: 390, height: 844 });
   await setWidth(page, 390);
-  expect(await triggerInHeader(), "the memory trigger is still in the phone row").toBe(false);
   await expect(dialog, "the phone relayout closed an open memory edit").toBeVisible();
   await expect(draft, "the phone relayout discarded a memory edit in progress").toHaveValue("half-written note");
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -679,8 +705,6 @@ test("resizing changes no state: not the task, not the turn, not an open memory 
     before,
   );
   expect(after, `resizing dispatched ${after.join(", ")}`).toEqual([]);
-  // And the turn is still running: Stop was never pressed for us.
-  await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toBeVisible();
 });
 
 test("200% text scaling folds earlier instead of overlapping", async ({ page }, info) => {
@@ -705,7 +729,7 @@ test("200% text scaling folds earlier instead of overlapping", async ({ page }, 
           `zoomed ${width}px: "${found[i]!.name}" overlaps "${found[j]!.name}"`,
         ).toBeLessThanOrEqual(1);
     // eslint-disable-next-line no-console
-    console.log(`[chat header] 200% text, ${width}px → rows ${box.rows}, name ${Math.round(box.nameWidth)}px`);
+    console.log(`[chat header] 200% text, ${width}px → step ${box.step}, name ${Math.round(box.nameWidth)}px`);
     await page.screenshot({ path: info.outputPath(`header-zoom200-${width}.png`) });
   }
 });
@@ -730,7 +754,7 @@ test("a short name keeps the controls that a long one costs", async ({ page }, i
   expect(long.nameWidth).toBeGreaterThan(0);
   // eslint-disable-next-line no-console
   console.log(
-    `[chat header] 640px → short name: ${shortControls} controls (rows ${short.rows}); long name: ${longControls} controls (rows ${long.rows})`,
+    `[chat header] 640px → short name: ${shortControls} controls (step ${short.step}); long name: ${longControls} controls (step ${long.step})`,
   );
 });
 
@@ -741,25 +765,26 @@ test("an idle bot with no usage still reads as the same header", async ({ page }
     const box = await headerBox(page);
     expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth + 1);
     expect(box.nameWidth).toBeGreaterThan(0);
-    await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /^Usage: / })).toHaveCount(0);
+    await more(page).click();
+    await expect(menu(page).getByRole("menuitem", { name: /^Usage/ })).toHaveAccessibleDescription("This chat and this month");
+    await page.keyboard.press("Escape");
     await page.screenshot({ path: info.outputPath(`header-idle-${width}.png`) });
   }
 });
 
 test("long translated labels fold earlier instead of overlapping", async ({ page }, info) => {
   // German and French run half again as long as English. The fixture's
-  // pseudo-locale stretches EVERY string the header shows — Stop, Memory,
-  // the menu, the folder action — and the same three rules must hold.
+  // pseudo-locale stretches EVERY string the header shows — the tools, the
+  // settings button, the menu — and the same three rules must hold.
   await open(page, { query: "?labels=long" });
-  await expect(page.getByRole("button", { name: /^Stop this turn — längere Übersetzung$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^More actions — längere Übersetzung$/ })).toBeVisible();
   for (const width of WIDTHS) {
     await setWidth(page, width);
     const box = await headerBox(page);
     expect(box.scrollWidth, `long labels ${width}px: the header overflows`).toBeLessThanOrEqual(box.clientWidth + 1);
     expect(box.escape, `long labels ${width}px: a control runs past the header's edge`).toBeLessThanOrEqual(1);
     expect(box.nameWidth, `long labels ${width}px: name track ${box.nameWidth}px`).toBeGreaterThanOrEqual(
-      nameTrackMinimum(box.contentWidth, box.nameNatural) - 0.5,
+      nameTrackMinimum(box.nameNatural) - 0.5,
     );
     const found = await controls(page);
     for (let i = 0; i < found.length; i++)
@@ -769,7 +794,7 @@ test("long translated labels fold earlier instead of overlapping", async ({ page
           `long labels ${width}px: "${found[i]!.name}" overlaps "${found[j]!.name}"`,
         ).toBeLessThanOrEqual(1);
     // eslint-disable-next-line no-console
-    console.log(`[chat header] long labels, ${width}px → rows ${box.rows}, chips ${box.chips}, ${found.length} controls`);
+    console.log(`[chat header] long labels, ${width}px → step ${box.step}, chips ${box.chips}, ${found.length} controls`);
   }
   // The stretched menu still fits the column it opens in.
   await setWidth(page, 320);
@@ -791,7 +816,7 @@ test("a real phone viewport, where the drawer button is the row's first item", a
   // an actual 390x844 phone, where the drawer button is drawn in the row.
   // It used to float over the corner from App.tsx at a fixed top offset and
   // sat a few points above the name on an iPhone and a Samsung; as a flex
-  // item of this `items-center` row it shares the name's centre line.
+  // item of this `items-center` row it shares the name pill's centre line.
   await open(page, { skin: "light", query: "?drawer=1" });
   await page.setViewportSize({ width: 390, height: 844 });
   await setWidth(page, 390);
@@ -800,7 +825,7 @@ test("a real phone viewport, where the drawer button is the row's first item", a
   expect(box.escape, "a control runs past the header's edge on a 390px phone").toBeLessThanOrEqual(1);
   expect(box.documentScrollWidth, "a 390px phone scrolls sideways").toBeLessThanOrEqual(box.viewportWidth + 1);
   expect(box.nameWidth, `the bot name is ${box.nameWidth}px on a phone`).toBeGreaterThanOrEqual(
-    nameTrackMinimum(box.contentWidth, box.nameNatural) - 0.5,
+    nameTrackMinimum(box.nameNatural) - 0.5,
   );
   const found = await controls(page);
   for (let i = 0; i < found.length; i++)
@@ -812,7 +837,6 @@ test("a real phone viewport, where the drawer button is the row's first item", a
   // The drawer button is inside the header, first, and leftmost.
   expect(found[0]?.name, "the header's first control").toBe("Open bot list");
   const menu = found[0]!.rect;
-  // (On its own row: a two-row header's second row starts at the left edge.)
   for (const other of found.slice(1).filter((control) => control.rect.y < menu.y + menu.height))
     expect(other.rect.x, `"${other.name}" sits left of the drawer button`).toBeGreaterThanOrEqual(menu.x + menu.width - 1);
   // One centre line for the drawer button, the bot's name and the ••• menu.
@@ -825,15 +849,18 @@ test("a real phone viewport, where the drawer button is the row's first item", a
     };
     return {
       menu: mid(header.querySelector('[aria-label="Open bot list"]')),
-      name: mid(header.querySelector("[data-chat-header-name] :is(button, input, [role=button])")),
+      name: mid(header.querySelector("[data-chat-header-name]")),
+      pill: mid(header.querySelector("[data-chat-header-pill]")),
+      model: mid(header.querySelector("[data-chip-line]")),
       more: mid(header.querySelector('[aria-label^="More actions"]')),
     };
   });
   expect(centres.menu).not.toBeNull();
   expect(centres.name).not.toBeNull();
-  expect(Math.abs(centres.menu! - centres.name!), `drawer button ${centres.menu} vs name ${centres.name}`).toBeLessThanOrEqual(0.5);
-  // The ••• stays on the first row at 390px; if a later layout drops it to
-  // the second row, it is no longer on this line to compare.
+  expect(centres.pill).not.toBeNull();
+  expect(centres.name!).toBeLessThan(centres.pill!);
+  expect(centres.model!).toBeGreaterThan(centres.pill!);
+  expect(Math.abs(centres.menu! - centres.pill!), `drawer button ${centres.menu} vs name pill ${centres.pill}`).toBeLessThanOrEqual(0.5);
   if (centres.more !== null && centres.more < menu.y + menu.height)
     expect(Math.abs(centres.menu! - centres.more), `drawer button ${centres.menu} vs ••• ${centres.more}`).toBeLessThanOrEqual(0.5);
   // It opens the drawer.
@@ -841,7 +868,7 @@ test("a real phone viewport, where the drawer button is the row's first item", a
   expect(await page.evaluate(() => (window as unknown as { drawerOpened: number }).drawerOpened)).toBe(1);
   // eslint-disable-next-line no-console
   console.log(
-    `[chat header] 390x844 phone → rows ${box.rows}, content ${Math.round(box.contentWidth)}px, name ${Math.round(box.nameWidth)}px, centres menu ${centres.menu} name ${centres.name} more ${centres.more}, ${found.length} controls`,
+    `[chat header] 390x844 phone → step ${box.step}, content ${Math.round(box.contentWidth)}px, name ${Math.round(box.nameWidth)}px, centres menu ${centres.menu} name ${centres.name} more ${centres.more}, ${found.length} controls`,
   );
   await page.screenshot({ path: info.outputPath("header-phone-390.png") });
 });
@@ -858,8 +885,8 @@ test("no drawer button at md and up, and the desktop row is unchanged", async ({
   await open(page, { query: "?drawer=1" });
   await setWidth(page, 1024);
   await expect(page.getByRole("button", { name: "Open bot list", exact: true })).toBeHidden();
-  const padding = await page.evaluate(() => getComputedStyle(document.querySelector("[data-chat-header]")!).paddingLeft);
-  expect(padding).toBe("20px");
+  // The face starts 20 px in; the hover ground round it starts 6 px before.
+  expect((await page.locator('[data-chat-header] button[aria-label$="profile"] > span').first().boundingBox())!.x).toBe(20);
 });
 
 // ---------------------------------------------------------------------------
@@ -874,114 +901,72 @@ async function openTeach(page: Page, options: Parameters<typeof open>[1] = {}) {
   await open(page, options);
 }
 
-const teachButton = (page: Page) => page.locator('[data-chat-header] button[aria-label^="Teach "]');
-const memoryTrigger = (page: Page) => page.locator('[data-chat-header] button[aria-label^="Open memory for"]');
 const taskPicker = (page: Page) => page.locator('[data-chat-header] [data-header-labelled="task"]');
 const modelPicker = (page: Page) => page.locator('[data-chat-header] button[aria-label^="Thread model"]');
 
-/** Size the column so the header's CONTENT box (column minus its padding) is `content` px wide. */
-async function setContent(page: Page, content: number) {
-  const box = await headerBox(page);
-  await setWidth(page, content + (box.clientWidth - box.contentWidth));
-}
-
-/** The desktop-form promise at one width: nothing overflows and Memory, the task picker and the model picker are in the row. */
-async function expectDesktopRow(page: Page, label: string) {
-  const box = await headerBox(page);
-  expect(box.scrollWidth, `${label}: the header overflows`).toBeLessThanOrEqual(box.clientWidth + 1);
-  expect(box.escape, `${label}: a control runs past the header's edge`).toBeLessThanOrEqual(1);
-  expect(await page.locator("[data-chat-header][data-chat-header-phone]").count(), `${label}: the phone form took over`).toBe(0);
-  await expect(memoryTrigger(page), `${label}: Memory left the row`).toBeVisible();
-  await expect(taskPicker(page), `${label}: the task picker left the row`).toBeVisible();
-  await expect(modelPicker(page), `${label}: the model picker left the row`).toBeVisible();
-}
-
-test("W8: Teach, Memory, the task picker and the model picker are inline at 1280 and 1000 windows", async ({ page }, info) => {
+test("W8: at 1280 and 1000 windows the chat, the model and every tool are in the row, and Teach is in the menu", async ({ page }, info) => {
   await openTeach(page);
   for (const [windowWidth, column] of [[1280, 1000], [1000, 720]] as const) {
     // The window itself is resized (not only the column), so a viewport-keyed rule is exercised at the width the row names.
     await page.setViewportSize({ width: windowWidth, height: 900 });
     expect(await page.evaluate(() => window.innerWidth), `${windowWidth}px window: the viewport was not resized`).toBe(windowWidth);
     await setWidth(page, column);
-    await expectDesktopRow(page, `${windowWidth}px window`);
-    await expect(teachButton(page), `${windowWidth}px window: the Teach button left the row`).toBeVisible();
-    // The word is a recorded snapshot, not a pin (measured fit wins, D7b).
-    const word = await teachButton(page).getByText("Teach", { exact: true }).isVisible();
-    info.annotations.push({ type: "teach-word", description: `${windowWidth}px window: ${word ? "shown" : "folded"}` });
-    // eslint-disable-next-line no-console
-    console.log(`[chat header] W8 ${windowWidth}px window: Teach word ${word ? "shown" : "folded"}`);
+    const box = await headerBox(page);
+    expect(box.escape, `${windowWidth}px window: a control runs past the header's edge`).toBeLessThanOrEqual(1);
+    await expect(taskPicker(page)).toBeVisible();
+    await expect(modelPicker(page)).toBeVisible();
+    await expect(page.locator("[data-chat-header-tools] button")).toHaveCount(3);
+    await more(page).click();
+    await expect(menu(page).getByRole("menuitem", { name: /^Teach/ })).toBeVisible();
+    await page.waitForTimeout(200);
     await page.screenshot({ path: info.outputPath(`header-teach-${windowWidth}.png`) });
+    await page.keyboard.press("Escape");
   }
 });
 
-test("W8: the narrowest desktop column overflows nothing, and Memory and both pickers stay in the row at every 8 px step", async ({ page }) => {
-  test.setTimeout(240_000);
-  await openTeach(page);
-  await setContent(page, 1000);
-  for (let content = 1000; content >= 240; content -= 8) {
-    await setContent(page, content);
-    await expectDesktopRow(page, `${content}px content`);
-  }
-  await setContent(page, 280 - 40);
-  await expectDesktopRow(page, "the narrowest desktop column (240 px content)");
-});
-
-test("W8: below the floor the phone form shows, with no back circle beside the visible sidebar", async ({ page }) => {
+test("W8: a column too narrow for the row takes the phone form, with no back circle beside the visible sidebar", async ({ page }) => {
   await openTeach(page, { query: "?drawer=1" });
-  await setContent(page, 239);
+  await setWidth(page, 320);
   const header = page.locator("[data-chat-header]");
-  await expect(header, "239 px content did not take the phone form").toHaveAttribute("data-chat-header-phone", "");
+  await expect(header).toHaveAttribute("data-chat-header-phone", "");
   await expect(page.getByRole("button", { name: "Open bot list", exact: true }), "a back circle is drawn beside the visible sidebar").toBeHidden();
   await expect(more(page)).toBeVisible();
-  const box = await headerBox(page);
-  expect(box.scrollWidth, "239 px content overflows").toBeLessThanOrEqual(box.clientWidth + 1);
-  expect(box.escape, "239 px content: a control runs past the edge").toBeLessThanOrEqual(1);
-  // Back at the floor the desktop form returns, 16 px past it.
-  await setContent(page, 240 + 16);
+  await setWidth(page, 720);
   await expect(header).not.toHaveAttribute("data-chat-header-phone", "");
 });
 
-test("W8: a +-4 px wobble 50 times at each recorded threshold changes the relocated count at most once", async ({ page }) => {
+test("W8: a +-4 px wobble at each recorded threshold folds or unfolds at most once", async ({ page }) => {
   test.setTimeout(240_000);
   await openTeach(page);
-  // Record the thresholds: the widths where the relocated count changes while narrowing.
-  await setContent(page, 1000);
+  await setWidth(page, 1032);
   const thresholds: number[] = [];
-  let previous = (await headerBox(page)).relocated;
-  for (let content = 992; content >= 240; content -= 8) {
-    await setContent(page, content);
-    const now = (await headerBox(page)).relocated;
-    if (now !== previous) thresholds.push(content + 4);
+  let previous = (await headerBox(page)).step;
+  for (let width = 1024; width >= 320; width -= 8) {
+    await setWidth(page, width);
+    const now = (await headerBox(page)).step;
+    if (now !== previous) thresholds.push(width + 4);
     previous = now;
   }
-  expect(thresholds.length, "the header never relocated anything, so nothing was proved").toBeGreaterThan(0);
+  expect(thresholds.length, "the bar never folded, so nothing was proved").toBeGreaterThan(0);
   for (const threshold of thresholds) {
-    await setContent(page, threshold + 24);
-    const seen: number[] = [(await headerBox(page)).relocated];
+    await setWidth(page, threshold + 24);
+    const seen: number[] = [(await headerBox(page)).step];
     for (let i = 0; i < 50; i++) {
-      await setContent(page, threshold - 4);
-      seen.push((await headerBox(page)).relocated);
-      await setContent(page, threshold + 4);
-      seen.push((await headerBox(page)).relocated);
+      await setWidth(page, threshold - 4);
+      seen.push((await headerBox(page)).step);
+      await setWidth(page, threshold + 4);
+      seen.push((await headerBox(page)).step);
     }
     const changes = seen.filter((value, index) => index > 0 && value !== seen[index - 1]).length;
-    expect(changes, `wobbling +-4 px at ${threshold}px changed the relocated count ${changes} times: ${seen.slice(0, 12).join(",")}`).toBeLessThanOrEqual(1);
+    expect(changes, `wobbling +-4 px at ${threshold}px folded ${changes} times: ${seen.slice(0, 12).join(",")}`).toBeLessThanOrEqual(1);
   }
 });
 
 test("W8: Teach in the More menu is reachable by keyboard, dispatches the recorder entry, and Escape returns focus to More", async ({ page }) => {
   await openTeach(page);
-  // Narrow until the Teach button has moved into the menu.
-  let width = 640;
-  await setWidth(page, width);
-  while (await teachButton(page).count()) {
-    width -= 8;
-    expect(width, "Teach never moved into the More menu").toBeGreaterThan(320);
-    await setWidth(page, width);
-  }
   await expect(more(page)).toBeVisible();
   const reachMore = async () => {
-    await page.locator("[data-chat-header-name]").first().focus();
+    await page.locator('[data-chat-header] button[aria-label$="profile"]').focus();
     for (let i = 0; i < 40 && !(await more(page).evaluate((node) => node === document.activeElement)); i++) await page.keyboard.press("Tab");
     await expect(more(page), "Tab never reached More").toBeFocused();
   };
@@ -1007,4 +992,16 @@ test("W8: Teach in the More menu is reachable by keyboard, dispatches the record
   await page.keyboard.press("Enter");
   const actions = await page.evaluate((from) => (window as unknown as { actions: Array<{ type: string; via?: string; forBotId?: string }> }).actions.slice(from), before);
   expect(actions, "Enter on Teach did not dispatch the recorder entry for this bot").toContainEqual({ type: "showSkillRecorder", via: "entry", forBotId: "analyst" });
+});
+
+test("the model payer follows the chat column, remaining in the tooltip below 800", async ({ page }) => {
+  await open(page, { query: "?name=short&role=member&busy=0" });
+  const button = modelPicker(page);
+  await setWidth(page, 1440);
+  expect(await button.innerText()).toContain(" · your key");
+  await setWidth(page, 799);
+  expect(await button.innerText()).not.toContain("your key");
+  expect(await button.locator("[data-chip-payer]").count()).toBe(0);
+  expect(await button.getAttribute("title")).toContain("your key");
+  expect(await button.getAttribute("aria-label")).toContain("your key");
 });

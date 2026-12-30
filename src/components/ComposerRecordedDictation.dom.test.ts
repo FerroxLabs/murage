@@ -9,8 +9,8 @@ import { activeTrapCount } from '../lib/focus-trap';
 import { resetDictationForTests } from '../lib/dictation-session';
 import { createServer, type Server } from 'node:http';
 import { createVoiceBudget, handleTranscribeRoute } from '../../server/voice/transcribe-route';
-import { CLEANUP_NOTICE, CLEANUP_NOTICE_KEY, CLEANUP_PREF_KEY, markCleanupNoticeShown } from '../lib/dictation-cleanup';
-import { setDraftSubject } from "../lib/drafts";
+import { CLEANUP_NOTICE_KEY, CLEANUP_PREF_KEY, markCleanupNoticeShown } from '../lib/dictation-cleanup';
+import { draftKey, isDraftHeld, readComposerDraft, setComposerDraftText, setDraftSubject, settleDraftSend } from "../lib/drafts";
 import { initialState, type Bot } from '../state/store';
 import { Composer } from './Composer';
 import { MIN_CLIP_BYTES } from './PushToTalk';
@@ -83,6 +83,8 @@ async function record() {
 
 beforeAll(async () => {
   restore = installDOMHarness();
+  // jsdom 31 has pointer capture and refuses the made-up pointer a test dispatches; a browser holds a real one.
+  delete (window.Element.prototype as { setPointerCapture?: unknown }).setPointerCapture;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   server = createServer(async (req, res) => {
     await handleTranscribeRoute(req.method ?? 'GET', new URL(req.url ?? '/', base), req, res, {
@@ -100,6 +102,7 @@ afterAll(async () => {
   restore();
 });
 beforeEach(() => {
+  fixture.available = false;
   resetDictationForTests();
   // Persist the previous test's renderer state before clearing this device fixture.
   markCleanupNoticeShown();
@@ -130,6 +133,8 @@ afterEach(async () => {
   resetDictationForTests();
   expect(activeTrapCount()).toBe(0);
 });
+
+const CLEANUP_NOTICE = "Another model tidies your words before you send. Turn off Clean up dictation in Voice & alerts.";
 
 describe('recorded dictation consent', () => {
   it('dictation notice storage errors preserve delayed disclosure in the replacement composer exactly once', async () => {
@@ -270,5 +275,211 @@ describe('recorded dictation consent', () => {
     app = mount(tree());
     expect(notice()).toBeNull();
     expect(shownAtDisplay).toEqual([true]);
+  });
+});
+
+describe('hold to talk', () => {
+  const ready = 'The microphone is ready. Hold to talk.';
+  const button = (label = 'Hold to talk') => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const press = () => button().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+  const release = () => button().dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+  function microphone() {
+    const tracks = [{ stop: vi.fn() }, { stop: vi.fn() }];
+    const stream = { getTracks: () => tracks } as unknown as MediaStream;
+    let grant!: () => void;
+    const pending = new Promise<MediaStream>(resolve => { grant = () => resolve(stream); });
+    vi.spyOn(navigator.mediaDevices, 'getUserMedia').mockReturnValueOnce(pending);
+    return { grant, tracks };
+  }
+
+  it.each(['pointerup', 'pointercancel', 'keyup', 'blur', 'window blur', 'button removed'])('returns to idle after %s before permission', async end => {
+    const mic = microphone();
+    const previous = Recorder.latest;
+    const start = vi.spyOn(Recorder.prototype, 'start');
+    const talk = button();
+    await act(async () => {
+      if (end === 'keyup' || end === 'blur') {
+        talk.focus();
+        talk.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }));
+        if (end === 'blur') talk.blur();
+        else talk.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ' ' }));
+      } else {
+        press();
+        if (end === 'window blur') window.dispatchEvent(new Event('blur'));
+        else if (end !== 'button removed') talk.dispatchEvent(new MouseEvent(end, { bubbles: true }));
+      }
+    });
+    if (end === 'button removed') {
+      fixture.available = true;
+      app.rerender(tree());
+      expect(button()).toBeNull();
+    }
+    await act(async () => { mic.grant(); });
+    expect(start).not.toHaveBeenCalled();
+    expect(Recorder.latest).toBe(previous);
+    for (const track of mic.tracks) expect(track.stop).toHaveBeenCalledOnce();
+    expect(urls).toEqual([]);
+    if (end !== 'button removed') expect(button()).toBeTruthy();
+    expect(document.body.textContent).toContain(ready);
+  });
+
+  it.each(['first', 'second'])('records only the second hold when the %s request resolves first', async order => {
+    const first = microphone(), second = microphone();
+    const start = vi.spyOn(Recorder.prototype, 'start');
+    await act(async () => {
+      press();
+      release();
+      press();
+      if (order === 'first') first.grant();
+      else second.grant();
+    });
+    expect(start).toHaveBeenCalledTimes(order === 'first' ? 0 : 1);
+    await act(async () => {
+      if (order === 'first') second.grant();
+      else first.grant();
+    });
+    for (const track of first.tracks) expect(track.stop).toHaveBeenCalledOnce();
+    for (const track of second.tracks) expect(track.stop).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledOnce();
+    expect(Recorder.latest.state).toBe('recording');
+    expect(document.body.textContent).not.toContain(ready);
+  });
+
+  it('returns to idle when both presses end before permission', async () => {
+    const first = microphone(), second = microphone();
+    const start = vi.spyOn(Recorder.prototype, 'start');
+    await act(async () => {
+      press();
+      release();
+      press();
+      release();
+      first.grant();
+      second.grant();
+    });
+    expect(start).not.toHaveBeenCalled();
+    for (const track of [...first.tracks, ...second.tracks]) expect(track.stop).toHaveBeenCalledOnce();
+    expect(urls).toEqual([]);
+    expect(button()).toBeTruthy();
+    expect(document.body.textContent).toContain(ready);
+  });
+
+  it('keeps the permission guidance when access is refused after release', async () => {
+    vi.spyOn(navigator.mediaDevices, 'getUserMedia').mockRejectedValueOnce(new Error('denied'));
+    await act(async () => { press(); release(); });
+    expect(document.body.textContent).toContain('The microphone couldn’t start. Allow microphone access for this site and try again.');
+    expect(urls).toEqual([]);
+    expect(button()).toBeTruthy();
+  });
+
+  it.each(['constructor', 'start'])('allows another hold after a recorder %s error', async step => {
+    const mic = microphone();
+    const fail = () => { throw new Error('unavailable'); };
+    if (step === 'constructor') {
+      vi.stubGlobal('MediaRecorder', class extends Recorder {
+        constructor() { super(); fail(); }
+      });
+    } else {
+      vi.spyOn(Recorder.prototype, 'start').mockImplementationOnce(fail);
+    }
+    await act(async () => { press(); mic.grant(); });
+    for (const track of mic.tracks) expect(track.stop).toHaveBeenCalledOnce();
+    expect(button()).toBeTruthy();
+    expect(document.body.textContent).toContain('The microphone couldn’t start. Allow microphone access for this site and try again.');
+    expect(urls).toEqual([]);
+    await act(async () => { release(); });
+    vi.stubGlobal('MediaRecorder', Recorder);
+    await act(async () => { press(); });
+    expect(button('Listening. Release to transcribe')).toBeTruthy();
+    expect(Recorder.latest.state).toBe('recording');
+    expect(document.body.textContent).not.toContain('The microphone couldn’t start.');
+  });
+
+  it('transcribes one held clip on release', async () => {
+    const recorder = await record();
+    await act(async () => {
+      button('Listening. Release to transcribe').dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      expect(recorder.state).toBe('inactive');
+      recorder.deliver();
+    });
+    await waitForPost();
+    expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(CLEAN);
+    expect(button()).toBeTruthy();
+  });
+
+  it('stops a continuous hold at two minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => { press(); });
+      await act(async () => { vi.advanceTimersByTime(119_999); });
+      expect(Recorder.latest.state).toBe('recording');
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(Recorder.latest.state).toBe('inactive');
+      expect(button('Transcribing')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a transcript is never dropped (UI-09)', () => {
+  // The whole stored draft record, including what waits for the next message.
+  const stored = () => Object.keys(localStorage).map(key => localStorage.getItem(key)).join('\n');
+
+  it('keeps the words that arrive while a send is still out', async () => {
+    const id = draftKey(`bot:${current.id}:thread`, 'owner');
+    await act(async () => { setComposerDraftText(id, 'typed first'); });
+    await flush();
+    const recorder = await record();
+    await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click(); });
+    await flush();
+    expect(isDraftHeld(id)).toBe(true);
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await vi.waitFor(() => expect(stored()).toContain(CLEAN));
+  });
+
+  it('keeps the words when storage refuses them while a send is out, and puts them in the draft once it is over', async () => {
+    const id = draftKey(`bot:${current.id}:thread`, 'owner');
+    await act(async () => { setComposerDraftText(id, 'typed first'); });
+    await flush();
+    const recorder = await record();
+    await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click(); });
+    await flush();
+    expect(isDraftHeld(id)).toBe(true);
+    const sendId = Object.values({ ...localStorage }).flatMap(value => { try { return [JSON.parse(value as string)?.out?.entry?.sendId]; } catch { return []; } }).find(Boolean) as string;
+    expect(sendId).toBeTruthy();
+    const storage = localStorage;
+    vi.stubGlobal('localStorage', new Proxy(storage, { get: (target, key) => key === 'setItem' ? () => { throw new Error('full'); } : typeof target[key as never] === 'function' ? (target[key as never] as () => void).bind(target) : target[key as never] }));
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(modelCleanup).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('Transcribing'));
+    await flush();
+    vi.stubGlobal('localStorage', storage);
+    expect(stored()).not.toContain(CLEAN);
+    await act(async () => { await settleDraftSend(id, sendId, undefined, 'acked'); });
+    await flush();
+    expect(isDraftHeld(id)).toBe(false);
+    await vi.waitFor(() => expect(stored()).toContain(CLEAN));
+  });
+
+  it('keeps the words of a recording cut off by leaving the chat', async () => {
+    const recorder = await record();
+    app.unmount();
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await vi.waitFor(() => expect(stored()).toContain(CLEAN));
+  });
+
+  it('adds words that arrive late to what was typed after coming back to the chat, never over it', async () => {
+    const id = draftKey(`bot:${current.id}:thread`, 'owner');
+    const recorder = await record();
+    app.unmount();
+    app = mount(tree());
+    await act(async () => { setComposerDraftText(id, 'typed since'); });
+    await flush();
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await vi.waitFor(() => expect(readComposerDraft(id).text).toContain(CLEAN));
+    expect(readComposerDraft(id).text).toBe(`typed since ${CLEAN}`);
   });
 });

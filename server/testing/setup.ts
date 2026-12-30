@@ -27,6 +27,10 @@ import { scrubAmbientMurageEnv } from "./murage-env.mjs";
 import { installSafeWipeGuard } from "./safe-wipe.mjs";
 import { installNoFollowRmSync } from "../link-removal.ts";
 
+// DOM tests are written for a window with no media queries: a test that means a phone or a narrow window stubs
+// matchMedia itself. jsdom 31 answers it for a 1024 px window, which draws the narrow layout under every other test.
+if ("window" in globalThis) delete (globalThis as { matchMedia?: unknown }).matchMedia;
+
 prepareWorkspaceTestDependencies();
 
 // Ambient Murage runtime keys (a bot's own terminal, a server in another
@@ -84,7 +88,13 @@ globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeo
   if ((host !== "127.0.0.1" && host !== "localhost" && host !== "::1") || !pathname.startsWith("/api/")) return realFetch(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   if (headers.has("x-test-bare-loopback")) headers.delete("x-test-bare-loopback");
-  else if (!headers.has("x-murage-door-token")) headers.set("x-murage-door-token", TEST_DOOR_TOKEN);
+  else if (!headers.has("x-murage-door-token")) {
+    headers.set("x-murage-door-token", TEST_DOOR_TOKEN);
+    // Routines and their runs are listed to the owner alone. A bare read of that list means the owner's own phone, which carries the
+    // owner's proof as every real pairing does; a test that means another person goes through the door (demo-phone-owner-1027-api.test.ts).
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (method === "GET" && pathname === "/api/routines" && !headers.has("x-murage-surface") && !headers.has("x-murage-companion")) headers.set("x-murage-paired-profile", TEST_DOOR_TOKEN);
+  }
   return realFetch(input, { ...init, headers });
 }) as typeof fetch;
 

@@ -779,7 +779,7 @@ describe("always-ask reads the whole command, and asks on a cut copy", () => {
   it("the hold note for the two new rules keeps the plain words", () => {
     for (const command of ['echo "unterminated', "rm -rf $DIR/"]) {
       const note = approvalHoldNote(autoVerdict(NO_LIMITS, "Bash", command)) ?? "";
-      expect(note).toMatch(/Murage always asks before a command like this/);
+      expect(note).toMatch(/Murage asks before a command like this\./);
       expect(note).not.toMatch(/\u2014|\u2013|\bsafe\b|\bunsafe\b/i);
     }
   });

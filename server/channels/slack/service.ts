@@ -135,7 +135,7 @@ export class SlackService {
       : undefined;
     this.ledger = new DurableDelivery({ file: join(this.options.dataDir, "channels", "slack", binding.connectionId + ".json"),
       bindingKey: digest(JSON.stringify(binding)), recipient: binding.dmId, isCurrent: () => this.live && this.isCurrent(binding),
-      runs: this.options.runs(binding), now: this.options.now,
+      runs: this.options.runs(binding), now: this.options.now, replyPartSize: 4000,
       send: async ({ recipient, text, signal }) => {
         if (!this.live || !this.isCurrent(binding) || !this.transport) throw new ChannelSendError("forbidden", false);
         const sent = await this.transport.sendText({ dmId: recipient, text, signal });

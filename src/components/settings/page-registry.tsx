@@ -6,7 +6,7 @@
 import { Suspense, type ComponentType } from "react";
 import type { SettingsPageProps } from "@/lib/settings-page-contract";
 import type { SettingsPage } from "@/lib/settings-pages";
-import { LazyBoundary, retryableLazy } from "../LazyBoundary";
+import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "../LazyBoundary";
 
 type PageLoader = () => Promise<{ default: ComponentType<SettingsPageProps> }>;
 
@@ -55,7 +55,7 @@ export function SettingsPageMount(props: SettingsPageProps) {
   const each = mountFor(props.page);
   if (!each) return null;
   return (
-    <LazyBoundary inline onRetry={each.retry}>
+    <LazyBoundary inline onRetry={each.retry} {...LOAD_FAILURE}>
       <Suspense fallback={<p role="status" className="text-[13px] text-ink-secondary">…</p>}>
         <each.Component {...props} />
       </Suspense>

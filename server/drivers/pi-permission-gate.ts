@@ -965,7 +965,7 @@ interface GateEvent {
 interface GateContext {
   cwd: string;
   hasUI: boolean;
-  ui: { editor(title: string, prefill?: string): Promise<string | undefined> };
+  ui: { editor(title: string, prefill?: string): Promise<string | undefined>; setStatus?(key: string, text: string): void };
 }
 export interface GateBlock { block: true; reason: string }
 export interface ResultEvent {
@@ -996,11 +996,11 @@ function mcpTable(): Map<string, McpToolEntry> | undefined {
 /** The message a gate ask carries: the whole call (Rule 15). One too large to
  *  send, or one that cannot be written as JSON, carries the tool and
  *  `truncated: true` instead of its input. */
-export function piGateMessage(tool: string, input: Record<string, unknown> | undefined, entry?: McpToolEntry, note?: string, sensitive?: string): string {
+export function piGateMessage(tool: string, input: Record<string, unknown> | undefined, entry?: McpToolEntry, note?: string, sensitive?: string, call?: string): string {
   const head = entry ? { tool, mount: entry.mount, mcpTool: entry.mcpTool } : { tool };
   // `sensitive`: this gate held the call as a key file, links followed; the
   // server keeps that verdict, so no mode answers it as an ordinary read
-  const extra = { ...(note ? { note } : {}), ...(sensitive ? { sensitive } : {}) };
+  const extra = { ...(note ? { note } : {}), ...(sensitive ? { sensitive } : {}), ...(call ? { call } : {}) };
   try {
     const full = JSON.stringify({ ...head, ...(input === undefined ? {} : { input }), ...extra });
     if (typeof full === "string" && Buffer.byteLength(full, "utf8") <= PI_GATE_MESSAGE_MAX) return full;
@@ -1377,7 +1377,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
     const tool = entry ? entry.piName : event.toolName;
     const note = staleNote;
     staleNote = undefined;
-    const answer = await ctx.ui.editor(`${PI_GATE_TITLE_PREFIX}${secret}`, piGateMessage(tool, isObject(event.input) ? event.input : undefined, entry, note, held));
+    const answer = await ctx.ui.editor(`${PI_GATE_TITLE_PREFIX}${secret}`, piGateMessage(tool, isObject(event.input) ? event.input : undefined, entry, note, held, event.toolCallId));
     if (typeof answer !== "string" || !answer.trim()) return block(PI_GATE_NOT_ALLOWED);
     const parsed: unknown = registerBusyloopPayloadSite("read", JSON.parse(answer));
     if (bound) {
@@ -1486,10 +1486,19 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    let out: GateBlock | undefined;
     try {
-      return await decide(event, ctx);
+      out = await decide(event, ctx);
     } catch {
-      return noLimits?localWipeOnly(event,ctx):block(PI_GATE_UNCHECKED);
+      out = noLimits?localWipeOnly(event,ctx):block(PI_GATE_UNCHECKED);
     }
+    // The driver learns which call was stopped from this line, which carries the turn's secret, never from the words of the call's result.
+    if (out) {
+      try {
+        const id = event.toolCallId;
+        if (id) ctx.ui.setStatus?.(`${PI_GATE_TITLE_PREFIX}${secret}`, id);
+      } catch { /* the block stands without it */ }
+    }
+    return out;
   });
 }

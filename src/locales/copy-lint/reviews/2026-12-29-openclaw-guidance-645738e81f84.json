@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "flux-refusal-copy-reader",
+    "account": "gpt-6.3-astra read-only, codex acct9"
+  },
+  "author": "cl-1028-openclawwords",
+  "date": "2026-12-29",
+  "base": "e825a059a68a39897d0dfa5d1de147b73986f317",
+  "scope": "openclawwords",
+  "strings": {
+    "en:openclaw.guidance": {
+      "text": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass",
+      "note": "“respects your folder protections” would be clearer than “keeps to your protected folders.”"
+    },
+    "en:openclaw.picker": {
+      "text": "Works only with No limits",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "de:openclaw.guidance": {
+      "text": "OpenClaw funktioniert zurzeit nur mit „Keine Grenzen“. Murage kann noch nicht prüfen, ob OpenClaw den Schutz deiner Ordner einhält. Wähle eine andere KI für diesen Bot oder lies zuerst, was „Keine Grenzen“ bedeutet.",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "de:openclaw.picker": {
+      "text": "Nur mit „Keine Grenzen“ verfügbar",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "es:openclaw.guidance": {
+      "text": "Por ahora, OpenClaw solo funciona con Sin límites. Murage aún no puede comprobar si OpenClaw respeta la protección de tus carpetas. Elige otra IA para este bot o lee primero en qué consiste Sin límites.",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "es:openclaw.picker": {
+      "text": "Solo funciona con Sin límites",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "fr:openclaw.guidance": {
+      "text": "Pour le moment, OpenClaw fonctionne uniquement avec « Sans limites ». Murage ne peut pas encore vérifier si OpenClaw respecte la protection de tes dossiers. Choisis une autre IA pour ce bot ou lis d’abord ce que signifie « Sans limites ».",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "fr:openclaw.picker": {
+      "text": "Fonctionne uniquement avec « Sans limites »",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "hi:openclaw.guidance": {
+      "text": "फ़िलहाल OpenClaw सिर्फ़ «कोई सीमा नहीं» मोड में काम करता है। Murage अभी यह जाँच नहीं सकता कि OpenClaw आपके फ़ोल्डरों की सुरक्षा के नियमों का पालन करता है या नहीं। इस बॉट के लिए कोई दूसरा AI चुनें या पहले «कोई सीमा नहीं» के बारे में पढ़ें।",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "hi:openclaw.picker": {
+      "text": "सिर्फ़ «कोई सीमा नहीं» में काम करता है",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "ja:openclaw.guidance": {
+      "text": "現在、OpenClaw は「制限なし」でのみ動作します。Murage は、OpenClaw がフォルダの保護設定を守るかどうかをまだ確認できません。このボットには別の AI を選ぶか、先に「制限なし」の説明をお読みください。",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "ja:openclaw.picker": {
+      "text": "「制限なし」でのみ動作",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "pt-br:openclaw.guidance": {
+      "text": "Por enquanto, o OpenClaw só funciona com Sem limites. O Murage ainda não consegue verificar se o OpenClaw respeita a proteção das suas pastas. Escolha outra IA para este bot ou leia primeiro sobre Sem limites.",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "pt-br:openclaw.picker": {
+      "text": "Funciona apenas com Sem limites",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    },
+    "zh:openclaw.guidance": {
+      "text": "OpenClaw 目前仅在“无限制”模式下可用。Murage 还无法确认 OpenClaw 是否遵守你的文件夹保护规则。请为这个机器人选择其他 AI，或先了解“无限制”模式。",
+      "en": "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.",
+      "verdict": "pass"
+    },
+    "zh:openclaw.picker": {
+      "text": "仅在“无限制”模式下可用",
+      "en": "Works only with No limits",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

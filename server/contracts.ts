@@ -12,7 +12,7 @@ import type { EngineKind } from "../shared/app-action-grant.ts";
 import type { LocalSetupFailure, ProviderErrorInfo } from "../shared/provider-error.ts";
 import type { RuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
 import type { MemoryBundle } from "../shared/memory.ts";
-import type { NotRunStep } from "../shared/message-visibility.ts";
+import type { FuigoOmissions, NotRunStep } from "../shared/message-visibility.ts";
 import type { QuestionAnswer, QuestionSpec } from "../shared/questions.ts";
 import type { AgentPlanEntry } from "../shared/agent-plan.ts";
 import type { EngineCommand } from "../shared/engine-commands.ts";
@@ -149,6 +149,7 @@ export type RuntimeEvent = RuntimeEventBase &
       }
     | {
         type: "turn.completed";
+        fuigoOmissions?: FuigoOmissions;
         readsComplete?: true;
         helperRow?: import('./turn-settle.ts').HelperRow;
         ok: boolean;
@@ -161,6 +162,8 @@ export type RuntimeEvent = RuntimeEventBase &
         /** Execution-only proof bound to this turn's one failed Fuigo prompt. */
         fuigoBusy?: { errorEventId: string; status: 503; dueAtMs: number; monotonicDueMs: number };
         denials?: string[];
+        /** Only the closing text of this turn was cut off (limit, filter): it asked for no further step, and every step before it ran whole. */
+        closingTextCut?: true;
         /** THIS turn's token total, as the provider reports it at the end.
          * The one figure the harness accumulates — thread.token-usage.updated
          * is a live indicator whose meaning differs per driver (a per-call
@@ -192,12 +195,20 @@ export type RuntimeEvent = RuntimeEventBase &
         /** NOLIMITS 1.0.19 A3 (server-side): the call's key (Claude tool + sorted input, Codex item id), matched by its ask */
         callKey?: string; lateFrame?: boolean;
         /** askcardpay3 (server-side): the engine's own id of the call (Claude tool_use id, Codex item id, ACP toolCallId) */
-        callId?: string }
+        callId?: string;
+        /** What kind of look at files the call was, where only the driver can read it (server-side, step-facts.ts). */
+        stepKind?: import("./step-facts.ts").StepKind }
     | { type: "item.started"; itemType: "reasoning"; title?: string; summary?: string; input?: unknown; toolKind?: string; toolIdentity?: { namespace?: string; name?: string; kind?: string } }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
     /** `detail` is why the tool failed, as the engine reported it. It reaches
      * the person, not only the model's context. */
-    | ({ type: "item.completed"; itemType: "tool"; ok: boolean; result?: unknown; detail?: string } & NotRunStep)
+    | ({ type: "item.completed"; itemType: "tool"; ok: boolean; result?: unknown; detail?: string;
+        /** As on item.started, for an engine that says it only after the start (server-side). */
+        stepKind?: import("./step-facts.ts").StepKind;
+        /** `murage` when our gate stopped this call, `unknown` when a refusal is possible but unconfirmed (server-side). */
+        refused?: "murage" | "unknown";
+        /** The call was refused before it ran, as the driver itself knows it. Never read from the words of a result. */
+        denied?: true } & NotRunStep)
     /** `beforeItemId` names a tool item already shown that this text came
      * before (Fuigo hosted tools): the text is saved ahead of that row. */
     | { type: "item.completed"; itemType: "assistant_text"; origin: ItemOrigin; text: string; beforeItemId?: string }
@@ -435,6 +446,7 @@ export interface BuiltEngineInput {
 /** A prewarm's identity check, synchronous and in memory: throws (PrewarmRefused) when this launch may not resume `cursor` (null: a fresh
  * session). Nothing is spawned then and the spare ends `lost fence:<reason>`. */
 export type PrewarmFence = (cursor: string | null) => void;
+export type ReplayRecord = { id: string; version: number; text: string };
 export interface SendTurnInput {
   /** Server-owned readiness of this ordinary conversation dispatch. */
   recall?: import('./memory/recall-readiness.ts').RecallMode;
@@ -488,6 +500,8 @@ export interface SendTurnInput {
    * turn failed without writing. Only a verified unwritten attempt may be rebuilt;
    * a prior released or unknown submission must not be replayed automatically. */
   beforeSubmit?: () => void | number;
+  /** A stopped message explicitly routed to Flux Auto. */
+  verifyFluxAuto?: (env: Record<string, string | undefined>, cwd: string) => boolean;
   /** Execution-only comparison from the effective Fuigo prompt setup. */
   fuigoBusyContext?: (digest: string | undefined, credential: string | undefined, retiredMount: boolean) => void;
   fuigoBusyDispatchKey?: (credential: string | undefined) => void;
@@ -535,6 +549,8 @@ export interface SendTurnInput {
   /** The thread holds a bank, card or id number (flux-capture-hold.ts), or this turn's text does: Flux Memory capture off, inject on.
    * Set by the server where the turn is sent (index.ts sendProjectUsageTurn). */
   fluxCaptureHold?: boolean;
+  /** This turn may use neither explicit nor implicit Flux memory. */
+  fluxMemoryDisabled?: boolean;
   /** The Flux spaces this owner turn reads back (the bot's capture space), stamped where the turn is sent (index.ts sendProjectUsageTurn)
    * only for a driver that declares `fluxEnvelope`, so Flux returns the one memory block. Absent = no read header. */
   fluxReadSpaces?: string[];
@@ -543,6 +559,7 @@ export interface SendTurnInput {
   usageFeature?: import("./flux-usage-tags.ts").FluxFeature;
   text: string;
   model?: string;
+  imageInput?: { textOnly: boolean; leftOut(count: number): void };
   /** Exact server-authorized incoming bytes; never resolve paths in drivers. */
   images?: Array<{ mimeType: string; data: string }>;
   /** Server custody only; never serialized into bot settings or the renderer. */
@@ -574,7 +591,7 @@ export interface SendTurnInput {
   onEngineWrite?: () => void;
   /** H76-FORGET: a driver that sends the whole conversation again at every round (openai-chat) calls this synchronously before each round's
    *  write, ahead of beforeSubmit; it throws to refuse that round. Unlike beforeSubmit's memory checks it keeps asking after onEngineWrite. */
-  beforeRound?: () => void;
+  beforeRound?: (reads?: () => ReplayRecord[]) => "forget" | string[] | void; // Fresh answer ("forget"), or text to omit from replay.
   transcript?: Array<{ id?: string; role: "user" | "assistant"; text: string;
     /** Run header (turn-context.ts runHeaders): on the first reply of a run written on an engine, the line saying so. */
     header?: string }>;
@@ -741,6 +758,8 @@ export interface SendTurnInput {
   /** A group chat member's turn (server/index.ts runGroupMemberTurnDispatch). Murage keeps the room's history, so an engine
    *  that lists its own sessions (Codex) opens this turn's thread ephemeral: the owner's own history stays free of room chats. */
   roomMember?: true;
+  /** After an interrupted lead action, the chat runtime may only finish the goal report. */
+  finishGoalText?: boolean;
   /** The same fenced room prompt with already-restored transcript lines removed. Use only after opening the exact retained session. */
   roomResumeText?: string;
   /** The bot is draft-only (server/draft-only.ts): it writes drafts for the owner and has no route that sends. Only a
@@ -803,6 +822,8 @@ export interface TurnStartResult {
   /** X3 P-SPAWN (A:17-25): the folder this turn's engine process was handed at spawn, set from the exact variable
    * passed to spawn. Absent when the driver does not return it: the shell record then starts unknown. */
   spawnCwd?: string;
+  /** A Stop ended this turn before the engine was asked anything: nothing is left to close. */
+  unsent?: true;
 }
 
 /** What `ProviderAdapter.holdIdle` returns: how to let the adapter keep or warm engines again, and whether every idle one is gone. */
@@ -812,8 +833,9 @@ export interface IdleHold { release: () => void; confirmed: boolean }
  * the SAME answerId was accepted; a different answerId is failed and never sent.
  * A pending duplicate joins the original promise and cannot claim acceptance.
  * A failed attempt can re-send once with the same answerId (A10a).
+ * `refused`: the engine took the answer, but it was an Allow the driver had to turn into a rejection.
  */
-export interface RequestDelivery { state: "accepted" | "already" | "failed" | "not-run" | "unconfirmed"; message?: string; code?: string; authorization?: "owner" | "automatic" }
+export interface RequestDelivery { state: "accepted" | "already" | "failed" | "not-run" | "unconfirmed"; refused?: true; message?: string; code?: string; authorization?: "owner" | "automatic" }
 export interface RequestAnswerOptions { answerId: string }
 export type GateTapEvent =
   | { type: "posture"; threadId: string; generation: string; state: "requested" | "accepted" | "failed" | "interrupted"; level: "ask" | "auto" | "full" | "unlimited" }
@@ -945,7 +967,7 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
   prewarm?(threadId: ThreadId, opts?: { fence?: PrewarmFence }): Promise<boolean>;
   /** Request a stop. A driver that can observe teardown resolves with a
    * ProviderStopResult (A2); `void` is the legacy "requested, not observed". */
-  interruptTurn(threadId: ThreadId, turnId?: TurnId): Promise<void | ProviderStopResult>;
+  interruptTurn(threadId: ThreadId, turnId?: TurnId, trigger?: "stop"): Promise<void | ProviderStopResult>;
   /** Optional (A2): resolves once the provider process that served this
    * turn has closed after its terminal event, or `closeConfirmed:false` at
    * the driver's bounded deadline. Drivers that deliberately retain a live
@@ -1047,11 +1069,11 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
 // ── provider snapshot (upstream ServerProviderShape, reduced) ────────────
 export interface ProviderSnapshot {
   state: "available" | "unavailable";
-  /** Packaged engine exists by contract but requires application repair, not a CLI install. */
+  /** The engine was found but needs repair. */
   setupAction?: "repair";
   reason?: string;
   authenticated?: boolean;
-  /** The sign-in check ran and did not answer (a timeout or a crash), so the engine is neither signed in nor signed out yet. */
+  /** A sign-in check did not answer or yielded only an unverified hint. */
   authUnverified?: true;
   /** A local credential-shape answer, not evidence that a rejection is over. */
   signInAnswerIsLocalHint?: true;
@@ -1119,6 +1141,9 @@ export interface ModelCatalog {
   source?: "live" | "static";
   /** One plain line the picker shows under the list, e.g. when the engine advertised more models than Murage lists. */
   note?: string;
+  /** Fuigo only: the names the owner's own Fuigo settings send to a service of their choice, or "all" when a setting moves every name or
+   * cannot be followed. Who pays for them is not known, so nothing says Flux credit. */
+  otherService?: "all" | string[];
   options: Array<{
     id: string;
     label: string;
@@ -1140,6 +1165,9 @@ export interface ModelCatalog {
      * picker can mark a model that answers but cannot call tools. Absent means
      * never tested. Spec V3. */
     localTools?: "pass" | "partial" | "failed";
+    /** Local models only: it answers on this computer, or its program passes the messages on (Ollama's cloud models). Absent means
+     * nobody can say, so nothing is promised about where it runs or what it costs. */
+    localPlace?: "here" | "elsewhere";
   }>;
 }
 
@@ -1177,8 +1205,13 @@ export interface ProviderInstance {
   readonly planUsageReporter?: "native-rpc";
   /** True when this engine tracks a refused key itself (keyed by the key, so a new key starts clean); the harness then does not also mark it signed out from its failed turns. */
   readonly tracksKeyRejection?: boolean;
+  /** The instance uses an owner-supplied API address unless a turn routes through a Connection. */
+  readonly customEndpoint?: boolean;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: (options?: ModelRefreshOptions) => Promise<void>;
+  /** The environment that names this engine's account, as an ordinary chat gets it. Sign-in and what is shown about the account
+   *  read it. Holds the owner's own values: never logged, never sent to a window. */
+  readonly accountEnvironment?: () => Promise<Record<string, string | undefined>>;
   readonly adapter: ProviderAdapter;
   /** S3 exposes bound strict methods from the SAME engine session and dedup
    * map as adapter. S4 uses this capability for DecisionTransport; absence
@@ -1187,7 +1220,7 @@ export interface ProviderInstance {
    * Legacy respondToRequest must bridge to this same send/dedup operation.
    */
   readonly decisionAdapter?: DecisionProviderAdapter;
-  snapshot(): Promise<ProviderSnapshot>;
+  snapshot(options?: { checkLogin?: boolean }): Promise<ProviderSnapshot>;
   /** Cheap one-shot text call (upstream TextGeneration) — titles, summaries. */
   generateText?(prompt: string, botId?: string, cwd?: string): Promise<string>;
   /** One short real reply on a hidden session, tool-free and with no owner data, on request only (engine-reply-check.ts). */

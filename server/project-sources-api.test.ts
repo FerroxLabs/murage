@@ -2,10 +2,11 @@
 // Copyright 2026 Ferrox Labs
 // Sources (D7) and drops into Files (D8) through the booted server's routes.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeLink } from "./link-removal.ts";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 let fixture: VerificationServer, headers: Record<string, string>, base: string, work: string, folder: string, other: string, outside: string, botId: string;
@@ -14,24 +15,26 @@ async function api(method: string, path: string, body?: unknown, extra: Record<s
   return { status: response.status, body: await response.json().catch(() => null) as any };
 }
 const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : null;
+const linkFolder = (target: string, path: string) => symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
 // Every regular file under a folder (links not followed) with its size: where a drop's bytes are, whatever the file is named.
 const files = (dir: string) => new Map(existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => { const file = join(entry.parentPath, entry.name); return [file, statSync(file).size] as const; }) : []);
 const bytesUnder = (dir: string) => [...files(dir).values()].reduce((sum, size) => sum + size, 0);
-// True once the server holds at least `bytes` of a drop in some new file inside the project folder.
+// Watch the actual destination, including hidden files during a stream.
 async function copying(before: Map<string, number>, bytes: number) {
-  for (let i = 0; i < 200; i++) { if ([...files(folder)].some(([file, size]) => !before.has(file) && size >= bytes)) return true; await sleep(25); }
+  const held = () => [...files(folder), ...files(join(fixture.info.dataDir, "tmp", "project-drops"))].filter(([file]) => !file.endsWith("log"));
+  for (let i = 0; i < 200; i++) { if (held().some(([file, size]) => !before.has(file) && size >= bytes)) return true; await sleep(25); }
   return false;
 }
-async function put(relative: string, data: string, extra: Record<string, string> = headers) {
-  const response = await fetch(`${fixture.info.url}${base}/project/files?path=${encodeURIComponent(relative)}`, { method: "PUT", headers: { "content-type": "application/octet-stream", ...extra }, body: data });
+async function put(relative: string, data: string, extra: Record<string, string> = headers, drop?: string) {
+  const response = await fetch(`${fixture.info.url}${base}/project/files?path=${encodeURIComponent(relative)}${drop ? `&drop=${drop}` : ""}`, { method: "PUT", headers: { "content-type": "application/octet-stream", ...extra }, body: data });
   return { status: response.status, body: await response.json().catch(() => null) as any };
 }
 beforeAll(async () => {
   work = realpathSync.native(mkdtempSync(join(tmpdir(), "proj-sources-"))); // macOS: the temp folder is behind a link, and the server keeps real paths
   folder = join(work, "Book"); other = join(work, "Research"); outside = join(work, "Elsewhere");
   for (const dir of [folder, other, outside]) mkdirSync(dir);
-  symlinkSync(outside, join(folder, "linked"));
+  linkFolder(outside, join(folder, "linked"));
   fixture = await launchVerificationServer(process.env);
   // The fixture engine writes every turn's system prompt here (W14 reads what a bot is given).
   const config = join(fixture.info.dataDir, "config.json"), saved = JSON.parse(readFileSync(config, "utf8"));
@@ -86,7 +89,7 @@ it("W6 a subfolder swapped for a link while a drop is copying never costs a file
   push.enqueue(new TextEncoder().encode("half a file"));
   const started = await copying(before, 11);
   renameSync(join(folder, "Swap"), join(folder, "Swap-moved"));
-  symlinkSync(outside, join(folder, "Swap"));
+  linkFolder(outside, join(folder, "Swap"));
   abort.abort();
   await sent;
   await sleep(1000);
@@ -102,12 +105,14 @@ it("W7 a subfolder moved out of the project while a drop is copying holds none o
   push.enqueue(new TextEncoder().encode("first half "));
   const started = await copying(before, 11);
   renameSync(join(folder, "Move"), join(outside, "Moved"));
+  const stalled = [bytesUnder(join(outside, "Moved")), ...[...files(folder)].filter(([file]) => !before.has(file)).map(([file, size]) => [dirname(file), size])];
   push.enqueue(new TextEncoder().encode("second half"));
   await sleep(500);
   const during = bytesUnder(join(outside, "Moved"));
   push.close();
   const status = (await sent).status;
-  expect({ started, during, status, after: bytesUnder(join(outside, "Moved")) }).toEqual({ started: true, during: 0, status: 400, after: 0 });
+  expect(stalled).toEqual([0, [folder, 11]]);
+  expect({ started, during, status, after: bytesUnder(join(outside, "Moved")), kept: read(join(folder, "Move", "doc.md")) }).toEqual({ started: true, during: 0, status: 400, after: 0, kept: null });
 });
 
 it("W8 adding a folder keeps an added folder's slot on the folder that was picked, even after it was moved and replaced", async () => {
@@ -122,7 +127,7 @@ it("W8 adding a folder keeps an added folder's slot on the folder that was picke
 
 it("W9 a folder already in the list, added again through another name, refuses and leaves the list as it was", async () => {
   const before = (await api("GET", `${base}/project`)).body.settings;
-  const alias = join(work, "ResearchAlias"); symlinkSync(other, alias);
+  const alias = join(work, "ResearchAlias"); linkFolder(other, alias);
   const sent = await api("PUT", `${base}/project/work-roots`, { expectedRevision: before.revision, roots: [...before.workRoots.map((root: any) => ({ path: root.path, label: root.label })), { path: alias }] });
   const after = (await api("GET", `${base}/project`)).body.settings.workRoots;
   expect([sent.status, after.map((root: any) => [root.path, root.ino])]).toEqual([400, before.workRoots.map((root: any) => [root.path, root.ino])]);
@@ -157,7 +162,7 @@ it("W11 the project folder itself moved while a drop is copying gets none of the
   const status = (await sent).status;
   const after = added();
   renameSync(moved, folder);
-  expect({ started, during, status, after }).toEqual({ started: true, during: 0, status: 400, after: 0 });
+  expect({ started, during, status, after }).toEqual({ started: true, during: 0, status: 409, after: 0 }); // 409: the folder is missing
 });
 
 it("W12 a card holding a slot past the end of the list (boot repair cleared it) is not re-aimed by folders added after", async () => {
@@ -264,12 +269,12 @@ it("W20 a project folder replaced by a link to another place takes no upload and
   const away = join(work, "Book-away"), target = join(work, "Target");
   mkdirSync(target); writeFileSync(join(target, "secret.md"), "theirs");
   const before = await shownReferences();
-  renameSync(folder, away); symlinkSync(target, folder);
+  renameSync(folder, away); linkFolder(target, folder);
   try {
     const upload = await put("landed.md", "bytes");
     const listing = await api("PUT", `${base}/project/sources`, { previous: before, sources: [...before, { kind: "file", path: "secret.md" }] });
     expect([upload.status, existsSync(join(target, "landed.md")), listing.status, listing.body?.error]).toEqual([409, false, 409, "The project folder is now a link to another place. Pick it again."]);
-  } finally { rmSync(folder); renameSync(away, folder); }
+  } finally { removeLink(folder); renameSync(away, folder); }
 }, 60000);
 
 it("W21 a source name cannot end the sources block in a bot's system prompt: its text stays inside the markers", async () => {
@@ -312,10 +317,101 @@ it("W22 a listed file deleted outside Murage does not block the next edit of the
 
 it("G20 a project folder saved through a linked parent folder (macOS /tmp, a linked cloud drive) still takes uploads", async () => {
   const real = join(work, "Drive"), linked = join(work, "DriveLink");
-  mkdirSync(join(real, "Book2"), { recursive: true }); symlinkSync(real, linked);
+  mkdirSync(join(real, "Book2"), { recursive: true }); linkFolder(real, linked);
   const made = await api("POST", "/api/projects", { clientId: "sources-g20", purpose: "Linked", mode: "bots", members: [botId], leadBotId: null });
   const second = `/api/groups/${made.body?.group?.id}`;
   const set = await api("PATCH", second, { cwd: join(linked, "Book2") });
   const sent = await fetch(`${fixture.info.url}${second}/project/files?path=g20.md`, { method: "PUT", headers: { "content-type": "application/octet-stream", ...headers }, body: "g20" });
   expect([made.status, set.status, sent.status, read(join(real, "Book2", "g20.md"))]).toEqual([200, 200, 200, "g20"]);
 }, 60000);
+
+/** Files of one drop, as a window sends them: the first is answered with the drop's name, the rest carry it. */
+async function drop(sent: Record<string, string>) {
+  let name = "new", left = Object.keys(sent).length;
+  for (const [path, data] of Object.entries(sent)) { const answer = await put(path, data, headers, `${name}&left=${--left}`); expect(answer.status).toBe(200); name = answer.body.drop; }
+  return name;
+}
+const end = (what: "place" | "undo", name: string, body: object = {}, extra = headers) => api("POST", `${base}/project/files/${what}`, { drop: name, ...body }, extra);
+const waiting = () => existsSync(join(fixture.info.dataDir, "tmp", "project-drops")) ? readdirSync(join(fixture.info.dataDir, "tmp", "project-drops")) : [];
+
+it("1.0.29 a drop is placed once, whole, by the names that are free, and a late file or a second drop's name is refused", async () => {
+  mkdirSync(join(folder, "Had"));
+  writeFileSync(join(folder, "Had", "d.md"), "mine");
+  const before = [...files(folder).keys()], name = await drop({ "Drop/a.md": "aa", "Drop/In/b.md": "bb", "Had/d.md": "dd", ".env": "E", "twice.md": "1" });
+  expect([...files(folder).keys()].filter(file => !before.includes(file)).sort()).toEqual(["Drop/a.md", "Drop/In/b.md", "Had/d (2).md", ".env", "twice.md"].map(name => join(folder, name)).sort());
+  // A stale window cannot place, re-place or supply a path for a drop.
+  for (const [id, body, proof] of [[name, {}, {}], [name, { path: "e.md" }, headers], ["Had/d.md", {}, headers], [name, {}, headers]] as const) {
+    expect((await end("place", id, body, proof)).status).toBeGreaterThanOrEqual(400);
+  }
+  expect([read(join(folder, "Had", "d.md")), read(join(folder, "Had", "d (2).md")), read(join(folder, "Drop", "In", "b.md"))]).toEqual(["mine", "dd", "bb"]);
+  expect([...files(folder).keys()]).toHaveLength(before.length + 5);
+  expect([...files(folder).keys()].filter(file => file.includes(".murage-drop-"))).toEqual([]);
+  const late = await put("late.md", "x", headers, name);
+  expect([late.status, late.body.code, existsSync(join(folder, "late.md")), waiting()]).toEqual([409, "drop_ended", false, []]);
+  expect(read(join(folder, "Drop", "a.md"))).toBe("aa");
+  expect((await end("undo", name)).body).toEqual({ removed: 5 });
+  expect([...files(folder).keys()]).toEqual(before);
+});
+
+it("1.0.29 Undo removes the published copies, for its own project only, and what comes after it is refused", async () => {
+  const before = [...files(folder)], name = await drop({ "Gone/a.md": "aa", "b.md": "bb" });
+  expect([waiting(), read(join(folder, "Gone", "a.md")), read(join(folder, "b.md"))]).toEqual([[], "aa", "bb"]);
+  expect((await end("undo", name, {}, {})).status).toBe((await put("g.md", "gg", {})).status);
+  expect(existsSync(join(folder, "g.md"))).toBe(false);
+  expect((await end("undo", name, { path: "e.md" })).status).toBe(400);
+  expect((await end("undo", "Had/d.md")).status).toBe(409);
+  const elsewhere = join(work, "Drop elsewhere"); mkdirSync(elsewhere);
+  const other = await api("POST", "/api/projects", { clientId: "undo-other", purpose: "Other", mode: "bots", members: [botId], leadBotId: null, folder: elsewhere });
+  const theirs = `/api/groups/${other.body.group.id}/project/files`;
+  expect([(await api("POST", `${theirs}/undo`, { drop: name })).status, (await api("POST", `${theirs}/place`, { drop: name })).status >= 400, waiting()]).toEqual([409, true, []]);
+  const foreign = await fetch(`${fixture.info.url}${theirs}?path=lost.md&drop=${name}`, { method: "PUT", headers, body: "x" });
+  expect([foreign.status, readdirSync(elsewhere), existsSync(join(folder, "lost.md"))]).toEqual([409, [], false]);
+  const undone = await end("undo", name);
+  expect([undone.status, undone.body]).toEqual([200, { removed: 2 }]);
+  expect((await end("undo", name)).status).toBe(409);
+  expect([[...files(folder)], waiting()]).toEqual([before, []]);
+  expect([(await put("late.md", "x", headers, name)).status, (await end("place", name)).status >= 400, existsSync(join(folder, "late.md"))]).toEqual([409, true, false]);
+  expect((await put("lost.md", "x", headers, "nonsense")).status).toBe(409);
+});
+
+it("1.0.29 a drop into a linked subfolder places nothing outside the project, and says which files arrived", async () => {
+  const first = await put("first.md", "1", headers, "new&left=2");
+  const second = await put("linked/second.md", "2", headers, first.body.drop + "&left=1");
+  const third = await put("third.md", "3", headers, first.body.drop);
+  expect([first.body.path, second.status, second.body.error, third.status]).toEqual(["first.md", 400, "Choose a file inside the project folder.", 409]);
+  expect([read(join(folder, "first.md")), existsSync(join(outside, "second.md")), existsSync(join(folder, "third.md"))]).toEqual(["1", false, false]);
+});
+
+it("Undo never follows a swapped folder and leaves new files and same-named replacements alone", async () => {
+  const name = await drop({ "Swapped/x.md": "same", "Used/y.md": "y", "e.md": "ee", "f.md": "ff" });
+  expect(read(join(folder, "Swapped", "x.md"))).toBe("same");
+  renameSync(join(folder, "Swapped"), join(folder, "Swapped-away"));
+  writeFileSync(join(outside, "x.md"), "same");
+  linkFolder(outside, join(folder, "Swapped"));
+  expect(read(join(folder, "Used", "y.md"))).toBe("y");
+  writeFileSync(join(folder, "Used", "bot.md"), "made by a bot");
+  writeFileSync(join(folder, "e.md"), "EE");
+  expect((await end("undo", name)).body).toEqual({ removed: 2, left: ["Swapped/x.md", "e.md"] });
+  expect([read(join(outside, "x.md")), read(join(folder, "Swapped-away", "x.md")), read(join(folder, "Used", "bot.md")), existsSync(join(folder, "Used", "y.md"))]).toEqual(["same", "same", "made by a bot", false]);
+  expect([read(join(folder, "e.md")), existsSync(join(folder, "f.md"))]).toEqual(["EE", false]);
+});
+
+it("Sources registers the delivered name even when the next file is refused", async () => {
+  const before = await shownReferences();
+  writeFileSync(join(folder, "paper.md"), "original");
+  const first = await put("paper.md", "copy", headers, "new&sources=1&left=2");
+  const refused = await put("linked/later.md", "later", headers, first.body.drop + "&sources=1&left=1");
+  expect([first.status, refused.status, read(join(folder, "paper (2).md")), read(join(outside, "later.md"))]).toEqual([200, 400, "copy", null]);
+  expect(await shownReferences()).toEqual([...before, { kind: "file", path: "paper (2).md" }]);
+});
+
+it("a failed Sources drop registers only earlier copies that are still unchanged", async () => {
+  const before = await shownReferences();
+  const first = await put("kept.md", "one", headers, "new&sources=1&left=2");
+  const second = await put("replaced.md", "two", headers, first.body.drop + "&sources=1&left=1");
+  renameSync(join(folder, "replaced.md"), join(folder, "saved.md"));
+  writeFileSync(join(folder, "replaced.md"), "new");
+  const refused = await put("final.md", "three", headers, first.body.drop + "&sources=1");
+  expect([first.status, second.status, refused.status, read(join(folder, "replaced.md")), read(join(folder, "final.md"))]).toEqual([200, 200, 409, "new", null]);
+  expect(await shownReferences()).toEqual([...before, { kind: "file", path: "kept.md" }]);
+});

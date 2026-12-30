@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect, vi } from 'vitest';
 import { wiring, routine, source } from './fixture.ts';
+import { senderWithheld } from '../transcript-page.ts';
 
 describe('review 2: registered question continuation admission', () => {
   it.each([false, true])('admits exactly one owner send, expired=%s', async late => {
@@ -20,20 +21,22 @@ describe('review 2: registered question continuation admission', () => {
       claimed=true;
       return true;
     });
-    const {answerAsSendReply} = wiring(['answerAsSendReply'], {
+    const {answerAsSendReply} = wiring(['answerAsSendReply','answerState'], {
+      senderWithheld,answerQueueId:(id:string)=>`answer-${id}`,
       cardByRequest:()=>message,isQuestionCard:()=>true,store:{groupByThread:()=>undefined,botByThread:()=>({id:'b'}),patchMessage:patch},
       questionsForCard:()=>[{question:'Choose',options:['Yes']}],parseAnswers:()=>({ok:true,answers:['Yes']}),validateAnswers:(_:any,a:any)=>({ok:true,answers:a}),
       answerSendText:()=> 'Yes',database:()=>undefined,mentionablePeers:()=>[],drainQueuedSends,lookupApproval:()=>({ref}),claimAnswerAsSend:claim,
-      sendStore:{accept,bySendId,bySeq:()=>accepted.get("ask-m")},sendFingerprint:(text:string)=>text,recordableAnswers:(_q:any,a:any)=>a,transaction:(f:()=>any)=>f(),
+      sendStore:{accept,bySendId,bySeq:()=>accepted.get("ask-m"),attemptFor:()=>undefined},sendFingerprint:(text:string)=>text,recordableAnswers:(_q:any,a:any)=>a,transaction:(f:()=>any)=>f(),
       askMessageByRequest:new Map(),admitDirectSend:send,wireReceipt:(r:any)=>r,answerNotAdmitted:()=>false,
       sendNoticeError:()=>({message:'not recorded'}),
     });
     const body={behavior:'answer',answers:['Yes'],...(late?{sentAsMessage:true}:{})};
     const result=await answerAsSendReply('t','r',body,false,'desktop');
     expect(result.status).toBe(200);
+    expect(result.body).toMatchObject(late ? {queued:true} : {answerState:'sent'});
     expect(accept).toHaveBeenCalledTimes(1);
     expect(claim.mock.calls[0].slice(1,4)).toEqual([ref,{behavior:'answer',message:'Yes',answers:['Yes']},late]);
-    expect(accept.mock.calls[0][0]).toMatchObject({sendId:'ask-m',origin:'desktop',text:'Yes',...(late?{status:'queued',queueOnly:true}:{})});
+    expect(accept.mock.calls[0][0]).toMatchObject({sendId:'ask-m',origin:'desktop',text:'Yes',...(late?{status:'queued',queueOnly:true}:{queueId:'answer-m'})});
     expect(send).toHaveBeenCalledTimes(late ? 0 : 1);
     if (!late) expect(send.mock.calls[0][0]).toMatchObject({sendId:'ask-m',origin:'desktop',text:'Yes'});
     expect(patch).not.toHaveBeenCalled();
@@ -112,7 +115,7 @@ it('review 3: shared source is saved before generation release and re-read at di
   let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
   const provenance=new Map([['g',{botId:'source',initiator:routine}]]),pending=new Map(),saved=new Map();
   const saveContinuation=vi.fn((key:any)=>{const captured=provenance.get('g');return done.then(()=>{saved.set(JSON.stringify(key),{actor:'owner-routine',initiator:captured!.initiator});});});
-  const globals={turnGenerationFor:()=> 'g',decisionProvenance:provenance,decisionSharedSaves:pending,saveContinuation,
+  const globals={turnGenerationFor:()=> 'g',decisionProvenance:provenance,decisionSharedSaves:pending,saveContinuationWhenFree:saveContinuation,
     readContinuation:(key:any)=>saved.get(JSON.stringify(key)),settleRoomAsk:vi.fn(),decisionAuthorities:new Map(),decisionRequestTargets:new Map(),decisionQueuePorts:new Map(),
     deleteContinuation:async()=>{},cancelRequests:async()=>{}};
   const {captureDecisionSharedSource,releaseDecisionProvenance}=wiring(['captureDecisionSharedSource','releaseDecisionProvenance'],globals);

@@ -31,10 +31,10 @@ const MINIMUM = 2000;
 /** Every low catalog count in `text`, as "line: claim". */
 export function lowCountClaims(text) {
   const found = [];
-  const claim = /\b(\d{1,3}(?:,\d{3})+|\d+)\+(?:\s+(?:other|connected|more|apps'?)){0,2}\s+(?:apps|rows)\b|\b1,5\d\d\+/gi;
+  const claim = /\b(\d{1,3}(?:[,.\u202f]\d{3})+|\d+)\+(?:\s+(?:other|connected|more|apps'?)){0,2}\s+(?:apps|rows)\b|\b1,5\d\d\+/gi;
   text.split("\n").forEach((line, index) => {
     for (const match of line.matchAll(claim)) {
-      const count = Number((match[1] ?? match[0].slice(0, -1)).replaceAll(",", ""));
+      const count = Number((match[1] ?? match[0].slice(0, -1)).replace(/[,.\u202f]/g, ""));
       if (count < MINIMUM) found.push(`${index + 1}: ${match[0]}`);
     }
   });
@@ -64,6 +64,8 @@ describe("H12 claims gate: Murage states 2,000+ apps", () => {
   it("reads a count the way people write it", () => {
     expect(lowCountClaims("The catalog: 1,500+ apps.")).toEqual(["1: 1,500+ apps"]);
     expect(lowCountClaims("Gmail, Slack and\n1,600+ other apps")).toEqual(["2: 1,600+ other apps"]);
+    expect(lowCountClaims("1.600+ Apps")).toEqual(["1: 1.600+ Apps"]);
+    expect(lowCountClaims("2.600+ Apps, 2 600+ apps")).toEqual([]);
     expect(lowCountClaims("1999+ connected apps")).toEqual(["1: 1999+ connected apps"]);
     expect(lowCountClaims('A windowed list for "All apps": 1,500+ rows, of which')).toEqual(["1: 1,500+ rows"]);
     expect(lowCountClaims("the live count (1,500+)")).toEqual(["1: 1,500+"]);

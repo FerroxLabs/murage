@@ -115,6 +115,7 @@ function harness() {
     callSpeech: { invalidate: () => {} }, replyState: { invalidate: () => {} }, dropAskerWakes: () => {}, noteStopPressed: () => {}, directRuns: { get: () => undefined },
     recordStopForThread: () => {}, database: () => ({}), markSendsStopped: () => {}, botCalls: { cancel: () => {} }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: () => {}, routines: { activeBotRunForThread: () => undefined }, interruptDirectThread: async () => { events.push("interrupt"); },
+    holdFollowUps: () => {}, followUpStopFailed: () => {}, // no second message in this fixture
   };
   fn = wiring(["limitTurnPreset", "gatewayBusyOfTurn", "markGatewayBusy", "putGatewayBusyRow", "busyResendSnapshot", "busyResendSource", "scheduleBusyResend",
     "busyResendReceipt", "showBusyCard", "cancelBusyResend", "busyResendStillDue", "assertBusyResend", "resendBusyTurn", "startDirectEdit", "limitRefusalInput", "briefRefusalOfTurn", "markBriefRefusal", "limitRefusalOfTurn",
@@ -190,8 +191,8 @@ describe("the one automatic resend: when every condition holds", () => {
     const begun: any[] = [];
     const begin = wiringBlock("startTurn", "limitTurns.begin(", {
       limitTurns: { begin: (turn: any) => begun.push(turn) }, bot: { id: "bot", modelSelection: { instanceId: "fuigo", model: "m" } }, threadId: "t1", structuredClone,
-      engineNameOf: () => "Fuigo", instance: { driverKind: "fuigoAgent" }, providerRoute: undefined, modelSignIns: { has: () => false }, turnSendIds: [],
-      userMessage: { id: "u1" }, text: "hello Fuigo", ownerDirect: true, ownerDirectTurn: true, routineOrigin: false, limitTask: undefined });
+      engineNameOf: () => "Fuigo", instance: { driverKind: "fuigoAgent" }, providerRoute: undefined, modelSignIns: { has: () => false }, signInRevision: undefined, limitAccount: () => undefined, turnSendIds: [],
+      userMessage: { id: "u1" }, text: "hello Fuigo", ownerDirect: true, ownerDirectTurn: true, engineCommand: false, routineOrigin: false, limitTask: undefined });
     await begin({ busyResend: { token: new BusyResendToken() } });
     await begin({});
     expect(begun.map(t => t.busyResent === true)).toEqual([true, false]); // @T:once-marked

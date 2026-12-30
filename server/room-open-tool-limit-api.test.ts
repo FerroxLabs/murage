@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { openSse, type SseRecorder } from "./testing/sse.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const serverDir = dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,10 @@ const sim = (minutes: number) => minutes * 60_000 / SPEED;
 const FAKE_CODEX = join(serverDir, "testing", "fake-codex-app-server.ts");
 const FAKE_ACP = join(serverDir, "testing", "fake-acp-cli.ts");
 let fixture: VerificationServer;
+let stream: SseRecorder;
+const pendingLines = (threadId: string) => stream.frames
+  .filter(frame => frame.kind === "message" && frame.threadId === threadId && frame.message.tool?.name?.includes("no activity"))
+  .map(frame => frame.message.tool.name);
 let headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { ...headers, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -42,7 +47,9 @@ async function stoppedAfter(group: { id: string; threadId: string }, longestMinu
   const sentAt = Date.now();
   expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "Work quietly" })).status).toBe(202);
   await expect.poll(() => stopLines(group.threadId), { timeout: sim(longestMinutes) + 20_000, interval: 100 }).toHaveLength(1);
-  return { minutes: (Date.now() - sentAt) / sim(1), lines: await stopLines(group.threadId) };
+  const minutes = (Date.now() - sentAt) / sim(1);
+  await expect.poll(() => stopLines(group.threadId)).toEqual([`error: no activity for ${longestMinutes} minutes: the turn was stopped`]);
+  return { minutes, lines: pendingLines(group.threadId) };
 }
 
 // fake-codex-app-server.ts and fake-acp-cli.ts have POSIX shebangs
@@ -67,8 +74,9 @@ describe.skipIf(process.platform === "win32")("a room's no activity limit while 
     ` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    stream = await openSse(fixture.info.url + "/api/events", headers);
   }, 30_000);
-  afterAll(async () => { await fixture?.close(); });
+  afterAll(async () => { stream?.close(); await fixture?.close(); });
 
   it("Codex: a quiet command runs past 20 minutes and stops at 60", async () => {
     const { minutes, lines } = await stoppedAfter(await roomWith("Codex tool", "codexTool", "gpt-fake-default"), 60);

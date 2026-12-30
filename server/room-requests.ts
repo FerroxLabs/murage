@@ -25,8 +25,7 @@ import type { ExecutionAudience } from "./work-admission.ts";
 //    last open child finishes, one `wake:<parentId>` is queued for the asker
 //    with every child's outcome. If the children all finished while the
 //    asker's turn was still running, the wake is queued when that turn ends.
-//    An ask answered inside the asker's own turn (`outcome_note='delivered'`,
-//    the synchronous ask) owes nothing.
+//    A reply or Stop seen inside the asker's own turn owes nothing.
 //  - the waiting asker completes when its continuation wake completes, with
 //    the wake's result (so an asker that was itself asked, or a card run that
 //    asked a teammate, passes its real answer on; nesting composes).
@@ -44,7 +43,8 @@ import { OLD_OWNER_HANDOFF_GROUP } from "./pending-delegations-schema.ts";
 import { isDispatchToken, type HandoffDispatchToken } from "./handoff-capability.ts";
 import { sweepAddedOrphans } from "./added-table-lifecycle.ts";
 import { writeRequestStatus } from "./room-request-status.ts";
-import type { MurageStatus } from "./murage-status.ts";
+import { CONVERSATION_DELETED, status, type MurageStatus } from "./murage-status.ts";
+import { deletedChatRepliesKeptFrom } from "./memory/deleted-chat-reply.ts";
 import { forgetHeldRequest, forgetHeldSql, forgetRefsScope, forgetRefsTable, recordForgetRefs } from "./forget-refs.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -224,12 +224,21 @@ function endedUpChain(db: DatabaseSync, id: string | null | undefined, failedEnd
 export function closeQueuedIfAskerEnded(db: DatabaseSync, id: string, now: number, hooks: CompletionHooks = {}): CompletionResult | null {
   const unstarted = (request: RoomRequest | null): request is RoomRequest => request !== null && (request.state === "queued" || request.state === "running");
   const before = roomRequest(db, id);
-  if (!unstarted(before) || !askerEnded(db, before)) return null;
+  if (!unstarted(before) || !(requestInputDeleted(db, before) || askerEnded(db, before))) return null;
   return withTx(db, () => {
     const request = roomRequest(db, id);
-    if (!unstarted(request) || !askerEnded(db, request)) return null;
+    if (!unstarted(request)) return null;
+    if (requestInputDeleted(db, request)) return completeRequest(db, id, { state: "cancelled", now, outcomeNote: CONVERSATION_DELETED }, hooks, { continuation: true });
+    if (!askerEnded(db, request)) return null;
     return completeRequest(db, id, { state: "cancelled", now, outcomeNote: CANCELLED_WITH_ASKER }, hooks, { continuation: false });
   });
+}
+
+/** Whether the line this request was made from is kept from bots because it was made with a chat the owner deleted (memory/deleted-chat-reply.ts):
+ * its stored words are then never handed over. The line is in the conversation the request came from, or the one it runs in. */
+export function requestInputDeleted(db: DatabaseSync, request: RoomRequest): boolean {
+  const line = request.sourceMessageId;
+  return line !== null && [request.returnThreadId, request.targetThreadId, request.rootThreadId].some((chat) => chat && deletedChatRepliesKeptFrom(db, null, chat, [line]).size > 0);
 }
 
 /** Read-only: would `closeQueuedIfAskerEnded` close this row? (the hand-off dispatch's decide(), which only returns a verdict). */
@@ -363,7 +372,8 @@ function withTx<T>(db: DatabaseSync, operation: () => T): T {
       db.exec(nested ? `RELEASE ${point}` : "COMMIT");
       return result;
     } catch (error) {
-      db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK");
+      // SQLite ended the whole transaction itself (a full disk): nothing is left to roll back, and the caller must see that first error
+      if (db.isTransaction) db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK");
       throw error;
     }
   });
@@ -702,7 +712,7 @@ export function openAskChildren(db: DatabaseSync, parentId: string): RoomRequest
 /** Terminal ask children whose outcome the asker has not seen yet. */
 function undeliveredAskResults(db: DatabaseSync, parentId: string): ContinuationResult[] {
   return (db.prepare(`SELECT * FROM room_requests WHERE parent_id=? AND verb='ask' AND state IN ${TERMINAL_SQL}
-      AND (outcome_note IS NULL OR outcome_note <> 'delivered') ORDER BY created_at, id`)
+      AND (outcome_note IS NULL OR outcome_note NOT IN ('delivered', 'stopped inline', 'refused inline')) ORDER BY created_at, id`)
     .all(parentId) as Record<string, unknown>[]).map(row => fromRow(row, db)).map(resultOf);
 }
 
@@ -1577,7 +1587,7 @@ export function forgetInRoomRequests(db: DatabaseSync, line: (text: string) => s
     .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ id: string; root_thread_id: string; verb: string; state: string; payload_text: string }>;
   const held: string[] = [];
   for (const row of rows) {
-    const scrubbed = scrubPayload(row.payload_text, line);
+    const scrubbed = scrubPayload(row.payload_text, line, row.verb === "wake");
     if (scrubbed === row.payload_text) continue;
     db.prepare("UPDATE room_requests SET payload_text=? WHERE id=?").run(scrubbed, row.id);
     recordForgetRefs(db, [{ kind: "request", threadId: row.root_thread_id, id: row.id }], now);
@@ -1607,22 +1617,26 @@ export function forgetInRoomRequests(db: DatabaseSync, line: (text: string) => s
 let forgetCompletionHooks: CompletionHooks = {};
 export function setForgetCompletionHooks(hooks: CompletionHooks): void { forgetCompletionHooks = hooks; }
 
-/** Astra fencebuild3 High 1: a payload stored as JSON (a redirect, a stored ask) is matched on its decoded prose, never on the escaped text
- * (an escaped newline glues "n" to the next word): every string in it is scrubbed and the payload written back as JSON. Plain text as is. */
-function scrubPayload(payload: string, line: (text: string) => string): string {
-  const start = payload.trimStart()[0];
-  if (start !== "{" && start !== "[" && start !== "\"") return line(payload);
-  let decoded: unknown;
-  try { decoded = JSON.parse(payload); } catch { return line(payload); }
-  let changed = false;
-  const walk = (value: unknown): unknown => {
-    if (typeof value === "string") { const next = line(value); if (next !== value) changed = true; return next; }
-    if (Array.isArray(value)) return value.map(walk);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [walk(key) as string, walk(inner)]));
-    return value;
+const JSON_ESCAPE = /\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/g;
+/** Every request but a wake hands its engine this text as it stands, so the whole text is matched, whatever kind of value the words are, and
+ * again with its escapes read (Astra fencebuild3 High 1: an escaped newline glues "n" to the next word), at any depth of quoting and also
+ * where the text is not whole JSON. Text that reads as JSON (a redirect, a stored ask) is rewritten string by string and stays JSON. A wake's
+ * JSON is Murage's own record: its engine gets the decoded strings only, so nothing else in it is matched and it stays readable. */
+function scrubPayload(payload: string, line: (text: string) => string, wake: boolean): string {
+  const said = (text: string): string => {
+    const next = line(text), read = next.replace(JSON_ESCAPE, (escape) => JSON.parse(`"${escape}"`) as string);
+    if (read === next) return next;
+    const clean = said(read);
+    return clean === read ? next : clean;
   };
-  const scrubbed = walk(decoded);
-  return changed ? JSON.stringify(scrubbed) : payload;
+  if (!/^\s*[{["]/.test(payload)) return said(payload);
+  try { JSON.parse(payload); } catch { return said(payload); }
+  // string by string in the text itself: numbers, order and any depth of nesting stay as they are
+  const strings = payload.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, (quoted) => {
+    const text = JSON.parse(quoted) as string, next = said(text);
+    return next === text ? quoted : JSON.stringify(next);
+  });
+  return wake ? strings : line(strings);
 }
 
 /** A request under a Forget hold is closed instead of being put back in line (forgetInRoomRequests): its words were rewritten. */
@@ -1632,6 +1646,22 @@ function closeIfForgetHeld(db: DatabaseSync, id: string): boolean {
   // through the ordinary completion (Astra fencebuild3 High 5/7): a waiting parent is woken, an owner send's chip is made and held
   if (!isTerminalRoomRequestState(row.state as RoomRequestState)) completeRequest(db, id, { state: "cancelled", now: Date.now(), outcomeNote: FORGET_HELD_NOTE }, forgetCompletionHooks, { continuation: true });
   return true;
+}
+
+/** An owner send that was taken out of its queue and never became its line: closed, never queued again. It may have been refused already (the refusal's
+ * line and this close are two writes), so only the owner sends its words again. For a start, and for a step back to a version whose start would send it. */
+export function closeClaimedOwnerSend(db: DatabaseSync, id: string, hooks: CompletionHooks = {}): void {
+  if (closeIfForgetHeld(db, id)) return;
+  completeRequest(db, id, { state: "failed", now: Date.now(), outcomeNote: "could not start", ending: status("delegated_turn_could_not_start", { why: "setup" }) }, hooks);
+}
+/** Before a step back: every claimed owner send without its line is closed by the same rule the start uses. No chip is made here: the older start makes one
+ * for a closed send that owes its words. One with its line stays as it is: every version's start completes it. All of them or none. */
+export function closeClaimedOwnerSendsForStepBack(db: DatabaseSync): void {
+  withTx(db, () => {
+    const claimed = db.prepare(`SELECT id FROM room_requests r WHERE state='running' AND verb='owner_send' AND NOT EXISTS
+      (SELECT 1 FROM messages m WHERE m.thread_id=COALESCE(r.target_thread_id, r.root_thread_id) AND m.role='user' AND json_extract(m.json,'$.requestId')=r.id)`).all();
+    for (const row of claimed) closeClaimedOwnerSend(db, String(row.id));
+  });
 }
 
 /** A dispatched request whose turn could not start after all (the arbiter

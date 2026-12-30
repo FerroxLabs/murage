@@ -12,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { createDefaultPeriodBudget, DEFAULT_PROJECT_PARALLEL_CARDS, DEFAULT_PROJECT_PARTS, type ProjectFeatureFlags } from "./project-defaults.ts";
 import { insertProjectBriefVersion, insertProjectActivity, projectSettingsFor, currentReadableProjectBrief, type ProjectParts, type ProjectSettings } from "./project-records.ts";
+import { ownerWordsOwed, roomRequest, type CompletionHooks } from "./room-requests.ts";
 import { cancelProjectCard, type ProjectActor } from "./project-cards.ts";
 import { pauseProjectGoal, stopProjectGoal } from "./project-goals.ts";
 import { activeProjectGoal } from "./project-records.ts";
@@ -145,22 +146,26 @@ export function channelToProjectRows(
 }
 
 /** End project (project to channel). Rows only: the active goal is stopped,
- * open requests cancelled, open cards cancelled and archived, authority
+ * open requests cancelled (`ownerWords` hands an unsent message back), open cards cancelled and archived, authority
  * fields cleared, ended_at set, the row kept so history stays readable. The
  * caller then copies the returned bulletin into groups.json, clears
  * channelProject and archives the desk tasks. */
 export function endProjectRows(
   db: DatabaseSync,
-  input: { groupId: string; now: number },
+  input: { groupId: string; now: number; ownerWords?: CompletionHooks["ownerWords"] },
 ): { ok: true; bulletin: string } | SettingsFailure {
   const settings = projectSettingsFor(db, input.groupId);
   if (!settings) return { ok: false, error: "not_found", reason: "Not a project." };
   if (settings.endedAt !== null) return { ok: false, error: "not_allowed", reason: "This project already ended." };
   if (settings.closedAt !== null) return { ok: false, error: "not_allowed", reason: "This project is closed." };
   if (projectIsClosing(db,input.groupId)) return { ok: false, error: "not_allowed", reason: "This project is closing." };
+  // read before the goal ends: stopping it cancels the messages that belong to it
+  const waiting = db.prepare("SELECT id FROM room_requests WHERE group_id=? AND verb='owner_send' AND state IN ('queued','running','waiting_owner','waiting_bot') ORDER BY created_at, rowid").all(input.groupId) as Array<{ id: string }>;
   const goal = activeProjectGoal(db, input.groupId);
   if (goal) stopProjectGoal(db, { goalId: goal.id, actor: { kind: "server" }, reason: "End project", now: input.now });
   db.prepare("UPDATE room_requests SET state='cancelled', finished_at=?, waiting_since=NULL, outcome_note='project ended' WHERE group_id=? AND state IN ('queued','running','waiting_owner','waiting_bot')").run(input.now, input.groupId);
+  // a message of the owner's that End closed before it was sent comes back to them now, in the same transaction, not at the next start
+  if (input.ownerWords) for (const { id } of waiting) { const closed = roomRequest(db, id); if (closed && ownerWordsOwed(closed)) input.ownerWords(db, closed); }
   const cards = db.prepare("SELECT id FROM project_work_items WHERE group_id=? AND state IN ('todo','doing','waiting','review','failed')").all(input.groupId) as Array<{ id: string }>;
   for (const card of cards) cancelProjectCard(db, { cardId: card.id, actor: { kind: "server" }, now: input.now });
   writeSettings(db, input.groupId, {

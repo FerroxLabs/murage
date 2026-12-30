@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as encryption from "./installation-backup-encryption.ts";
 import { classifyDataDirEntry, classifyDataDirEntryForBackup, DATA_DIR_ENTRIES, DATA_DIR_PATTERNS } from "./data-dir-inventory.ts";
+import { LimitStateStore } from "./limit-state.ts";
 import { withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
 import { inventoryFidelity } from "./installation-fidelity-snapshot.ts";
@@ -77,7 +78,7 @@ it("a name that is not an exact inventory row never reaches stored files, covera
       const text = lines.join(" ");
       for (const name of STRAY) expect(text, name).toContain(`${name} (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters)`);
       expect(lines[0]).toMatch(new RegExp(`^Skipped ${STRAY.length} items in Murage's data folder: `));
-      expect(lines.at(-1)).toBe("Everything else was backed up.");
+      expect(lines.at(-1)).toBe("Backups exclude documents saved only inside a Local VM.");
       expect(text).not.toMatch(/current file is backed up|[Kk]ept in the backup|—|\b(?:un)?safe(?:ty)?\b/);
     });
     for (const name of STRAY) expect(existsSync(join(f.data, name)), name).toBe(true); // never deleted or touched
@@ -119,6 +120,18 @@ it("the skipped-item wording never says the current file is backed up and has on
   expect(text).toMatch(/env copy \(not recognised by Murage, so the backup leaves it out/);
   expect(text).toMatch(/credentials\.bin\.copy \(not recognised by Murage, so the backup leaves it out/);
   expect(text).not.toMatch(/current file is backed up|older copy of a settings file/);
+});
+
+it("does not list a local engine reset time as lost owner work", async () => {
+  const f = backupFixture();
+  try {
+    new LimitStateStore(() => f.data).record("engine", null, Date.now());
+    await withOfflineInstallation(f.data, async installation => {
+      const stage = await stageInstallationStateWhileOwned(installation, f.parent);
+      expect(stage.manifest.files.map(item => item.path)).not.toContain("limit-state.json");
+      expect(stage.manifest.skipped ?? []).toEqual([]);
+    });
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
 
 // 1.0.9 Sentinel: DATA_DIR/health holds rebuildable runtime metadata. A capture with it present completes, stores none of it,
@@ -167,6 +180,7 @@ it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted bac
     expect(refused).toBeNull();
     const coverage = (saved as unknown as { coverage?: { components: Array<{ path: string; status: string; reason: string }> } }).coverage;
     for (const name of ["vm-home", "vm-homes"]) expect(coverage?.components.find(item => item.path === name), name).toEqual({ path: name, status: "excluded", reason: DATA_DIR_ENTRIES[name]!.why });
+    expect.soft(backupSkippedLines(saved!.skipped).join(" ")).toContain("Local VM folders");
     const restored = join(f.parent, "restored");
     await restoreEncryptedInstallationNew(restored, archive, saved!.sha256, keys);
     expect(existsSync(join(restored, "bots.json"))).toBe(true);

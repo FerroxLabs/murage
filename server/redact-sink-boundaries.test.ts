@@ -3,6 +3,7 @@
 // L5a slice 3B: actual serialized exits. No redactor mock or test-side masking.
 import { readdirSync, readFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
@@ -319,13 +320,14 @@ it("serialized.memory-record-write", localSinkWitnesses["server/memory/record-wr
 
 // Inventory is a review guard, not a substitute for any named output fixture.
 const ROOT = new URL("..", import.meta.url);
+const repoPath = (path: string) => relative(fileURLToPath(ROOT), path).replaceAll("\\", "/");
 function productionFiles(dir = new URL("server/", ROOT)): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     if (entry.name.startsWith(".") || ["testing", "testdata", "node_modules"].includes(entry.name)) return [];
     const url = new URL(entry.name, dir);
     if (entry.isDirectory()) return productionFiles(new URL(`${entry.name}/`, dir));
     return entry.isFile() && /\.(ts|mjs|mts)$/.test(entry.name) && !/\.(test|bench|base-reference|legacy-reference)\./.test(entry.name)
-      ? [url.pathname] : [];
+      ? [fileURLToPath(url)] : [];
   }).sort();
 }
 function calls(path: string, visit: (node: ts.CallExpression, file: ts.SourceFile) => void) {
@@ -340,7 +342,7 @@ it("subscription.inventory", () => {
     const expr = node.expression;
     if (!ts.isPropertyAccessExpression(expr)) return;
     if (expr.name.text !== "onEvent") return;
-    const name = relative(ROOT.pathname, path).replaceAll("\\", "/");
+    const name = repoPath(path);
     found[name] = (found[name] ?? 0) + 1;
   });
   expect(found).toEqual({
@@ -363,8 +365,8 @@ it("subscription.inventory", () => {
       while (owner && !ts.isFunctionDeclaration(owner)) owner = owner.parent;
       const typed = owner && ts.isFunctionDeclaration(owner) && owner.name?.text === 'installRequestIngress'
         && owner.parameters.some(parameter => parameter.name.getText(file) === 'bus' && parameter.type?.getText(file) === 'T.RequestIngress');
-      if (typed && relative(ROOT.pathname, path) === 'server/decision/implementation.ts') { typedExecutionIngress.push('server/decision/implementation.ts:installRequestIngress'); return; }
-      ambiguous.push(`${relative(ROOT.pathname, path)}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}`);
+      if (typed && repoPath(path) === 'server/decision/implementation.ts') { typedExecutionIngress.push('server/decision/implementation.ts:installRequestIngress'); return; }
+      ambiguous.push(`${repoPath(path)}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}`);
     }
   });
   expect(typedExecutionIngress).toEqual(["server/decision/implementation.ts:installRequestIngress"]);
@@ -425,6 +427,7 @@ const SINK_FILES: Record<string, string> = {
   "server/memory/authority.ts": "S15 authority", "server/memory/bring-in.ts": "S15 bring-in",
   "server/memory/reveal-capture.ts": "S15 reveal", "server/memory/identity.ts": "S15 identity",
   "server/auto-approve.ts": "S16 exact-grant execution policy", "server/done-when.ts": "S16 done-when policy",
+  "server/step-facts.ts": "S16 step facts policy: a text the redaction would change is not kept",
   "server/engine-reply-check.ts": "S17 engine setup-check",
   "server/approval-text.ts": "S01 approval display", "server/approval-grant-request.ts": "S01 approval display",
   "server/routine-requests.ts": "S03 routine cards", "server/routine-detail-line.ts": "S03 routine details",
@@ -437,6 +440,7 @@ const SINK_FILES: Record<string, string> = {
   "server/image-delivery.ts": "S05 image display", "server/image-generation.ts": "S05 image output",
   "server/image-operations.ts": "S05 image operation output",
   "server/drivers/muse-code.ts": "S07 driver output", "server/drivers/mcp-readiness.ts": "S07 driver notices",
+  "server/drivers/codex.ts": "S07 provider error notices",
   "server/drivers/codex-unsupported-calls.ts": "S07 driver notices", "server/drivers/lifecycle-diagnostic.ts": "S07 diagnostics",
   // q1026-sinkclass (MAIN-RULING :16227): real output fixtures in testing/redact-sink-extra.ts and on the shipped paths
   // (library-proposals.test.ts W2-SECRET, memcore-door-1025-api.test.ts W-SAVE-SECRET, memcore-reupgrade-redact-1026-api.test.ts).
@@ -454,7 +458,7 @@ it("redact-callsite.inventory", async () => {
       : ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
     if (!/^(redactSecretsInText|redactSecretsForCard|redactSecretsForSink|sanitizeBotDisplayMessage)$/.test(name)) return;
     count++;
-    const key = relative(ROOT.pathname, path).replaceAll("\\", "/");
+    const key = repoPath(path);
     if (!SINK_FILES[key]) unclassified.push(`${key}:${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}:${name}`);
   });
   expect(count).toBeGreaterThan(50);

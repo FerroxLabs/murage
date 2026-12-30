@@ -17,8 +17,10 @@ import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { raiseLevel } from "./testing/raise-level.ts";
+import { browserNoteDisplayName } from "../shared/browser-note.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import type { EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { UNIFIED_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
@@ -61,7 +63,7 @@ registerHooks({ load(url, context, nextLoad) {
       // As the real one (browser-upload.ts): with no answer yet nothing is handed over and the reply carries what to ask.
       upload: async (request) => { if (request.approved === '') return { isError: true, content: [{ type: 'text', text: 'not answered' }], ask: { key: 'key-1', site: 'checked.example.com', files: request.files.map(file => ({ path: file.path, name: file.name, size: file.bytes.length + ' bytes' })) } };
         if (request.approved !== undefined && request.approved !== 'key-1') throw new Error('not the upload the owner allowed');
-        appendFileSync(\${JSON.stringify(uploads)}, JSON.stringify({ site: request.site, files: request.files.map(file => [file.name, file.bytes.toString()]) }) + String.fromCharCode(10)); return { content: [{ type: 'text', text: 'attached' }] }; },
+        appendFileSync(\${JSON.stringify(uploads)}, JSON.stringify({ site: request.site, files: request.files.map(file => [file.name, file.bytes.toString()]) }) + String.fromCharCode(10)); return { content: [{ type: 'text', text: 'attached' }], facts: { site: request.site, asked: request.files.map(file => file.name), held: request.files.map(file => file.name) } }; },
       resetStream() {}, input() {}, command: async () => '',
       connect: async () => 'fixture-stream', close: async () => {},
     }; }
@@ -293,6 +295,7 @@ const uploadBot = async (name: string, level: Level) => {
 };
 const uploadWith = (client: EngineClient, ...files: string[]) => client.request("tools/call", { name: "agent_browser_upload", arguments: { files, site: "jobs.example.com" } }) as Promise<any>;
 const cardsOf = async (bot: any) => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages.map((message: any) => message.card).filter((card: any) => card?.requestHandle);
+const linesOf = async (bot: any) => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages.map((message: any) => browserNoteDisplayName(message, bot.name)).filter(Boolean);
 const uploading = async (name: string, level: Level, run: (client: EngineClient, bot: any, desk: string) => Promise<void>) => {
   const { bot, desk } = await uploadBot(name, level);
   let client: EngineClient | undefined;
@@ -322,6 +325,21 @@ it("at No limits a bot's upload carries files from its own folder with no card, 
     }
     expect(uploadsSent()).toHaveLength(1);
     expect(await cardsOf(bot)).toEqual([]);
+    // DESIGN browser-1028 U2: the chat says what became of the files, and the bot is handed words only.
+    expect(await linesOf(bot)).toEqual(["Attached to jobs.example.com: cv.pdf, letter.pdf", "Murage's own data, keys and sign-in files are never attached."]);
+    expect(await uploadWith(client, join(desk, "letter.pdf"))).toEqual({ content: [{ type: "text", text: "attached" }] });
+  });
+}, 120_000);
+
+it("a chat line that cannot be written never fails the step: the page has the files and the bot is told so", async () => {
+  await uploading("Note fault fixture", "no-limits", async (client, bot, desk) => {
+    const database = (sql: string) => { const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5_000 }); try { db.exec(sql); } finally { db.close(); } };
+    database("CREATE TRIGGER fixture_note_fault BEFORE INSERT ON messages WHEN NEW.json LIKE '%browser note:%' BEGIN SELECT RAISE(ABORT, 'fixture: the note cannot be written'); END");
+    try { expect(await uploadWith(client, join(desk, "cv.pdf"))).toEqual({ content: [{ type: "text", text: "attached" }] }); }
+    finally { database("DROP TRIGGER fixture_note_fault"); }
+    expect(uploadsSent()).toHaveLength(1); expect(await linesOf(bot), "setup: the line was refused").toEqual([]);
+    expect(await uploadWith(client, join(desk, "letter.pdf"))).toEqual({ content: [{ type: "text", text: "attached" }] });
+    expect(await linesOf(bot)).toEqual(["Attached to jobs.example.com: letter.pdf"]);
   });
 }, 120_000);
 
@@ -335,6 +353,8 @@ describe.each(["ask", "automatic", "full"] as const)("a bot's upload at %s", (le
       expect(uploadsSent()).toEqual([]);
       const [card] = await open(), shown = JSON.stringify(card);
       for (const said of ["cv.pdf", "letter.pdf", "checked.example.com"]) expect(shown).toContain(said);
+      expect(card.title, "DESIGN browser-1028 U1").toBe(`Card ${level} wants to attach 2 files to checked.example.com: cv.pdf, letter.pdf`);
+      expect(await linesOf(bot)).toEqual([]);
       expect(shown).not.toContain("jobs.example.com");
       expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: card.requestHandle, action: "allow" })).status).toBe(200);
       expect((await first).content[0].text).toBe("attached");
@@ -348,6 +368,7 @@ describe.each(["ask", "automatic", "full"] as const)("a bot's upload at %s", (le
       expect(refused.isError).toBe(true);
       expect(refused.content[0].text).toContain("said no");
       expect(uploadsSent()).toHaveLength(1);
+      expect(await linesOf(bot), "said once, for the upload the owner allowed").toEqual(["Attached to jobs.example.com: cv.pdf, letter.pdf"]);
       expect(await cardsOf(bot)).toHaveLength(2);
     });
   }, 120_000);

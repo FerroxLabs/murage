@@ -34,7 +34,7 @@ const breakerClassifier=(ctx:WipeContext,lexicalHomes=false)=>{
   protectedSubtreeChildren:dir=>{
    const complete=registry.protectedSubtreeChildren;
    const children=complete?.call(registry,dir)??registry.protectedChildren?.(dir)??[];
-   if(children.length>256||(!complete&&children.length===256))throw new ProtectedGlobOverflow('wipe-protected-glob-overflow');
+   if(children!=='unknown'&&(children.length>256||(!complete&&children.length===256)))throw new ProtectedGlobOverflow('wipe-protected-glob-overflow');
    return children;
   },
  },lexicalHomes);

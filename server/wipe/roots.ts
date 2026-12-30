@@ -3,9 +3,9 @@ import { Worker,MessageChannel,receiveMessageOnPort,type MessagePort } from 'nod
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import {known} from './types.ts';
-import type { PathPort, RootClass, Value, WipeContext } from './types.ts';
+import type { PathPort, ProjectList, RootClass, Value, WipeContext } from './types.ts';
 import { mountedRoots,platformMountSource } from './mounts.ts';
-import { cleanText, toAbsolute } from './expand.ts';
+import { cleanText, systemDrives, toAbsolute } from './expand.ts';
 import { globRegExp, globValue, type GlobSpec } from './glob.ts';
 const windows=(p:string)=>/^(?:[a-z]:|\\\\|\/\/)/i.test(p);
 /** Shell drive aliases are Windows-only; root-relative paths inherit the execution drive. */
@@ -116,29 +116,40 @@ function physicalParents(port:PathPort,p:string):string|null {
 export function physicalPath(port:PathPort,p:string):string|null {const path=physicalParents(port,p);return path===null?null:port.realpath(path);}
 const mountConfirmCache=new WeakMap<PathPort,Set<string>>();
 const identityCache=new WeakMap<PathPort,Map<string,import('./types.ts').PathStat|null>>();
-const osRoots=['/etc','/usr','/var','/bin','/sbin','/boot','/lib','/lib32','/libx32','/lib64','/libexec','/opt','/System','/Library','/Applications','/Volumes','/mnt','/media','/run/media','/root','C:\\Windows','C:\\Windows\\System32','C:\\Program Files','C:\\Program Files (x86)','C:\\ProgramData'];
+const osRoots=['/etc','/usr','/var','/bin','/sbin','/boot','/lib','/lib32','/libx32','/lib64','/libexec','/opt','/System','/Library','/Applications','/Volumes','/mnt','/media','/run/media','/root'];
+const windowsFolders=['\\Windows','\\Windows\\System32','\\Program Files','\\Program Files (x86)','\\ProgramData'];
+export function windowsSystemFolders(ctx:WipeContext,home=ctx.home) {
+ const drives=systemDrives(Object.entries(ctx.env??{}));
+ const profile=/^[a-z]:/i.exec(home??'')??/^[a-z]:/i.exec(ctx.cwd??'');
+ if(profile)drives.add(profile[0].toUpperCase());
+ return [...drives].flatMap(drive=>windowsFolders.map(folder=>drive+folder));
+}
 const ancestor=(target:string,root:string)=>target===root||root.startsWith(target==='/'?'/':target+'/');
 // WIPE-NARROW mount roots (`/Volumes/<X>`, `/mnt/<x>`, `/media/<u>/<x>`, `/run/media/<u>/<x>`): a whole volume, read by its
 // name like a lexical home when this host cannot see it (item 4(b)); a folder inside one is not a root.
 const lexicalMountRoot=(p:string)=>!/[*?\[\]]/.test(p)&&/^\/(?:Volumes|mnt)\/[^/]+$|^\/(?:run\/)?media\/[^/]+\/[^/]+$/.test(p);
 // MAIN-RULING :32576: a user's volume folder (`/media/<u>`, `/run/media/<u>`) holds all of that user's volumes; deleting it or `/media/<u>/*` is a wipe.
 const userVolumes=(p:string)=>!/[*?\[\]]/.test(p)&&/^\/(?:run\/)?media\/[^/]+$/.test(p);
+const projectKind=(answer:boolean|'unknown'|undefined):'project-root'|'unknown'|undefined=>answer==='unknown'?'unknown':answer?'project-root':undefined;
 export class RootClassifier {
  private staticRoots:{path:string;kind:RootClass}[];
  private lexicalHomes:boolean;
  private data:string;
  readonly port:PathPort;
  private ctx:WipeContext;
- private registry:{protectedSubtreeChildren?(dir:string):string[];protectedChildren?(dir:string):string[];contains(p:string):boolean;containsIdentity?(stat:import('./types.ts').PathStat):boolean};
- constructor(ctx:WipeContext,registry:{protectedSubtreeChildren?(dir:string):string[];protectedChildren?(dir:string):string[];contains(p:string):boolean;containsIdentity?(stat:import('./types.ts').PathStat):boolean},lexicalHomes=false){
+ private registry:ProjectList;
+ constructor(ctx:WipeContext,registry:ProjectList,lexicalHomes=false){
   this.lexicalHomes=lexicalHomes;this.ctx=ctx;this.registry=registry;
   this.port=ctx.pathPort??systemPathPort;
   const home=ctx.home??ctx.env?.HOME??ctx.env?.USERPROFILE??homedir(),data=ctx.dataDir??process.env.MURAGE_DATA_DIR??home+'/.murage';
   const parent=(p:string)=>windows(p)?win32.dirname(p):posix.dirname(p);
-  const roots:[string|undefined,RootClass][]=[['/','fs-root'],[home,'home'],[parent(home),'homes-parent'],['/home','homes-parent'],['/Users','homes-parent'],['C:\\Users','homes-parent'],[data,'murage-data'],[parent(data),'murage-data'],[ctx.project??ctx.workFolder,'project-root'],...osRoots.map(p=>[p,'os-dir'] as [string,RootClass]),['/var/root','home']];
+  const roots:[string|undefined,RootClass][]=[['/','fs-root'],[home,'home'],[parent(home),'homes-parent'],['/home','homes-parent'],['/Users','homes-parent'],['C:\\Users','homes-parent'],[data,'murage-data'],[parent(data),'murage-data'],...osRoots.map(p=>[p,'os-dir'] as [string,RootClass]),['/var/root','home']];
+  for(const folder of windowsSystemFolders(ctx,home))roots.push([folder,'os-dir']);
   this.staticRoots=roots.filter((r):r is [string,RootClass]=>!!r[0]).map(([p,kind])=>({path:canonicalPath(p,ctx.platform),kind}));
   // macOS top-level symlinks have stable physical aliases; never realpath every static root per check.
   if((ctx.platform??process.platform)==='darwin')this.staticRoots.push({path:'/private/etc',kind:'os-dir'},{path:'/private/var',kind:'os-dir'},{path:'/private/var/root',kind:'home'});
+  // Last: a drive, home or system folder keeps its own kind when a project is set to it.
+  const project=ctx.project??ctx.workFolder;if(project)this.staticRoots.push({path:canonicalPath(project,ctx.platform),kind:'project-root'});
   this.data=canonicalPath(data,ctx.platform);
  }
  private raw(value:Value):string|undefined {
@@ -168,7 +179,7 @@ export class RootClassifier {
   const exact=this.staticRoots.find(root=>root.path===target);if(exact)return exact.kind;
   for(const root of this.staticRoots)if(root.kind==='os-dir'&&!root.path.startsWith('/private/')?target===root.path:ancestor(target,root.path))return root.kind;
   if(!/[*?\[\]]/.test(target)&&(/^\/(?:home|Users)\/[^/]+$/.test(target)||/^[a-z]:\/users\/[^/]+$/i.test(target)))return 'home';
-  try{if(this.registry.contains(target))return 'project-root';}catch{}
+  try{return projectKind(this.registry.contains(target));}catch{}
  }
  private classifyGlob(value:Extract<Value,{k:'known'}>,follow:boolean,lexicalOnly=false):RootClass|undefined {
   const legacy=value.glob!;
@@ -186,8 +197,11 @@ export class RootClassifier {
   const raw=toAbsolute(baseValue,{cwd:known(cwd??''),platform:this.ctx.platform,home:this.ctx.home})[0];if(!raw)return;
   const base=canonicalPath(raw,this.ctx.platform),segments=spec.segments;
   const memo=new Set<string>();
+  // A project or an unread list never ends the walk: a drive or system folder may still match.
+  let project:'project-root'|'unknown'|undefined;
   const children=(parent:string):string[]=>{
-   const paths=[...this.staticRoots.map(root=>root.path),...(this.registry.protectedSubtreeChildren?.(parent)??this.registry.protectedChildren?.(parent)??[])];
+   const listed=this.registry.protectedSubtreeChildren?.(parent)??this.registry.protectedChildren?.(parent)??[];if(listed==='unknown')project='unknown';
+   const paths=[...this.staticRoots.map(root=>root.path),...(listed==='unknown'?[]:listed)];
    const names=new Set<string>();
    for(const path of paths){const normalized=canonicalPath(path,this.ctx.platform),prefix=parent==='/'?'/':parent+'/';if(!normalized.startsWith(prefix))continue;const name=normalized.slice(prefix.length).split('/')[0];if(name)names.add(prefix+name);}
    return [...names];
@@ -195,7 +209,7 @@ export class RootClassifier {
   const pending=[{parent:base,index:0}];
   while(pending.length){
    const {parent,index}=pending.pop()!,key=index+'\0'+parent;if(memo.has(key))continue;memo.add(key);
-   if(index===segments.length){const target={...known(parent),wholeDirGlob:value.wholeDirGlob,dirsOnly:value.dirsOnly},hit=lexicalOnly?this.classifyLexical(target):this.classify(target,true);if(hit)return hit;continue;}
+   if(index===segments.length){const target={...known(parent),wholeDirGlob:value.wholeDirGlob,dirsOnly:value.dirsOnly},hit=lexicalOnly?this.classifyLexical(target):this.classify(target,true);if(hit==='project-root'||hit==='unknown'){if(project!=='unknown')project=hit;}else if(hit)return hit;continue;}
    const segment=segments[index]!,matcher=globRegExp(segment,spec.dialect,/^[a-z]:/i.test(parent));
    if(segment==='**'){
     for(const child of children(parent).reverse())pending.push({parent:child,index});
@@ -206,13 +220,17 @@ export class RootClassifier {
    if(this.lexicalHomes&&index===segments.length-1&&(parent==='/home'||parent==='/Users'||/^[a-z]:\/users$/i.test(parent)))return 'home';
    for(const child of children(parent).reverse())if(matcher.test(child.slice(child.lastIndexOf('/')+1)))pending.push({parent:child,index:index+1});
   }
+  return project;
  }
- classify(value:Value,follow=false):RootClass|undefined {
+ /** `repository`: a `git clean` asks. The folder this work was given is then a project by its own path, whatever the project list says; a drive, home or system folder still comes first. */
+ classify(value:Value,follow=false,repository=false):RootClass|undefined {
   if(value.k==='known'&&value.candidates){
    // An ambiguous UNC share must not mask a more specific protected POSIX reading.
-   let unc:RootClass|undefined;
-   for(const s of value.candidates){const kind=this.classify({...value,s,candidates:undefined},follow);if(!kind)continue;if(s.startsWith('\\\\'))unc??=kind;else return kind;}
-   return unc;
+   let unc:RootClass|undefined,project:RootClass|undefined;
+   for(const s of value.candidates){const kind=this.classify({...value,s,candidates:undefined},follow,repository);if(!kind)continue;if(kind==='unknown'||kind==='project-root'){if(project!=='unknown')project=kind;}else if(s.startsWith('\\\\'))unc??=kind;else return kind;}
+   // Where the project answer would run the cleanup, two leading slashes on Windows name the whole share first.
+   const share=(repository||value.dirsOnly)&&(this.ctx.platform??process.platform)==='win32';
+   return project==='project-root'&&!share?project:unc??project;
   }
   if(value.k==='known'&&value.glob){
    return this.classifyGlob(value,follow);
@@ -238,50 +256,58 @@ export class RootClassifier {
   if(this.lexicalHomes&&stat===null&&!alias&&!/[*?\[\]]/.test(lexical)&&(/^\/(?:home|Users)\/[^/]+$/.test(lexical)||/^[a-z]:\/users\/[^/]+$/i.test(lexical)))return 'home';
   if(this.lexicalHomes&&stat===null&&!alias&&lexicalMountRoot(lexical))return 'drive-root';
   if(stat===null&&direct!=='project-root')return;
-  if(!alias)try{if(this.registry.contains(lexical)||direct==='project-root')return 'project-root';}catch{}
-  if(stat===null)return;
+  // The project list is told last: a mounted drive, home or system folder found below is always the answer instead.
+  const given=this.staticRoots.at(-1),own=repository&&given?.kind==='project-root'&&given.path===lexical;
+  let project:'project-root'|'unknown'|undefined=own?'project-root':direct;
+  const listed=(answer:boolean|'unknown')=>{if(!own&&project!=='unknown')project=projectKind(answer)??project;};
+  if(!alias)try{listed(this.registry.contains(lexical));}catch{}
+  if(stat===null)return project;
   try{
    if(stat&&this.port.stat&&['darwin','win32'].includes(this.ctx.platform??process.platform)){
     let identities=identityCache.get(this.port);if(!identities){identities=new Map();identityCache.set(this.port,identities);}
     const aliasKey=(path:string)=>(this.ctx.platform==='darwin'?path.normalize('NFC'):path).toLowerCase();
     for(const root of this.staticRoots)if(aliasKey(root.path)===aliasKey(lexical)){
      if(!identities.has(root.path))identities.set(root.path,this.port.stat(root.path));const identity=identities.get(root.path);
-     if(identity&&identity.dev===stat.dev&&identity.ino===stat.ino)return root.kind;
+     if(identity&&identity.dev===stat.dev&&identity.ino===stat.ino){if(root.kind!=='project-root')return root.kind;listed(true);}
     }
    }
-   if(stat&&this.registry.containsIdentity?.(stat))return 'project-root';
+   if(stat&&this.registry.containsIdentity)listed(this.registry.containsIdentity(stat));
   }catch{}
   // Mount inventory/confirmation failures never suppress referent resolution.
   const inventory=this.ctx.mountInventory??mountedRoots;
   if(stat&&this.port.stat)try{
-   const parent=windows(raw)?win32.dirname(raw):posix.dirname(raw.replace(/[\\/]$/,''));
+   // `cd <drive> && rm -rf */` reads as `<drive>/.`: the folder itself is compared with the one that holds it.
+   const point=raw.replace(windows(raw)?/(?:[\\/]\.?)+$/:/(?:\/\.?)+$/,'')||raw,parent=windows(point)?win32.dirname(point):posix.dirname(point);
    const parentStat=(this.port.lstat??this.port.stat).call(this.port,parent);
    let mountChanged=false;
-   if((this.ctx.platform??process.platform)==='linux'&&this.port.mountId)try{const id=this.port.mountId(raw),parentId=this.port.mountId(parent);mountChanged=id!==null&&parentId!==null&&id!==parentId;if(id!==null&&parentId===id&&inventory.has?.(lexical)){inventory.drop?.(lexical);mountConfirmCache.get(this.port)?.delete(lexical);}}catch{}
+   if((this.ctx.platform??process.platform)==='linux'&&this.port.mountId)try{const id=this.port.mountId(point),parentId=this.port.mountId(parent);mountChanged=id!==null&&parentId!==null&&id!==parentId;if(id!==null&&parentId===id&&inventory.has?.(lexical)){inventory.drop?.(lexical);mountConfirmCache.get(this.port)?.delete(lexical);}}catch{}
    if(mountChanged||parentStat&&parentStat.dev!==stat.dev){
     if(this.port.confirmMount&&inventory.has?.(lexical)&&mountConfirmCache.get(this.port)?.has(lexical))return 'drive-root';
     let confirmed:boolean|null;
     try{
-     if(this.port.confirmMount)confirmed=this.port.confirmMount(raw);
-     else if(this.port.mountId){const id=this.port.mountId(raw),up=this.port.mountId(parent);confirmed=id===null||up===null?null:id!==up;}
+     if(this.port.confirmMount)confirmed=this.port.confirmMount(point);
+     else if(this.port.mountId){const id=this.port.mountId(point),up=this.port.mountId(parent);confirmed=id===null||up===null?null:id!==up;}
      else confirmed=null;
     }catch{confirmed=null;}
     if(confirmed!==false){inventory.add?.(lexical);if(confirmed===true){let cache=mountConfirmCache.get(this.port);if(!cache){cache=new Set();mountConfirmCache.set(this.port,cache);}cache.add(lexical);}return 'drive-root';}
     inventory.drop?.(lexical);
    }
   }catch{}
-  try{physical=physicalPath(this.port,raw);}catch{}
+  // A listed project asks as it is; only where that answer would run (its folders' cleanup, a repository cleanup) is the real folder looked up as well.
+  if(project!=='project-root'||repository||value.k==='known'&&value.dirsOnly)try{physical=physicalPath(this.port,raw);}catch{}
 
   const fold=false;
   for(const target of new Set([lexical,...(physical?[canonicalPath(physical,this.ctx.platform)]:[])])){
-   const staticHit=alias?undefined:staticClass(target,fold);if(staticHit)return staticHit;
+   const staticHit=alias?undefined:staticClass(target,fold);if(staticHit==='project-root')listed(true);else if(staticHit)return staticHit;
    if(!/[*?\[\]]/.test(target)&&(/^\/(?:home|Users)\/[^/]+$/.test(target)||/^[a-z]:\/users\/[^/]+$/i.test(target)))return 'home';
-   if((this.ctx.mountInventory??mountedRoots).contains(target))return 'drive-root';
-   try{if(target!==lexical&&this.registry.contains(target))return 'project-root';}catch{/* A registry fault cannot turn readable harmless text into a card. */}
+   // A drive mounted somewhere inside the own project does not make that project a drive.
+   if(own&&inventory.has?!!inventory.has(target):inventory.contains(target))return 'drive-root';
+   try{if(target!==lexical)listed(this.registry.contains(target));}catch{/* A registry fault cannot turn readable harmless text into a card. */}
    const relative=target.startsWith(this.data+'/')?target.slice(this.data.length+1):'';
-   if(/^workspaces\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?(?:\/threads\/[\w-]+)?$/.test(relative))return 'project-root';
-   if(/^workspaces(?:$|\/[\w-]+\.(?:teams|projects|rooms)$|\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?\/threads$)/.test(relative))return 'project-root';
+   if(/^workspaces\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?(?:\/threads\/[\w-]+)?$/.test(relative))listed(true);
+   if(/^workspaces(?:$|\/[\w-]+\.(?:teams|projects|rooms)$|\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?\/threads$)/.test(relative))listed(true);
   }
+  return project;
  }
  isDevice(value:Value):boolean {
   // Item 4(e): a branch-assigned variable carries every value it may hold.

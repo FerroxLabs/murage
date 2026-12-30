@@ -4,12 +4,15 @@
 // The production controller and its real helper agree on the opening checkpoint charge's identity.
 // MAIN :25558, 918340aea0 and b15fd9d34f retired the helper boot grant and time-based refusal.
 import type { ChildProcess, ForkOptions } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
+import { appendMessage } from "../message-db.ts";
+import { SERVER_ROOT } from "../proxy-paths.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
@@ -82,6 +85,54 @@ async function start() {
   await vi.waitFor(() => expect(charges().length, fixture.stderr).toBeGreaterThan(0), { timeout: 15_000 });
   return charges()[0]!;
 }
+
+it.each([
+  { from: "home with TEMP underneath", home: true, relative: false },
+  { from: "Work with relative TEMP", home: false, relative: true },
+  { from: "Work with absolute TEMP", home: false, relative: false },
+])("a launch from $from captures memory and releases the helper before handover", async ({ home, relative }) => {
+  const before = process.cwd();
+  const root = mkdtempSync(join(homedir(), "temp-"));
+  const work = home ? homedir() : join(root, "Work");
+  const temp = home ? root : join(root, "Temp");
+  if (!home) {
+    mkdirSync(work);
+    mkdirSync(temp);
+  }
+  const setting = home ? temp : relative ? join("..", "Temp") : temp + sep;
+  const script = join(DATA_DIR, "launch.mjs");
+  const report = join(DATA_DIR, "launch.json");
+  writeFileSync(script, `
+    import { writeFileSync } from "node:fs";
+    import { tmpdir } from "node:os";
+    const { TEMP, TMP, TMPDIR } = process.env;
+    writeFileSync(${JSON.stringify(report)}, JSON.stringify({ cwd: process.cwd(), temp: tmpdir(), pid: process.pid, TEMP, TMP, TMPDIR }));
+  `);
+  fixture.preload = pathToFileURL(script).href;
+  try {
+    process.chdir(work);
+    for (const key of ["TEMP", "TMP", "TMPDIR"]) vi.stubEnv(key, setting);
+    setMemoryMode("capture");
+    appendMessage("thread", { id: "message", at: 1, role: "user", kind: "text", text: "Remember the garden gate." });
+    controller.start();
+    const captured = () => database().prepare("SELECT status FROM memory_jobs").get()?.status === "complete";
+    await vi.waitFor(() => expect(captured() || !!controller.error || fixture.seen.some(m => m.type === "error")).toBe(true), { timeout: 20_000 });
+    const launch = JSON.parse(readFileSync(report, "utf8"));
+    const expected = relative ? temp : setting;
+    if (!home) expect(launch).toMatchObject({ TEMP: expected, TMP: expected, TMPDIR: expected });
+    expect(process.env).toMatchObject({ TEMP: setting, TMP: setting, TMPDIR: setting });
+    expect(realpathSync(launch.temp)).toBe(realpathSync(temp));
+    expect({ captured: captured(), cwd: realpathSync(launch.cwd) }, controller.error ?? fixture.stderr).toEqual({ captured: true, cwd: realpathSync(SERVER_ROOT) });
+    const child = Reflect.get(controller, "child") as ChildProcess;
+    expect(child.pid).toBe(launch.pid);
+    expect(child.exitCode).toBeNull();
+    expect(await controller.haltHelper()).toBe(true);
+    expect(child.exitCode).toBe(0);
+  } finally {
+    process.chdir(before);
+    vi.unstubAllEnvs();
+  }
+});
 
 it("a real helper's open charge is granted by the controller's handler, and the ack names the charge", async () => {
   const charge = await start();

@@ -148,6 +148,11 @@ describe("parsePiCatalog", () => {
 });
 
 describe("buildMcpServers", () => {
+  it("constructor is an owner mount, not a built-in", () => {
+    const custom = { constructor: { command: "node", args: [], env: {} } };
+    const servers = buildMcpServers({ threadId: "fixture", text: "hi", integrations: { custom } });
+    expect(Object.keys(servers ?? {})).toEqual(["constructor"]);
+  });
   it("P2 mounts the built-in browser with its own identity and reserves its name", () => {
     const browser = {command:"node",args:["browser-proxy"],env:{MURAGE_BROWSER_TOKEN:"fixture"}};
     const turn = {threadId:"p2",text:"browse",integrations:{browser}};

@@ -102,7 +102,9 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["rememberPickedFolder(checked.cwd,", "isDesktopApp(req.headers,url.searchParams)", 1, "folder"],
   ["rememberPickedFolder(checked.cwd,", "isDesktopApp(req.headers,url.searchParams)", 2, "folder"],
   ["/^\\/api\\/groups\\/([\\w-]+)\\/read$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
-  ["/api/sidebar-sections", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
+  ["constorderSurface=", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["/api/sidebar-sections", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["constsurface=", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
   ["constproven=", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/^\\/api\\/bots\\/([\\w-]+)\\/read$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
   ["/^\\/api\\/bots\\/([\\w-]+)\\/threads\\/follow-model$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
@@ -164,7 +166,8 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   // "desktop" (requestSurface) and the route table refuses a route with no rule (route-policy.ts rememberedOwnerDecision).
   ["}", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
   [")=>desktopSurfaceSecret()===credential&&", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
-  ["functionhiddenReplyGate", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["/^\\/api\\/bots\\/([\\w-]+)$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
+  ["/api/setup", "requestSurface(req.headers,url.searchParams)", 1, "scoping"],
   ["functionownerSurfaceReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["ntsAsPresenceInput(method,req.url)&&(", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/cloud/backup-runs", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
@@ -187,8 +190,12 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/^\\/api\\/threads\\/([\\w-]+)\\/skill-switch-review\\/([\\w-]+)$/", "isDesktopApp(req.headers,url.searchParams)", 1, "computer-flag"],
   ["/api/folder-trust", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
   ["/^\\/api\\/bots\\/([\\w-]+)\\/warm$/", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
+  ["/^\\/api\\/bots\\/([\\w-]+)\\/use-fuigo$/", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
+  ["/api/engine-signin-probe", "requestSurface(req.headers,url.searchParams)", 1, "table"],
   // R15G q1026-gg6 (MAIN-RULING :36845): the sender and reader context of a transcript row and the paired-profile reader
   // (q1026-h122-transcript), as hiddenReplyGate; a Cloud home records no profile subject and profileReader asks cloudIdentity first.
+  // The log line of an owner's Stop press names where it was pressed; it decides nothing.
+  ["functionlogOwnerStop", "requestSurface(req.headers,url.searchParams)", 1, "label"],
   ["functiontranscriptSender", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["functiontranscriptViewer", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["functionprofileReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],

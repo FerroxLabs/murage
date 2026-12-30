@@ -3,12 +3,14 @@
 // @vitest-environment jsdom
 // F33 (MAIN RULINGS, Sean reference 11-27): the REAL Composer mounted in jsdom. A fresh install's one Automatic notice is an inline
 // card directly above the message box, not a modal: one short paragraph, a Learn more link and one Got it button. Learn more only
-// opens the help; Got it stores the answer and closes only once it is stored. The level chip under the box reads Automatic or Ask
+// opens the help; Got it stores the answer and closes only once it is stored. The level chip under the box reads Full access or Ask
 // first and one click switches it; going up shows the confirm card only for a first acknowledgement or a bot on this computer. Expected copy is literal (not imported from the notice).
 import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { initialState, type Bot } from "../state/store";
+import { setLocale, t } from "@/lib/i18n";
+import { loadLocalePack, localeChoices } from "@/locales";
 import { Composer } from "./Composer";
 
 const fixture = vi.hoisted(() => ({
@@ -35,9 +37,9 @@ vi.mock("./DesktopCapabilities", async (original) => ({
 vi.mock("./PendingApprovalQueue", () => ({ PendingApprovalQueue: () => null }));
 vi.mock("./PushToTalk", () => ({ PushToTalk: () => null, browserPushToTalkFacts: () => ({}) }));
 
-const LEAD = "Automatic is now the default.";
-const BODY = "Murage checks risky actions (deleting a lot at once, money a web page, email or file pushes it to spend, messaging new people, posting where others will see it) and asks first; otherwise your bot just gets on with it. Switch a bot to Ask first any time.";
-const HELP_FIRST_LINE = "Automatic lets a bot read, write and run things in its own folders and on your computer without stopping to ask you.";
+const LEAD = "Full access is now the default.";
+const BODY = "Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. Your bot can delete an ordinary folder without asking. Murage also checks payments, messages and posts. Switch to Ask first any time.";
+const HELP_FIRST_LINE = "Full access lets a bot read, write and run things in its own folders and on your computer without stopping to ask you.";
 const SETUP_CARD = { step: "hello", variant: "welcome", key: "hello:welcome" };
 const ANSWERED = { type: "automaticNoticeAnswered" };
 const FULL = { autoApprove: true, fullAccess: true, fullAccessAcknowledgedAt: 1 };
@@ -159,9 +161,9 @@ it("never shows once answered, on an upgraded install, before the config loads, 
   expect(notice()).toBeNull();
 });
 
-it("the chip under the box reads Automatic, and one click switches the conversation to Ask first", async () => {
+it("the chip under the box reads Full access, and one click switches the conversation to Ask first", async () => {
   start(FULL, {});
-  expect(chip()?.textContent, "the chip names the level Automatic").toBe("Automatic");
+  expect(chip()?.textContent, "the chip names the level Full access").toBe("Full access");
   await act(async () => { chip()!.click(); });
   expect(levelUpdates().map((a) => a.patch), "one click switches to Ask first").toEqual([{ autoApprove: false, fullAccess: false }]);
 });
@@ -192,4 +194,118 @@ it("a bot that never acknowledged Full access gets the confirm card from the Ask
   await act(async () => { chip()!.click(); });
   expect(await confirmCard(), "the first Full access acknowledgement is the confirm card").not.toBeNull();
   expect(levelUpdates(), "going up to Automatic is never saved without it").toEqual([]);
+});
+
+it("DAYFIX11 the Automatic chip also names Full access when it holds", () => {
+  start(FULL, {});
+  expect(chip()!.parentElement!.textContent).toContain("Full access");
+  expect(chip()!.getAttribute("aria-label")).toContain("Full access");
+  expect(levelUpdates()).toEqual([]);
+});
+
+it("explains recognized wipes and ordinary folders in Automatic help", async () => {
+  start(FULL);
+  await act(async () => { learnMore()!.click(); });
+  const help = notice()!.querySelector("[data-automatic-help]")!;
+  expect([...help.querySelectorAll("li")].map(item => item.textContent)).toEqual([
+    "At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. Full access and No limits can delete an ordinary folder without asking.",
+    "Murage refuses payments it recognizes after reading outside content or when someone else asks. In Full access, it asks about other payments it recognizes.",
+    "Full access normally asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
+    "Full access normally asks before posting where others can see it.",
+  ]);
+  expect(help.textContent).not.toContain("always ask");
+});
+
+it("No limits opens its own menu without changing the level", async () => {
+  start({ ...FULL, noLimits: true, noLimitsAcknowledgedAt: 1 });
+  expect(chip()!.textContent).toContain("No limits");
+  await act(async () => { chip()!.click(); });
+  await vi.waitFor(() => expect(document.querySelector('[data-level-option="ask"]')).not.toBeNull());
+  expect(levelUpdates()).toEqual([]);
+  await act(async () => { learnMore()!.click(); });
+  expect(notice()!.textContent).toContain("At Auto or No limits, click the level itself");
+});
+
+it.each(localeChoices)("following the $code Ask first instructions never raises access", async ({ code }) => {
+  await setLocale(code);
+  try {
+    start({ ...ASK, fullAccessAcknowledgedAt: 1, computer: "cloud" });
+    await act(async () => { notice()!.querySelector("a")!.click(); });
+    const instruction = notice()!.querySelectorAll("[data-automatic-help] p")[2]!.textContent!;
+    expect(instruction).toContain(t("slik.levelNoLimits"));
+    expect(instruction).toContain(t("slik.levelAuto"));
+    // Follow the control named in the instruction, even when the level has changed since the notice appeared.
+    const arrow = /click the arrow|auf den Pfeil|pulsa la flecha|clique sur la flèche|तीर पर क्लिक|矢印をクリック|clique na seta|点击[^，。]*箭头/iu.test(instruction);
+    const target = arrow ? chip()!.parentElement!.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') : chip();
+    await act(async () => { target!.click(); });
+    expect(levelUpdates(), instruction).toEqual([]);
+    expect(instruction).toMatch(/Ask first|Erst fragen|Preguntar primero|Demander d’abord|पहले पूछें|先に確認|Perguntar antes|先询问/u);
+    const ask = '[data-level-option="ask"]';
+    await vi.waitFor(() => expect(document.querySelector(ask)).not.toBeNull());
+    await act(async () => { document.querySelector<HTMLButtonElement>(ask)!.click(); });
+    expect(levelUpdates().map(a => a.patch)).toEqual([ASK]);
+  } finally { await act(async () => { await setLocale("en"); }); }
+});
+
+it("localizes the Automatic warning and each help item in every shipped language", async () => {
+  start(FULL);
+  await act(async () => { learnMore()!.click(); });
+  const lines = () => [...notice()!.querySelectorAll("p,li")].map(node => node.textContent);
+  const english = lines();
+  try {
+    for (const { code } of localeChoices.slice(1)) {
+      await act(async () => { await setLocale(code); });
+      rerender();
+      const catalog = await loadLocalePack(code);
+      const pack = Object.values(catalog);
+      for (const example of [...notice()!.querySelectorAll("li")].slice(-2)) {
+        expect(example.textContent, code).toMatch(/normalerweise|normalmente|généralement|通常|आम तौर पर/iu);
+      }
+      expect(notice()!.querySelector("strong")!.textContent, code).toContain(catalog["slik.levelFull"]);
+      // Ask first has an arrow. Auto and No limits open the menu directly.
+      expect(catalog["automaticNotice.choose"], code).not.toContain(catalog["slik.levelFull"]);
+      expect(catalog["channelReply.messagesOffAutomatic"], code).toContain(catalog["slik.levelFull"]);
+      expect(pack, code).toContain(notice()!.querySelector("strong")!.textContent);
+      for (const line of lines().slice(1)) expect(pack, code).toContain(line);
+      expect(lines(), code).toHaveLength(english.length);
+      lines().forEach((line, i) => {
+        expect(line, code).toBeTruthy();
+        expect(line, code).not.toEqual(english[i]);
+      });
+    }
+  } finally { await act(async () => { await setLocale("en"); }); }
+});
+
+it.each(["full", "unlimited"] as const)("09 %s menu pick shows the warning list before any write, Keep cancels and Use saves once", async (mode) => {
+  start({ ...ASK, computer: "off" }, {});
+  const click = async (selector: string) => {
+    await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+    await act(async () => { document.querySelector<HTMLButtonElement>(selector)!.click(); });
+  };
+  const pick = async () => {
+    await click('[aria-label="Every approval level"]');
+    await click(`[data-level-option="${mode}"]`);
+    await vi.waitFor(() => expect(document.querySelector(`[data-level-confirm="${mode}"]`)).not.toBeNull());
+    expect(levelUpdates()).toEqual([]);
+  };
+  await pick();
+  const card = document.querySelector("[data-level-confirm]")!;
+  expect(card.querySelectorAll("li").length).toBeGreaterThanOrEqual(mode === "full" ? 1 : 9);
+  expect(card.querySelector("h3")!.textContent).not.toContain("No limits");
+  expect(card.querySelector("[data-layer-keep]")!.textContent).toBe("Keep Ask first");
+  await click("[data-layer-keep]");
+  expect(document.querySelector("[data-level-confirm]")).toBeNull();
+  expect(levelUpdates()).toEqual([]);
+  await pick();
+  await vi.waitFor(() => expect(document.querySelector('[data-level-confirm] button[data-kind="primary"]:enabled')).not.toBeNull());
+  await click('[data-level-confirm] button[data-kind="primary"]');
+  expect(levelUpdates()).toMatchObject([{ botId: current.id, threadId: current.threadId,
+    patch: mode === "full" ? { fullAccess: true, acknowledgeFullAccess: true } : { noLimits: true, acknowledgeNoLimits: true } }]);
+});
+
+it("09 shows Full access once on the split chip and names the switch", () => {
+  start(FULL, {});
+  expect(chip()!.textContent).toBe("Full access");
+  expect(chip()!.getAttribute("aria-label")).toBe("Full access. Switch to Ask first");
+  expect(chip()!.parentElement!.textContent).toBe("Full access");
 });

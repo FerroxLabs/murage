@@ -1,0 +1,2015 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "flux-refusal-copy-reader",
+    "account": "gpt-6.3-astra read-only, codex acct9"
+  },
+  "author": "cl-1028-signinwindow2",
+  "date": "2026-12-29",
+  "base": "814c14fd22300af20832c2826d872b12e6c6d35d",
+  "scope": "Sign-in window after wording corrections and account checks",
+  "strings": {
+    "en:signInWindow.subscription": {
+      "text": "Use your Claude subscription",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "en:signInWindow.plan": {
+      "text": "Use your {label} plan",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "en:signInWindow.intro": {
+      "text": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.all": {
+      "text": "Bots using this {label} account share this sign-in.",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.saved": {
+      "text": "Where is the sign-in saved?",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "en:signInWindow.folder": {
+      "text": "In the folder {folder} on this computer.",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.later": {
+      "text": "Not now",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "en:signInWindow.finish": {
+      "text": "Finish on {label}'s page",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "en:signInWindow.browser": {
+      "text": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.waiting": {
+      "text": "Waiting for {label}",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "en:signInWindow.again": {
+      "text": "Open the page again",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "en:signInWindow.slow": {
+      "text": "Can't see {label}'s page?",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "en:signInWindow.missing": {
+      "text": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.still": {
+      "text": "Still waiting for {label}",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "en:signInWindow.another": {
+      "text": "Still nothing? Sign in another way",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "en:signInWindow.check": {
+      "text": "Checking that {label} is signed in",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "en:signInWindow.duration": {
+      "text": "This may take a little while. Murage checks automatically.",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.checking": {
+      "text": "Checking",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "en:signInWindow.testing": {
+      "text": "Sending {label} one short test message",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "en:signInWindow.success": {
+      "text": "{label} is signed in",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "en:signInWindow.sending": {
+      "text": "Your waiting message is being sent to {label} now.",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.ready": {
+      "text": "If a message is still waiting for {label}, open the chat and press Send.",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.closing": {
+      "text": "This window closes by itself.",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.done": {
+      "text": "Done",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "en:signInWindow.negative": {
+      "text": "Murage couldn't confirm your {label} sign-in",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "en:signInWindow.retry": {
+      "text": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.alternative": {
+      "text": "Or sign in another way",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "en:signInWindow.explain": {
+      "text": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.open": {
+      "text": "Open the sign-in window",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "en:signInWindow.window": {
+      "text": "Finish in the sign-in window",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "en:signInWindow.opened": {
+      "text": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.reopen": {
+      "text": "Open the window again",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "en:signInWindow.failed": {
+      "text": "The sign-in window didn't open",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "en:signInWindow.unavailable": {
+      "text": "Murage couldn't open it on this computer. Nothing has changed.",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.instead": {
+      "text": "Use the browser instead",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "en:signInWindow.only": {
+      "text": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.codex": {
+      "text": "Codex already has an API key",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "en:signInWindow.billing": {
+      "text": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.keep": {
+      "text": "Keep the API key",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "en:signInWindow.timeout": {
+      "text": "This sign-in ran out of time",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "en:signInWindow.limit": {
+      "text": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.stopped": {
+      "text": "Stopped after 15 minutes",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "en:signInWindow.restart": {
+      "text": "Start again",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "en:signInWindow.startFailed": {
+      "text": "{label}'s sign-in didn't start",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "en:signInWindow.unchanged": {
+      "text": "Nothing has changed.",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.busy": {
+      "text": "Another sign-in is still open",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "en:signInWindow.finishFirst": {
+      "text": "Finish or cancel that one first.",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "en:signInWindow.starting": {
+      "text": "Murage couldn't reach the sign-in service",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "en:signInWindow.moment": {
+      "text": "Try again in a moment.",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "en:engineSignIn.setupLine": {
+      "text": "Sign in once. Murage checks automatically.",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.subscription": {
+      "text": "Nutze dein Claude-Abo",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "de:signInWindow.plan": {
+      "text": "Nutze dein {label}-Abo",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "de:signInWindow.intro": {
+      "text": "Du meldest dich auf der Seite von {label} in deinem Browser an. Murage merkt von selbst, wenn du fertig bist.",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.all": {
+      "text": "Alle Bots mit diesem {label}-Konto nutzen dieselbe Anmeldung.",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.saved": {
+      "text": "Wo wird die Anmeldung gespeichert?",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "de:signInWindow.folder": {
+      "text": "Im Ordner {folder} auf diesem Computer.",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.later": {
+      "text": "Jetzt nicht",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "de:signInWindow.finish": {
+      "text": "Schließe die Anmeldung auf der Seite von {label} ab",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "de:signInWindow.browser": {
+      "text": "Die Anmeldeseite von {label} sollte jetzt in deinem Browser offen sein. Melde dich dort an. Murage merkt von selbst, wenn du fertig bist.",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.waiting": {
+      "text": "Wartet auf {label}",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "de:signInWindow.again": {
+      "text": "Seite noch einmal öffnen",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "de:signInWindow.slow": {
+      "text": "Siehst du die Seite von {label} nicht?",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "de:signInWindow.missing": {
+      "text": "Vielleicht liegt sie hinter einem anderen Fenster, oder sie wurde geschlossen. Öffne sie hier noch einmal. Die frühere Seite gilt dann nicht mehr, nimm die neue.",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.still": {
+      "text": "Wartet weiter auf {label}",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "de:signInWindow.another": {
+      "text": "Immer noch nichts? Auf anderem Weg anmelden",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "de:signInWindow.check": {
+      "text": "Murage prüft, ob {label} angemeldet ist",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "de:signInWindow.duration": {
+      "text": "Das kann einen Moment dauern. Murage prüft die Anmeldung automatisch.",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.checking": {
+      "text": "Wird geprüft",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "de:signInWindow.testing": {
+      "text": "Eine kurze Testnachricht geht an {label}",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "de:signInWindow.success": {
+      "text": "{label} ist angemeldet",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "de:signInWindow.sending": {
+      "text": "Deine wartende Nachricht wird jetzt an {label} gesendet.",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.ready": {
+      "text": "Falls eine Nachricht an {label} noch wartet, öffne den Chat und drücke auf Senden.",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.closing": {
+      "text": "Dieses Fenster schließt sich von selbst.",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.done": {
+      "text": "Fertig",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "de:signInWindow.negative": {
+      "text": "Murage konnte deine Anmeldung bei {label} nicht bestätigen",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "de:signInWindow.retry": {
+      "text": "Auch wenn {label} die Anmeldung bestätigt hat, konnte Murage sie hier nicht prüfen. Versuche es erneut, um eine neue Seite zu öffnen.",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.alternative": {
+      "text": "Oder melde dich auf anderem Weg an",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "de:signInWindow.explain": {
+      "text": "Murage öffnet ein Textfenster, in dem die Anmeldung bei {label} schon läuft. Folge den Schritten dort und komm dann hierher zurück.",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.open": {
+      "text": "Anmeldefenster öffnen",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "de:signInWindow.window": {
+      "text": "Schließe die Anmeldung im Anmeldefenster ab",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "de:signInWindow.opened": {
+      "text": "Murage hat ein Textfenster geöffnet, in dem die Anmeldung bei {label} läuft. Folge den Schritten dort und komm dann hierher zurück. Murage merkt von selbst, wenn du fertig bist.",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.reopen": {
+      "text": "Fenster noch einmal öffnen",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "de:signInWindow.failed": {
+      "text": "Das Anmeldefenster hat sich nicht geöffnet",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "de:signInWindow.unavailable": {
+      "text": "Murage konnte es auf diesem Computer nicht öffnen. Nichts hat sich geändert.",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.instead": {
+      "text": "Stattdessen den Browser nutzen",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "de:signInWindow.only": {
+      "text": "{label} meldet sich in einem eigenen Textfenster an. Murage öffnet es, und die Anmeldung läuft dort schon. Folge den Schritten dort und komm dann hierher zurück.",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.codex": {
+      "text": "Für Codex ist bereits ein API-Schlüssel eingerichtet",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "de:signInWindow.billing": {
+      "text": "Codex meldet einen API-Schlüssel auf diesem Computer. Wenn du ihn nutzt, können zusätzliche Kosten außerhalb deines ChatGPT-Abos entstehen.",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.keep": {
+      "text": "API-Schlüssel behalten",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "de:signInWindow.timeout": {
+      "text": "Die Zeit für diese Anmeldung ist abgelaufen",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "de:signInWindow.limit": {
+      "text": "Murage hat nach 15 Minuten aufgehört zu warten. Prüfe deine Anmeldung, bevor du es erneut versuchst.",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.stopped": {
+      "text": "Nach 15 Minuten beendet",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "de:signInWindow.restart": {
+      "text": "Neu starten",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "de:signInWindow.startFailed": {
+      "text": "Die Anmeldung bei {label} hat nicht begonnen",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "de:signInWindow.unchanged": {
+      "text": "Nichts hat sich geändert.",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.busy": {
+      "text": "Eine andere Anmeldung ist noch offen",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "de:signInWindow.finishFirst": {
+      "text": "Schließe zuerst diese Anmeldung ab oder brich sie ab.",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "de:signInWindow.starting": {
+      "text": "Murage konnte den Anmeldedienst nicht erreichen",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "de:signInWindow.moment": {
+      "text": "Versuche es gleich noch einmal.",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "de:engineSignIn.setupLine": {
+      "text": "Melde dich einmal an. Murage prüft die Anmeldung von selbst.",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.subscription": {
+      "text": "Usa tu suscripción de Claude",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "es:signInWindow.plan": {
+      "text": "Usa tu plan de {label}",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "es:signInWindow.intro": {
+      "text": "Inicia sesión en la página de {label} en tu navegador. Murage detectará cuando termines.",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.all": {
+      "text": "Los bots que usan esta cuenta de {label} comparten el inicio de sesión.",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.saved": {
+      "text": "¿Dónde se guarda el inicio de sesión?",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "es:signInWindow.folder": {
+      "text": "En la carpeta {folder} de este equipo.",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.later": {
+      "text": "Ahora no",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "es:signInWindow.finish": {
+      "text": "Termina en la página de {label}",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "es:signInWindow.browser": {
+      "text": "La página de inicio de sesión de {label} ya debería estar abierta en tu navegador. Inicia sesión allí. Murage detectará cuando termines.",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.waiting": {
+      "text": "Esperando a {label}",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "es:signInWindow.again": {
+      "text": "Volver a abrir la página",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "es:signInWindow.slow": {
+      "text": "¿No ves la página de {label}?",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "es:signInWindow.missing": {
+      "text": "Puede estar detrás de otra ventana o haberse cerrado. Vuelve a abrirla aquí. Usa la página nueva porque la anterior dejará de funcionar.",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.still": {
+      "text": "Seguimos esperando a {label}",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "es:signInWindow.another": {
+      "text": "¿Aún no aparece? Inicia sesión de otra forma",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "es:signInWindow.check": {
+      "text": "Comprobando si has iniciado sesión en {label}",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "es:signInWindow.duration": {
+      "text": "Puede tardar un poco. Murage lo comprobará automáticamente.",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.checking": {
+      "text": "Comprobando",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "es:signInWindow.testing": {
+      "text": "Enviando un breve mensaje de prueba a {label}",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "es:signInWindow.success": {
+      "text": "Has iniciado sesión en {label}",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "es:signInWindow.sending": {
+      "text": "Tu mensaje pendiente se está enviando a {label}.",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.ready": {
+      "text": "Si aún tienes un mensaje pendiente para {label}, abre el chat y pulsa Enviar.",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.closing": {
+      "text": "Esta ventana se cerrará sola.",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.done": {
+      "text": "Listo",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "es:signInWindow.negative": {
+      "text": "Murage no pudo confirmar tu inicio de sesión en {label}",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "es:signInWindow.retry": {
+      "text": "Aunque {label} haya confirmado el inicio de sesión, Murage no pudo verificarlo aquí. Vuelve a intentarlo para abrir otra página.",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.alternative": {
+      "text": "O inicia sesión de otra forma",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "es:signInWindow.explain": {
+      "text": "Murage abrirá una ventana de texto con el inicio de sesión de {label} en curso. Sigue los pasos y vuelve aquí.",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.open": {
+      "text": "Abrir la ventana de inicio de sesión",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "es:signInWindow.window": {
+      "text": "Termina en la ventana de inicio de sesión",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "es:signInWindow.opened": {
+      "text": "Murage ha abierto una ventana de texto para iniciar sesión en {label}. Sigue los pasos y vuelve aquí. Murage detectará cuando termines.",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.reopen": {
+      "text": "Volver a abrir la ventana",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "es:signInWindow.failed": {
+      "text": "La ventana de inicio de sesión no se abrió",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "es:signInWindow.unavailable": {
+      "text": "Murage no pudo abrirla en este equipo. No ha cambiado nada.",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.instead": {
+      "text": "Usar el navegador en su lugar",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "es:signInWindow.only": {
+      "text": "{label} usa su propia ventana de texto para iniciar sesión. Murage la abrirá con el proceso en curso. Sigue los pasos y vuelve aquí.",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.codex": {
+      "text": "Codex ya tiene una clave de API configurada",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "es:signInWindow.billing": {
+      "text": "Codex indica que hay una clave de API en este equipo. Usarla puede generar cargos adicionales fuera de tu plan de ChatGPT.",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.keep": {
+      "text": "Conservar la clave de API",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "es:signInWindow.timeout": {
+      "text": "Se agotó el tiempo para iniciar sesión",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "es:signInWindow.limit": {
+      "text": "Murage dejó de esperar tras 15 minutos. Comprueba tu sesión antes de volver a intentarlo.",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.stopped": {
+      "text": "Se detuvo tras 15 minutos",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "es:signInWindow.restart": {
+      "text": "Volver a empezar",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "es:signInWindow.startFailed": {
+      "text": "El inicio de sesión de {label} no comenzó",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "es:signInWindow.unchanged": {
+      "text": "No ha cambiado nada.",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.busy": {
+      "text": "Hay otro inicio de sesión en curso",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "es:signInWindow.finishFirst": {
+      "text": "Termínalo o cancélalo primero.",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "es:signInWindow.starting": {
+      "text": "Murage no pudo conectar con el servicio de inicio de sesión",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "es:signInWindow.moment": {
+      "text": "Vuelve a intentarlo en un momento.",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "es:engineSignIn.setupLine": {
+      "text": "Inicia sesión una vez. Murage lo comprobará automáticamente.",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.subscription": {
+      "text": "Utilise ton abonnement Claude",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.plan": {
+      "text": "Utilise ton forfait {label}",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.intro": {
+      "text": "Connecte-toi sur la page de {label} dans ton navigateur. Murage détectera la fin de la connexion.",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.all": {
+      "text": "Les bots qui utilisent ce compte {label} partagent cette connexion.",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.saved": {
+      "text": "Où la connexion est-elle enregistrée ?",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.folder": {
+      "text": "Dans le dossier {folder} de cet ordinateur.",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.later": {
+      "text": "Pas maintenant",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.finish": {
+      "text": "Termine sur la page de {label}",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.browser": {
+      "text": "La page de connexion de {label} devrait être ouverte dans ton navigateur. Connecte-toi sur cette page. Murage détectera la fin de la connexion.",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.waiting": {
+      "text": "En attente de {label}",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.again": {
+      "text": "Rouvrir la page",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.slow": {
+      "text": "Tu ne vois pas la page de {label} ?",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.missing": {
+      "text": "Elle est peut-être derrière une autre fenêtre ou elle a été fermée. Rouvre-la ici. Utilise la nouvelle page, car la précédente ne fonctionnera plus.",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.still": {
+      "text": "Toujours en attente de {label}",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.another": {
+      "text": "Toujours rien ? Connecte-toi autrement",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.check": {
+      "text": "Vérification de la connexion à {label}",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.duration": {
+      "text": "Cela peut prendre un moment. Murage vérifie automatiquement la connexion.",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.checking": {
+      "text": "Vérification en cours",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.testing": {
+      "text": "Envoi d’un court message de test à {label}",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.success": {
+      "text": "La connexion à {label} est établie",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.sending": {
+      "text": "Ton message en attente est en cours d’envoi à {label}.",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.ready": {
+      "text": "Si un message pour {label} est encore en attente, ouvre le chat et appuie sur Envoyer.",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.closing": {
+      "text": "Cette fenêtre se fermera toute seule.",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.done": {
+      "text": "Terminé",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.negative": {
+      "text": "Murage n’a pas pu confirmer ta connexion à {label}",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.retry": {
+      "text": "Même si {label} a confirmé ta connexion, Murage n’a pas pu la vérifier ici. Réessaie pour ouvrir une nouvelle page.",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.alternative": {
+      "text": "Ou connecte-toi autrement",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.explain": {
+      "text": "Murage ouvre une fenêtre de texte où la connexion à {label} a déjà commencé. Suis les étapes, puis reviens ici.",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.open": {
+      "text": "Ouvrir la fenêtre de connexion",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.window": {
+      "text": "Termine dans la fenêtre de connexion",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.opened": {
+      "text": "Murage a ouvert une fenêtre de texte où la connexion à {label} est en cours. Suis les étapes, puis reviens ici. Murage détectera la fin de la connexion.",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.reopen": {
+      "text": "Rouvrir la fenêtre",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.failed": {
+      "text": "La fenêtre de connexion ne s’est pas ouverte",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.unavailable": {
+      "text": "Murage n’a pas pu l’ouvrir sur cet ordinateur. Rien n’a changé.",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.instead": {
+      "text": "Utiliser le navigateur à la place",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.only": {
+      "text": "{label} utilise sa propre fenêtre de texte pour la connexion. Murage l’ouvre avec la connexion déjà en cours. Suis les étapes, puis reviens ici.",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.codex": {
+      "text": "Une clé API est déjà configurée dans Codex",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.billing": {
+      "text": "Codex indique qu’une clé API est configurée sur cet ordinateur. Son utilisation peut entraîner des frais en dehors de ton forfait ChatGPT.",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.keep": {
+      "text": "Conserver la clé API",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.timeout": {
+      "text": "Le délai de connexion a expiré",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.limit": {
+      "text": "Murage a cessé d’attendre après 15 minutes. Vérifie ta connexion avant de réessayer.",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.stopped": {
+      "text": "Arrêt après 15 minutes",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.restart": {
+      "text": "Recommencer",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.startFailed": {
+      "text": "La connexion à {label} n’a pas démarré",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.unchanged": {
+      "text": "Rien n’a changé.",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.busy": {
+      "text": "Une autre connexion est en cours",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.finishFirst": {
+      "text": "Termine-la ou annule-la d’abord.",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.starting": {
+      "text": "Murage n’a pas pu joindre le service de connexion",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "fr:signInWindow.moment": {
+      "text": "Réessaie dans un instant.",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "fr:engineSignIn.setupLine": {
+      "text": "Connecte-toi une fois. Murage vérifie automatiquement la connexion.",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.subscription": {
+      "text": "अपना Claude सब्सक्रिप्शन इस्तेमाल करें",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.plan": {
+      "text": "अपना {label} प्लान इस्तेमाल करें",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.intro": {
+      "text": "ब्राउज़र में {label} के अपने पेज पर साइन इन करें। पूरा होने पर Murage को अपने आप पता चल जाएगा।",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.all": {
+      "text": "यह साइन इन उन सभी बॉट के लिए है जो इस {label} खाते का इस्तेमाल करते हैं।",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.saved": {
+      "text": "साइन इन की जानकारी कहाँ सेव होती है?",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.folder": {
+      "text": "इस कंप्यूटर के {folder} फ़ोल्डर में।",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.later": {
+      "text": "अभी नहीं",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.finish": {
+      "text": "{label} के पेज पर साइन इन पूरा करें",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.browser": {
+      "text": "आपके ब्राउज़र में अब {label} का साइन इन पेज खुला होना चाहिए। वहाँ साइन इन करें। पूरा होने पर Murage को अपने आप पता चल जाएगा।",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.waiting": {
+      "text": "{label} का इंतज़ार है",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.again": {
+      "text": "पेज फिर से खोलें",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.slow": {
+      "text": "{label} का पेज नहीं दिख रहा है?",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.missing": {
+      "text": "हो सकता है कि वह किसी दूसरी विंडो के पीछे हो या बंद हो गया हो। उसे यहाँ से फिर खोलें। पुराना पेज काम करना बंद कर देगा, इसलिए नए पेज का इस्तेमाल करें।",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.still": {
+      "text": "अभी भी {label} का इंतज़ार है",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.another": {
+      "text": "अब भी नहीं दिखा? दूसरे तरीके से साइन इन करें",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.check": {
+      "text": "Murage जाँच रहा है कि {label} में साइन इन हुआ या नहीं",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.duration": {
+      "text": "इसमें थोड़ा समय लग सकता है। Murage अपने आप जाँच करेगा।",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.checking": {
+      "text": "जाँच हो रही है",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.testing": {
+      "text": "{label} को जाँच के लिए एक छोटा संदेश भेजा जा रहा है",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.success": {
+      "text": "{label} में साइन इन हो गया",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.sending": {
+      "text": "आपका रुका हुआ संदेश अब {label} को भेजा जा रहा है।",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.ready": {
+      "text": "अगर {label} के लिए कोई संदेश अब भी रुका है, तो चैट खोलकर भेजें दबाएँ।",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.closing": {
+      "text": "यह विंडो अपने आप बंद हो जाएगी।",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.done": {
+      "text": "हो गया",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.negative": {
+      "text": "Murage आपके {label} साइन इन की पुष्टि नहीं कर सका",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.retry": {
+      "text": "भले ही {label} ने साइन इन की पुष्टि कर दी हो, Murage यहाँ इसकी पुष्टि नहीं कर सका। नया पेज खोलने के लिए फिर कोशिश करें।",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.alternative": {
+      "text": "या दूसरे तरीके से साइन इन करें",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.explain": {
+      "text": "Murage एक टेक्स्ट विंडो खोलेगा जिसमें {label} में साइन इन की प्रक्रिया शुरू हो चुकी होगी। वहाँ दिए गए निर्देशों का पालन करें और फिर यहाँ लौटें।",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.open": {
+      "text": "साइन इन विंडो खोलें",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.window": {
+      "text": "साइन इन विंडो में प्रक्रिया पूरी करें",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.opened": {
+      "text": "Murage ने एक टेक्स्ट विंडो खोली है जिसमें {label} में साइन इन की प्रक्रिया चल रही है। निर्देशों का पालन करें और फिर यहाँ लौटें। पूरा होने पर Murage को अपने आप पता चल जाएगा।",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.reopen": {
+      "text": "विंडो फिर से खोलें",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.failed": {
+      "text": "साइन इन विंडो नहीं खुली",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.unavailable": {
+      "text": "Murage इसे इस कंप्यूटर पर नहीं खोल सका। कुछ भी नहीं बदला है।",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.instead": {
+      "text": "इसके बजाय ब्राउज़र का इस्तेमाल करें",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.only": {
+      "text": "{label} में साइन इन उसकी अपनी टेक्स्ट विंडो में होता है। Murage जब इसे खोलता है, तो साइन इन की प्रक्रिया शुरू हो चुकी होती है। निर्देशों का पालन करें और फिर यहाँ लौटें।",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.codex": {
+      "text": "Codex में पहले से API कुंजी सेट है",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.billing": {
+      "text": "Codex के मुताबिक इस कंप्यूटर पर API कुंजी सेट है। इसके इस्तेमाल पर आपके ChatGPT प्लान से अलग शुल्क लग सकता है।",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.keep": {
+      "text": "API कुंजी रखें",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.timeout": {
+      "text": "साइन इन का समय खत्म हो गया",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.limit": {
+      "text": "Murage ने 15 मिनट बाद इंतज़ार करना बंद कर दिया। फिर कोशिश करने से पहले देख लें कि साइन इन हुआ या नहीं।",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.stopped": {
+      "text": "15 मिनट बाद रुक गया",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.restart": {
+      "text": "फिर से शुरू करें",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.startFailed": {
+      "text": "{label} में साइन इन शुरू नहीं हुआ",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.unchanged": {
+      "text": "कुछ भी नहीं बदला है।",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.busy": {
+      "text": "एक और साइन इन चल रहा है",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.finishFirst": {
+      "text": "पहले उसे पूरा करें या रद्द करें।",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.starting": {
+      "text": "Murage साइन इन सेवा से जुड़ नहीं सका",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "hi:signInWindow.moment": {
+      "text": "थोड़ी देर में फिर कोशिश करें।",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "hi:engineSignIn.setupLine": {
+      "text": "एक बार साइन इन करें। Murage अपने आप जाँच करेगा।",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.subscription": {
+      "text": "Claude のサブスクリプションを使う",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.plan": {
+      "text": "{label} のプランを使う",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.intro": {
+      "text": "ブラウザで {label} の公式ページからログインします。完了すると Murage が自動で検知します。",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.all": {
+      "text": "この {label} アカウントを使うボットでログイン情報を共有します。",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.saved": {
+      "text": "ログイン情報はどこに保存されますか？",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.folder": {
+      "text": "このコンピューターの {folder} フォルダーに保存されます。",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.later": {
+      "text": "今はしない",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.finish": {
+      "text": "{label} のページでログインを完了してください",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.browser": {
+      "text": "ブラウザに {label} のログインページが開いているはずです。そこでログインしてください。完了すると Murage が自動で検知します。",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.waiting": {
+      "text": "{label} を待っています",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.again": {
+      "text": "ページをもう一度開く",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.slow": {
+      "text": "{label} のページが見つかりませんか？",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.missing": {
+      "text": "別のウィンドウの後ろに隠れているか、閉じられた可能性があります。ここからもう一度開いてください。前のページは使えなくなるので、新しいページを使ってください。",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.still": {
+      "text": "引き続き {label} を待っています",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.another": {
+      "text": "まだ表示されませんか？別の方法でログイン",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.check": {
+      "text": "{label} にログインできたか確認しています",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.duration": {
+      "text": "少し時間がかかることがあります。Murage が自動で確認します。",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.checking": {
+      "text": "確認中",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.testing": {
+      "text": "{label} に短いテストメッセージを 1 件送信中",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.success": {
+      "text": "{label} にログインしました",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.sending": {
+      "text": "保留中のメッセージを {label} に送信しています。",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.ready": {
+      "text": "{label} へのメッセージがまだ保留中なら、チャットを開いて「送信」を押してください。",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.closing": {
+      "text": "このウィンドウは自動で閉じます。",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.done": {
+      "text": "完了",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.negative": {
+      "text": "Murage は {label} へのログインを確認できませんでした",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.retry": {
+      "text": "{label} でログインが完了していても、Murage では確認できませんでした。もう一度試して新しいページを開いてください。",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.alternative": {
+      "text": "別の方法でログインする",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.explain": {
+      "text": "Murage がテキストウィンドウを開き、{label} のログインを開始します。表示される手順に従い、ここに戻ってください。",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.open": {
+      "text": "ログインウィンドウを開く",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.window": {
+      "text": "ログインウィンドウで完了してください",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.opened": {
+      "text": "Murage がテキストウィンドウを開き、{label} のログインを開始しました。表示される手順に従い、ここに戻ってください。完了すると Murage が自動で検知します。",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.reopen": {
+      "text": "ウィンドウをもう一度開く",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.failed": {
+      "text": "ログインウィンドウを開けませんでした",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.unavailable": {
+      "text": "Murage はこのコンピューターでウィンドウを開けませんでした。変更はありません。",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.instead": {
+      "text": "代わりにブラウザを使う",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.only": {
+      "text": "{label} は専用のテキストウィンドウでログインします。Murage がウィンドウを開くとログインが始まります。表示される手順に従い、ここに戻ってください。",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.codex": {
+      "text": "Codex に API キーが設定されています",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.billing": {
+      "text": "Codex によると、このコンピューターには API キーが設定されています。使用すると ChatGPT のプランとは別に料金がかかる場合があります。",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.keep": {
+      "text": "API キーを使い続ける",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.timeout": {
+      "text": "ログインの制限時間を過ぎました",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.limit": {
+      "text": "Murage は 15 分で待機を終了しました。もう一度試す前にログイン状態を確認してください。",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.stopped": {
+      "text": "15 分後に停止しました",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.restart": {
+      "text": "やり直す",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.startFailed": {
+      "text": "{label} のログインを開始できませんでした",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.unchanged": {
+      "text": "変更はありません。",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.busy": {
+      "text": "別のログインが進行中です",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.finishFirst": {
+      "text": "先にそちらを完了するか、キャンセルしてください。",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.starting": {
+      "text": "Murage はログインサービスに接続できませんでした",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "ja:signInWindow.moment": {
+      "text": "しばらくしてからもう一度お試しください。",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "ja:engineSignIn.setupLine": {
+      "text": "一度ログインすれば、Murage が自動で確認します。",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.subscription": {
+      "text": "Use sua assinatura do Claude",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.plan": {
+      "text": "Use seu plano do {label}",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.intro": {
+      "text": "Entre na página do {label} no navegador. O Murage detecta quando você termina.",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.all": {
+      "text": "Os bots que usam esta conta do {label} compartilham este login.",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.saved": {
+      "text": "Onde o login é salvo?",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.folder": {
+      "text": "Na pasta {folder} deste computador.",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.later": {
+      "text": "Agora não",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.finish": {
+      "text": "Termine na página do {label}",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.browser": {
+      "text": "A página de login do {label} já deve estar aberta no navegador. Entre por lá. O Murage detecta quando você termina.",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.waiting": {
+      "text": "Aguardando o {label}",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.again": {
+      "text": "Abrir a página novamente",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.slow": {
+      "text": "Não está vendo a página do {label}?",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.missing": {
+      "text": "Ela pode estar atrás de outra janela ou ter sido fechada. Abra a página de novo aqui. Use a página nova, pois a anterior vai parar de funcionar.",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.still": {
+      "text": "Ainda aguardando o {label}",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.another": {
+      "text": "Ainda não apareceu? Entre de outra forma",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.check": {
+      "text": "Verificando o login no {label}",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.duration": {
+      "text": "Isso pode levar um tempo. O Murage verifica o login automaticamente.",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.checking": {
+      "text": "Verificando",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.testing": {
+      "text": "Enviando uma mensagem curta de teste ao {label}",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.success": {
+      "text": "Você entrou no {label}",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.sending": {
+      "text": "Sua mensagem pendente está sendo enviada ao {label} agora.",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.ready": {
+      "text": "Se ainda houver uma mensagem pendente para o {label}, abra o chat e pressione Enviar.",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.closing": {
+      "text": "Esta janela vai se fechar sozinha.",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.done": {
+      "text": "Pronto",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.negative": {
+      "text": "O Murage não conseguiu confirmar seu login no {label}",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.retry": {
+      "text": "Mesmo que o {label} tenha confirmado seu login, o Murage não conseguiu verificá-lo aqui. Tente de novo para abrir outra página.",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.alternative": {
+      "text": "Ou entre de outra forma",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.explain": {
+      "text": "O Murage abre uma janela de texto com o login do {label} já em andamento. Siga os passos e volte aqui.",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.open": {
+      "text": "Abrir a janela de login",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.window": {
+      "text": "Termine na janela de login",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.opened": {
+      "text": "O Murage abriu uma janela de texto com o login do {label} em andamento. Siga os passos e volte aqui. O Murage detecta quando você termina.",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.reopen": {
+      "text": "Abrir a janela novamente",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.failed": {
+      "text": "A janela de login não abriu",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.unavailable": {
+      "text": "O Murage não conseguiu abrir a janela neste computador. Nada mudou.",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.instead": {
+      "text": "Usar o navegador",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.only": {
+      "text": "O {label} usa uma janela de texto própria para o login. O Murage abre a janela com o login já em andamento. Siga os passos e volte aqui.",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.codex": {
+      "text": "O Codex já tem uma chave de API configurada",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.billing": {
+      "text": "O Codex informa que há uma chave de API neste computador. O uso dessa chave pode gerar cobranças fora do seu plano do ChatGPT.",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.keep": {
+      "text": "Manter a chave de API",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.timeout": {
+      "text": "O tempo para entrar acabou",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.limit": {
+      "text": "O Murage parou de esperar após 15 minutos. Verifique seu login antes de tentar novamente.",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.stopped": {
+      "text": "Interrompido após 15 minutos",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.restart": {
+      "text": "Recomeçar",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.startFailed": {
+      "text": "O login do {label} não começou",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.unchanged": {
+      "text": "Nada mudou.",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.busy": {
+      "text": "Há outro login em andamento",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.finishFirst": {
+      "text": "Conclua ou cancele esse login primeiro.",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.starting": {
+      "text": "O Murage não conseguiu acessar o serviço de login",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "pt-br:signInWindow.moment": {
+      "text": "Tente novamente em instantes.",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "pt-br:engineSignIn.setupLine": {
+      "text": "Entre uma vez. O Murage verifica o login automaticamente.",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.subscription": {
+      "text": "使用你的 Claude 订阅",
+      "en": "Use your Claude subscription",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.plan": {
+      "text": "使用你的 {label} 套餐",
+      "en": "Use your {label} plan",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.intro": {
+      "text": "请在浏览器中打开的 {label} 官方页面上登录。完成后，Murage 会自动检测到。",
+      "en": "You sign in on {label}'s own page in your browser. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.all": {
+      "text": "使用此 {label} 账号的机器人共用这次登录。",
+      "en": "Bots using this {label} account share this sign-in.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.saved": {
+      "text": "登录信息保存在哪里？",
+      "en": "Where is the sign-in saved?",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.folder": {
+      "text": "保存在此电脑的 {folder} 文件夹中。",
+      "en": "In the folder {folder} on this computer.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.later": {
+      "text": "暂不登录",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.finish": {
+      "text": "在 {label} 页面上完成登录",
+      "en": "Finish on {label}'s page",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.browser": {
+      "text": "浏览器中应该已经打开了 {label} 登录页面。请在那里登录。完成后，Murage 会自动检测到。",
+      "en": "{label}'s sign-in page should now be open in your browser. Sign in there. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.waiting": {
+      "text": "正在等待 {label}",
+      "en": "Waiting for {label}",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.again": {
+      "text": "重新打开页面",
+      "en": "Open the page again",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.slow": {
+      "text": "看不到 {label} 页面？",
+      "en": "Can't see {label}'s page?",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.missing": {
+      "text": "页面可能被其他窗口挡住了，也可能已关闭。请在这里重新打开。原页面将失效，请使用新页面。",
+      "en": "It may be behind another window, or it was closed. Open it again here. The earlier page stops working, so use the new one.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.still": {
+      "text": "仍在等待 {label}",
+      "en": "Still waiting for {label}",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.another": {
+      "text": "还是看不到？换一种方式登录",
+      "en": "Still nothing? Sign in another way",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.check": {
+      "text": "正在检查是否已登录 {label}",
+      "en": "Checking that {label} is signed in",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.duration": {
+      "text": "可能需要一点时间。Murage 会自动检查。",
+      "en": "This may take a little while. Murage checks automatically.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.checking": {
+      "text": "正在检查",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.testing": {
+      "text": "正在向 {label} 发送一条简短的测试消息",
+      "en": "Sending {label} one short test message",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.success": {
+      "text": "已登录 {label}",
+      "en": "{label} is signed in",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.sending": {
+      "text": "正在将你的待发消息发送给 {label}。",
+      "en": "Your waiting message is being sent to {label} now.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.ready": {
+      "text": "如果还有发给 {label} 的待发消息，请打开聊天并点击“发送”。",
+      "en": "If a message is still waiting for {label}, open the chat and press Send.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.closing": {
+      "text": "此窗口会自动关闭。",
+      "en": "This window closes by itself.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.done": {
+      "text": "完成",
+      "en": "Done",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.negative": {
+      "text": "Murage 未能确认你已登录 {label}",
+      "en": "Murage couldn't confirm your {label} sign-in",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.retry": {
+      "text": "即使 {label} 已确认登录，Murage 也未能在这里验证。请重试以打开新页面。",
+      "en": "Even if {label} confirmed your sign-in, Murage couldn't verify it here. Try again to open a new page.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.alternative": {
+      "text": "或换一种方式登录",
+      "en": "Or sign in another way",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.explain": {
+      "text": "Murage 会打开一个文本窗口，里面已经开始了 {label} 登录流程。请按提示操作，然后回到这里。",
+      "en": "Murage opens a text window with {label}'s sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.open": {
+      "text": "打开登录窗口",
+      "en": "Open the sign-in window",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.window": {
+      "text": "在登录窗口中完成登录",
+      "en": "Finish in the sign-in window",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.opened": {
+      "text": "Murage 已打开一个文本窗口，里面正在进行 {label} 登录。请按提示操作，然后回到这里。完成后，Murage 会自动检测到。",
+      "en": "Murage opened a text window with {label}'s sign-in running. Follow the steps it shows, then come back here. Murage notices by itself when you're done.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.reopen": {
+      "text": "重新打开窗口",
+      "en": "Open the window again",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.failed": {
+      "text": "登录窗口未能打开",
+      "en": "The sign-in window didn't open",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.unavailable": {
+      "text": "Murage 无法在此电脑上打开登录窗口。没有任何更改。",
+      "en": "Murage couldn't open it on this computer. Nothing has changed.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.instead": {
+      "text": "改用浏览器",
+      "en": "Use the browser instead",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.only": {
+      "text": "{label} 使用自己的文本窗口登录。Murage 会打开这个窗口，里面已经开始了登录流程。请按提示操作，然后回到这里。",
+      "en": "{label} signs in from its own text window. Murage opens it with the sign-in already running. Follow the steps it shows, then come back here.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.codex": {
+      "text": "Codex 已配置 API 密钥",
+      "en": "Codex already has an API key",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.billing": {
+      "text": "Codex 显示此电脑上已配置 API 密钥。使用该密钥可能会产生 ChatGPT 套餐以外的费用。",
+      "en": "Codex reports an API key on this computer. Using it may incur charges outside your ChatGPT plan.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.keep": {
+      "text": "保留 API 密钥",
+      "en": "Keep the API key",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.timeout": {
+      "text": "本次登录已超时",
+      "en": "This sign-in ran out of time",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.limit": {
+      "text": "Murage 已在等待 15 分钟后停止。重试前请先检查登录状态。",
+      "en": "Murage stopped waiting after 15 minutes. Check your sign-in before trying again.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.stopped": {
+      "text": "等待 15 分钟后已停止",
+      "en": "Stopped after 15 minutes",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.restart": {
+      "text": "重新开始",
+      "en": "Start again",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.startFailed": {
+      "text": "未能启动 {label} 登录流程",
+      "en": "{label}'s sign-in didn't start",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.unchanged": {
+      "text": "没有任何更改。",
+      "en": "Nothing has changed.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.busy": {
+      "text": "另一个登录流程尚未结束",
+      "en": "Another sign-in is still open",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.finishFirst": {
+      "text": "请先完成或取消该登录流程。",
+      "en": "Finish or cancel that one first.",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.starting": {
+      "text": "Murage 无法连接到登录服务",
+      "en": "Murage couldn't reach the sign-in service",
+      "verdict": "pass"
+    },
+    "zh:signInWindow.moment": {
+      "text": "请稍后再试。",
+      "en": "Try again in a moment.",
+      "verdict": "pass"
+    },
+    "zh:engineSignIn.setupLine": {
+      "text": "登录一次即可。Murage 会自动检查。",
+      "en": "Sign in once. Murage checks automatically.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

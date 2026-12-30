@@ -35,8 +35,17 @@ export const WORKSPACE_FILES_ROUTES = {
   native: `${WORKSPACE_FILES_ROUTE_PREFIX}/native`,
   /** POST WorkspaceWriteRequest -> SaveReceipt */
   write: `${WORKSPACE_FILES_ROUTE_PREFIX}/write`,
+  /** POST WorkspaceRestoreRequest -> SaveReceipt */
+  restore: `${WORKSPACE_FILES_ROUTE_PREFIX}/restore`,
   /** POST WorkspaceSaveVersionRequest -> WorkspaceSaveVersionResponse */
   saveVersion: `${WORKSPACE_FILES_ROUTE_PREFIX}/save-version`,
+  /** POST with x-murage-folder binds a batch. Echo x-murage-batch on PUT and on GET for confirmation or an upload receipt.
+   * PUT ?botId&threadId&path, the file's bytes as the body -> WorkspaceAddResult.
+   * The batch GET returns the [uploadId, relativePath] pairs still present and unchanged.
+   * Never over an existing name (409 already-exists). */
+  add: `${WORKSPACE_FILES_ROUTE_PREFIX}/add`,
+  /** GET ?botId&threadId&path -> the file's own bytes, as a download */
+  download: `${WORKSPACE_FILES_ROUTE_PREFIX}/download`,
 } as const;
 
 /** R3-T1 bounds (Files discovery research F1). */
@@ -49,6 +58,10 @@ export const WORKSPACE_PATH_MAX_LENGTH = 2_048;
 export const WORKSPACE_PATH_SEGMENT_MAX_LENGTH = 255;
 /** F4-T1 bounded text read and write (larger files: preview/download/open). */
 export const WORKSPACE_TEXT_MAX_BYTES = 2 * 1024 * 1024;
+
+/** One added file, the same limit as a file copied into a project. */
+export const WORKSPACE_ADD_MAX_BYTES = 200 * 1024 * 1024;
+export interface WorkspaceAddResult { relativePath: string; bytes: number; uploadId?: string; folderIds?: string[]; warning?: "folder-changed" | "unverified" }
 
 export interface WorkspaceScopeRef { botId: string; threadId: string }
 export type WorkspaceNativeScope = WorkspaceScopeRef | { projectId: string };
@@ -63,6 +76,10 @@ export type FileRevision = string & { readonly [fileRevisionBrand]: "FileRevisio
 export type WorkspaceRootState = "ready" | "no-dedicated-workspace" | "remote" | "unavailable";
 
 export interface WorkspaceRootInfo {
+  /** Chat references open the original message. They never authorize a file operation. */
+  sentFiles?: { name: string; messageId: string }[];
+  moreSent?: boolean;
+  folderId?: string;
   scope: WorkspaceScopeRef;
   state: WorkspaceRootState;
   /** Friendly label, for example the bot workspace name. */
@@ -77,6 +94,7 @@ export type WorkspaceEntryKind = "file" | "directory" | "link" | "other";
 export type WorkspaceEntryState = "local" | "missing" | "unsupported";
 
 export interface WorkspaceEntry {
+  folderId?: string;
   name: string;
   /** Relative to the resolved workspace root, "/"-separated. */
   relativePath: string;
@@ -96,6 +114,7 @@ export interface WorkspaceListRequest {
 }
 
 export interface WorkspaceListResponse {
+  folderId?: string;
   scope: WorkspaceScopeRef;
   root: WorkspaceRootInfo;
   directory: string;
@@ -110,6 +129,9 @@ export interface WorkspaceListResponse {
 export interface WorkspaceSearchRequest {
   scope: WorkspaceScopeRef;
   query: string;
+  /** `false` (revisions=0): matches without a revision. A revision reads and hashes the whole file, which a search on every pause in
+   * typing must not do; opening a match looks the file up again. */
+  revisions?: boolean;
   cursor?: string;
 }
 
@@ -188,6 +210,8 @@ export interface WorkspaceWriteRequest {
 }
 export type WriteRequest = WorkspaceWriteRequest;
 
+export type WorkspaceRestoreRequest = Pick<WorkspaceWriteRequest, "scope" | "relativePath" | "baseRevision" | "requestId"> & { artifactId: string };
+
 export interface SaveReceipt {
   requestId: string;
   scope: WorkspaceScopeRef;
@@ -234,6 +258,8 @@ export const WORKSPACE_FILE_ERROR_STATUS = {
   "cursor-stale": 409,
   "quota-exceeded": 507,
   "write-failed": 500,
+  "unsafe-drive": 500,
+  "folder-unreadable": 409,
 } as const;
 export type WorkspaceFileErrorCode = keyof typeof WORKSPACE_FILE_ERROR_STATUS;
 export const WORKSPACE_FILE_ERROR_CODES = Object.keys(WORKSPACE_FILE_ERROR_STATUS) as WorkspaceFileErrorCode[];

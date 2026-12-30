@@ -34,13 +34,15 @@ const defaultRun: Runner = (file, args, timeout) => execFileAsync(file, [...args
 /** Parse `say -v ?` output. Lines look like:
  * `Albert              en_US    # Hello! My name is Albert.`
  * The header above the table is localized, so anything without the
- * `name  lang  # sample` shape is ignored rather than parsed. */
+ * `name  lang  # sample` shape is ignored rather than parsed. The name column
+ * is padded to 20 characters: after a longer name a single space is left, so
+ * there only a language code with its region ends the name. */
 export function parseVoiceList(stdout: string): Voice[] {
   const voices: Voice[] = [];
   for (const line of stdout.split("\n")) {
-    const match = /^(.+?)\s{2,}(\S+)\s+#\s*(.+)$/.exec(line.trimEnd());
+    const match = /^(.+?)(?:\s{2,}(\S+)|\s([a-z]{2,3}[_-]\S+))\s+#\s*(.+)$/.exec(line.trimEnd());
     if (!match) continue;
-    const [, name, locale, sample] = match;
+    const [, name, padded, tight, sample] = match, locale = padded ?? tight;
     const id = name.trim();
     if (!id) continue;
     voices.push({ id, label: id, description: `${locale}: ${sample.trim()}` });

@@ -3,7 +3,7 @@
 // there the only backup closes Murage and restarts it into Backup mode, so no run happens while the server keeps serving.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -101,7 +101,7 @@ async function until<T>(pick: () => Promise<T | undefined | null>, ms = 60_000):
  * (runs 51843523052, 51849600038, 51855488206), 78 times, 1.0.26 and 1.0.27 alike: median 1.8 s, p90 8.1 s, p99 and slowest 14 s (read once a second).
  * One name of 0 bytes was not gone in 60 s: that is BACKUPSTOPMAC-1028 and stays red. */
 const EMPTY_MS = 15_000;
-const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex"), one = (dest: string) => until(async () => { const l = readdirSync(dest); return l.length === 1 ? l : undefined; }, 30_000);
+const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex"), filesAfterCleanup = (dest: string, count: number) => until(async () => { const l = readdirSync(dest).sort(); return l.length === count ? l : undefined; }, 30_000);
 const count = (text: string, line: string) => text.split("\n").filter(l => l.includes(line)).length;
 /** The run's own empty run-id file ('<dated name> <run id>.age', 0 bytes) is in the folder. */
 const claimedOnDisk = (dest: string, r?: { id?: string; pid?: number } | null) =>
@@ -194,7 +194,8 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: snapshot while running, one prov
     } finally { await fixture.close(); }
   }, 180_000);
 
-  it.each(["groups.json", "bots.json"])("H215 captures the current %s across a creation during the actual tar read", async roster => {
+  // The last two rows: a drive that records no birth time, and one that gives no file number either (1.0.27 compared device and file number).
+  it.each([["groups.json", ""], ["bots.json", ""], ["bots.json", "no birth time"], ["bots.json", "no file number"]])("H215 captures the current %s across a creation during the actual tar read (%s)", async (roster, drive) => {
     const { launchVerificationServer } = await import("../scripts/control-murage.ts");
     const i = install(), arm = join(i.parent, "fail-roster");
     const fixture = await launchVerificationServer(process.env, undefined, { separateHome: true, instrumentationSource: `
@@ -211,6 +212,15 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: snapshot while running, one prov
         }
       };
       if (process.argv.includes("--backup-run-child")) {
+        const drive = ${JSON.stringify(drive)};
+        if (drive) for (const name of ["fstatSync", "lstatSync"]) {
+          const stat = fs[name];
+          fs[name] = function (...args) {
+            const st = stat.apply(this, args);
+            if (typeof st?.ino === "bigint") { st.birthtimeNs = 0n; if (drive === "no file number") st.ino = 0n; }
+            return st;
+          };
+        }
         const open = fs.openSync;
         fs.openSync = function (file, ...args) {
           if (file !== process.env.MURAGE_DATA_DIR + "/" + target || !new Error().stack.includes("tarStream")) return open(file, ...args);
@@ -267,6 +277,56 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: snapshot while running, one prov
     } finally { await fixture.close(); }
   }, 180_000);
 
+  it("proves server work and restores paused chats and work from an encrypted desktop backup", async () => {
+    const { installationRecoveryCommand: recover } = await import("./installation-recovery-command.ts");
+    const f = install(), s = await boot(f);
+    const long = "workspaces/" + "p".repeat(120);
+    writeFileSync(join(f.data, long), "kept");
+    symlinkSync("report.md", join(f.data, "workspaces", "shortcut"));
+    const start = await s.api("/api/backup/run", {});
+    expect(start.status).toBe(202);
+    const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun);
+    expect(last).toMatchObject({ id: start.body?.id, outcome: "proven" });
+    await waitForExit(s.child, { signal: "SIGTERM" });
+    const serverFile = join(f.dest, last!.file);
+    expect(openArchive(serverFile, f.keyFile).get(long)?.toString()).toBe("kept");
+    const desktopFile = join(f.dest, "desktop.age");
+    const args = ["--archive", desktopFile, "--age-tool", keys.ageExecutable];
+    const input = { readIdentity: async () => keys.identity };
+    await recover(["backup-encrypted", "--data-dir", f.data, "--output", desktopFile, "--age-tool", keys.ageExecutable,
+      "--recipient", keys.recipient, "--credential-policy", "preserve-in-encrypted-fidelity"], input);
+    const inspected = await recover(["inspect-encrypted", ...args], input).catch(error => error.code);
+    expect(inspected).toMatchObject({ ok: true, activationAvailable: false });
+    const target = join(f.parent, "restored");
+    await expect(recover(["restore-encrypted-new", ...args, "--data-dir", join(f.data, "inside"), "--sha256", inspected.sha256], input))
+      .rejects.toMatchObject({ code: "RESTORE_SOURCE_TARGET_REFUSED" });
+    const restore = (digest: string) => recover(["restore-encrypted-new", ...args, "--data-dir", target, "--sha256", digest], input);
+    await expect(restore("0".repeat(64))).rejects.toMatchObject({ code: "ARCHIVE_HASH_CHANGED" });
+    expect(existsSync(target)).toBe(false);
+    expect(await restore(inspected.sha256)).toMatchObject({ snapshotId: inspected.snapshotId, status: "restored-review-required", rawFidelityActivated: false });
+    expect(readFileSync(join(target, long), "utf8")).toBe("kept");
+    expect(readFileSync(join(target, "workspaces", "shortcut"), "utf8")).toBe("# Saved output\n");
+    expect(readFileSync(join(target, "workspaces", "report.md"), "utf8")).toBe("# Saved output\n");
+    expect(JSON.parse(readFileSync(join(target, "bots.json"), "utf8"))[0].autoApprove).not.toBe(true);
+    const db = new DatabaseSync(join(target, "messages.db"), { readOnly: true });
+    try {
+      expect(db.prepare("SELECT text FROM messages WHERE id='message'").get()?.text).toBe("WAL-visible transcript");
+      expect(db.prepare("SELECT count(*) AS n FROM memory_tombstones").get()?.n).toBeGreaterThan(0);
+    } finally { db.close(); }
+
+    // Authentication alone does not make the contents list or the names safe.
+    const decoded = gunzipSync(execFileSync(keys.ageExecutable, ["--decrypt", "--identity", f.keyFile, serverFile], { maxBuffer: 1 << 26 }));
+    const modified = join(f.parent, "changed.age");
+    for (const [original, replacement] of [["workspaces/report.md", "workspaces/../bad.md"], ["# Saved output", "# Other output"]]) {
+      const altered = Buffer.from(decoded), at = altered.indexOf(original);
+      expect(at).toBeGreaterThan(0);
+      altered.write(replacement, at);
+      writeFileSync(modified, execFileSync(keys.ageExecutable, ["--encrypt", "--recipient", keys.recipient], { input: gzipSync(altered), maxBuffer: 1 << 26 }));
+      await expect(recover(["inspect-encrypted", "--archive", modified, "--age-tool", keys.ageExecutable], input))
+        .rejects.toMatchObject({ code: "ARCHIVE_INSPECTION_FAILED" });
+    }
+  }, 180_000);
+
   it("W1/W4 Back up now makes ONE proven dated file while the same server keeps answering; no partial, no scratch left", async () => {
     const s = await boot(i);
     const pid = s.child.pid;
@@ -297,6 +357,51 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: snapshot while running, one prov
     const head = JSON.parse(entries.get("MURAGE-BACKUP-2.json")!.toString()) as { leftOut: string[] };
     expect(head.leftOut).toContain("fixture-unrecognised-name.bin");
   }, 120_000);
+
+  it.each([false, true])("BACKUPCHANGEDFILE never publishes a file rewritten between chunks (persistent %s)", async persistent => {
+    const i = install(), file = join(i.data, "workspaces", "report.md"), countFile = join(i.parent, "reads");
+    writeFileSync(file, Buffer.alloc(2 * 1024 * 1024, 65));
+    const change = "data:text/javascript," + encodeURIComponent(`
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      if (process.argv[2] === "--backup-run-child") {
+        const file = ${JSON.stringify(file)}, count = ${JSON.stringify(countFile)};
+        const read = fs.readSync, open = fs.openSync;
+        let input;
+        fs.openSync = function (path, ...args) {
+          const fd = open(path, ...args);
+          if (path === file) input = fd;
+          return fd;
+        };
+        fs.readSync = function (fd, ...args) {
+          const n = read(fd, ...args);
+          if (input === fd && n === 1024 * 1024) {
+            input = undefined;
+            if (${persistent} || !fs.existsSync(count)) {
+              fs.appendFileSync(count, "x");
+              fs.writeFileSync(file, Buffer.alloc(2 * 1024 * 1024, 65 + fs.statSync(count).size));
+              fs.utimesSync(file, 100, 100 + fs.statSync(count).size);
+            }
+          }
+          return n;
+        };
+        syncBuiltinESMExports();
+      }`);
+    const s = await boot(i, {}, ["--import", change]);
+    await s.api("/api/backup/run", {});
+    const result = await until(async () => (await s.api("/api/backup/status")).body?.lastRun);
+    expect(existsSync(countFile)).toBe(true);
+    if (persistent) {
+      expect(result?.code).toBe("SOURCE_CHANGED");
+      expect((await s.api("/api/backup/status")).body?.headline.line).toMatch(/file changed/i);
+      expect(readdirSync(i.dest)).toEqual([]);
+      expect(readFileSync(countFile, "utf8")).toBe("xxx");
+    } else {
+      expect(result?.outcome).toBe("proven");
+      const archive = openArchive(join(i.dest, result!.file), i.keyFile);
+      expect(archive.get("workspaces/report.md")?.equals(readFileSync(file))).toBe(true);
+    }
+  });
 });
 
 // BACKUPSEARCH-1027: the earlier build's search index is emptied in slices after a start (search-removal.ts), and SQLite's check calls it
@@ -361,8 +466,30 @@ describe.skipIf(!rawAgeHost)("backup run: rows SQLite recovered stay on this com
   }, 180_000);
 });
 
+describe.skipIf(!rawAgeHost)("backup run: recovered rows under a name of the owner's own stay on this computer (BACKUPSTATUS-1028)", () => {
+  it("they are left out and said, a table that only looks alike is kept, the chats are whole and the live file keeps all", async () => {
+    const i = install(), words = "Recovered mail canary 4V9D", file = join(i.data, "messages.db"), said = "Recovered database fragments were not included. They are still on this computer.";
+    { const db = new DatabaseSync(file);
+      db.exec(`CREATE TABLE "my ""rescued"" rows"(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0, c1); INSERT INTO "my ""rescued"" rows" VALUES(0,7,2,NULL,'${words}',NULL);
+        CREATE TABLE my_notes(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0, title TEXT); INSERT INTO my_notes VALUES(0,7,2,NULL,NULL,'kept');
+        CREATE TABLE my_marks(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c1, c2); INSERT INTO my_marks VALUES(0,7,2,NULL,'kept too',NULL);`); db.close(); }
+    const s = await boot(i);
+    expect((await s.api("/api/backup/run", {})).status).toBe(202);
+    const last = await until(async () => { const body = (await s.api("/api/backup/status")).body; return body?.lastRun && !body.running ? body.lastRun : undefined; });
+    expect({ outcome: last?.outcome, code: last?.code }).toEqual({ outcome: "proven", code: undefined });
+    const entries = openArchive(join(i.dest, last!.file), i.keyFile);
+    expect([...entries].filter(([, bytes]) => bytes.includes(words)).map(([name]) => name)).toEqual([]);
+    expect(entries.get("messages.db")!.includes("WAL-visible transcript")).toBe(true);
+    expect((JSON.parse(entries.get("MURAGE-BACKUP-2.json")!.toString()) as { leftOut: string[] }).leftOut).toContain(said);
+    const copy = join(i.parent, "opened.db"); writeFileSync(copy, entries.get("messages.db")!);
+    const texts = (path: string, sql: string) => { const db = new DatabaseSync(path, { readOnly: true }); try { return db.prepare(sql).all().map(row => Object.values(row)[0]); } finally { db.close(); } };
+    expect([texts(copy, "SELECT title FROM my_notes"), texts(copy, "SELECT c1 FROM my_marks"), texts(file, 'SELECT c0 FROM "my ""rescued"" rows"')]).toEqual([["kept"], ["kept too"], [words]]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+});
+
 describe.skipIf(!rawAgeHost)("backup run: a database Murage knows by name is only ever copied as a database (GitHub #50)", () => {
-  const words = "Recovered mail canary 8K2W", chat = "Log-only chat canary 3J7Q", why = "Murage could not finish the backup while listing the files: a database could not be read";
+  const words = "Recovered mail canary 8K2W", chat = "Log-only chat canary 3J7Q", why = (file: string) => `Murage could not finish the backup while listing the files: the database ${file} could not be read`;
   /** Back up now, waited to its end. */
   const backUp = async (s: Awaited<ReturnType<typeof boot>>, previous?: string) => {
     expect((await s.api("/api/backup/run", {})).status).toBe(202);
@@ -387,7 +514,7 @@ describe.skipIf(!rawAgeHost)("backup run: a database Murage knows by name is onl
       expect(existsSync(log)).toBe(true); expect(main()).toEqual([true, false]);
       const { outcome, step, code } = first!.lastRun;
       expect({ outcome, step, code, mail: holding(i, words), files: readdirSync(i.dest).length }).toEqual({ outcome: "failed", step: "listing", code: "DATABASE_UNREADABLE:messages.db", mail: [], files: 0 });
-      expect(first?.headline.line).toContain(why);
+      expect(first?.headline.line).toContain(why("messages.db"));
       const next = await backUp(s, first!.lastRun.id);
       expect([next?.lastRun.outcome, holding(i, words), holding(i, chat)]).toEqual(["proven", [], ["messages.db"]]);
     } finally { writer.close(); pin.close(); }
@@ -399,7 +526,7 @@ describe.skipIf(!rawAgeHost)("backup run: a database Murage knows by name is onl
     writeFileSync(file, "an ordinary file, not a database");
     const first = await backUp(s);
     expect([first?.lastRun.outcome, first?.lastRun.code, readdirSync(i.dest)]).toEqual(["failed", "DATABASE_UNREADABLE:phone-calls.db", []]);
-    expect(first?.headline.line).toContain(why);
+    expect(first?.headline.line).toContain(why("phone-calls.db"));
     rmSync(file);
     expect((await backUp(s, first!.lastRun.id))?.lastRun.outcome).toBe("proven");
     await waitForExit(s.child, { signal: "SIGTERM" });
@@ -880,7 +1007,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     const i = install();
     const s = await boot(i, { MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_BACKUP_HOLD_STEP: "claimed" }, FROZEN);
     await s.api("/api/backup/run", {});
-    await until(async () => claimedOnDisk(i.dest, (await s.api("/api/backup/status")).body?.running));
+    await until(async () => { const r = (await s.api("/api/backup/status")).body?.running; return (claimedOnDisk(i.dest, r) && !!r?.claim) || undefined; }); // the server knows which file it is: only then may it go
     await s.api("/api/backup/stop", {});
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("stopped-by-owner");
@@ -892,8 +1019,8 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     const i = install();
     const s = await boot(i, { MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_BACKUP_HOLD_STEP: "claimed" }, FROZEN);
     await s.api("/api/backup/run", {});
-    // The setup signal is the empty run-id file in the folder, not the status record (the record is what NOCLAIMREC removes).
-    const pid = await until(async () => { const r = (await s.api("/api/backup/status")).body?.running; return claimedOnDisk(i.dest, r) ? r!.pid as number : undefined; });
+    // The empty run-id file is in the folder and the server's record says which file it is: without that record the file stays (BACKUPEMPTYNAME-1028).
+    const pid = await until(async () => { const r = (await s.api("/api/backup/status")).body?.running; return claimedOnDisk(i.dest, r) && r?.claim ? r.pid as number : undefined; });
     await waitForExit(s.child, { signal: "SIGKILL" });
     await until(async () => (pid && !alive(pid)) || undefined, 10_000);
     const again = await boot(i);
@@ -901,6 +1028,56 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, EMPTY_MS) ?? readdirSync(i.dest)).toBe(true);
     await waitForExit(again.child, { signal: "SIGTERM" });
   }, 240_000);
+
+  // BACKUPEMPTYNAME-1028 (MAIN-RULING): a backup file is never removed by its name. The run makes its name on the drive and only then tells the server
+  // which file that is; ended in between, nobody can prove whose empty file stands there, so it stays, and no backup is said to be made.
+  it.each(["the server killed", "the run killed"])("A5 %s after the run made its run-id name and before the server heard of it: the empty file there stays, also one another writer put in its place", async (who) => {
+    const i = install();
+    const s = await boot(i, { MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_BACKUP_HOLD_STEP: "naming" }, FROZEN);
+    await s.api("/api/backup/run", {});
+    const run = await until(async () => { const r = (await s.api("/api/backup/status")).body?.running; return claimedOnDisk(i.dest, r) ? r as { id: string; pid: number; claim?: string } : undefined; });
+    expect(run!.claim, "setup: the server has not heard of the name").toBeUndefined();
+    const name = readdirSync(i.dest).find(n => n.endsWith(` ${run!.id}.age`))!;
+    writeFileSync(join(i.dest, "theirs"), ""); renameSync(join(i.dest, "theirs"), join(i.dest, name)); // another writer's file, its own file id
+    const theirs = statSync(join(i.dest, name), { bigint: true }).ino;
+    let last = s;
+    if (who === "the run killed") process.kill(run!.pid, "SIGKILL");
+    else { await waitForExit(s.child, { signal: "SIGKILL" }); last = await boot(i); } // at once: the old backup process may still be ending
+    expect((await until(async () => (await last.api("/api/backup/status")).body?.lastRun, 30_000))?.outcome).toBe("died");
+    await until(async () => readdirSync(i.dest).length === 0 || undefined, EMPTY_MS);
+    expect(readdirSync(i.dest)).toEqual([name]);
+    expect(statSync(join(i.dest, name), { bigint: true }).ino).toBe(theirs);
+    const { lastRun, lastProven } = (await last.api("/api/backup/status")).body!;
+    expect([lastRun.file, lastProven?.file], "the empty file is not said to be a backup").toEqual([undefined, undefined]);
+    await waitForExit(last.child, { signal: "SIGTERM" });
+  }, 240_000);
+
+  it("A5 the run's own empty file was replaced by another writer's empty file, which may get the same file number: that file stays", async () => {
+    const i = install();
+    const s = await boot(i, { MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_BACKUP_HOLD_STEP: "claimed" }, FROZEN);
+    await s.api("/api/backup/run", {});
+    const run = await until(async () => { const r = (await s.api("/api/backup/status")).body?.running; return r?.claim ? r as { id: string; pid: number; claim: string } : undefined; });
+    const file = join(i.dest, run!.claim), ino = () => statSync(file, { bigint: true }).ino, own = ino();
+    rmSync(file); writeFileSync(file, "");
+    console.log("the same file number:", ino() === own);
+    process.kill(run!.pid, "SIGKILL");
+    expect((await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000))?.outcome).toBe("died");
+    await until(async () => readdirSync(i.dest).length === 0 || undefined, EMPTY_MS);
+    expect(readdirSync(i.dest)).toEqual([run!.claim]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 240_000);
+
+  it("A5 another writer replaced the run's own empty file with one that has contents, and the run goes on: that file stays, and the run says it failed", async () => {
+    const i = install();
+    const s = await boot(i, { MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_BACKUP_HOLD_STEP: "claimed", MURAGE_TEST_BACKUP_HOLD_MS: "4000" }, FROZEN);
+    await s.api("/api/backup/run", {});
+    const run = await until(async () => { const r = (await s.api("/api/backup/status")).body?.running; return r?.claim ? r as { claim: string } : undefined; });
+    writeFileSync(join(i.dest, "theirs"), "other install's proven backup"); renameSync(join(i.dest, "theirs"), join(i.dest, run!.claim));
+    const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
+    expect(readFileSync(join(i.dest, run!.claim)).subarray(0, 29).toString("hex")).toBe(Buffer.from("other install's proven backup").toString("hex"));
+    expect([last?.outcome, last?.code]).toEqual(["failed", "NAME_TAKEN"]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
 
   it("A5 the server killed after the run filled its run-id name: the next start writes 'died' and the filled file is kept", async () => {
     const i = install();
@@ -1188,8 +1365,19 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: progress is seen from outside; a
   }, 240_000);
 });
 
-/** S5 W11: Back up now on a booted server, then the backup folder holds exactly the keep set; nothing that is not OURS is touched.
- *  Fixture files are 1 byte under the daily name (the prune reads names, never contents); every expected name is written out here. */
+/** Previous proofs for the one-byte and sparse zero-filled retention fixtures. */
+function recordProof(i: ReturnType<typeof install>, file: string) {
+  const path = join(i.control, "backup-status.json");
+  const lastProven = { at: Date.now(), file, bytes: statSync(join(i.dest, file)).size };
+  const pruneProofs = Object.fromEntries(readdirSync(i.dest).filter(n => !n.includes(" NOT PROVEN")).map(name => {
+    const { size, mtimeMs } = statSync(join(i.dest, name));
+    const edges = sha(size === 1 ? Buffer.from("x") : Buffer.alloc(128 * 1024));
+    return [name, { bytes: size, mtimeMs, edges }];
+  }));
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), lastProven, pruneProofs }));
+}
+
+/** S5 W11: Back up now on a booted server, then the backup folder holds exactly the keep set and every unproved file. */
 describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run the daily folder holds exactly the keep set", () => {
   const key = () => backupKeyName(keys.recipient);
   const ours = (day: string, time = "23-00", tail = "", k = key()) => `Murage backup ${day} ${time} (key ${k})${tail}.age`;
@@ -1204,6 +1392,232 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     return last;
   }
 
+  function timed(i: ReturnType<typeof install>, hour: number) {
+    const clock = join(i.parent, "clock");
+    writeFileSync(clock, String(Date.UTC(2026, 10, 2, hour)));
+    return { TZ: "UTC", MURAGE_TEST_BACKUP_CLOCK: clock };
+  }
+
+  it.each(["status EIO", "no last proof"])("W11 keeps the reused plain name on a full drive after %s", async change => {
+    const i = install(), first = await boot(i, timed(i, 9));
+    const plain = ours("2026-11-02", "09-00"), file = join(i.dest, plain);
+    for (const suffix of ["", " (2)", " (3)", ""]) {
+      expect(await runAndPrune(first)).toMatchObject({ outcome: "proven", file: ours("2026-11-02", "09-00", suffix) });
+    }
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    const before = listed(i.dest), newest = sha(readFileSync(file)), eio = change === "status EIO";
+    const s = await boot(i, { ...timed(i, 9), MURAGE_TEST_BACKUP_DISK: "drive:1", MURAGE_TEST_PRUNE_LOOK: eio ? file : "" }, FROZEN);
+    const parked = join(i.parent, plain);
+    if (!eio) renameSync(file, parked);
+    const status = (await s.api("/api/backup/status")).body!;
+    if (!eio) renameSync(parked, file);
+    const after = (await s.api("/api/backup/status")).body!;
+    const last = await runAndPrune(s);
+    expect(last.code).toMatch(/^NO_SPACE_DRIVE:/);
+    expect(await until(async () => count(s.log(), `backup prune done id=${last.id}`) === 2 || undefined, 20_000)).toBe(true);
+    expect([listed(i.dest), status.headline.state, after.lastProven?.file, after.headline.state]).toEqual([
+      eio ? [...before, "look-failed"].sort() : before, eio ? "GOOD, drive away" : "FIRST", eio ? plain : undefined, eio ? "GOOD" : "FIRST",
+    ]);
+    expect(sha(readFileSync(file))).toBe(newest);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("W11 a final survivor EIO blocks the end prune too", async () => {
+    const i = install(), first = await boot(i, timed(i, 9));
+    const a = await runAndPrune(first), parked = join(i.parent, a.file);
+    renameSync(join(i.dest, a.file), parked);
+    timed(i, 10); const b = await runAndPrune(first);
+    timed(i, 11); const c = await runAndPrune(first);
+    expect([a.outcome, b.outcome, c.outcome]).toEqual(["proven", "proven", "proven"]);
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    renameSync(parked, join(i.dest, a.file));
+    const s = await boot(i, { ...timed(i, 12), MURAGE_TEST_BACKUP_DISK: "drive:1", MURAGE_TEST_PRUNE_LOOK: b.file, MURAGE_TEST_PRUNE_SKIP: "2" }, FROZEN);
+    const last = await runAndPrune(s);
+    expect(last.code).toMatch(/^NO_SPACE_DRIVE:/);
+    const done = `backup prune done id=${last.id}`;
+    expect(await until(async () => count(s.log(), done) === 2 || undefined, 20_000)).toBe(true);
+    expect([listed(i.dest), count(s.log(), `${done} removed=0 listing`)]).toEqual([[a.file, b.file, c.file, "look-failed"], 2]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("W11 proof history keeps 09:00 when a foreign 10:00 reservation precedes 11:00", async () => {
+    const i = install(), first = await boot(i, timed(i, 9));
+    const morning = await runAndPrune(first);
+    expect(morning.outcome).toBe("proven");
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    const collision = await boot(i, { ...timed(i, 10), MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_FILL_CLAIM: "ok" }, FROZEN);
+    const failed = await runAndPrune(collision);
+    expect(failed.code).toBe("NAME_TAKEN");
+    await waitForExit(collision.child, { signal: "SIGTERM" });
+    const foreign = runOwn(ours("2026-11-02", "10-00"), failed.id);
+    const s = await boot(i, timed(i, 11)), last = await runAndPrune(s);
+    expect(last.outcome).toBe("proven");
+    expect(listed(i.dest)).toEqual([morning.file, foreign, last.file]);
+    expect(readFileSync(join(i.dest, foreign), "utf8")).toBe("other file");
+    expect(openArchive(join(i.dest, morning.file), i.keyFile).has("MURAGE-BACKUP-2.json")).toBe(true);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it.each(["modified time", "first byte", "last byte", "deletion target", "newer lookup"])("W11 proof history rejects a changed %s on a full drive", async change => {
+    const i = install(), stamp = 1_700_000_000;
+    writeFileSync(join(i.data, "workspaces", "sample.bin"), randomBytes(160 * 1024));
+    const first = await boot(i, { ...timed(i, 9), MURAGE_TEST_FILE_TIME: String(stamp) }, FROZEN);
+    const a = await runAndPrune(first), parked = join(i.parent, a.file);
+    renameSync(join(i.dest, a.file), parked); // as if the earlier prune never saw this copy
+    timed(i, 10); const b = await runAndPrune(first);
+    timed(i, 11); const c = await runAndPrune(first);
+    expect([a.outcome, b.outcome, c.outcome]).toEqual(["proven", "proven", "proven"]);
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    renameSync(parked, join(i.dest, a.file));
+    const newer = ours("2026-11-02", "12-00"), lookup = change === "newer lookup";
+    if (lookup) writeFileSync(join(i.dest, newer), "other file");
+    const file = join(i.dest, change === "deletion target" ? a.file : c.file);
+    const bytes = readFileSync(file);
+    expect(bytes.length).toBeGreaterThan(128 * 1024);
+    if (!lookup) {
+      if (change !== "modified time") bytes[change === "last byte" ? bytes.length - 1 : 0] ^= 1;
+      writeFileSync(file, bytes);
+      utimesSync(file, 0, change === "modified time" ? stamp + 1 : stamp);
+    }
+    const before = listed(i.dest);
+    const s = await boot(i, { ...timed(i, 13), MURAGE_TEST_BACKUP_DISK: "drive:1", MURAGE_TEST_PRUNE_LOOK: lookup ? newer : "" }, FROZEN);
+    const last = await runAndPrune(s);
+    expect(last.code).toMatch(/^NO_SPACE_DRIVE:/);
+    expect(await until(async () => count(s.log(), `backup prune done id=${last.id}`) === 2 || undefined, 20_000)).toBe(true);
+    expect(listed(i.dest)).toEqual(lookup ? [...before, "look-failed"].sort() : before);
+    expect(sha(readFileSync(file))).toBe(sha(bytes));
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it.each([17, 43, 3])("W11 proof history mixed order seed %i keeps only matching copies in the rotation", async seed => {
+    const i = install(), s = await boot(i, timed(i, 8));
+    const order = ["proven", "foreign", "unproven", "proven", "proven"];
+    for (let n = order.length; n > 1; n--) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const j = seed % n;
+      [order[n - 1], order[j]] = [order[j], order[n - 1]];
+    }
+    const proven: string[] = [], untouched = new Map<string, string>();
+    for (const [index, kind] of order.entries()) {
+      const hour = 10 + index;
+      timed(i, hour);
+      if (kind === "foreign") {
+        const name = ours("2026-11-02", `${hour}-00`);
+        writeFileSync(join(i.dest, name), "other file");
+        untouched.set(name, sha(Buffer.from("other file")));
+      } else {
+        if (kind === "unproven") renameSync(i.keyFile, i.keyFile + ".away");
+        const last = await runAndPrune(s);
+        expect(last.outcome).toBe(kind === "unproven" ? "not-proven" : "proven");
+        if (kind === "unproven") {
+          renameSync(i.keyFile + ".away", i.keyFile);
+          untouched.set(last.file, sha(readFileSync(join(i.dest, last.file))));
+        } else proven.push(last.file);
+      }
+    }
+    expect(listed(i.dest)).toEqual([...untouched.keys(), ...proven.slice(-2)].sort());
+    const status = (await s.api("/api/backup/status")).body!;
+    expect(JSON.stringify(status)).not.toContain("edges");
+    expect(Object.keys(JSON.parse(readFileSync(join(i.control, "backup-status.json"), "utf8")).pruneProofs).sort()).toEqual(proven.slice(-2));
+    for (const [file, hash] of untouched) expect(sha(readFileSync(join(i.dest, file)))).toBe(hash);
+    for (const file of proven.slice(-2)) expect(openArchive(join(i.dest, file), i.keyFile).has("MURAGE-BACKUP-2.json")).toBe(true);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("W11 proof history keeps the last recoverable copy after an equal-length replacement", async () => {
+    const i = install(), first = await boot(i, timed(i, 9));
+    renameSync(i.keyFile, i.keyFile + ".away");
+    const a = await runAndPrune(first), parked = join(i.parent, a.file);
+    expect(a.outcome).toBe("not-proven");
+    renameSync(join(i.dest, a.file), parked);
+    renameSync(i.keyFile + ".away", i.keyFile);
+    timed(i, 10); const b = await runAndPrune(first);
+    expect(b.outcome).toBe("proven");
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    renameSync(parked, join(i.dest, a.file));
+    const other = randomBytes(b.bytes);
+    writeFileSync(join(i.dest, b.file), other);
+    const s = await boot(i, { ...timed(i, 11), MURAGE_TEST_BACKUP_DISK: "drive:1" });
+    expect((await runAndPrune(s)).code).toMatch(/^NO_SPACE_DRIVE:/);
+    expect(listed(i.dest)).toEqual([a.file, b.file]);
+    expect(sha(readFileSync(join(i.dest, b.file)))).toBe(sha(other));
+    expect(openArchive(join(i.dest, a.file), i.keyFile).has("MURAGE-BACKUP-2.json")).toBe(true);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it.each(["target", "survivors", "last proof"])("W11 proof history rechecks the %s after listing", async change => {
+    const i = install(), s = await boot(i, { ...timed(i, 9), MURAGE_TEST_BACKUP_PRUNE_HOLD_MS: "4000" });
+    const a = await runAndPrune(s);
+    timed(i, 10); const b = await runAndPrune(s);
+    timed(i, 11); const id = (await s.api("/api/backup/run", {})).body!.id;
+    const held = await until(async () => s.log().includes(`backup prune hold id=${id}`) || undefined, 20_000);
+    expect(held).toBe(true);
+    const c = ours("2026-11-02", "11-00");
+    if (change === "last proof") {
+      renameSync(join(i.dest, c), join(i.parent, c));
+      expect((await s.api("/api/backup/status")).body?.headline.state).toBe("FIRST");
+      renameSync(join(i.parent, c), join(i.dest, c));
+    }
+    const changed = change === "target" ? [a.file] : change === "survivors" ? [b.file, c] : [];
+    for (const file of changed) writeFileSync(join(i.dest, file), "other file");
+    await until(async () => s.log().includes(`backup prune done id=${id}`) || undefined, 20_000);
+    expect(listed(i.dest)).toEqual([a.file, b.file, c]);
+    for (const file of changed) expect(readFileSync(join(i.dest, file), "utf8")).toBe("other file");
+    expect(s.log()).toContain(`backup prune done id=${id} removed=0`);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it.each(["NAME_TAKEN", "low space", "earlier proof"])("W11 a foreign name cannot retire the last recoverable copy after %s", async trigger => {
+    const i = install(), clock = join(i.parent, "clock");
+    const first = await boot(i, { MURAGE_TEST_BACKUP_CLOCK: clock });
+    const earlier = trigger === "earlier proof";
+    if (earlier) {
+      writeFileSync(clock, String(Date.UTC(2026, 9, 31)));
+      expect((await runAndPrune(first)).outcome).toBe("proven");
+    }
+    writeFileSync(clock, String(Date.UTC(2026, 10, 1)));
+    renameSync(i.keyFile, `${i.keyFile}.away`);
+    const saved = await runAndPrune(first);
+    expect(saved).toMatchObject({ outcome: "not-proven", code: "key-missing" });
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    renameSync(`${i.keyFile}.away`, i.keyFile);
+    writeFileSync(clock, String(Date.UTC(2026, 10, 2)));
+    const full = trigger === "low space";
+    const foreign = runOwn(ours("2026-11-02"), "12345678");
+    if (full) writeFileSync(join(i.dest, foreign), "other file");
+    const s = await boot(i, { MURAGE_TEST_BACKUP_CLOCK: clock, MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_FILL_CLAIM: "ok",
+      ...(full ? { MURAGE_TEST_BACKUP_DISK: "drive:1" } : {}) }, FROZEN);
+    const last = await runAndPrune(s);
+    expect(last).toMatchObject({ outcome: "failed", code: full ? expect.stringMatching(/^NO_SPACE_DRIVE:/) : "NAME_TAKEN" });
+    expect(s.log()).toContain(`backup prune done id=${last.id}`);
+    const file = join(i.dest, saved.file);
+    expect([existsSync(file) && openArchive(file, i.keyFile).has("MURAGE-BACKUP-2.json"), listed(i.dest).length]).toEqual([true, earlier ? 3 : 2]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("W11 a foreign name cannot retire old copies when the recorded file changed", async () => {
+    const i = install(), first = await boot(i);
+    const proved = await runAndPrune(first);
+    expect(proved.outcome).toBe("proven");
+    await waitForExit(first.child, { signal: "SIGTERM" });
+    writeFileSync(join(i.dest, proved.file), "changed");
+    put(i.dest, [...days("2025-12-28", 10).map(d => ours(d)), ours("2025-12-28", "23-30", " NOT PROVEN")]);
+    const before = listed(i.dest), s = await boot(i, { MURAGE_BACKUP_AGE: "" });
+    const failed = await runAndPrune(s);
+    expect(failed.code).toBe("AGE_TOOL_MISSING");
+    expect(listed(i.dest)).toEqual(before);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("A5 a failed reservation look blocks publication", async () => {
+    const i = install();
+    const s = await boot(i, { MURAGE_TEST_NO_LINKS: i.dest, MURAGE_TEST_FILL_CLAIM: "EIO" }, FROZEN);
+    const last = await runAndPrune(s);
+    const file = listed(i.dest).find(n => n.endsWith(` ${last.id}.age`));
+    expect([last.outcome, last.code, file && sha(readFileSync(join(i.dest, file)))]).toEqual(["failed", "NAME_TAKEN", sha(Buffer.from("other file"))]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
   it("W11 N=1000 daily backups over 400 days: a proven run leaves the 7 newest days + 4 weeks (11), and every old 64-hex file, other key, master, foreign file, link, subfolder and empty name; a second run the same day replaces today's", async () => {
     const i = install(), other = key() === "0000" ? "0001" : "0000";
     const span = days("2025-12-28", 400); // 2025-12-28 is a Sunday
@@ -1211,6 +1625,8 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     const untouched = [...Array.from({ length: 6 }, (_, n) => `${createHash("sha256").update(`old-${n}`).digest("hex")}.age`),
       ours("2025-12-28", "23-00", "", other), ours("2025-12-28", "10-00", "", other), `Murage master backup 2025-01-05 10-00 (key ${key()}).age`, "fixture-notes.txt"];
     put(i.dest, untouched);
+    recordProof(i, ours("2025-12-28"));
+    untouched.push(ours("2025-06-01", "12-00", " NOT PROVEN"));
     mkdirSync(join(i.dest, ours("2025-01-01", "09-00"))); symlinkSync("fixture-notes.txt", join(i.dest, ours("2025-12-26", "23-30")));
     writeFileSync(join(i.dest, ours("2025-12-27", "23-30")), ""); // an empty run-id claim: never counted, never removed
     untouched.push(ours("2025-01-01", "09-00"), ours("2025-12-26", "23-30"), ours("2025-12-27", "23-30"));
@@ -1227,12 +1643,13 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
-  it("W11 N=10 and a run that FAILED: the prune still runs; 7 days + 1 week kept, the newest NOT PROVEN (newer than every proven) kept, older ones gone", async () => {
+  it("W11 N=10 and a run that FAILED: the prune still runs; 7 days + 1 week kept, both newer and older NOT PROVEN files kept", async () => {
     const i = install();
     put(i.dest, [...days("2025-12-28", 10).map(d => ours(d)), ours("2025-12-28", "23-30", " NOT PROVEN"), ours("2025-12-20", "12-00", " NOT PROVEN")]);
+    recordProof(i, ours("2025-12-28"));
     const s = await boot(i, { MURAGE_BACKUP_AGE: "" });
     const last = await runAndPrune(s);
-    expect(listed(i.dest)).toEqual([...days("2025-12-28", 7).map(d => ours(d)), ours("2025-12-21"), ours("2025-12-28", "23-30", " NOT PROVEN")].sort());
+    expect(listed(i.dest)).toEqual([...days("2025-12-28", 7).map(d => ours(d)), ours("2025-12-21"), ours("2025-12-28", "23-30", " NOT PROVEN"), ours("2025-12-20", "12-00", " NOT PROVEN")].sort());
     expect([last?.outcome, last?.code]).toEqual(["failed", "AGE_TOOL_MISSING"]);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
@@ -1241,6 +1658,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     const i = install();
     const later = [...days("2099-01-04", 7), "2098-11-01", "2098-10-01", "2098-09-01", "2098-08-01"].map(d => ours(d));
     put(i.dest, [...later, ours("2098-08-01", "10-00")]);
+    recordProof(i, ours("2099-01-04"));
     const s = await boot(i);
     const last = await runAndPrune(s);
     expect(listed(i.dest)).toEqual([...later, last?.file].sort());
@@ -1252,6 +1670,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     const i = install();
     const later = [...days("2099-01-04", 7), "2098-11-01", "2098-10-01", "2098-09-01", "2098-08-01"].map(d => ours(d));
     put(i.dest, [...later, ours("2098-08-01", "10-00")]);
+    recordProof(i, ours("2099-01-04"));
     rmSync(i.keyFile);
     const s = await boot(i);
     const last = await runAndPrune(s);
@@ -1266,6 +1685,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     const names = [ours("2025-12-28"), ours("2025-12-28", "10-00"), ours("2025-12-28", "09-00")]; // 09-00 is outside the keep set
     put(inner, names);
     writeFileSync(join(i.control, "backup-status.json"), JSON.stringify({ setup: { on: true, folder: link, recipient: keys.recipient, keyFile: i.keyFile } }));
+    recordProof({ ...i, dest: link }, names[0]);
     const s = await boot(i);
     const last = await runAndPrune(s);
     expect(listed(inner)).toEqual([...names].sort());
@@ -1276,7 +1696,9 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
   it("W11 names the publisher can never write (a 32nd day, hour 24, ' (0)') are not OURS: never removed and never take a keep place (Astra on 1862233eb0 H2)", async () => {
     const i = install();
     const names = [...days("2025-12-28", 7).map(d => ours(d)), ours("2025-12-32"), ours("2025-12-28", "24-00"), ours("2025-12-27", "23-00", " (0)"), ours("2025-12-28", "23-00", " (0999)"), ours("2025-12-28", "23-00", " (0998)")];
-    put(i.dest, names);
+    put(i.dest, [...names, ours("2025-12-28", "10-00"), ours("2025-12-28", "09-00")]);
+    names.push(ours("2025-12-28", "10-00"));
+    recordProof(i, ours("2025-12-28"));
     const s = await boot(i, { MURAGE_BACKUP_AGE: "" });
     const last = await runAndPrune(s);
     expect(listed(i.dest)).toEqual([...names].sort());
@@ -1287,6 +1709,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: after every run th
     const i = install(), inner = join(i.data, "workspaces", "fixture-inside");
     const names = [ours("2025-12-28"), ours("2025-12-28", "10-00"), ours("2025-12-28", "09-00")]; // 09-00 is outside the keep set
     mkdirSync(inner); put(inner, names); put(i.dest, names);
+    recordProof(i, names[0]);
     const s = await boot(i, { MURAGE_BACKUP_AGE: "", MURAGE_TEST_BACKUP_PRUNE_HOLD_MS: "4000" });
     const id = (await s.api("/api/backup/run", {})).body?.id as string;
     await until(async () => s.log().includes(`backup prune hold id=${id}`) || undefined, 20_000);
@@ -1317,6 +1740,43 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
   /** The tick's own fields are in the status file only (the S4 line comes in a later push). */
   const onDisk = (i: ReturnType<typeof install>) => JSON.parse(readFileSync(join(i.control, "backup-status.json"), "utf8")) as Record<string, any>;
   const madrid = (d: number, h: number, m = 0) => Date.UTC(2026, 11, d, h - 1, m); // December: Madrid = UTC+1
+
+  it.each([["README.md", "readme.md"], ["Report 10:30.md"], ["cafe\u0301.md"]])("daily proof preserves workspace names including %s", async (name, other?: string) => {
+    const i = install(), folder = join(i.data, "workspaces");
+    writeFileSync(join(folder, name), "first");
+    if (other && !existsSync(join(folder, other))) writeFileSync(join(folder, other), "second");
+    const s = await tickBoot(i, madrid(2, 10));
+    const last = await ended(s, 1);
+    expect(last).toMatchObject({ outcome: "proven", reason: "daily" });
+    const files = openArchive(join(i.dest, last!.file), i.keyFile);
+    expect(files.get(`workspaces/${name}`)?.toString()).toBe("first");
+    if (other && readdirSync(folder).includes(other)) expect(files.get(`workspaces/${other}`)?.toString()).toBe("second");
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("returning the key proves compressed work without unpacking it to scratch", async () => {
+    const i = install();
+    renameSync(i.keyFile, i.keyFile + ".away");
+    writeFileSync(join(i.data, "workspaces", "large.bin"), Buffer.alloc(32 * 1024 ** 2));
+    // A scratch file may grow to 8 MiB, enough for each database and the compressed readback.
+    const limit = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const write = fs.writeSync;
+      fs.writeSync = function(fd, ...args) {
+        if (fs.fstatSync(fd).size >= 8 * 1024 ** 2) throw Object.assign(Error("full"), { code: "ENOSPC" });
+        return write(fd, ...args);
+      };
+      syncBuiltinESMExports();`;
+    const s = await tickBoot(i, madrid(2, 10), { NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(limit) });
+    const first = await ended(s, 1);
+    expect(first).toMatchObject({ outcome: "not-proven", code: "key-missing" });
+    renameSync(i.keyFile + ".away", i.keyFile);
+    const proved = await ended(s, 2);
+    expect(proved).toMatchObject({ outcome: "proven", proof: true });
+    expect(sha(readFileSync(join(i.dest, proved!.file)))).toBe(sha(readFileSync(join(i.dest, first!.file))));
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
 
   it("W7 a run that FAILED: the next automatic try is at least 1 h later, at most 4 a day, and day 2 starts fresh and ends proven", async () => {
     const i = install(); rmSync(i.dest, { recursive: true });
@@ -1388,7 +1848,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
-  it("W22 the key file returns mid-day: ONLY the proof is run on today's NOT PROVEN file, which is renamed proven; no new backup that day", async () => {
+  it("W22 the key file returns mid-day: ONLY the proof is run on today's NOT PROVEN file, which gets a proven copy; no new backup that day", async () => {
     const i = install(); renameSync(i.keyFile, `${i.keyFile}.away`);
     const t0 = madrid(2, 10), s = await tickBoot(i, t0);
     const first = await ended(s, 1);
@@ -1398,11 +1858,13 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     expect(count(s.log(), "backup run start")).toBe(1);
     renameSync(`${i.keyFile}.away`, i.keyFile);
     const proved = await ended(s, 2);
-    const name = first!.file.replace(" NOT PROVEN.age", ".age"), left = await one(i.dest); // the old name goes with the prune after the run
-    expect([proved?.outcome, proved?.proof, proved?.file, left]).toEqual(["proven", true, name, [name]]);
+    const name = first!.file.replace(" NOT PROVEN.age", ".age"), left = await filesAfterCleanup(i.dest, 2);
+    expect([proved?.outcome, proved?.proof, proved?.file, left]).toEqual(["proven", true, name, [first!.file, name].sort()]);
     expect([sha(readFileSync(join(i.dest, name))), onDisk(i).lastProven?.file]).toEqual([ino, name]);
+    expect(sha(readFileSync(join(i.dest, first!.file)))).toBe(ino);
+    expect(Object.keys(onDisk(i).pruneProofs)).toEqual([name]);
     clockAt(i, t0 + 9 * HOUR); await settle();
-    expect([count(s.log(), "backup run start"), count(s.log(), "proof-only"), readdirSync(i.dest)]).toEqual([2, 1, [name]]);
+    expect([count(s.log(), "backup run start"), count(s.log(), "proof-only"), readdirSync(i.dest).sort()]).toEqual([2, 1, [first!.file, name].sort()]);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
@@ -1442,7 +1904,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
-  it("W22 the key file returns while the drive is away: the proof-only run fails at the folder, is tried again after the hour, and the file is renamed proven", async () => {
+  it("W22 the key file returns while the drive is away: the proof-only run fails at the folder, is tried again after the hour, and the file gets a proven copy", async () => {
     const i = install(); renameSync(i.keyFile, `${i.keyFile}.away`);
     const t0 = madrid(2, 10), s = await tickBoot(i, t0);
     const first = await ended(s, 1);
@@ -1454,8 +1916,8 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     clockAt(i, t0 + HOUR + 59 * MIN); await settle();
     expect(count(s.log(), "backup run start")).toBe(2);
     clockAt(i, t0 + 2 * HOUR + 2 * MIN);
-    const proved = await ended(s, 3), name = first!.file.replace(" NOT PROVEN.age", ".age"), left = await one(i.dest);
-    expect([proved?.outcome, proved?.proof, proved?.file, left, count(s.log(), "proof-only")]).toEqual(["proven", true, name, [name], 2]);
+    const proved = await ended(s, 3), name = first!.file.replace(" NOT PROVEN.age", ".age"), left = await filesAfterCleanup(i.dest, 2);
+    expect([proved?.outcome, proved?.proof, proved?.file, left, count(s.log(), "proof-only")]).toEqual(["proven", true, name, [first!.file, name].sort(), 2]);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
@@ -1511,7 +1973,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     // The whole copy is on the drive (held right after it); one byte of it changes in place, the same file, as a bad drive returns it.
     const copy = await until(async () => { const n = readdirSync(i.dest).find(f => f.endsWith(".partial")); return n && statSync(join(i.dest, n)).size === size ? join(i.dest, n) : undefined; });
     const bytes = readFileSync(copy!); bytes[bytes.length >> 1] ^= 0xff; writeFileSync(copy!, bytes, { flag: "r+" });
-    const proved = await ended(s, 2), left = await one(i.dest);
+    const proved = await ended(s, 2), left = await filesAfterCleanup(i.dest, 1);
     expect([proved?.outcome, proved?.proof, proved?.code, proved?.file]).toEqual(["not-proven", true, "the backup does not open with your key", first?.file]);
     expect([left, onDisk(i).lastProven]).toEqual([[first?.file], undefined]);
     clockAt(i, t0 + 2 * HOUR + 2 * MIN);
@@ -1592,6 +2054,24 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     expect([held, failed?.outcome, failed?.step, onDisk(i).lastProven, /backup run unmoved id=\S+ code=(\w+)/.exec(s.log())?.[1]]).toEqual([true, "failed", "naming", undefined, "ENOTDIR"]);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
+
+  it("W22 a failed reservation look blocks the move off a damaged name", async () => {
+    const i = install(), t0 = madrid(2, 10);
+    renameSync(i.keyFile, `${i.keyFile}.away`);
+    const s = await boot(i, { MURAGE_TEST_BACKUP_CLOCK: clockAt(i, t0), MURAGE_TEST_BACKUP_TICK_MS: "100",
+      MURAGE_TEST_BACKUP_HOLD_STEP: "reading", MURAGE_TEST_BACKUP_HOLD_MS: "4000", MURAGE_TEST_FILL_CLAIM: "EIO" }, FROZEN);
+    const first = await ended(s, 1);
+    expect(first?.code).toBe("key-missing");
+    const name = join(i.dest, first.file.replace(" NOT PROVEN.age", ".age"));
+    clockAt(i, t0 + HOUR); renameSync(`${i.keyFile}.away`, i.keyFile);
+    expect(await until(async () => existsSync(name) || undefined)).toBe(true);
+    writeFileSync(name, "damaged");
+    const failed = await ended(s, 2);
+    const claim = join(i.dest, runOwn(first.file, failed.id));
+    expect([failed.outcome, failed.code, s.log().includes(`backup run unmoved id=${failed.id} code=NAME_TAKEN`), existsSync(claim) && readFileSync(claim, "utf8")])
+      .toEqual(["failed", "PROVE_NAME", true, "other file"]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
 
   it("W22 the backup folder's path leads to another folder while a file is moved off the proven name: nothing in that folder is touched (ASTRA :14726)", async () => {
     const i = install(); renameSync(i.keyFile, `${i.keyFile}.away`);
@@ -1679,6 +2159,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S5 auto-prune: a name is removed 
     const i = install(), target = join(i.data, "workspaces", "note-1.md");
     const names = [ours("2025-12-28"), ours("2025-12-28", "10-00"), ours("2025-12-28", "09-00"), ours("2025-12-28", "08-00")]; // 08-00, 09-00 go
     put(i.dest, names);
+    recordProof(i, names[0]);
     const s = await boot(i, { MURAGE_BACKUP_AGE: "", MURAGE_TEST_BACKUP_PRUNE_HOLD_MS: "4000" });
     const id = (await s.api("/api/backup/run", {})).body?.id as string;
     await until(async () => s.log().includes(`backup prune hold id=${id}`) || undefined, 20_000);
@@ -1963,6 +2444,7 @@ describe.skipIf(!rawAgeHost)("q1026 S1.2 space on both disks: the daily folder i
   it("S1.2 the drive is full of old daily backups: they are pruned BEFORE anything is copied (the run's own prune), then the backup is proven", async () => {
     const i = install();
     put(i.dest, days("2025-12-28", 20).map(d => ours(d))); // the disk is exactly full: 0 bytes free
+    recordProof(i, ours("2025-12-28"));
     // KEEP 1 12-22..12-28; KEEP 2 the newest of the weeks of Mon 12-15 (12-21) and Mon 12-08 (12-14); the other 11 go.
     const kept = [...days("2025-12-28", 8), "2025-12-14"].map(d => ours(d)).sort();
     const s = await boot(i, { MURAGE_TEST_BACKUP_DISK: `drive:${20 * BIG}`, MURAGE_TEST_BACKUP_HOLD_STEP: "archive", MURAGE_TEST_BACKUP_HOLD_MS: "5000" });
@@ -2004,6 +2486,8 @@ describe.skipIf(!rawAgeHost)("q1026 S1.2 space on both disks: the daily folder i
     const i = install(), folder = join(i.parent, "master-folder"); mkdirSync(folder);
     const files = days("2025-12-28", 20).map(d => ours(d)).sort();
     put(folder, files); // exactly full: 0 bytes free; the same prune would free 11 of them
+    put(i.dest, [ours("2025-12-28")]);
+    recordProof({ ...i, dest: folder }, ours("2025-12-28"));
     const s = await boot(i, { MURAGE_TEST_BACKUP_DISK: `drive:${20 * BIG}` });
     const id = (await s.api("/api/backup/run", { reason: "master", folder })).body?.id as string;
     const last = await until(async () => { const r = (await statusOf(s))?.lastRun; return r?.id === id ? r : undefined; }, 150_000);
@@ -2042,7 +2526,8 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S9 upgrade from 1.0.25: the first
     expect([files.length, DATED.test(files[0] ?? ""), files[0]?.includes(`(key ${backupKeyName(keys.recipient)})`)]).toEqual([1, true, true]);
     expect([onDisk(i).setup, existsSync(join(i.control, "backup-coordinator.json")), count(s.log(), "reason=daily")]).toEqual([{ on: true, folder: i.dest, recipient: keys.recipient, keyFile: i.keyFile, since: madrid(4, 10) }, true, 1]);
     // Nothing of the parked job came across, and the next start does not adopt again.
-    expect(Object.keys(onDisk(i)).filter(k => !["setup", "lastRun", "lastProven", "triesToday", "dueSince"].includes(k))).toEqual([]);
+    expect(Object.keys(onDisk(i)).filter(k => !["setup", "lastRun", "lastProven", "triesToday", "dueSince"].includes(k))).toEqual(["pruneProofs"]);
+    expect(Object.keys(onDisk(i).pruneProofs)).toEqual(files);
     await waitForExit(s.child, { signal: "SIGTERM" });
     const again = await upBoot(i, JSON.stringify({ folder: join(i.parent, "elsewhere"), keyFile: i.keyFile, recipient: keys.recipient })); await settle();
     expect([onDisk(i).setup.folder, count(again.log(), "backup setup adopted")]).toEqual([i.dest, 0]);
@@ -2136,6 +2621,171 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
   const HELD = { ...WAIT, MURAGE_TEST_BACKUP_HOLD_STEP: "snapshot", MURAGE_TEST_BACKUP_HOLD_MS: "120000" };
   const statusOf = async (s: Awaited<ReturnType<typeof boot>>) => (await s.api("/api/backup/status")).body;
   const endOf = (s: Awaited<ReturnType<typeof boot>>, id: string, ms = 60_000) => until(async () => { const l = (await statusOf(s))?.lastRun; return l?.id === id ? l : undefined; }, ms);
+
+  it.each(["interrupted", "replaced", "complete", "linked"])("BACKUPPARTIAL restart after Quit (%s)", async state => {
+    const i = install();
+    writeFileSync(join(i.data, "workspaces", "sample.bin"), randomBytes(8 * 1024 * 1024));
+    // Model a desktop that terminates the cleanup child as the server exits.
+    const exit = 'if (process.argv[2] === "--backup-prune") process.exit(70)';
+    const s = await boot(i, { MURAGE_TEST_BACKUP_SLOW: "busy:400" }, ["--import", "data:text/javascript," + encodeURIComponent(exit)]);
+    const run = await s.api("/api/backup/run", {});
+    const file = join(i.dest, ".murage-backup-" + run.body!.id + ".partial");
+    expect(await until(async () => statSync(file).size > 0 || undefined)).toBe(true);
+    const archive = join(i.control, "work", "archive.age");
+    const complete = readFileSync(archive);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+    expect(statSync(file).size).toBeLessThan(complete.length);
+    if (state === "replaced") {
+      renameSync(file, file + ".moved");
+      writeFileSync(file, "other file");
+    }
+    if (state === "complete") writeFileSync(file, complete);
+    if (state === "linked") linkSync(file, file + ".link");
+    const before = readFileSync(file);
+    const finished = join(i.dest, "Murage backup.age");
+    writeFileSync(finished, complete);
+    const next = await boot(i);
+    const status = await statusOf(next);
+    expect([status?.lastRun?.id, status?.lastRun?.code, status?.running]).toEqual([run.body!.id, "SERVER_CLOSED", null]);
+    if (state === "interrupted") expect(await until(async () => !existsSync(file) || undefined, EMPTY_MS)).toBe(true);
+    else {
+      const control = join(i.control, "backup-status.json");
+      expect(await until(async () => !JSON.parse(readFileSync(control, "utf8")).partial || undefined, EMPTY_MS)).toBe(true);
+      expect(existsSync(file) && readFileSync(file).equals(before)).toBe(true);
+    }
+    expect(readFileSync(finished).equals(complete)).toBe(true);
+    await waitForExit(next.child, { signal: "SIGTERM" });
+  }, 120_000);
+
+  it("BACKUPPARTIAL a failed exclusive create cannot authorize cleanup", async () => {
+    const i = install();
+    const collision = `
+      import fs from "node:fs/promises";
+      const open = fs.open;
+      fs.open = async (path, flags, ...args) => {
+        if (flags === "wx" && String(path).endsWith(".partial")) await fs.writeFile(path, "other file");
+        return open(path, flags, ...args);
+      };
+      (await import("node:module")).syncBuiltinESMExports();`;
+    const s = await boot(i, {}, ["--import", "data:text/javascript," + encodeURIComponent(collision)]);
+    const run = await s.api("/api/backup/run", {});
+    const file = join(i.dest, ".murage-backup-" + run.body!.id + ".partial");
+    expect((await endOf(s, run.body!.id))?.code).toBe("EEXIST");
+    expect(await until(async () => s.log().includes(`backup prune done id=${run.body!.id}`) || undefined, EMPTY_MS)).toBe(true);
+    expect(existsSync(file) && readFileSync(file, "utf8")).toBe("other file");
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 120_000);
+
+  it.each(["copying", "readback", "proof", "frozen"])("QUITBOUND interrupts a long %s and reopens without a receipt", async phase => {
+    const i = install(), frozen = phase === "frozen";
+    // A copy taking at least 24 seconds, a slow decrypted stream, or a drive stuck opening the read-back.
+    writeFileSync(join(i.data, "workspaces", "sample.bin"), randomBytes((phase === "copying" ? 32 : 24) * 1024 * 1024));
+    const s = frozen ? await boot(i, { MURAGE_TEST_FROZEN_DRIVE:i.dest, MURAGE_TEST_FROZEN_OPS:"reads", MURAGE_TEST_FROZEN_MS:"120000" }, FROZEN)
+      : await boot(i, { MURAGE_TEST_BACKUP_SLOW: phase === "copying" ? "busy:1000" : phase === "readback" ? "drive:400" : "proof:1000" });
+    const run = await s.api("/api/backup/run", {});
+    const step = phase === "copying" ? phase : "proof";
+    expect(await until(async () => (await statusOf(s))?.running?.step === step || undefined)).toBe(true);
+    const partial = join(i.dest, ".murage-backup-" + run.body!.id + ".partial");
+    expect(await until(async () => statSync(partial).size > 0 || undefined)).toBe(true);
+    const back = join(i.control, "work", "read-back.age");
+    if (phase === "readback") expect(await until(async () => statSync(back).size > 0 || undefined)).toBe(true);
+    if (phase === "proof") expect(await until(async () => existsSync(join(i.control, "work", "proof.tar.gz")) && !existsSync(back) || undefined)).toBe(true);
+    if (phase === "copying") {
+      const first = statSync(partial).size;
+      await new Promise(resolve => setTimeout(resolve, 20_100));
+      expect(statSync(partial).size).toBeGreaterThan(first);
+      expect((await statusOf(s))?.running?.step).toBe("copying");
+    }
+    s.child.kill("SIGTERM");
+    const ended = await until(async () => s.child.exitCode === 0 || undefined, frozen ? 20_000 : 7_000);
+    if (!ended) await waitForExit(s.child, {signal:"SIGKILL"});
+    const next = await boot(i), status = await statusOf(next);
+    await waitForExit(next.child, {signal:"SIGTERM"});
+    expect([ended, status?.lastRun?.id, status?.lastRun?.step, status?.lastRun?.code, !!status?.lastProven, status?.running]).toEqual([true, run.body!.id, step, "SERVER_CLOSED", false, null]);
+    if (!frozen) expect(status?.lastRun?.outcome).toBe("failed");
+    expect(readdirSync(i.dest).some(name => name.endsWith(".age"))).toBe(false);
+  }, 120_000);
+
+  it("QUITBOUND a proven backup finishes naming on Quit", async () => {
+    // Deliver the worker's close message at the boundary between successful proof and publication.
+    const seam = `
+      import fs from "node:fs";
+      import {syncBuiltinESMExports} from "node:module";
+      import {basename} from "node:path";
+      if (process.argv[2] === "--backup-run-child") {
+        const remove = fs.rmSync;
+        fs.rmSync = (file, options) => {
+          remove(file, options);
+          if (basename(file) === "proof") process.emit("message", "quit");
+        };
+        syncBuiltinESMExports();
+      }`;
+    const i = install(), s = await boot(i, {}, ["--import", "data:text/javascript," + encodeURIComponent(seam)]);
+    const run = await s.api("/api/backup/run", {});
+    const last = await endOf(s, run.body!.id);
+    expect(last?.outcome).toBe("proven");
+    expect(openArchive(join(i.dest, last.file), i.keyFile).size).toBeGreaterThan(0);
+    await waitForExit(s.child, {signal:"SIGTERM"});
+  }, 120_000);
+
+  it("QUITBOUND a progressing full read over 20 seconds reuses the archive", async () => {
+    const i = install();
+    writeFileSync(join(i.data, "workspaces", "sample.bin"), randomBytes(1024 * 1024));
+    const seam = `
+      import fs from "node:fs";
+      import {syncBuiltinESMExports} from "node:module";
+      const open = fs.promises.open;
+      fs.promises.open = async (...args) => {
+        const handle = await open(...args);
+        if (!process.send && String(args[0]).endsWith(".age")) {
+          const stream = handle.createReadStream.bind(handle);
+          handle.createReadStream = async function* (opts) {
+            let count = 0;
+            for await (const chunk of stream(opts)) {
+              if (++count <= 3) await new Promise(resolve => setTimeout(resolve, 7100));
+              yield chunk;
+            }
+          };
+        }
+        return handle;
+      };
+      syncBuiltinESMExports();`;
+    const s = await boot(i, {}, ["--import", "data:text/javascript," + encodeURIComponent(seam)]);
+    const first = await s.api("/api/backup/run", {});
+    expect((await endOf(s, first.body!.id))?.outcome).toBe("proven");
+    const start = Date.now(), answer = await s.api("/api/backup/before-update", {});
+    expect([answer.body?.status, Date.now() - start > 20_000, count(s.log(), "backup run start")]).toEqual(["reused", true, 1]);
+    await waitForExit(s.child, {signal:"SIGTERM"});
+  }, 120_000);
+
+  it.each(["empty", "same size"])("BACKUPREUSECUT the updater replaces a changed archive (%s)", async change => {
+    const i = install(), s = await boot(i);
+    const first = await s.api("/api/backup/run", {});
+    const file = (await endOf(s, first.body!.id))?.file;
+    expect(file).toMatch(DATED);
+    const path = join(i.dest, file), bytes = readFileSync(path);
+    expect(openArchive(path, i.keyFile).size).toBeGreaterThan(0);
+    if (change === "empty") truncateSync(path);
+    else { bytes[Math.floor(bytes.length / 2)]! ^= 1; writeFileSync(path, bytes); }
+    const answer = await s.api("/api/backup/before-update", {});
+    expect(answer.body?.status).toBe("running");
+    const fresh = await endOf(s, answer.body!.id);
+    expect(fresh.outcome).toBe("proven");
+    expect(openArchive(join(i.dest, fresh.file), i.keyFile).size).toBeGreaterThan(0);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 240_000);
+
+  it("QUITWHILEBUSY close during an online snapshot leaves a verified backup", async () => {
+    const i = install(), s = await boot(i, { MURAGE_TEST_BACKUP_HOLD_STEP: "snapshot", MURAGE_TEST_BACKUP_HOLD_MS: "1800" });
+    const run = await s.api("/api/backup/run", {});
+    expect(await until(async () => (await statusOf(s))?.running?.step === "snapshot-rest" || undefined)).toBe(true);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+    const next = await boot(i), last = (await statusOf(next))?.lastRun;
+    const end = s.log().indexOf("backup run end id=" + run.body?.id);
+    expect([last?.id, last?.outcome, end >= 0 && end < s.log().indexOf("step=graceful-started")]).toEqual([run.body?.id, "proven", true]);
+    expect(openArchive(join(i.dest, last.file), i.keyFile).size).toBeGreaterThan(0);
+    await waitForExit(next.child, { signal: "SIGTERM" });
+  }, 240_000);
 
   it("S8 a backup proven today: the update's backup is reused at once, no run starts", async () => {
     const i = install(), s = await boot(i, WAIT);
@@ -2414,6 +3064,7 @@ describe.skipIf(!rawAgeHost).concurrent("online package import", () => {
     expect(await until(async () => steps().includes(step) || undefined)).toBe(true);
     const importing = s.api("/api/packages/import", { ...request, action: "import", archiveSha256: preview.body?.archiveSha256, reviewHash: preview.body?.reviewHash, acknowledgeWarnings: true });
     const journal = join(i.data, ".package-import-transaction", "journal.json");
+    const waitsForImport = mode === "listing" || mode === "archive";
     let during: string[] = [];
     try {
       expect(await Promise.race([until(async () => existsSync(fence + ".replaced") || undefined, 15_000), importing.then(r => [r.status, r.body?.error])])).toBe(true);
@@ -2424,8 +3075,14 @@ describe.skipIf(!rawAgeHost).concurrent("online package import", () => {
       expect(existsSync(join(i.data, "workspaces", id, "SOUL.md"))).toBe(false);
       if (mode !== "settled") {
         writeFileSync(fence + ".go", "");
-        await until(async () => existsSync(fence + ".elapsed") || (mode === "listing" && steps().includes("package-import")) || undefined, 10_000);
+        await until(async () => existsSync(fence + ".elapsed") || (waitsForImport && steps().includes("package-import")) || undefined, 10_000);
         during = steps();
+      }
+      for (const file of readdirSync(i.dest).filter(name => name.endsWith(".age"))) {
+        const published = openArchive(join(i.dest, file), i.keyFile);
+        const instruction = published.get(`workspaces/${id}/SOUL.md`);
+        expect(published.get("bots.json")?.includes(id)).toBe(instruction !== undefined);
+        if (instruction) expect(instruction.toString()).toContain(soul);
       }
     } finally { writeFileSync(fence + ".finish", ""); }
     const imported = await importing;
@@ -2440,8 +3097,10 @@ describe.skipIf(!rawAgeHost).concurrent("online package import", () => {
     const snapshot = files.length ? archive() : undefined;
     const elapsed = existsSync(fence + ".elapsed") ? Number(readFileSync(fence + ".elapsed")) : undefined;
     console.log(mode, during.at(-1), elapsed, result?.outcome, result?.code, { roster: snapshot?.get("bots.json")?.includes(id), soul: snapshot?.has(note) });
-    if (mode === "listing") {
-      expect([during.at(-1), result?.outcome, snapshot?.has(note)]).toEqual(["package-import", "proven", true]);
+    if (waitsForImport) {
+      expect([during.at(-1), elapsed, result?.outcome, result?.code, snapshot?.has(note)]).toEqual(["package-import", 0, "proven", undefined, true]);
+      expect(existsSync(join(i.control, "work"))).toBe(false);
+      expect((await s.api("/api/backup/status")).body?.lastProven?.file).toBe(result.file);
     } else {
       expect([result?.outcome, result?.code, files, during.at(-1), elapsed]).toEqual(["yielded", "PACKAGE_IMPORT", [], mode === "settled" ? undefined : "yielded", mode === "deadline" ? 300_000 : 0]);
       expect(existsSync(join(i.control, "work"))).toBe(false);
@@ -2455,7 +3114,7 @@ describe.skipIf(!rawAgeHost).concurrent("online package import", () => {
     const entries = archive();
     expect(entries.get("bots.json")?.includes(id)).toBe(true);
     expect(entries.get(note)?.toString()).toContain(soul);
-    expect(count(s.log(), "backup run end")).toBe(mode === "listing" ? 1 : 2);
+    expect(count(s.log(), "backup run end")).toBe(waitsForImport ? 1 : 2);
     expect([...entries.keys()].some(n => n.startsWith(".package-import-transaction"))).toBe(false);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 120_000);

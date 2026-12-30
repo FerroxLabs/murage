@@ -113,11 +113,11 @@ function rig({ exitOn = ["stdin", "stdin"] as Array<"stdin" | "SIGTERM" | "SIGKI
     env: { HOME: userData, PATH: "/usr/bin", DISPLAY: ":0", XDG_SESSION_TYPE: "x11", XDG_RUNTIME_DIR: runtimeRoot },
     inspect: async () => ({
       status: "ready", path: binary, fileIdentity: validateDriverCandidate(binary).fileIdentity, source: "environment",
-      driverVersion: "0.73.7", manifestSchema: "1", mcp: { command: binary, args: ["mcp"] }, doctor: { ok: true, probes: [], warnings: [] }, session,
+      driverVersion: "0.84.1", manifestSchema: "1", mcp: { command: binary, args: ["mcp"] }, doctor: { ok: true, probes: [], warnings: [] }, session,
     }),
     spawnProcess,
     probe: async (_socket: string, { childPid }: { childPid: number }) => (await probeHeld, probeFails) ? Promise.reject(Object.assign(new Error("Cua Driver could not start."), { code: "daemon-start-failed" })) : ({
-      metadata: { driver_version: "0.73.7", contract_version: "0.9.0", tools_list_schema_version: "1", capability_version: "1", mcp_protocol_version: "2025-06-18", pid: childPid, embedded: true, host_bundle_id: "com.murage.app" },
+      metadata: { driver_version: "0.84.1", contract_version: "0.9.0", tools_list_schema_version: "1", capability_version: "1", mcp_protocol_version: "2025-06-18", pid: childPid, embedded: true, host_bundle_id: "com.murage.app" },
       tools: ["click", "get_window_state", "list_apps", "type_text"],
     }),
     healthCheckIntervalMs: session === "wayland" ? 20 : 0,
@@ -143,10 +143,24 @@ function rig({ exitOn = ["stdin", "stdin"] as Array<"stdin" | "SIGTERM" | "SIGKI
     const end = Date.now() + ms;
     while (Date.now() < end && !until(runtime.getConnection())) await sleep(25);
   };
-  return { runtime, broker, log, children, spawnProcess, userData, calls, received, mainPosts, order, settle, loseHealth, failProbe, holdProbe, proxyDir: userData };
+  return { runtime, broker, state, log, children, spawnProcess, userData, calls, received, mainPosts, order, settle, loseHealth, failProbe, holdProbe, proxyDir: userData };
 }
 
 describe("SR18 Linux: a stuck computer claim comes back on its own once the daemon's exit is confirmed", () => {
+  it.each([false, true])("Stop names the active X11 generation once, kept connection %s", async kept => {
+    const r = rig();
+    const connection = decodeLinuxDescriptor(await r.runtime.enable())!;
+    const stop = new AbortController();
+    const spec = { ...proxy(r.proxyDir, "silent", G1, r.calls), env: connection.env };
+    const call = r.broker.dispatch(spec, "tools/call", { name: "drag" }, () => true, stop.signal,
+      kept ? { key: "turn", owner: "thread" } : undefined);
+    await vi.waitFor(() => expect(r.received()).toEqual([G1]));
+    stop.abort();
+    await expect(call).rejects.toMatchObject({ code: "cancelled", sent: true });
+    (r.children[0]!.die as () => void)();
+    expect(r.log.filter(entry => entry.type === "murage:cua-release").map(entry => entry.generation)).toEqual([G1]);
+  });
+
   it("W2: the proxy dies mid-action, the daemon lives: claim kept (0 calls received) until the daemon exits; withdrawn -> exit -> retired; the next action runs on G+1", async () => {
     const r = rig();
     await expect(r.runtime.enable()).resolves.toMatchObject({ status: "ready", generation: G1 });
@@ -318,5 +332,24 @@ describe("SR18 Linux: a stuck computer claim comes back on its own once the daem
     expect(r.order()).toEqual(["spawn:5000", "exit:5000", `retired:${G1}`]);
     await enabling;
     expect(r.spawnProcess).toHaveBeenCalledTimes(1);
+  }, 20_000);
+
+  it("only a restart Murage started is waited for: a daemon that dies on its own is not, and Disable leaves no wait", async () => {
+    const r = rig();
+    await r.runtime.enable();
+    (r.children[0]!.die as () => void)();
+    expect([r.state.withdrawnCause(G1), r.state.restart]).toEqual(["restart", undefined]);
+    await r.runtime.disable();
+    expect(r.state.restart).toBeUndefined();
+  }, 20_000);
+
+  it("a restart is announced from the stop until it has ended, ready or not", async () => {
+    const r = rig();
+    await r.runtime.enable();
+    const retried = r.runtime.retry();
+    expect(r.state.restart).toBe(G1);
+    r.failProbe(true);
+    await expect(retried).resolves.toMatchObject({ status: "error" });
+    expect(r.state.restart).toBeUndefined();
   }, 20_000);
 });

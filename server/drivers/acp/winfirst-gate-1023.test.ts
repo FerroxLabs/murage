@@ -70,6 +70,17 @@ const toldUnavailable = (records: { events: any[] }) => records.events.some(even
 const completion = (records: Awaited<ReturnType<typeof create>>, turnId: string) => records.until(e => e.type === "turn.completed" && e.turnId === turnId, 40_000);
 
 describe("1.0.23 winfirst (2): a first owner turn with a dead or late required mount answers with what is ready", () => {
+  it("a routine retries a late agents list before retiring the mount", async () => {
+    vi.stubEnv("FAKE_ACP_MCP_LIST", "all:ready");
+    vi.stubEnv("FAKE_ACP_MCP_LIST_READY_AFTER_MS", "900");
+    vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "500");
+    const records = await create();
+    const sent = await instance!.adapter.sendTurn({ ...turnFor(OWNER, ALIVE), background: true, usageFeature: "routine" });
+    const done = await completion(records, sent.turnId);
+    expect({ ok: done.type === "turn.completed" && done.ok, prompts: prompts().length, told: toldUnavailable(records) }).toEqual({ ok: true, prompts: 1, told: false });
+    expect(prompts()[0].params.prompt).not.toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("did not finish loading") })]));
+  }, 60_000);
+
   // One row per way a required (non-memory) mount can be unproven when the owner's turn reaches the gate.
   const OWNER_ROWS: Array<{ id: string; list: string; recoveryMs: string; agents: string[] }> = [
     { id: "W2-dead", list: "all:initializing", recoveryMs: "8000", agents: DIES },

@@ -1,3 +1,7 @@
+import { chatAnswers } from "../../testing/flux-turn-answers.ts";
+import { isBudgetReached, resetUnavailable } from "../../voice/voice-routes.ts";
+import { BLOCKED_SAID, EXPIRED_SAID, FLUX_KEY_ANSWERS, FUIGO_401, FUIGO_JANUARY } from "../../testing/flux-key-refusals.ts";
+
 import { fixtureEngineFence } from "../../testing/mcp-admission-fixture.ts";
 import { fencedTurnInput } from "../engine-input.ts";
 import { steerBusyDesk } from "../../project-card-executor.ts";
@@ -58,8 +62,10 @@ import { removeTempDirSync } from "../../testing/cleanup.ts";
 vi.hoisted(() => { process.env.MURAGE_ACP_SESSION_CONFIG_MS = "1500"; });
 
 import { ensureDirs, NATIVE_DIR } from "../../config.ts";
+import { skillLayers } from "../../bot-shapes.ts";
+import { loadBundledSkills } from "../../skill-library.ts";
 import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
-import { resetPathCacheForTests, restrictInstallScanDirsForTests } from "../../env-path.ts";
+import { captureOwnerEnv, resetPathCacheForTests, restrictInstallScanDirsForTests } from "../../env-path.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { recordAdmittedEvents as recordEvents, type EventRecorder } from "../../testing/admitted-events.ts";
 import { fixtureCredentialFingerprint } from "../../testing/fixture-dump.ts";
@@ -126,7 +132,7 @@ import { delimiter, join } from "node:path";
 const argv = process.argv.slice(2);
 const kind = argv.includes("--version") ? "version" : argv[0] === "models" ? "models" : "agent";
 // Explicit fields only; credentials are fixture-dump.ts fingerprints, never values.
-const PLAIN = ["FUIGO_CONFIG", "FUIGO_ALLOW_UPSTREAM_HOSTS", "PATH", "HOME", "FUIGO_HOME", "FUIGO_MEMORY", "FUIGO_CLAUDE_SKILLS_ENABLED", "FUIGO_CLAUDE_RULES_ENABLED", "FUIGO_CLAUDE_AGENTS_ENABLED", "FUIGO_CLAUDE_MCPS_ENABLED", "FUIGO_CLAUDE_HOOKS_ENABLED", "FUIGO_CLAUDE_SESSIONS_ENABLED", "FUIGO_CURSOR_SKILLS_ENABLED", "FUIGO_CURSOR_RULES_ENABLED", "FUIGO_CURSOR_AGENTS_ENABLED", "FUIGO_CURSOR_MCPS_ENABLED", "FUIGO_CURSOR_HOOKS_ENABLED", "FUIGO_CURSOR_SESSIONS_ENABLED", "FUIGO_CODEX_SKILLS_ENABLED", "FUIGO_CODEX_RULES_ENABLED", "FUIGO_CODEX_AGENTS_ENABLED", "FUIGO_CODEX_MCPS_ENABLED", "FUIGO_CODEX_HOOKS_ENABLED", "FUIGO_CODEX_SESSIONS_ENABLED", "FUIGO_AGENTS_SKILLS_ENABLED", "OPENAI_BASE_URL", "OPENAI_MODEL", "FUIGO_WEB_FETCH", "FUIGO_SUBAGENTS", "FUIGO_WORKFLOWS", "FUIGO_SCHEDULER_BACKGROUND_LOOPS", "FUIGO_GOAL", "FUIGO_ENVRC_TIMEOUT_SECS", "FUIGO_AGENT", "FUIGO_WORKSPACE_REWIND_GIT", "FUIGO_API_BASE_URL", "FUIGO_MODELS_BASE_URL"];
+const PLAIN = ["FUIGO_DEFAULT_MODEL", "FUIGO_CONFIG", "FUIGO_ALLOW_UPSTREAM_HOSTS", "PATH", "HOME", "FUIGO_HOME", "FUIGO_MEMORY", "FUIGO_CLAUDE_SKILLS_ENABLED", "FUIGO_CLAUDE_RULES_ENABLED", "FUIGO_CLAUDE_AGENTS_ENABLED", "FUIGO_CLAUDE_MCPS_ENABLED", "FUIGO_CLAUDE_HOOKS_ENABLED", "FUIGO_CLAUDE_SESSIONS_ENABLED", "FUIGO_CURSOR_SKILLS_ENABLED", "FUIGO_CURSOR_RULES_ENABLED", "FUIGO_CURSOR_AGENTS_ENABLED", "FUIGO_CURSOR_MCPS_ENABLED", "FUIGO_CURSOR_HOOKS_ENABLED", "FUIGO_CURSOR_SESSIONS_ENABLED", "FUIGO_CODEX_SKILLS_ENABLED", "FUIGO_CODEX_RULES_ENABLED", "FUIGO_CODEX_AGENTS_ENABLED", "FUIGO_CODEX_MCPS_ENABLED", "FUIGO_CODEX_HOOKS_ENABLED", "FUIGO_CODEX_SESSIONS_ENABLED", "FUIGO_AGENTS_SKILLS_ENABLED", "OPENAI_BASE_URL", "OPENAI_MODEL", "FUIGO_WEB_FETCH", "FUIGO_SUBAGENTS", "FUIGO_WORKFLOWS", "FUIGO_SCHEDULER_BACKGROUND_LOOPS", "FUIGO_GOAL", "FUIGO_ENVRC_TIMEOUT_SECS", "FUIGO_AGENT", "FUIGO_WORKSPACE_REWIND_GIT", "FUIGO_API_BASE_URL", "FUIGO_MODELS_BASE_URL"];
 const CREDENTIALS = ["FUIGO_API_KEY", "FUIGO_CODE_API_KEY", "FLUX_API_KEY", "MURAGE_FLUX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "XAI_API_KEY",
   ...Object.keys(process.env).filter((key) => /^MURAGE_LOCAL_[A-Z0-9_]+_API_KEY$/.test(key))];
 const fingerprint = (value) => createHash("sha256").update(value).digest("hex");
@@ -160,7 +166,7 @@ const order = (event) => {
 // turn waits for its MCP servers) or "new" (in the same write as the session/new answer).
 // The "mcp" change happens once per test, so a second send meets an engine that stays put.
 // FUIGO_FAKE_LOAD_COLD: the session/load answer lists no models, as an engine whose list cannot be loaded.
-const modelChange = () => ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: SID, update: { sessionUpdate: "model_changed", model_id: process.env.FUIGO_FAKE_MODEL_CHANGE } } });
+const modelChange = () => process.env.FUIGO_FAKE_SWITCH ? JSON.parse(process.env.FUIGO_FAKE_SWITCH) : ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: SID, update: { sessionUpdate: "model_changed", model_id: process.env.FUIGO_FAKE_MODEL_CHANGE } } });
 const mcpReady = (sessionId) => {
   if (sessionId === SID) mcpSettled = true;
   order("mcp-ready:" + sessionId);
@@ -520,6 +526,28 @@ afterEach(async () => {
   await removeTempDir(root);
 });
 
+it.each([
+  { mounts: ["phone", "phoneJobs"] },
+  { mounts: ["phoneJobs"] },
+  { mounts: [] },
+])("Fuigo tells the first turn about phone tools with $mounts mounted", async ({ mounts }) => {
+  const skill = loadBundledSkills(join(process.cwd(), "skills")).find(item => item.manifest.id === "phone-harness")!;
+  const [layer] = skillLayers([skill], { murageSkill: () => true, phoneMounted: true });
+  const integrations = Object.fromEntries(mounts.map(name => [name, { command: process.execPath, args: [IDLE_MCP, name], env: {} }]));
+  const events = await runTurn({ text: "Set a 1-minute timer on my phone", system: layer!.text, integrations });
+  expect(events.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+  const session = JSON.parse(readFileSync(join(dumps, "session.json"), "utf8"));
+  expect(session.mcpServers.map((server: { name: string }) => server.name).sort()).toEqual(mounts);
+  const shown = JSON.parse(readFileSync(join(dumps, "prompt.json"), "utf8")).prompt[0].text;
+  expect(shown).not.toContain("{{murage-tool:");
+  if (mounts.length) expect.soft(shown).not.toContain("Not available in this turn:");
+  else expect(shown).toContain("Not available in this turn: the owner's phone. Instructions that need them were left out.");
+  if (mounts.includes("phone")) {
+    expect(shown).toContain('Call use_tool with tool_name "phone__status" before the first action.');
+    expect(shown).toContain('Call use_tool with tool_name "phone__read_screen" before choosing a target');
+  } else expect(shown).not.toContain("phone__");
+});
+
 describe("engine commands", () => {
   // Verbatim shape of fuigo-shell's AvailableCommandsUpdate (agent-client-
   // protocol AvailableCommand: name, description, optional input.hint).
@@ -789,6 +817,144 @@ describe("fuigo model pick over the wire", () => {
     existsSync(join(dumps, file)) ? readFileSync(join(dumps, file), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   const orderOf = () => readFileSync(join(dumps, "order.log"), "utf8").trim().split("\n").map((l) => l.split(" ")[0]);
 
+  const pick = "flux-pinned-gpt-5";
+  const frame = (method: string, update: object) => ({ jsonrpc: "2.0", method, params: { sessionId: "fake-fuigo-session", update } });
+  const switched = frame("_fuigo/session_notification", { sessionUpdate: "model_auto_switched", previous_model_id: pick, new_model_id: "flux-standard", reason: "private detail" });
+  const chunk = frame("session/update", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "fixture answer" } });
+
+  it("carries the pick on session/new alongside the policy", async () => {
+    await runTurn({ model: pick });
+    expect(lines("session.json")[0]._meta?.modelId).toBe(pick);
+    expect(lines("set-model.log")[0].modelId).toBe(pick);
+    expect(orderOf()).toContain("prompt");
+  });
+
+  it("starts with the picked default even when the shell disagrees", async () => {
+    await runTurn({ model: pick, environment: { FUIGO_DEFAULT_MODEL: "flux-standard" } });
+    expect(dump("agent").env.FUIGO_DEFAULT_MODEL).toBe(pick);
+  });
+
+  it.each(["opening", "notification", "update", "load", "change"])("stops a picked turn on a live switch (%s)", async phase => {
+    const change = phase === "change" ? frame("session/update", { sessionUpdate: "model_changed", model_id: "flux-standard" })
+      : phase === "update" ? { ...switched, method: "session/update" } : switched;
+    const rec = await runTurn({ model: pick, resumeCursor: phase === "load" ? "fake-fuigo-session" : undefined, environment: {
+      ...(phase === "opening" ? { FUIGO_FAKE_NEW_LISTED: JSON.stringify([pick]), FUIGO_FAKE_MODEL_CHANGE_AT: "new", FUIGO_FAKE_SWITCH: JSON.stringify(change) } : {}),
+      FUIGO_FAKE_SCRIPT: JSON.stringify(phase === "opening" ? [chunk] : [change, chunk]),
+    } });
+    expect(rec.events.flatMap(e => e.type === "runtime.error" ? [e.message] : [])).toEqual([`Fuigo stopped because it could not use ${pick}.`]);
+    expect(rec.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: false }]);
+    expect(JSON.stringify(rec.events)).not.toContain("fixture answer");
+    expect(lines("prompts.log")).toHaveLength(phase === "opening" ? 0 : 1);
+  });
+
+  it.each(["session/update", "_fuigo/session_notification", "_fuigo/session/update", "_x.ai/session_notification", "model_changed"])(
+    "keeps text before the switch error and drops later text on %s", async method => {
+      const change = method === "model_changed" ? frame("session/update", { sessionUpdate: method, model_id: "flux-standard" })
+        : { ...switched, method };
+      const later = frame("session/update", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "later answer" } });
+      const rec = await runTurn({ model: pick, environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([chunk, change, later]) } });
+      expect(rec.events.filter(e => e.type === "runtime.error" || e.type === "item.completed" && e.itemType === "assistant_text"))
+        .toMatchObject([{ type: "item.completed", text: "fixture answer" }, { type: "runtime.error", message: `Fuigo stopped because it could not use ${pick}.` }]);
+      expect(rec.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: false, stopReason: "model_auto_switched" }]);
+      expect(JSON.stringify(rec.events)).not.toContain("later answer");
+    });
+
+  it.each(["foreign", "replay", "unchosen", "same"])("keeps the right answer (%s)", async phase => {
+    const change = phase === "same" ? frame("session/update", { sessionUpdate: "model_changed", model_id: pick })
+      : { ...switched, params: { ...switched.params, ...(phase === "foreign" ? { sessionId: "another" } : {}), _meta: { isReplay: phase === "replay" } } };
+    const rec = await runTurn({ model: phase === "unchosen" ? undefined : pick, environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([change, chunk]) } });
+    expect(rec.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: true }]);
+    expect(JSON.stringify(rec.events)).toContain("fixture answer");
+  });
+
+  it.each(["session/update", "_fuigo/session_notification"])("logs only the safe retry cause on %s", async method => {
+    const log = vi.spyOn(console, "info");
+    onTestFinished(() => { log.mockRestore(); });
+    const causes = ["dns error", "tcp connect error: Connection refused", "TLS handshake failed", "connection reset by peer", "private prose"];
+    const script = causes.map((cause, i) => frame(method, { sessionUpdate: "retry_state", type: "retrying", attempt: i + 1,
+      reason: "request for url (https://example.invalid/?access=private-value): " + cause + " private-message", message: "private-body" }));
+    const rec = await runTurn({ model: pick, environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([...script, chunk]) } });
+    expect.soft(log.mock.calls.flat().filter(line => String(line).startsWith("Fuigo retry: "))).toEqual(
+      ["name lookup", "connection", "TLS", "reset", "unknown"].map(cause => "Fuigo retry: " + cause));
+    expect(readFileSync(join(NATIVE_DIR, "t-fuigo.ndjson"), "utf8").match(/private-(?:value|message|body)/g)).toBeNull();
+    expect(rec.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: true }]);
+  });
+
+  it.each([
+    ["chatgpt/one", "one", true],
+    ["xai/two", "two", true],
+    ["chatgpt/one", "chatgpt/one", true],
+    ["chatgpt/one", "two", false],
+    ["xai/one", "chatgpt/one", false],
+    ["chatgpt/one", "One", false],
+    ["chatgpt/one", "one-more", false],
+    ["other/one", "one", false],
+  ] as const)("plan model confirmation for %s answered with %s", async (model, answer, accepted) => {
+    const rec = await runTurn({ model, environment: {
+      FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
+      FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: answer } } }),
+    } });
+    expect(lines("set-model.log")).toMatchObject([{ modelId: model }]);
+    expect(orderOf().includes("prompt")).toBe(accepted);
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: accepted });
+  });
+
+  it("a short plan answer cannot replace a configured wire id", async () => {
+    const model = "chatgpt/one";
+    writeFileSync(join(home, "config.toml"), '[model."chatgpt/one"]\nmodel = "other"\n');
+    const rec = await runTurn({ model, environment: {
+      FUIGO_HOME: home, FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
+      FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "one" } } }),
+    } });
+    expect(lines("set-model.log")).toMatchObject([{ modelId: model }]);
+    expect(orderOf()).not.toContain("prompt");
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+
+  it.skipIf(process.platform === "win32")("a short plan answer cannot confirm another account", async () => {
+    const shell = join(home, "shell"), model = "chatgpt/one";
+    mkdirSync(join(home, "other"));
+    writeFileSync(shell, '#!/bin/sh\nexport FUIGO_HOME="$FUIGO_HOME/other"\nexec /bin/sh -c "$4"\n', { mode: 0o755 });
+    vi.stubEnv("FUIGO_HOME", home);
+    resetPathCacheForTests();
+    try {
+      expect((await captureOwnerEnv({ shell })).env.FUIGO_HOME).toBe(join(home, "other"));
+      const rec = await runTurn({ model, environment: {
+        FUIGO_FAKE_MODELS: "- " + model, FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
+        FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "one" } } }),
+      } });
+      expect(dump("models").env.FUIGO_HOME).toBe(join(home, "other")); // the list is the one of the account a chat gets
+      expect(dump("agent").env.FUIGO_HOME).toBe(join(home, "other"));
+      expect(orderOf()).not.toContain("prompt");
+      expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    } finally { vi.unstubAllEnvs(); resetPathCacheForTests(); }
+  });
+
+  it.skipIf(process.platform === "win32")("a short plan answer cannot confirm the account of a list read before the login shell changed", async () => {
+    const shell = join(home, "shell"), model = "chatgpt/one";
+    mkdirSync(join(home, "other"));
+    const says = (folder: string) => writeFileSync(shell, `#!/bin/sh\nexport FUIGO_HOME='${folder}'\nexec /bin/sh -c "$4"\n`, { mode: 0o755 });
+    vi.stubEnv("FUIGO_HOME", home);
+    resetPathCacheForTests();
+    try {
+      says(join(home, "other"));
+      await captureOwnerEnv({ shell });
+      instance = await FuigoAgentDriver.create({ instanceId: "fuigo-test", displayName: "Fuigo", enabled: true, config: { cli: fakeCli, fullAuto: false }, environment: {
+        HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, FUIGO_FAKE_MODELS: "- " + model, FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
+        FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "one" } } }),
+      } });
+      says(home);
+      resetPathCacheForTests();
+      await captureOwnerEnv({ shell });
+      recorder = recordEvents(instance.adapter);
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "hi", model });
+      await recorder.until(e => e.type === "turn.completed");
+      expect([dump("models").env.FUIGO_HOME, dump("agent").env.FUIGO_HOME]).toEqual([join(home, "other"), home]);
+      expect(orderOf()).not.toContain("prompt");
+      expect(recorder.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    } finally { vi.unstubAllEnvs(); resetPathCacheForTests(); }
+  });
+
   it("sets the model after session/load, before the prompt, because -m is ignored on a loaded session", async () => {
     await runTurn({ model: "flux-auto", resumeCursor: "fake-fuigo-session" });
     expect(lines("loads.log")).toHaveLength(1);
@@ -939,6 +1105,23 @@ describe("fuigo model pick over the wire", () => {
 
   const overlayFile = (name: string, text: string) => { const path = join(home, name); writeFileSync(path, text); return path; };
   it.each([
+    { name: "inline", accepted: false, env: () => ({ FUIGO_CONFIG: '{"model":{"chatgpt/one":{"model":"one"}}}' }) },
+    { name: "TOML", accepted: false, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("plan.toml", '[model."chatgpt/one"]\nmodel = "one"\n') }) },
+    { name: "JSON", accepted: false, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("plan.json", '{"model":{"chatgpt/one":{"model":"one"}}}') }) },
+    { name: "other model", accepted: true, env: () => ({ FUIGO_CONFIG: '{"model":{"local":{"model":"local"}}}' }) },
+    { name: "other TOML model", accepted: true, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("plan.toml", '[model.local]\nmodel = "local"\n') }) },
+  ])("a short plan answer respects the selected model in an overlay ($name)", async ({ env, accepted }) => {
+    const model = "chatgpt/one";
+    const rec = await runTurn({ model, environment: {
+      ...env(), FUIGO_FAKE_NEW_LISTED: JSON.stringify([model]),
+      FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "one" } } }),
+    } });
+    expect(lines("set-model.log")).toMatchObject([{ modelId: model }]);
+    expect(orderOf().includes("prompt")).toBe(accepted);
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: accepted });
+  });
+
+  it.each([
     { name: "inline model", strict: true, env: () => ({ FUIGO_CONFIG: '{"model":{"flux-auto":{"model":"fixture-alias"}}}' }) },
     { name: "inline endpoints", strict: true, env: () => ({ FUIGO_CONFIG: '{"endpoints":{"fuigo_api_base_url":"http://127.0.0.1/v1"}}' }) },
     { name: "TOML file model", strict: true, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.toml", '[model."flux-auto"]\nmodel = "fixture-alias"\n') }) },
@@ -949,6 +1132,22 @@ describe("fuigo model pick over the wire", () => {
     { name: "TOML file without either", strict: false, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.toml", '[session]\ntitle_policy = "engine"\n') }) },
   ])("reads the Fuigo configuration overlay before a cold Flux Auto prompt ($name)", async ({ strict, env }) => {
     const rec = await runTurn({ model: "flux-auto", environment: { ...env(), FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: !strict });
+    expect(lines("set-model.log")).toHaveLength(strict ? 1 : 0);
+    expect(orderOf().includes("prompt")).toBe(!strict);
+  });
+
+  it.each([
+    { file: "managed_config.toml", text: '[model."flux-auto"]\nmodel = "fixture-alias"\n', strict: true },
+    { file: "requirements.toml", text: '[model."flux-auto"]\nmodel = "fixture-alias"\n', strict: true },
+    { file: "managed_config.toml", text: '[endpoints]\nfuigo_api_base_url = "http://127.0.0.1/v1"\n', strict: true },
+    { file: "requirements.toml", text: "[model", strict: true },
+    { file: "managed_config.toml", text: '[session]\ntitle_policy = "engine"\n', strict: false },
+  ])("reads the organization's $file beside config.toml before a cold Flux Auto prompt (strict: $strict)", async ({ file, text, strict }) => {
+    const configDir = join(home, "policy-settings");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, file), text);
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_HOME: configDir, FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
     expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: !strict });
     expect(lines("set-model.log")).toHaveLength(strict ? 1 : 0);
     expect(orderOf().includes("prompt")).toBe(!strict);
@@ -1226,6 +1425,27 @@ describe("fuigo credential — transformEnv, not applyTurnEnv", () => {
     } finally { vi.unstubAllEnvs(); delete process.env.FUIGO_API_BASE_URL; delete process.env.FUIGO_MODELS_BASE_URL; }
   });
 
+  it.each<{ name: string; model: string; environment: Record<string, string>; config: string; policy?: string; address: string | undefined }>([
+    { name: "managed endpoints", model: "flux-auto", environment: {}, policy: "managed_config.toml", config: "[endpoints]\n", address: undefined },
+    { name: "required model", model: "flux-auto", environment: {}, policy: "requirements.toml", config: '[model."flux-auto"]\nmodel = "fixture"\n', address: undefined },
+    { name: "Flux Auto", model: "flux-auto", environment: {}, config: "", address: FLUX_OPENAI_BASE },
+    { name: "Flux Auto on a Flux address of the owner's", model: "flux-auto", environment: { FUIGO_API_BASE_URL: "https://api-staging.fluxrouter.ai/v1" }, config: "", address: "https://api-staging.fluxrouter.ai/v1" },
+    { name: "a chosen model", model: "flux-fast", environment: {}, config: "", address: undefined },
+    { name: "another host", model: "flux-auto", environment: { FUIGO_API_BASE_URL: "https://somewhere-else.example/v1" }, config: "", address: undefined },
+    { name: "a list address of the owner's", model: "flux-auto", environment: { FUIGO_MODELS_LIST_URL: "https://somewhere-else.example/list" }, config: "", address: undefined },
+    { name: "endpoints in the owner's configuration", model: "flux-auto", environment: {}, config: '[endpoints]\nmodels_base_url = "https://somewhere-else.example/v1"\n', address: undefined },
+    { name: "a model entry of the owner's", model: "flux-auto", environment: {}, config: '[model."flux-auto"]\nmodel = "fixture-alias"\n', address: undefined },
+    { name: "an overlay of the owner's", model: "flux-auto", environment: { FUIGO_CONFIG: '{"endpoints":{}}' }, config: "", address: undefined },
+    { name: "a configuration that cannot be read", model: "flux-auto", environment: {}, config: "[endpoints\n", address: undefined },
+  ])("a desktop names the model list address for Flux Auto only, never over the owner's own setup ($name)", async ({ model, environment, config, policy, address }) => {
+    const configDir = join(fixtureBotFolder(), "engine-settings");
+    mkdirSync(configDir, { recursive: true });
+    onTestFinished(() => rmSync(configDir, { recursive: true, force: true }));
+    writeFileSync(join(configDir, policy ?? "config.toml"), config);
+    await runTurn({ model, environment: { ...environment, FUIGO_HOME: configDir } });
+    expect(dump("agent").env.FUIGO_MODELS_BASE_URL).toBe(address);
+  });
+
   it("pointFuigoAtFlux replaces every casing of both base names on Windows", () => {
     const env: Record<string, string | undefined> = { Fuigo_Api_Base_Url: "http://127.0.0.1:9", FUIGO_MODELS_BASE_URL: "x" };
     pointFuigoAtFlux(env, "win32");
@@ -1287,6 +1507,8 @@ describe("fuigo auth gate", () => {
     writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
     const events = await runTurn({ model: "flux-auto" });
     expect(events.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(events.events.filter(e => e.type === "runtime.error" || e.type === "request.opened" || e.type === "question.async")).toEqual([]);
+    expect(JSON.parse(readFileSync(join(dumps, "prompts.log"), "utf8")).prompt).toEqual([{ type: "text", text: `${TURN_ASK_FENCE_RULES}\n\nhi` }]);
     expect(existsSync(join(dumps, "agent.json"))).toBe(true);
   });
 
@@ -1337,6 +1559,27 @@ describe("fuigo catalog", () => {
     expect(ids).not.toContain("flux-voice-fast");
   });
 
+  // The picker says Flux credit for a bare name only while Fuigo sends it to Flux Router on Murage's key. The owner's own settings can
+  // send it elsewhere; what they say is read here, and settings that cannot be followed count for every name.
+  it.each([
+    ["no settings of their own", "", {}, undefined],
+    ["other settings, and Flux named as the host", '[ui]\ntheme = "dark"\n[endpoints]\nfuigo_api_base_url = "https://api.fluxrouter.ai/v1"\n', {}, undefined],
+    ["Murage's own entries for local servers", '[model."murage-local-ollama-x-1"]\nmodel = "x"\nbase_url = "http://127.0.0.1:11434/v1"\n', {}, undefined],
+    ["entries for two names", '[model."flux-fixture"]\nmodel = "x"\nbase_url = "https://gateway.example/v1"\nenv_key = "OWN_KEY"\n[model."gpt-5.6"]\nmodel_provider = "own"\n', {}, ["flux-fixture", "gpt-5.6"]],
+    ["another host for everything", '[endpoints]\nfuigo_api_base_url = "https://gateway.example/v1"\n', {}, "all"],
+    ["another host in the engine's environment", "", { FUIGO_API_BASE_URL: "https://gateway.example/v1" }, "all"],
+    ["Flux in the environment over another host in the file", '[endpoints]\nfuigo_api_base_url = "https://gateway.example/v1"\n', { FUIGO_API_BASE_URL: "https://api.fluxrouter.ai/v1" }, undefined],
+    ["an extra settings text that names models", "", { FUIGO_CONFIG: '{"model":{"flux-auto":{"base_url":"https://gateway.example/v1"}}}' }, "all"],
+    ["an extra settings file that is not there", "", { FUIGO_CONFIG_PATH: "/nonexistent/overlay.toml" }, "all"],
+    ["a file that cannot be read as settings", '[model."flux-fixture"\n', {}, "all"],
+  ] as const)("the list says which names the owner's settings send to another service: %s", async (_name, settings, environment, expected) => {
+    mkdirSync(join(home, ".fuigo"), { recursive: true });
+    if (settings) writeFileSync(join(home, ".fuigo", "config.toml"), settings);
+    instance = await FuigoAgentDriver.create({ instanceId: "fuigo-other-service", displayName: "Fuigo", environment: { HOME: home, FUIGO_FAKE_DUMP_DIR: dumps, ...environment }, enabled: true, config: { cli: fakeCli, fullAuto: false } });
+    expect(instance.models.options.map((o) => o.id)).toContain("claude-opus-5");
+    expect(instance.models.otherService).toEqual(expected);
+  });
+
   it("keeps the static tier list when the CLI cannot answer", async () => {
     process.env.FUIGO_FAKE_MODELS = "You are not authenticated.\n";
     instance = await FuigoAgentDriver.create({
@@ -1382,6 +1625,16 @@ describe("fuigo never aims a credential that is not a Flux key at Flux", () => {
       expect(instance.models.options.map((o) => o.id)).not.toContain("gemini-pro");
     });
   }
+
+  it("a Fuigo file alone does not confirm sign-in", async () => {
+    delete process.env.FLUX_API_KEY;
+    mkdirSync(join(home, ".fuigo"), { recursive: true });
+    writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
+    instance = await create();
+    const status = await instance.snapshot();
+    expect(status).toMatchObject({ state: "available", authUnverified: true });
+    expect(status.authenticated).toBeUndefined();
+  });
 
   it("runs no catalog spawn at all when there is no key", async () => {
     delete process.env.FLUX_API_KEY;
@@ -2139,6 +2392,12 @@ describe("steer (fuigo/interject)", () => {
     return instance.adapter;
   }
 
+  it("keeps the default session control separate", async () => {
+    const adapter = await startHeld({ FUIGO_FAKE_HOLD_MS: "1500" });
+    await adapter.interruptTurn("t-fuigo");
+    expect(JSON.parse(readFileSync(join(dumps, "cancels.log"), "utf8"))).toEqual({ sessionId: "fake-fuigo-session" });
+  });
+
   it("declares queueing and steer for Fuigo only", async () => {
     instance = await FuigoAgentDriver.create({ instanceId: "fuigo-test", displayName: "Fuigo", enabled: true, environment: { HOME: home }, config: { cli: fakeCli, fullAuto: false } });
     expect(instance.adapter.capabilities.queueing).toBe(true);
@@ -2685,6 +2944,7 @@ describe("1.0.18 (f): a Flux refusal in Fuigo's own retry notice is sent exactly
     const rec = await turn([retrying(FREE_CAP, 1)]);
     expect(log("prompts.log")).toHaveLength(1);
     expect(log("cancels.log")).toHaveLength(1);
+    expect(JSON.parse(log("cancels.log")[0]!)).toEqual({ sessionId: SID });
     expect(rec.events.find((e) => e.type === "runtime.error")).toMatchObject({ gatewayCode: "free_cap_reached" });
     expect(rec.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
     expect(rec.events.filter((e) => e.type === "turn.completed")).toHaveLength(1);
@@ -2697,6 +2957,59 @@ describe("1.0.18 (f): a Flux refusal in Fuigo's own retry notice is sent exactly
     expect(rec.events.find((e) => e.type === "runtime.error")).toMatchObject({ gatewayCode: "hourly_burn_limit" });
     expect(rec.events.find((e) => e.type === "runtime.error")).not.toHaveProperty("gatewayResetsAt");
     expect(rec.events.filter((e) => e.type === "turn.completed")).toHaveLength(1);
+  });
+
+  it.each(chatAnswers.filter(a => a.status !== 500))("Fuigo answer: $name", async ({ status, headers, body, reason }) => {
+    resetUnavailable();
+    const { message, type } = body.error;
+    // Fuigo 1.0.54 passes the first line and the hold reason, dropping provider_specific_fields.
+    const lead = status === 401 ? `Unauthorized (401) from ${FLUX_OPENAI_BASE}/chat/completions`
+      : `API error (status ${status} ${status === 400 ? "Bad Request" : status === 402 ? "Payment Required" : "Forbidden"})`;
+    const upstream = { http_status: status, hold_reason: new Headers(headers).get("x-flux-hold-reason") ?? undefined,
+      type: type !== "None" ? type : status === 401 ? "authentication_error" : undefined };
+    const data = { message: `${lead}: ${type}: ${message}\n\n  Model:     flux-auto`, upstream,
+      ...(status === 401 ? { error_kind: "auth" } : { http_status: status, error_kind: "api" }) };
+    const error = { code: -32000, message: "Internal error", data };
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_REFUSAL: JSON.stringify({ error }) } });
+    expect(rec.events.filter(e => e.type === "runtime.error").map(e => e.fluxDecision)).toEqual([{ reason, action: "STOP", wait: "-" }]);
+    if (["creditReview", "unresolved", "accountDisputed", "creditHold"].includes(reason)) {
+      expect(rec.events.find(e => e.type === "runtime.error")?.providerError).toMatchObject({ kind: "payment", httpStatus: 402 });
+      expect(isBudgetReached({ via: "flux", label: "Flux", baseUrl: FLUX_OPENAI_BASE, key: FLUX_KEY, model: "" })).toBe(false);
+    }
+  });
+
+  // FLUXKEYWORDS: January's answers as Fuigo really passes them on: no code, only Flux's sentence.
+  it.each(["1.0.53", "1.0.54"].flatMap(version => ([["januaryExpired", "keyExpired"], ["januaryBlocked", "keyBlocked"]] as const).map(([name, reason]) => [name, version, reason] as const)))("%s through Fuigo %s is named", async (name, version, reason) => {
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_REFUSAL: JSON.stringify({ error: FUIGO_JANUARY(FLUX_KEY_ANSWERS[name].body.error.message, version) }) } });
+    const errors = rec.events.filter((e) => e.type === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ fluxDecision: { reason, action: "STOP", wait: "-" } });
+  });
+  // FLUXKEYWORDS: the two notices Fuigo 1.0.53 sends for one failed attempt; only the second carries Flux's sentence.
+  const authError = (http_status: number, reason: string, attempt = 1) => { const n = retrying(reason, attempt); return { ...n, params: { ...n.params, update: { ...n.params.update, upstream: { http_status, type: "auth_error", codes: ["auth_error"] } } } }; };
+  it("a blocked key's 500 is cancelled at the first notice that names it, and the turn says so", async () => {
+    const rec = await turn([authError(500, "Server error; retrying request"), authError(500, `API error (status 500 Internal Server Error): auth_error: ${BLOCKED_SAID}`)]);
+    expect(log("prompts.log")).toHaveLength(1);
+    expect(log("cancels.log")).toHaveLength(1);
+    expect(rec.events.find((e) => e.type === "runtime.error")).toMatchObject({ fluxDecision: { reason: "keyBlocked", action: "STOP", wait: "-" } });
+    expect(rec.events.filter((e) => e.type === "turn.completed")).toHaveLength(1);
+  });
+  it("a 500 that only mentions a blocked key keeps the engine's one retry", async () => {
+    const rec = await turn([authError(500, `API error (status 500 Internal Server Error): auth_error: The model wrote: ${BLOCKED_SAID}`), reply]);
+    expect(log("cancels.log")).toHaveLength(0);
+    expect(rec.events.find((e) => e.type === "runtime.error")).toBeUndefined();
+  });
+  it.each([
+    ["expired", { message: FUIGO_401(EXPIRED_SAID), error_kind: "auth", upstream: { http_status: 401, type: "auth_error", codes: ["auth_error"] } }, "keyExpired"],
+    ["blocked at 401 (Fuigo drops the code)", { message: FUIGO_401(BLOCKED_SAID), error_kind: "auth", upstream: { http_status: 401, type: "auth_error", code: "other", codes: ["other", "auth_error"] } }, "keyBlocked"],
+    ["January code in the body", { http_status: 401, body: FLUX_KEY_ANSWERS.januaryExpired.body }, "keyExpired"],
+    ["Flux's whole answer as the message", { http_status: 401, message: JSON.stringify(FLUX_KEY_ANSWERS.expired.body) }, "keyExpired"],
+    ["another reason at 401", { message: FUIGO_401("None"), error_kind: "auth", upstream: { http_status: 401, type: "auth_error", codes: ["auth_error"] } }, "keyRefused"],
+  ])("a 401 that ends the prompt names the key: %s", async (_name, data, reason) => {
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_REFUSAL: JSON.stringify({ error: { code: -32000, message: "Internal error", data } }) } });
+    const errors = rec.events.filter((e) => e.type === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ fluxDecision: { reason, action: "STOP", wait: "-" } });
   });
 
   it("a hold gets one engine retry after its wait: nothing is cancelled at the first notice", async () => {
@@ -2816,6 +3129,16 @@ describe("busyloop typed upstream contract (synthetic)", () => {
 
 
 describe("busyloop typed retry notices (synthetic)", () => {
+  it.each(["credit_exhausted", "free_cap_reached", "hourly_burn_limit"])("a 503 that carries %s leaves Fuigo its own retry", async state => {
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([
+      { jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "fake-fuigo-session", update: {
+        sessionUpdate: "retry_state", type: "retrying", attempt: 1, upstream: { state, http_status: 503 }, reason: "Flux is restarting.",
+      } } },
+      { jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-fuigo-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answered after the retry" } } } },
+    ]) } });
+    expect(rec.events.find(e => e.type === "runtime.error")).toBeUndefined();
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
   it.each(["retrying", "exhausted", "failed"])("%s preserves upstream state before conflicting reason text", async type => {
     const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([
       { jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "fake-fuigo-session", update: {

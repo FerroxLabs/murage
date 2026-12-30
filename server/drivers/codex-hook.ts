@@ -66,9 +66,16 @@ export const CODEX_GATE_MIN = [0, 129, 0] as const;
  *  refuse), so the retirement shows at spawn, which is where Murage's pin lives. */
 export const CODEX_UNTRUSTED_RETIRED_MIN = [0, 149, 0] as const;
 
-/** Rule 68e: the only local tool Murage lets through without a judgment. Admission rule: its input schema carries no leaf Rule 56
- *  classifies path-shaped, command-shaped, URL-shaped or addressing (T100d enumerates the local tools against it). */
-export const CODEX_LOCAL_ORDINARY: readonly string[] = ["update_plan"];
+/** Rule 68e. Codex joins a namespace and function without a separator in PreToolUse.
+ * Discovery and waiting do not invoke the tool or direct a helper. */
+export const CODEX_LOCAL_ORDINARY: readonly string[] = [
+  "update_plan", "clockcurr_time", "clocksleep", "list_agent_models", "tool_search", "collaborationlist_agents", "collaborationwait_agent",
+];
+const CODEX_NATIVE_ASK = [
+  "list_dir", "grep_files", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+  "collaborationspawn_agent", "collaborationsend_message", "collaborationfollowup_task", "collaborationinterrupt_agent",
+];
+const UNKNOWN_TOOL = "Murage does not know this tool";
 
 /** CODEX-WEB-1020: the names a GPT model calls its native web tool by (`web.run` arrives as `web__run`). Codex has no such tool on a
  *  turn that mounts Murage's agents server (codex.ts turns native search off there), so the call cannot run. Exact names only. */
@@ -102,7 +109,7 @@ export function codexToolsHidden(agentsEnv: Readonly<Record<string, string>> | u
   const raw = agentsEnv?.MURAGE_TOOLS_HIDDEN;
   if (raw === undefined) return new Set();
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = registerBusyloopPayloadSite("read", JSON.parse(raw));
     if (Array.isArray(parsed) && parsed.every((name) => typeof name === "string")) return new Set(parsed as string[]);
   } catch { /* fall through */ }
   return new Set(Object.values(TOOL_NAMES).flat());
@@ -112,18 +119,19 @@ export function codexToolsHidden(agentsEnv: Readonly<Record<string, string>> | u
  *  one of four fixed frames, one per pair of web switches, worded for the name Codex always gives the agents mount (codex.ts
  *  murageMounts.agents). Still Murage's own fixed words, never runtime content: a redirect worded any other way reads the policy frame. */
 const CODEX_WEB_REDIRECT_HIDES = { "deny.web.both": [], "deny.web.readonly": [OWN_WEB_SEARCH_TOOL], "deny.web.searchonly": ["web_read"], "deny.web.off": [OWN_WEB_SEARCH_TOOL, "web_read"] } as const;
-type CodexWebCode = keyof typeof CODEX_WEB_REDIRECT_HIDES;
-const CODEX_WEB_REASONS = Object.entries(CODEX_WEB_REDIRECT_HIDES).map(([code, hidden]) => [code, codexWebRedirect("agents", new Set(hidden))] as [CodexWebCode, string]);
-/** The bytes a bound Codex hook may write: the shared table plus the four web redirects. */
-export const CODEX_HOOK_FRAMES: Readonly<Record<string, string>> = Object.freeze({ ...HOOK_CONTROL_FRAMES, ...Object.fromEntries(CODEX_WEB_REASONS.map(([code, reason]) =>
+const CODEX_DENIALS = [
+  ...Object.entries(CODEX_WEB_REDIRECT_HIDES).map(([code, hidden]) => [code, codexWebRedirect("agents", new Set(hidden))] as const),
+  ["deny.unknown", UNKNOWN_TOOL] as const,
+];
+/** Bound hooks can only write fixed text, never the supplied name or arguments. */
+export const CODEX_HOOK_FRAMES: Readonly<Record<string, string>> = Object.freeze({ ...HOOK_CONTROL_FRAMES, ...Object.fromEntries(CODEX_DENIALS.map(([code, reason]) =>
   [code, JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } })])) });
-export const CODEX_PRE_TOOL_CODES: readonly string[] = Object.freeze([...PRE_TOOL_CODES, ...CODEX_WEB_REASONS.map(([code]) => code)]);
-/** The Codex server map: the shared one, except that a policy deny whose reason is exactly one of the four redirects gets its frame. */
+export const CODEX_PRE_TOOL_CODES: readonly string[] = Object.freeze([...PRE_TOOL_CODES, ...CODEX_DENIALS.map(([code]) => code)]);
 export function codexHookCodeOf(event: string, answer: unknown): string {
   const code = hookCodeOf(event, answer);
   if (code !== "deny.policy") return code;
   const a = answer as { decision?: unknown; reason?: unknown };
-  return a.decision === "deny" ? CODEX_WEB_REASONS.find(([, reason]) => reason === a.reason)?.[0] ?? code : code;
+  return a.decision === "deny" ? CODEX_DENIALS.find(([, reason]) => reason === a.reason)?.[0] ?? code : code;
 }
 
 /** Rule 74: the shell-form features pinned off, read from `codex features list` on 0.129.0, 0.149.0 and 0.163.0. A snapshot sources the
@@ -719,6 +727,8 @@ export interface HookTurn {
   /** G0-HK: a fenced refusal thrown by the release at serve() :782. Runs BEFORE the transport receipt so the consumer claims (refusalFor) first. */
   onFencedRefusal?(error: unknown, socket: net.Socket): void;
   onPreTool(delivery: HookDelivery): Promise<HookAnswer>;
+  /** A call this turn answered "no" to, by its id: it did not run. */
+  onRefused?(toolUseId: string): void;
   /** Transport loss denies this delivery only, while its turn is still current. */
   onDeliveryLost?(delivery: HookDelivery): void;
   /** CARDS-WAIT-CODEX-1013: the model wants to end the turn. Resolves when it may: `end`, or `block` to keep the turn going. */
@@ -882,7 +892,7 @@ export class CodexHookGate {
       const current = () => this.turn === turn && this.generation === generation;
       delivery = { tool_name: message.tool_name, tool_input: message.tool_input, tool_use_id: message.tool_use_id, turn_id: message.turn_id, cwd: message.cwd };
       turn.onPreTool(delivery)
-        .then((answer) => { if (!current()) answer.onTransport?.(false); reply(current() ? answer : { decision: "deny", reason: "Murage: the turn ended" }); }, () => reply({ decision: "deny", reason: "Murage could not check this call" }));
+        .then((answer) => { if (!current()) answer.onTransport?.(false); else if (answer.decision === "deny" && typeof message.tool_use_id === "string") turn.onRefused?.(message.tool_use_id); reply(current() ? answer : { decision: "deny", reason: "Murage: the turn ended" }); }, () => reply({ decision: "deny", reason: "Murage could not check this call" }));
     });
   }
 }
@@ -1106,7 +1116,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
   const name = str(delivery.tool_name);
   const cwd = str(delivery.cwd) ?? ctx.project;
   const input = record(delivery.tool_input);
-  if (!name) return { route: "deny", reason: "Murage does not know this tool" };
+  if (!name) return { route: "deny", reason: UNKNOWN_TOOL };
   const parsed = name === "apply_patch"
     ? parseApplyPatch(typeof delivery.tool_input === "string" ? delivery.tool_input : str(input?.input) ?? str(input?.patch) ?? str(input?.command))
     : null;
@@ -1176,8 +1186,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     return { route: "ask", tool: name, summary: path, cwd, toolCall: { name, input: { path } } };
   }
 
-  // Native search tools: judged by the verdict until the walk of build step 4 reads their roots.
-  if (name === "list_dir" || name === "grep_files") {
+  if (CODEX_NATIVE_ASK.includes(name)) {
     return { route: "ask", tool: name, summary: name, cwd, toolCall: { name, ...(input ? { input } : {}) }, ...(input ? {} : { toolInputMissing: "tool_input" }) };
   }
 
@@ -1187,7 +1196,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     if (agents.length === 1) return { route: "deny", reason: codexWebRedirect(agents[0]!.engineName, ctx.toolsHidden) };
   }
 
-  return { route: "deny", reason: "Murage does not know this tool" };
+  return { route: "deny", reason: UNKNOWN_TOOL };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

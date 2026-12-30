@@ -61,7 +61,7 @@ export function DoneTodayCard({ rows, onOpen, onOpenResults, limit = 5, detailFo
 }) {
   const shown = Number.isFinite(limit) ? rows.slice(0, Math.max(0, Math.floor(limit))) : rows;
   return (
-    <TodayCard id="today-done" title={t(last ? "ux.l2a.today.done.last" : "ux.l2a.today.done.title")} count={last ? undefined : rows.length} flush
+    <TodayCard id="today-done" title={t(last ? "ux.l2a.today.done.last" : rows.some(row => row.status !== "completed") ? "learningScreen.results.heading" : "ux.l2a.today.done.title")} count={last ? undefined : rows.length} flush
       arrowLabel={t("ux.l2a.today.openResults")} onArrow={onOpenResults}>
       <Rows>
         {shown.map((row) => (
@@ -97,7 +97,7 @@ export function TeamChips({ bots, onOpen, onHire }: { bots: readonly TeamChip[];
       {shown.map(({ bot, working }) => (
         <li key={bot.id}>
           <button type="button" className="t-bot" onClick={() => onOpen(bot.id)} data-working={working ? "" : undefined}>
-            <span aria-hidden="true" className="t-face"><BotAvatar bot={bot} size={24} /></span>
+            <span aria-hidden="true" className="t-face"><BotAvatar bot={bot} size={24} state="happy" animated={false} trackPointer={false} /></span>
             <span className="t-name">{bot.name}</span>
             {working && <><span aria-hidden="true" className="lk-dot" data-tone="ok" /><span className="sr-only">{t("ux.l2a.working.title")}</span></>}
           </button>

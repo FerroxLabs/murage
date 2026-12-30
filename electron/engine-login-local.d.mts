@@ -7,36 +7,38 @@ export const LOCAL_ENGINE_LOGIN_LIMITS: Readonly<Record<string, number>>;
 export const LOCAL_COPY: Readonly<Record<string, string>>;
 
 export type LocalEngineLoginKind = "headless" | "terminal" | "none";
-export type LocalEngineLoginResult = "signed-in" | "not-finished" | "stopped" | "failed";
+export type LocalEngineLoginResult = "signed-in" | "not-finished" | "stopped" | "failed" | "timeout" | "api-key-configured";
 export type LocalEngineLoginRefusal = { ok: false; code: string; message: string };
-export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; label: string; accountRoot: string } | LocalEngineLoginRefusal;
+export type LocalEngineLoginPreview = { ok: true; kind: LocalEngineLoginKind; driverKind?: string; label: string; accountRoot: string; accountCommand?: string } | LocalEngineLoginRefusal;
 export type LocalEngineLoginStart = { ok: true; id: string } | LocalEngineLoginRefusal;
 export type LocalEngineLoginAck = { ok: true } | LocalEngineLoginRefusal;
 
 /** Progress only: the probe saw this engine sign in. Nothing the CLI printed ever comes this way. */
-export interface LocalEngineLoginData { id: string; finishing?: boolean }
-export interface LocalEngineLoginClosed { id: string; result: LocalEngineLoginResult; message?: string }
+export interface LocalEngineLoginData { id: string; finishing?: boolean; testing?: boolean }
+export interface LocalEngineLoginClosed { id: string; result: LocalEngineLoginResult; resumed?: boolean; freshLogin?: boolean; replyProof?: string; message?: string }
 
 export interface LocalEngineLoginBridge {
   preview(request: { instanceId: string }): Promise<LocalEngineLoginPreview>;
-  start(request: { instanceId: string }): Promise<LocalEngineLoginStart>;
+  start(request: { instanceId: string; scoped?: boolean }): Promise<LocalEngineLoginStart>;
   stop(request: { id: string }): Promise<LocalEngineLoginAck>;
-  openTerminal(request: { instanceId: string }): Promise<LocalEngineLoginStart>;
+  openTerminal(request: { instanceId: string; scoped?: boolean }): Promise<LocalEngineLoginStart>;
   onData(listener: (data: LocalEngineLoginData) => void): () => void;
   onClosed(listener: (closed: LocalEngineLoginClosed) => void): () => void;
 }
 
 export interface LocalEngineLoginRunner {
   preview(request: { instanceId: string }): Promise<LocalEngineLoginPreview>;
-  start(request: { sender: unknown; instanceId: string }): Promise<LocalEngineLoginStart>;
+  start(request: { sender: unknown; instanceId: string; scoped?: boolean }): Promise<LocalEngineLoginStart>;
   stop(request: { sender: unknown; id: string }): Promise<LocalEngineLoginAck>;
-  openTerminal(request: { sender: unknown; instanceId: string }): Promise<LocalEngineLoginStart>;
+  openTerminal(request: { sender: unknown; instanceId: string; scoped?: boolean }): Promise<LocalEngineLoginStart>;
   openRecipeTerminal(request: { instanceId: string }): Promise<boolean>;
   shutdown(): Promise<void>;
   isOpen(): boolean;
 }
 export function createLocalEngineLogin(deps: {
-  api: (path: string, body?: unknown, options?: { timeoutMs?: number }) => Promise<{ status: number; body: any }>;
+  platform?: NodeJS.Platform;
+  native?: Pick<import("../server/engine-exclusion").ExclusionAddon, "processes" | "processStart" | "terminateIfStart" | "processPresence"> | null;
+  api: (path: string, body?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ status: number; body: any }>;
   spawn: (...args: any[]) => any;
   killTree: (child: any, signal: string) => void;
   launchTerminal?: (recipe: any) => Promise<{ ok: boolean; supervisor?: { alive(): boolean; stop(): Promise<void> }; code?: string }>;

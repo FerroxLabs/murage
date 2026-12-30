@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect } from "react";
+import { createContext, useContext, useLayoutEffect } from "react";
 export interface BotSettingsDraft { dirty: boolean; saving: boolean }
 const noDraftPage = () => {};
 export const BotSettingsDraftContext = createContext<(key: string, state: BotSettingsDraft | null) => void>(noDraftPage);
@@ -9,5 +9,5 @@ export const useBotSettingsNavigation = () => useContext(BotSettingsNavigationCo
 /** Only state flags cross this boundary, never draft text or credentials. */
 export function useBotSettingsDraft(key: string, dirty: boolean, saving = false) {
   const update = useContext(BotSettingsDraftContext);
-  useEffect(() => { update(key, { dirty, saving }); return () => update(key, null); }, [key, dirty, saving, update]);
+  useLayoutEffect(() => { update(key, { dirty, saving }); return () => update(key, null); }, [key, dirty, saving, update]);
 }

@@ -18,7 +18,7 @@ import { droppedUnsent } from "../memory/learning-send.ts";
 import { buildTurnContext, replaysTranscriptNatively } from "../turn-context.ts";
 import { sourced } from "../testing/bot-row.ts";
 import { MemorySendFenced, isMemorySendFenced } from "../memory/learning-send-fence.ts";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { BotFolderUnavailableError } from "../bot-folder.ts";
@@ -525,6 +525,13 @@ describe("Muse Code's process", () => {
   };
   const entries = (): Entry[] => existsSync(logPath)
     ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Entry) : [];
+  // sendTurn queues work. Steer and Stop need the write receipt, even if the child has already logged the command.
+  const sendAndWaitForWrite = async (instance: ProviderInstance, input: SendTurnInput) => {
+    let confirm!: () => void;
+    const written = new Promise<void>(resolve => { confirm = resolve; });
+    await instance.adapter.sendTurn({ ...input, attemptWritten: confirm });
+    await written;
+  };
   const turnLaunches = () => entries().filter((entry) => entry.launch?.[0] === "serve" && !entry.launch.includes("--no-session-log"));
   const requests = (method: string) => entries().filter((entry) => entry.method === method);
   const completedOf = async (events: RuntimeEvent[]) => vi.waitFor(() => {
@@ -640,13 +647,13 @@ describe("Muse Code's process", () => {
   // (#finish / #rejectWithEndCause, peerEndCause) and how protocol errors are reported. The driver builds a bare
   // Connection (muse-code.ts:851), where those paths still reject with the same ProtocolError and no cause, so the
   // version row is the one that differs from 1.4.14; the rest are guards that the driver's handling of each path
-  // (turn/start rejection :1560-1575, child exit :886, connection closed :1320, onProtocolError :1319) holds on 1.4.25.
-  it("bumpml: ships @muse-code/sdk 1.4.25", () => {
+  // (turn/start rejection :1560-1575, child exit :886, connection closed :1320, onProtocolError :1319) holds on 1.5.4.
+  it("bumpml: ships @muse-code/sdk 1.5.4", () => {
     const sdk = JSON.parse(readFileSync(join(packageRoot("@muse-code/sdk", process.cwd()), "package.json"), "utf8"));
-    expect(sdk.version).toBe("1.4.25");
+    expect(sdk.version).toBe("1.5.4");
   });
 
-  // The real host, when MURAGE_MUSE_REAL_CLI names a muse 1.4.25 binary (Meta's channel manifest, sha256 checked by the
+  // The real host, when MURAGE_MUSE_REAL_CLI names a muse 1.5.4 binary (Meta's channel manifest, sha256 checked by the
   // caller). With no login the host answers the turn itself with authRequired; the driver must end that turn once,
   // failed, take an interrupt after it, and leave no host process behind on close.
   const realCli = process.env.MURAGE_MUSE_REAL_CLI;
@@ -664,6 +671,16 @@ describe("Muse Code's process", () => {
   }, 60_000);
 
   // SWEEP-1210 SE27: Murage signs Muse Code in itself, so the not-signed-in state points at that sign-in, not a terminal.
+  it("a Muse Code file alone does not confirm sign-in", async () => {
+    const { instance } = await start();
+    vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", root);
+    mkdirSync(join(root, "muse"), { recursive: true });
+    writeFileSync(join(root, "muse", "auth.json"), "{}");
+    const status = await instance.snapshot();
+    expect(status).toMatchObject({ state: "available", authUnverified: true });
+    expect(status.authenticated).toBeUndefined();
+  });
+
   it("SE27 a Muse Code with no sign-in says so and points at the in-app sign-in", async () => {
     const { instance } = await start();
     vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", join(root, "config"));
@@ -735,7 +752,7 @@ describe("Muse Code's process", () => {
 
   it("retains the turn and rejects replacement, reset and disposal when tree shutdown is unconfirmed", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "hang", FAKE_MUSE_INTERRUPT: "refuse" });
-    await instance.adapter.sendTurn(turn());
+    await sendAndWaitForWrite(instance, turn());
     await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
     const original = procs.awaitCliTreeStopped;
     vi.spyOn(procs, "awaitCliTreeStopped").mockImplementation(async (child, ...args) => {
@@ -752,11 +769,11 @@ describe("Muse Code's process", () => {
 
   it("does not reuse a host with a pending steer or let its late rejection kill the next turn", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "hang", FAKE_MUSE_LATE_STEER: "1" });
-    await instance.adapter.sendTurn(turn());
+    await sendAndWaitForWrite(instance, turn());
     await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
     const steer = instance.adapter.steer!("t-1", "finish A");
     await completedOf(events);
-    await instance.adapter.sendTurn(turn());
+    await sendAndWaitForWrite(instance, turn());
     await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(2));
     await steer;
     expect(turnLaunches()).toHaveLength(2);
@@ -767,7 +784,9 @@ describe("Muse Code's process", () => {
   it("runs an Auto turn through the shared launcher at promptUnmatched, with Contributor off, no self-update and no inherited key", async () => {
     vi.stubEnv("META_API_KEY", "planted");
     vi.stubEnv("OPENAI_API_KEY", "planted-openai");
-    const { instance, events, spawned } = await start();
+    const account = process.platform === "win32" ? "USERNAME" : "USER";
+    vi.stubEnv(account, "Ü fixture");
+    const { instance, events, spawned } = await start({ USER: "other", Username: "other" });
     await instance.adapter.sendTurn(turn({ routeAsks: true }));
     expect(await completedOf(events)).toMatchObject({ ok: true });
     expect(events.find((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toMatchObject({ text: "hello", origin: "engine" });
@@ -777,6 +796,7 @@ describe("Muse Code's process", () => {
     expect(launch!.env).toMatchObject({ META_API_KEY: null, OPENAI_API_KEY: null, MUSE_NO_AUTO_UPDATE: "1", MUSE_CONTRIBUTOR_MODE: "0", MUSE_DISABLE_APPROVAL_JUDGE: "1" });
     expect(requests("session/start")[0]!.params).toMatchObject({ approvalMode: "promptUnmatched", providerId: "meta", workspaceRoot: root });
     await instance.snapshot();
+    for (const call of spawned.mock.calls.filter(call => call[0] === FAKE)) expect(call[2].env?.[account]).toBe("Ü fixture");
     const version = entries().find((entry) => entry.launch?.[0] === "--version");
     expect(version!.env).toMatchObject({ META_API_KEY: null, MUSE_NO_AUTO_UPDATE: "1", MUSE_CONTRIBUTOR_MODE: "0" });
     for (const entry of entries().filter((e) => e.launch)) {
@@ -797,7 +817,7 @@ describe("Muse Code's process", () => {
 
   it("opens one card per ask on Auto and answers an allow with Muse's once choice, once", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "approval" });
-    await instance.adapter.sendTurn(turn({ routeAsks: true }));
+    await sendAndWaitForWrite(instance, turn({ routeAsks: true }));
     await vi.waitFor(() => expect(opened(events)).toHaveLength(1));
     expect(opened(events)[0]).toMatchObject({ requestType: "permission", tool: "shell", summary: "rm -rf build", toolCall: { name: "shell", input: { command: "rm -rf build" } } });
     expect(await instance.adapter.respondToRequest("t-1", "ap-1", { behavior: "allow" })).toBe("allowed-once");
@@ -808,7 +828,7 @@ describe("Muse Code's process", () => {
 
   it("never picks a session grant or a policy rule when no once choice is offered", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "approval", FAKE_MUSE_CHOICES: JSON.stringify(CHOICES.slice(1)) });
-    await instance.adapter.sendTurn(turn({ routeAsks: true }));
+    await sendAndWaitForWrite(instance, turn({ routeAsks: true }));
     await vi.waitFor(() => expect(opened(events)).toHaveLength(1));
     expect(await instance.adapter.respondToRequest("t-1", "ap-1", { behavior: "allow" })).toBe("unavailable");
     await completedOf(events);
@@ -817,7 +837,7 @@ describe("Muse Code's process", () => {
 
   it("keeps the sandbox and the asks on Full access, so Murage answers every ask", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "approval" });
-    await instance.adapter.sendTurn(turn({ stopLine: true }));
+    await sendAndWaitForWrite(instance, turn({ stopLine: true }));
     await vi.waitFor(() => expect(opened(events)).toHaveLength(1));
     expect(requests("approval/decide")).toHaveLength(0);
     expect(await instance.adapter.respondToRequest("t-1", "ap-1", { behavior: "allow" })).toBe("allowed-once");
@@ -833,7 +853,7 @@ describe("Muse Code's process", () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "approval" });
     const release=driverOwnerDecisionFixture(instance.adapter);
     try {
-    await instance.adapter.sendTurn(turn({ stopLine: true, noLimits: true }));
+    await sendAndWaitForWrite(instance, turn({ stopLine: true, noLimits: true }));
     await vi.waitFor(() => expect(opened(events)).toHaveLength(1));
     expect(await instance.adapter.respondToRequest("t-1", "ap-1", { behavior: "allow" })).toBe("allowed-once");
     expect(await completedOf(events)).toMatchObject({ ok: true });
@@ -857,7 +877,7 @@ describe("Muse Code's process", () => {
 
   it("still asks the owner about a file read at Ask", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "approval", FAKE_MUSE_SUBJECT: JSON.stringify({ kind: "fileAccess", access: "read", path: "a.txt", toolName: "read_file" }) });
-    await instance.adapter.sendTurn(turn({ askLevel: true, routeAsks: true }));
+    await sendAndWaitForWrite(instance, turn({ askLevel: true, routeAsks: true }));
     await vi.waitFor(() => expect(opened(events)).toHaveLength(1));
     expect(opened(events)[0]).toMatchObject({ toolKind: "read", filePaths: [join(root, "a.txt")] });
     expect(await instance.adapter.respondToRequest("t-1", "ap-1", { behavior: "deny" })).toBe("rejected");
@@ -930,7 +950,7 @@ describe("Muse Code's process", () => {
 
   it("answers a question once, by Muse's ids", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "question" });
-    await instance.adapter.sendTurn(turn());
+    await sendAndWaitForWrite(instance, turn());
     await vi.waitFor(() => expect(opened(events)).toHaveLength(1));
     expect(await instance.adapter.respondToRequest("t-1", "q-1", { behavior: "answer", answers: [{ id: "city", selected: ["Pune"] }] })).toBe("answered");
     expect(await instance.adapter.respondToRequest("t-1", "q-1", { behavior: "answer", answers: [{ id: "city", selected: ["Mumbai"] }] })).toBe("unavailable");
@@ -940,7 +960,7 @@ describe("Muse Code's process", () => {
 
   it("steers the running turn behind the fence, and writes nothing when the fence refuses", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "hang" });
-    await instance.adapter.sendTurn(turn());
+    await sendAndWaitForWrite(instance, turn());
     await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
     await vi.waitFor(() => expect(events.some((event) => event.type === "turn.started")).toBe(true));
     expect(await instance.adapter.steer!("t-1", "also this")).toBe("delivered");
@@ -1017,6 +1037,22 @@ describe("Muse Code's process", () => {
     const child = spawned.mock.results[at]!.value as ReturnType<typeof procs.spawnCli>;
     await vi.waitFor(() => expect(child.exitCode !== null || child.signalCode !== null).toBe(true), { timeout: 10_000 });
   }, 20_000);
+
+  it("delivers changed instructions to a running session", async () => {
+    const { instance, events } = await start();
+    const prompts: string[] = [];
+    for (const word of ["Blue", "Gold", "Gold"]) {
+      const sent = await instance.adapter.sendTurn(turn({ system: `<house-rules>\nSay "${word}".\r\nBe brief.\n</house-rules>` }));
+      await vi.waitFor(() => expect(events.find(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true }), { timeout: 10000 });
+      prompts.push((requests("turn/start").at(-1)!.params!.input as { text: string }[])[0]!.text);
+    }
+    expect(requests("session/start")).toHaveLength(1);
+    expect(requests("session/resume")).toHaveLength(0);
+    expect(prompts[0]).toContain('Say "Blue".');
+    expect(prompts[1]).toContain('Say "Gold".\r\nBe brief.');
+    expect(prompts[1]).not.toContain("Blue");
+    expect(prompts[2]).not.toContain("Gold");
+  }, 40000);
 
   it("M304 Muse sends unseen rows on resume and reuse and all rows after session loss", async () => {
     const { instance, events } = await start();
@@ -1250,7 +1286,7 @@ describe("Muse Code's process", () => {
         settled.completed = event;
         settled.hostExited = exited();
       });
-      await instance.adapter.sendTurn(turn({ threadId: "t-stop", stopLine: true }));
+      await sendAndWaitForWrite(instance, turn({ threadId: "t-stop", stopLine: true }));
       await vi.waitFor(() => expect(settled.started).toBe(true));
       await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1));
       return { instance, settled, exited };
@@ -1258,7 +1294,7 @@ describe("Muse Code's process", () => {
 
     it("ends a turn Muse confirms cancelled", async () => {
       const { instance, settled } = await runningTurn("confirm");
-      await instance.adapter.interruptTurn("t-stop");
+      expect(await instance.adapter.interruptTurn("t-stop")).toEqual({ closeConfirmed: true });
       await vi.waitFor(() => expect(settled.completed).toMatchObject({ ok: false, stopReason: "interrupted" }));
     }, 20_000);
 
@@ -1281,8 +1317,12 @@ describe("Muse Code's process", () => {
 
     it("ends the host when an acknowledged interrupt is never confirmed", async () => {
       const { instance, settled } = await runningTurn("ack");
-      await instance.adapter.interruptTurn("t-stop");
+      let answered = false;
+      const stopping = instance.adapter.interruptTurn("t-stop").then(result => { answered = true; return result; });
+      await vi.waitFor(() => expect(requests("turn/interrupt")).toHaveLength(1));
       expect(settled.completed).toBeUndefined();
+      expect(answered).toBe(false);
+      expect(await stopping).toEqual({ closeConfirmed: true });
       await vi.waitFor(() => expect(settled.completed).toMatchObject({ ok: false, stopReason: "interrupted" }), { timeout: 10_000 });
       expect(settled.hostExited).toBe(true);
     }, 20_000);

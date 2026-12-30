@@ -218,8 +218,13 @@ describe("Claude turns wait for their required MCP servers", () => {
     expect(dumped.env).toMatchObject(claudeMcpStartupEnv());
   }, 60_000);
 
-  it("finishes the reply with one plain notice when connected apps cannot connect within the recovery deadline", async () => {
+  it.each([["", false], [" (failed from the first status)", true]] as const)("finishes the reply with one plain notice when connected apps cannot connect within the recovery deadline%s", async (_name, failedAtOnce) => {
     // MAIN 11:08Z permits retiring a tool transport for either audience. The same single reconnect and recovery deadline still apply.
+    if (failedAtOnce) {
+      const killFile = join(scratch, "kill");
+      process.env.FAKE_CLAUDE_MCP_KILL_FILE = killFile;
+      writeFileSync(killFile, "murage_connectors");
+    }
     process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: -1 });
     process.env.FAKE_CLAUDE_MCP_RECONNECT_MS = JSON.stringify({ murage_connectors: -1 });
     process.env.MURAGE_MCP_REQUIRED_WAIT_MS = "1500";
@@ -244,6 +249,87 @@ describe("Claude turns wait for their required MCP servers", () => {
     expect(reconnects.map((c) => c.request.serverName)).toEqual(["murage_connectors"]);
     // Never longer than the one recovery deadline (plus process start and slack).
     expect(Date.now() - started).toBeLessThan(3_000 + 6_000);
+  }, 60_000);
+
+  it.each(["together", "staggered"])("four overlapping routines recover their late tools before each sends its only prompt (%s)", async start => {
+    const release = join(scratch, "release");
+    vi.stubEnv("FAKE_CLAUDE_MODE", "slow");
+    vi.stubEnv("FAKE_CLAUDE_REPLY_GATE", release);
+    const history = join(scratch, "starts.jsonl");
+    vi.stubEnv("FAKE_CLAUDE_DUMP_HISTORY", history);
+    vi.stubEnv("FAKE_CLAUDE_DUMP_EACH_TURN", "1");
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "2000");
+    const names = ["murage_connectors", "agents", "murage-memory", "muragebox"];
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify(Object.fromEntries(names.map(name => [name, 3000]))));
+    const launch = (n: number) => instance.adapter.sendTurn({
+      cwd: fixtureBotFolder(), threadId: `routine-${n}`, text: `Build ${n}`, background: true, usageFeature: "routine",
+      integrations: { composio, agents: browser, memory: browser },
+    });
+    const starts = [];
+    for (let n = 1; n <= 4; n++) {
+      const sent = launch(n);
+      starts.push(sent);
+      if (start === "staggered") await sent;
+    }
+    const turns = await Promise.all(starts);
+    expect(recorder.events.filter(e => e.type === "turn.completed")).toHaveLength(0);
+    writeFileSync(release, "");
+    const results = await Promise.all(turns.map(t => completed(t.turnId)));
+    const prompts = readFileSync(history, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(prompts).toHaveLength(4);
+    expect(results.map(done => ({ ok: done.ok, missing: done.toolsUnavailable }))).toEqual(Array(4).fill({ ok: true, missing: undefined }));
+    for (const prompt of prompts) {
+      expect(prompt.mcpAtPrompt).toMatchObject(Object.fromEntries(names.map(name => [name, "connected"])));
+      expect(prompt.prompt.message.content).not.toContain("did not finish loading");
+    }
+  }, 60_000);
+
+  it("a lasting outage ends startup after one retry and cannot replay a partial reply", async () => {
+    const input = join(scratch, "received.jsonl");
+    vi.stubEnv("FAKE_CLAUDE_INPUT_LOG", input);
+    vi.stubEnv("FAKE_CLAUDE_REPLIES", JSON.stringify(["Not done: I built it but could not contact the team."]));
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "500");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ agents: -1 }));
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "lasting", text: "Build and send",
+      background: true, usageFeature: "routine", integrations: { agents: browser } });
+    const done = await completed(turnId);
+    const frames = readFileSync(input, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(frames.filter(frame => frame.type === "user")).toHaveLength(1);
+    const times = controls().filter(c => c.request.subtype === "mcp_status").map(c => c.at);
+    expect(times.filter((at, i) => i && at - times[i - 1] >= 900)).toHaveLength(1);
+    expect(done).toMatchObject({ ok: true, toolsUnavailable: ["messaging other bots"] });
+  }, 60_000);
+
+  it("a routine retries a silent first status request only once", async () => {
+    vi.stubEnv("FAKE_CLAUDE_MCP_STATUS", "silent");
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "silent-start", text: "Build",
+      background: true, usageFeature: "routine", integrations: { agents: browser } });
+    expect(await completed(turnId)).toMatchObject({ ok: true, mcpReadiness: "unknown" });
+    expect(controls().filter(c => c.request.subtype === "mcp_status")).toHaveLength(2);
+  }, 60_000);
+
+  it("Stop during routine startup prevents any prompt", async () => {
+    const input = join(scratch, "received.jsonl");
+    vi.stubEnv("FAKE_CLAUDE_INPUT_LOG", input);
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "2000");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ agents: -1 }));
+    const threadId = "stop-startup";
+    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "Send",
+      background: true, usageFeature: "routine", integrations: { agents: browser } });
+    await recorder.until(e => e.type === "item.started" && e.itemType === "tool" && e.title?.startsWith("Loading ") === true);
+    await instance.adapter.interruptTurn(threadId);
+    expect(await completed((await sent).turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(readFileSync(input, "utf8").trim().split("\n").some(line => JSON.parse(line).type === "user")).toBe(false);
+  }, 60_000);
+
+  it("a chat names missing bot messaging even when its relay socket stays open", async () => {
+    vi.stubEnv("MURAGE_MCP_REQUIRED_WAIT_MS", "1500");
+    vi.stubEnv("FAKE_CLAUDE_MCP_READY_MS", JSON.stringify({ agents: -1 }));
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "chat-late", text: "Ask the team", integrations: { agents: browser } });
+    expect(await completed(turnId)).toMatchObject({ ok: true, toolsUnavailable: ["messaging other bots"] });
+    expect(seen().prompt.message.content).toContain("messaging other bots");
+    expect(recorder.events.filter(e => e.turnId === turnId && e.type === "item.started" && e.itemType === "tool" && e.toolKind === "notice"))
+      .toEqual([expect.objectContaining({ title: "Murage couldn't use the messaging other bots for this reply." })]);
   }, 60_000);
 
   // 1.0.26 L3 (MAIN-RULING n4:13396): no per-thread backoff. A required server that failed on the thread's last turn is waited

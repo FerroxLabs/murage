@@ -13,9 +13,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostComputerBroker, type HostComputerSpec } from "./host-computer-broker.ts";
 import { verifyExeIdentity, defaultIdentityFs } from "../shared/cua-driver-identity.mjs";
 import { WINDOWS_DRIVER_ENV } from "./local-computer.ts";
-import { createHostComputerBroker, createHostGateState, handleHostMessage, hostGateRefusal } from "./host-computer-gate.ts";
+import { createHostComputerBroker, createHostGateState, handleHostMessage, HOST_RESTART_MS, hostGateRefusal } from "./host-computer-gate.ts";
 import { hostRefusalText } from "./drivers/host-computer-proxy.ts";
-import { hostDesktopMessage, liveMessage, retiredMessage, withdrawnMessage } from "../shared/cua-host-messages.mjs";
+import { hostDesktopMessage, liveMessage, restartMessage, retiredMessage, withdrawnMessage } from "../shared/cua-host-messages.mjs";
 
 const G = "0123456789ab";
 const win = { command: "C:\\R\\cua-win32-x64\\cua-driver.exe", args: [], env: {}, platform: "win32" as const, generation: G, scope: "local-computer" as const };
@@ -53,6 +53,24 @@ describe("D10 desktop lock (R13, R13d)", () => {
   it("darwin/linux descriptors with no push are unchanged", () => {
     const state = createHostGateState();
     expect(refusal(state, { connection: linux, hostPlatform: "linux" })).toBeNull();
+  });
+});
+
+describe("one deadline per restarted generation", () => {
+  it("counts from the restart, ends on its own and is not renewed by a second restart of the same generation", () => {
+    vi.useFakeTimers();
+    try {
+      const state = ready();
+      expect(state.onHostMessage({ ...restartMessage(G), extra: 1 })).toBe(false);
+      state.onHostMessage(restartMessage(G));
+      state.onHostMessage(withdrawnMessage(G, "restart"));
+      vi.advanceTimersByTime(HOST_RESTART_MS - 1);
+      expect(state.restart).toBe(G);
+      vi.advanceTimersByTime(1);
+      expect(state.restart).toBeUndefined();
+      state.onHostMessage(restartMessage(G));
+      expect(state.restart).toBeUndefined();
+    } finally { vi.useRealTimers(); }
   });
 });
 

@@ -50,7 +50,7 @@ vi.mock("../SettingsPrimitives", async (orig) => {
 vi.mock("../ModelPicker", async (orig) => ({ ...(await orig<object>()), ModelPicker: ({ label }: { label?: unknown }) => label ?? null }));
 const { none } = vi.hoisted(() => ({ none: () => null }));
 vi.mock("../CloudBackendPicker", async (orig) => ({ ...(await orig<object>()), CloudBackendPicker: none }));
-vi.mock("../ThreadFollowControls", async (orig) => ({ ...(await orig<object>()), BotFollowModelRow: none, LimitBackupRow: none }));
+vi.mock("../BotModelRows", async (orig) => ({ ...(await orig<object>()), BotFollowModelRow: none, LimitBackupRow: none }));
 vi.mock("../BotProfileAvatarCard", async (orig) => ({ ...(await orig<object>()), BotProfileAvatarCard: none }));
 vi.mock("../BotRoleControl", async (orig) => ({ ...(await orig<object>()), BotRoleControl: none }));
 vi.mock("../CanTalkToControl", async (orig) => ({ ...(await orig<object>()), CanTalkToControl: none }));

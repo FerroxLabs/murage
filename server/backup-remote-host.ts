@@ -15,16 +15,20 @@ const inputSchema=resticS3TargetSchema.omit({kind:true,remoteRef:true,revision:t
 }).strict();
 /** SFTP carries no secret in: Murage makes the key itself, in main. */
 const sftpInputSchema=z.object({kind:z.literal("sftp"),label,host:sftpHostSchema,port:sftpPortSchema,user:sftpUserSchema,folder:sftpFolderSchema}).strict();
-const automaticSchema=z.object({revision,after:z.number().int().nonnegative(),jobId:hash.optional(),paused:z.boolean()}).strict();
+const delays=[5,30,180,720];
+const retrySchema=z.object({step:revision.max(delays.length),at:revision,announced:z.boolean()}).strict();
+const automaticSchema=z.object({revision,after:z.number().int().nonnegative(),jobId:hash.optional(),paused:z.boolean(),retry:retrySchema.optional()}).strict();
 const s3BindingSchema=z.object({version:z.literal(1),label,target:resticS3TargetSchema,credentials:resticS3CredentialsSchema,passwordRef:reference.optional(),automatic:automaticSchema.optional(),maintenanceCredentials:resticS3CredentialsSchema.optional()}).strict();
 const sftpBindingSchema=z.object({version:z.literal(1),label,target:resticSftpTargetSchema,credentials:resticSftpCredentialsSchema,passwordRef:reference.optional(),automatic:automaticSchema.optional()}).strict();
 const bindingSchema=z.union([s3BindingSchema,sftpBindingSchema]);
 type Binding=z.infer<typeof bindingSchema>;
 type Document=Record<string,unknown>;
 interface RemoteAdapter {
+ cleanInterruptedCopies?():void;
+ readonly interrupted?:boolean;
  listBackups?():Promise<{repositoryId:string;backups:{snapshotId:string;jobId:string;createdAt:number;verified:false}[];ignored:number}>;
  downloadBackup?(snapshotId:string):Promise<{state:"downloaded-verified";snapshotId:string;repositoryId:string;archivePath:string;receiptPath:string;receipt:BackupReceipt}>;
- reconcile?(receipt:BackupReceipt):Promise<{state:string;jobId:string;snapshotId?:string}>;
+ reconcile?(receipt:BackupReceipt,retryMissing?:boolean):Promise<{state:string;jobId:string;snapshotId?:string;lockRelease?:string}>;
  storedBackupStatus?(receipt:BackupReceipt):{state:"not-uploaded"|"needs-review"|"verified";jobId:string;snapshotId?:string;lockRelease?:"unconfirmed"};
  connectionStatus():{state:string;repositoryId?:string;serverCheck?:string};
  prepareRepository?():Promise<{connected:boolean;created:boolean;remoteRef:string;revision:number;repositoryId:string}>;
@@ -85,7 +89,7 @@ export interface BackupRemoteStatus {
  /** The last SFTP run was refused: the pinned identity changed, or the key was not accepted. */
  serverCheck?:"host-key-changed"|"key-refused";
  lastUpload?:{state:"not-uploaded"|"needs-review"|"verified";jobId:string;lockRelease?:"unconfirmed"};
- automaticUpload?:{enabled:boolean;state:"disabled"|"enabled"|"needs-review"};
+ automaticUpload?:{enabled:boolean;state:"disabled"|"enabled"|"needs-review"|"waiting"};
  maintenanceSelected?:boolean;
  retention?:{state:"forgetting"|"pruning"|"complete"|"needs-review";removed?:number;previewId?:string;error?:"repository-locked"|"forget-failed"|"prune-failed"|"operation-failed";lockRelease?:"unconfirmed"};
 }
@@ -112,7 +116,7 @@ const ACCOUNT_UNKNOWN="BACKUP_REMOTE_PASSWORD_ACCOUNT_UNKNOWN_WINDOWS";
 const translate=(error:unknown):never=>{const code=error instanceof Error?connectionErrors[error.message]:undefined;if(code)throw Error(code);throw error;};
 /** Main-only orchestration: no arbitrary paths/commands or implicit connection. */
 export function createBackupRemoteHost(options:BackupRemoteHostOptions){
- let pending=false;
+ let pending=false,cleaned=false;
  const outcome=(line:string)=>{try{options.reportOutcome?.(line);}catch{/* Logging never changes the result. */}};
  const short=(value:unknown)=>typeof value==="string"?value.slice(0,8):"unknown";
  /** Just after start-up the backup tool is still being checked: "not ready
@@ -157,6 +161,8 @@ export function createBackupRemoteHost(options:BackupRemoteHostOptions){
    const storage=adapter(binding),saved=storage.connectionStatus();
    if(!["disconnected","initializing","needs-review","connected"].includes(saved.state))refuse();
    if(saved.state==="connected"&&!hash.safeParse(saved.repositoryId).success)refuse();
+   if(binding.automatic?.retry&&binding.automatic.revision===binding.target.revision&&saved.state==="connected"&&storage.reconcile&&storage.storedBackupStatus)
+    automaticUpload.state=pending?"enabled":"waiting";
    let lastUpload:BackupRemoteStatus["lastUpload"];
    const receipt=options.latestReceipt?.();
    if(!pending&&saved.state==="connected"&&receipt&&storage.storedBackupStatus){
@@ -282,6 +288,22 @@ export function createBackupRemoteHost(options:BackupRemoteHostOptions){
   if(result.connected!==true||result.remoteRef!==binding.target.remoteRef||result.revision!==binding.target.revision||!hash.safeParse(result.repositoryId).success)refuse();
   return{connected:true,remoteRef:result.remoteRef,revision:result.revision,repositoryId:result.repositoryId};
  });}
+ async function savePolicy(binding:Binding,automatic:Binding["automatic"]){
+  await options.updateProtected(document=>{
+   const next=readBinding(document);check(next,binding.target.revision,binding.target.remoteRef);
+   if(!next||JSON.stringify(next.automatic)!==JSON.stringify(binding.automatic))refuse();
+   return{...document,[BACKUP_REMOTE_BINDING_KEY]:JSON.stringify({...next,automatic})};
+  });
+ }
+ function send(storage:RemoteAdapter,archivePath:string,receipt:BackupReceipt){
+  return storage.reconcile&&storage.storedBackupStatus?.(receipt).state==="needs-review"
+   ?storage.reconcile(receipt,true):storage.store(archivePath,receipt);
+ }
+ async function verified(binding:Binding,receipt:BackupReceipt){
+  const policy=binding.automatic;
+  if(policy?.retry&&policy.revision===binding.target.revision&&receipt.verifiedAt>policy.after)
+   await savePolicy(binding,{revision:policy.revision,after:receipt.verifiedAt,jobId:receipt.jobId,paused:false});
+ }
  async function uploadLatest(remoteRef:unknown,expectedRevision:unknown,jobId:unknown){return exclusive(async()=>{
   if(!reference.safeParse(remoteRef).success)refuse("BACKUP_REMOTE_CHANGED");
   if(!hash.safeParse(jobId).success)refuse("BACKUP_REMOTE_JOB_CHANGED");
@@ -290,10 +312,12 @@ export function createBackupRemoteHost(options:BackupRemoteHostOptions){
   if(!selected||!receipt.success||receipt.data.jobId!==jobId)refuse("BACKUP_REMOTE_JOB_CHANGED");
   // Paths originate only in the host resolver. BackupRestic validates bytes and
   // repository identity, then verifies the uploaded snapshot by restoring it.
-  let result:Awaited<ReturnType<RemoteAdapter["store"]>>;try{result=await adapter(binding).store(selected.archivePath,receipt.data);}catch(error){return translate(error);}
+  let result:Awaited<ReturnType<RemoteAdapter["store"]>>;try{const storage=adapter(binding);
+   result=binding.automatic?.paused?await send(storage,selected.archivePath,receipt.data):await storage.store(selected.archivePath,receipt.data);}catch(error){return translate(error);}
   if(!["verified","needs-review"].includes(result.state))refuse();
   if(result.state==="verified"&&!hash.safeParse(result.snapshotId).success)refuse();
-  outcome(`backup off-site ${result.state==="verified"?"uploaded and verified":"uploaded, needs review"} ${JSON.stringify({job:short(receipt.data.jobId),bytes:receipt.data.bytes,how:"restored from the remote copy and compared"})}`);
+  if(result.state==="verified")await verified(binding,receipt.data);
+  outcome(`backup off-site ${result.state==="verified"?"uploaded and verified":"could not verify upload"} ${JSON.stringify({job:short(receipt.data.jobId),bytes:receipt.data.bytes,how:"restored from the remote copy and compared"})}`);
   return{state:result.state,jobId:receipt.data.jobId,remoteRef:binding.target.remoteRef,revision:binding.target.revision,...(hash.safeParse(result.snapshotId).success?{snapshotId:result.snapshotId}:{}),...(result.lockRelease==="unconfirmed"?{lockRelease:"unconfirmed" as const}:{})};
  });}
  async function setAutomaticUpload(remoteRef:unknown,expectedRevision:unknown,enabled:unknown){return exclusive(async()=>{
@@ -312,26 +336,50 @@ export function createBackupRemoteHost(options:BackupRemoteHostOptions){
   await options.updateProtected(current=>{const next=readBinding(current);check(next,expectedRevision,remoteRef);if(!next)refuse();const {automatic:_automatic,...rest}=next;return{...current,[BACKUP_REMOTE_BINDING_KEY]:JSON.stringify({...rest,...(automatic?{automatic}:{})})};});
   return{saved:true};
  });}
- /** Main-only polling entry. No implicit connection or retry after an uncertain store. */
+ async function claimAutomaticNotice(){
+  const binding=readBinding(await options.readProtected()),policy=binding?.automatic;
+  if(!binding||!policy?.retry||policy.retry.announced||policy.revision!==binding.target.revision)return false;
+  await savePolicy(binding,{...policy,retry:{...policy.retry,announced:true}});
+  return true;
+ }
+ /** A paused policy without a retry deadline predates automatic retries. */
  async function runAutomaticUpload(){return exclusive(async()=>{
   const binding=readBinding(await options.readProtected()),policy=binding?.automatic;
-  if(!binding||!policy)return{state:"disabled"};
-  if(policy.paused||policy.revision!==binding.target.revision)return{state:"needs-review"};
+  if(!binding)return{state:"disabled"};
+  if(!cleaned&&binding.passwordRef){adapter(binding).cleanInterruptedCopies?.();cleaned=true;}
+  if(!policy)return{state:"disabled"};
+  if(policy.revision!==binding.target.revision||policy.paused&&!policy.retry)return{state:"needs-review"};
+  const now=options.now??Date.now;
+  if(policy.retry&&now()<policy.retry.at)return{state:policy.retry.announced?"waiting":"needs-review"};
   const storage=adapter(binding),connected=storage.connectionStatus();
   if(connected.state!=="connected"||!hash.safeParse(connected.repositoryId).success)return{state:"needs-review"};
   const current=options.latestReceipt?.();if(!current)return{state:"not-due"};
   const candidate=backupReceiptSchema.parse(current);
   if(candidate.verifiedAt<=policy.after||candidate.jobId===policy.jobId)return{state:"not-due"};
-  const selected=await options.latestVerified(),checked=backupReceiptSchema.safeParse(selected?.receipt);
-  if(!selected||!checked.success||JSON.stringify(checked.data)!==JSON.stringify(candidate))refuse("BACKUP_REMOTE_JOB_CHANGED");
-  // Durable pause precedes store: process loss or provider uncertainty cannot replay.
-  const paused={...policy,paused:true};
-  await options.updateProtected(document=>{const next=readBinding(document);check(next,binding.target.revision,binding.target.remoteRef);if(!next||JSON.stringify(next.automatic)!==JSON.stringify(policy))refuse();return{...document,[BACKUP_REMOTE_BINDING_KEY]:JSON.stringify({...next,automatic:paused})};});
-  const result=await storage.store(selected.archivePath,checked.data);
-  if(!["verified","needs-review"].includes(result.state)||(result.state==="verified"&&!hash.safeParse(result.snapshotId).success))refuse();
-  if(result.state==="verified")await options.updateProtected(document=>{const next=readBinding(document);check(next,binding.target.revision,binding.target.remoteRef);if(!next||JSON.stringify(next.automatic)!==JSON.stringify(paused))refuse();return{...document,[BACKUP_REMOTE_BINDING_KEY]:JSON.stringify({...next,automatic:{...policy,after:checked.data.verifiedAt,jobId:checked.data.jobId,paused:false}})};});
-  outcome(`backup off-site ${result.state==="verified"?"uploaded and verified":"uploaded, needs review"} ${JSON.stringify({job:short(checked.data.jobId),bytes:checked.data.bytes,how:"restored from the remote copy and compared",automatic:true})}`);
-  return{state:result.state,jobId:checked.data.jobId,...(result.lockRelease==="unconfirmed"?{lockRelease:"unconfirmed" as const}:{})};
+  const step=Math.min((policy.retry?.step??0)+1,delays.length),delay=delays[step-1]*60000;
+  const retry=storage.reconcile&&storage.storedBackupStatus?{step,at:now()+delay,announced:policy.retry?.announced??false}:undefined;
+  const pendingPolicy={...policy,paused:true,...(retry?{retry}:{})};
+  await savePolicy(binding,pendingPolicy);
+  const attempt={...binding,automatic:pendingPolicy};
+  let success=false;
+  try{
+   const selected=await options.latestVerified(),checked=backupReceiptSchema.safeParse(selected?.receipt);
+   if(!selected||!checked.success||JSON.stringify(checked.data)!==JSON.stringify(candidate))refuse("BACKUP_REMOTE_JOB_CHANGED");
+   const result=await send(storage,selected.archivePath,checked.data);
+   if(!["verified","needs-review"].includes(result.state)||(result.state==="verified"&&!hash.safeParse(result.snapshotId).success))refuse();
+   if(result.state==="verified"){
+    await savePolicy(attempt,{revision:policy.revision,after:candidate.verifiedAt,jobId:candidate.jobId,paused:false});
+    success=true;
+   }
+   outcome(`backup off-site ${result.state==="verified"?"uploaded and verified":"could not verify upload"} ${JSON.stringify({job:short(candidate.jobId),bytes:candidate.bytes,how:"restored from the remote copy and compared",automatic:true})}`);
+   return{state:result.state,jobId:candidate.jobId,...(result.lockRelease==="unconfirmed"?{lockRelease:"unconfirmed" as const}:{})};
+  }finally{
+   // A slow failed transfer must also get the full quiet period after it stops.
+   if(!success&&retry){
+    const at=storage.interrupted?0:now()+delay;
+    if(at!==retry.at)await savePolicy(attempt,{...pendingPolicy,retry:{...retry,at}});
+   }
+  }
  });}
  async function reconcileLatest(remoteRef:unknown,expectedRevision:unknown,jobId:unknown){return exclusive(async()=>{
   if(!reference.safeParse(remoteRef).success)refuse("BACKUP_REMOTE_CHANGED");
@@ -339,6 +387,7 @@ export function createBackupRemoteHost(options:BackupRemoteHostOptions){
   const receipt=backupReceiptSchema.safeParse(options.latestReceipt?.());if(!receipt.success||receipt.data.jobId!==jobId)refuse("BACKUP_REMOTE_JOB_CHANGED");
   const storage=adapter(binding);if(!storage.reconcile)refuse();let result:Awaited<ReturnType<NonNullable<RemoteAdapter["reconcile"]>>>;try{result=await storage.reconcile(receipt.data);}catch(error){return translate(error);}
   if(result.jobId!==jobId||!["needs-review","verified"].includes(result.state)||(result.state==="verified"&&!hash.safeParse(result.snapshotId).success))refuse();
+  if(result.state==="verified")await verified(binding,receipt.data);
   return{state:result.state,jobId:receipt.data.jobId,...(result.state==="verified"?{snapshotId:result.snapshotId}:{})};
  });}
  async function listBackups(remoteRef:unknown,expectedRevision:unknown){return exclusive(async()=>{
@@ -397,5 +446,5 @@ export function createBackupRemoteHost(options:BackupRemoteHostOptions){
   const storage=adapter(binding);if(!storage.clearRetentionReview)refuse();
   storage.clearRetentionReview(previewId as string);return{cleared:true};
  });}
- return{status,save,testConnection,trustServer,remove,createRepositoryPassword,saveRepositoryPasswordCopy,selectRepositoryPassword,saveMaintenanceCredentials,connect,uploadLatest,setAutomaticUpload,runAutomaticUpload,reconcileLatest,listBackups,downloadBackup,previewRetention,applyRetention,clearRetentionReview,isPending:()=>pending};
+ return{status,save,testConnection,trustServer,remove,createRepositoryPassword,saveRepositoryPasswordCopy,selectRepositoryPassword,saveMaintenanceCredentials,connect,uploadLatest,setAutomaticUpload,runAutomaticUpload,claimAutomaticNotice,reconcileLatest,listBackups,downloadBackup,previewRetention,applyRetention,clearRetentionReview,isPending:()=>pending};
 }

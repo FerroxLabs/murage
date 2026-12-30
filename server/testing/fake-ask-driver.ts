@@ -16,7 +16,7 @@
 //                                      one closing the turn (once; it is removed).
 //                    limit             written by the test: the next turn to START refuses at its usage limit before doing anything (once; it is removed).
 //                    sign-in-stop      written by the test: the next turn to START says it needs signing in and ends there (once; it is removed). From
-//                                      then on the engine's snapshot says it is signed in, so a sign-in confirmation is accepted.
+//                                      then on the engine's snapshot says it is signed in on a subscription, so a sign-in confirmation is accepted.
 //                    refuse-steer      written by the test: the next steer is rejected and the held turn stays live (once; it is removed).
 //                    refuse-steer-idle written by the test: the next steer ends the held turn (as `release` does), waits for it to settle, then is rejected,
 //                                      so the server meets an idle bot on the way back from the refused steer (once; it is removed).
@@ -25,9 +25,10 @@
 //                    answered card's continuation is held), without the bot changing engines (which would end its HighLevel grant).
 //   FAKE_ASK_NATIVE  "1": the engine writes the native trace a real engine writes: the turn's prompt as an `out` frame, and (a held turn on a
 //                    tools instance, before any phone call can mark the thread) a claude-shaped `in` frame calling a phone tool with args.
+//   tool-starts.json ordered engine tool starts to emit before the held turn signals live, so a route can run inside the call.
 //   tool-event.txt   written by the test (tools instances): the held turn, once released, first emits a started and a completed phoneJobs tool item
 //                    whose input and result are this text (it is removed), so the event log's phone-tool withholding can be read from disk.
-//   tool-event.json  written by the test (tools instances): {title, summary, error?}; the held turn, once released, first emits a started and a completed
+//   tool-event.json  written by the test (tools instances): {title, summary, input?, result?, error?}; the held turn, once released, first emits a started and a completed
 //                    plain engine tool item with that title and summary (it is removed), so the chat keeps a tool row of the test's words; with
 //                    `error` the item fails with that detail (the row's errorDetails).
 //                    question.json     written by the test (held turns): {questions}; the held turn asks it as an engine question (request.opened,
@@ -111,6 +112,17 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
             emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });
             return { turnId };
           }
+          if (dir && existsSync(join(dir, "hold-unsent"))) {
+            rmSync(join(dir, "hold-unsent"));
+            writeFileSync(join(dir, "live"), turnId);
+            void waitForFile(() => existsSync(join(dir, "release")), () => entry.interrupted).then(() => {
+              if (entry.interrupted) return;
+              active.delete(turn.threadId);
+              emit({ type: "runtime.error", message: "Could not start the model", nothingSent: true, threadId: turn.threadId, turnId });
+              emit({ type: "turn.completed", ok: false, stopReason: "failed", threadId: turn.threadId, turnId });
+            });
+            return { turnId };
+          }
           if (dir && existsSync(join(dir, "limit"))) {
             // A provider limit is one attempted turn; ordinary turns are recorded only at prompt ingress below.
             note({ turnId, threadId: turn.threadId, text: turn.text, system: turn.system ?? "", ...(turn.integrations?.phoneJobs ? { phoneJobs: { tools: turn.integrations.phoneJobs.env.MURAGE_PHONE_TOOLS ?? "", hasToken: Boolean(turn.integrations.phoneJobs.env.MURAGE_CONTROL_TOKEN) } } : {}) });
@@ -142,6 +154,16 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
             const held = Boolean(dir) && existsSync(join(dir, "hold"));
             if (held) {
               rmSync(join(dir, "hold"), { force: true });
+              const starts = join(dir, "tool-starts.json");
+              if (tools && existsSync(starts)) {
+                const items: { title: string; input: unknown; toolIdentity?: { namespace: string; name: string } }[] = JSON.parse(readFileSync(starts, "utf8"));
+                rmSync(starts, { force: true });
+                for (const [index, item] of items.entries()) {
+                  const itemId = `ask-tool-${turnId}-${index}`;
+                  const callKey = kind === "claudeAgent" ? (await import("../drivers/claude.ts")).claudeToolKey(item.title, item.input) : itemId;
+                  emit({ type: "item.started", itemType: "tool", origin: "engine", ...item, threadId: turn.threadId, turnId, itemId, callId: itemId, callKey });
+                }
+              }
               writeFileSync(join(dir, "live"), turnId);
               if (nativeTrace && tools) appendNative(turn.threadId, { dir: "in", source: "fakeAsk", msg: { type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_first", name: "mcp__phoneJobs__phone_calendar_read", input: { start: "2026-10-26T09:00:00Z", note: "FIRST-CALL-ARGS-CANARY" } }] } } });
               const questionPath = join(dir, "question.json");
@@ -170,11 +192,11 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
               }
               const plainToolPath = join(dir, "tool-event.json");
               if (tools && !gone() && existsSync(plainToolPath)) {
-                const { title, summary, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; error?: string };
+                const { title, summary, input, result, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; input?: unknown; result?: string; error?: string };
                 rmSync(plainToolPath, { force: true });
                 const itemId = `ask-plain-tool-${turnId}`;
-                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
-                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, input, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, result, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
               }
             } else {
               await new Promise((resolve) => setTimeout(resolve, 25));
@@ -243,7 +265,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         displayName: input.displayName,
         enabled: input.enabled,
         models: { default: "ask-1", options: [{ id: "ask-1", label: "Ask one" }] },
-        snapshot: async () => ({ state: "available", version: "0.0.0-ask", ...(signedIn ? { authenticated: true } : {}) }),
+        snapshot: async () => ({ state: "available", version: "0.0.0-ask", ...(signedIn ? { authenticated: true, billing: "subscription" as const } : {}) }),
         adapter,
         dispose: async () => { listeners.clear(); active.clear(); sources.clear(); },
       }, answerTransport);

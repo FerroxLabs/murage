@@ -1,0 +1,9 @@
+{
+  "ux.face-last1.stepFailed": "The details could not be loaded.",
+  "ux.face-last1.diagnostics": "Open diagnostics",
+  "ux.face-last1.setup": "Set up an AI engine",
+  "ux.face-last1.included": "Fuigo is already here. Connect Flux Router or install another engine.",
+  "ux.face-last1.range": "Wi-Fi pairing works only on the same Wi-Fi. To connect from elsewhere, use a secure link.",
+  "ux.face-last1.awake": "Keep this computer awake while a device is paired",
+  "ux.face-last1.wakeHelp": "Leave Murage open and this computer awake for the routine. Keep the laptop lid open."
+}

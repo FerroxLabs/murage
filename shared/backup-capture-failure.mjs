@@ -31,7 +31,7 @@ export const BACKUP_CAPTURE_CODES = Object.freeze([
   "BACKUP_LIMIT_EXCEEDED", "ARCHIVE_LIMIT_EXCEEDED", "INVALID_BACKUP_LIMITS", "INVALID_ARCHIVE_LIMITS", "SNAPSHOT_LIMIT_EXCEEDED", "BACKUP_WINDOWS_SIZE_LIMIT",
   // encryption
   "SNAPSHOT_CANCELLED", "AGE_TOOL_TIMEOUT", "AGE_PROCESS_FAILED", "AGE_PROCESS_CLOSE_UNCONFIRMED", "AGE_TOOL_UNVERIFIED",
-  "ENCRYPTED_BACKUP_FAILED", "BACKUP_DISK_FULL", "BACKUP_FOLDER_NOT_WRITABLE", "BACKUP_FILE_IN_USE", "BACKUP_FOLDER_UNUSABLE", "BACKUP_STARTED_AS_ADMINISTRATOR",
+  "ENCRYPTED_BACKUP_FAILED", "BACKUP_DISK_FULL", "BACKUP_FOLDER_NOT_WRITABLE", "BACKUP_FILE_IN_USE", "BACKUP_FOLDER_UNUSABLE", "BACKUP_FOLDER_TOO_LONG", "BACKUP_STARTED_AS_ADMINISTRATOR",
   // what was captured
   "FIDELITY_READBACK_MISMATCH", "FIDELITY_RECOVERY_MISMATCH", "INVALID_FIDELITY_MANIFEST", "ARCHIVE_CHANGED", "UNSAFE_ARCHIVE_FILE",
   // the snapshot's own refusals (server/installation-fidelity-snapshot.ts).
@@ -135,7 +135,7 @@ const REASONS = {
   INVALID_SNAPSHOT_LIMITS:
     "The size or time limit set for backups isn't usable. Check both in Backups, then try again.",
   DATABASE_SNAPSHOT_FAILED:
-    "Murage couldn't make a consistent copy of your conversations. Close anything else that might be using Murage's data folder, then back up again.",
+    "Murage couldn't make a consistent copy of your conversations, so no backup was made. Back up again. If it stops here again, part of that data may be damaged: save a diagnostics file in Settings, About & help, and send it to support.",
   DATABASE_INTEGRITY_FAILED:
     "Murage's conversation database failed its own check, so it wasn't copied into a backup. Open the diagnostics folder from Backups and contact support; your data was not changed.",
   DATABASE_SCHEMA_UNSUPPORTED:
@@ -210,6 +210,8 @@ const REASONS = {
     "There isn't enough free space to finish this backup. Free up space on this computer's drive and on the drive that holds your backup folder, then back up again.",
   BACKUP_FOLDER_NOT_WRITABLE:
     "Murage can't write a file the backup needs. Choose a backup folder you can write to, or fix the permissions on that folder and on the folder that holds Murage's data.",
+  BACKUP_FOLDER_TOO_LONG:
+    "The full name of your backup folder is too long for Windows to create its working folder there. Choose a folder with a shorter path, closer to the top of the drive, then try again.",
   BACKUP_FOLDER_UNUSABLE:
     "Murage couldn't make its private working folder inside your backup folder. Choose a folder on this computer's own drive that you can create files in (not a network, removable or linked folder), then back up again.",
   // [COPY] src/locales/en.json carries the same line as backup.stopped.administrator; windows-backup-administrator.test.ts keeps them equal.
@@ -221,7 +223,7 @@ const REASONS = {
   BACKUP_RECOVERY_KEY_MISSING:
     "Murage couldn't find your recovery key file. Put it back where it was, or turn off daily backups and choose your key again. Then back up again.",
   BACKUP_REFERENCE_CHANGED:
-    "Your backup folder or your recovery key file has moved, changed or is no longer readable. Choose the folder and key again in Backups.",
+    "Your backup folder, your recovery key file or Murage's data folder is not what it was when backups were set up. Murage can't tell which. In Backups, clear the stopped backup, turn daily backups off, then choose Use a key I already have and pick the same folder and key.",
   BACKUP_BINDINGS_INVALID:
     "Murage's record of your backup folder and key can no longer be read. Choose the folder and key again in Backups.",
   BACKUP_BINDINGS_UNAVAILABLE:
@@ -335,7 +337,7 @@ export const BACKUP_SENTENCE_KEYS = Object.freeze({
   capture: Object.freeze({ BACKUP_STARTED_AS_ADMINISTRATOR: "backup.stopped.administrator" }),
   wait: Object.freeze({
     space: "backup.waiting.space", data: "backup.waiting.data", dataUnknown: "backup.waiting.dataUnknown",
-    spaceUnknown: "backup.waiting.spaceUnknown", drive: "backup.waiting.drive", busy: "backup.waiting.busy",
+    recovery: "backup.waiting.recovery", spaceUnknown: "backup.waiting.spaceUnknown", drive: "backup.waiting.drive", busy: "backup.waiting.busy",
     interrupted: "backup.waiting.interrupted",
   }),
 });
@@ -477,6 +479,7 @@ export function describeCaptureError(error, step) {
 export const BACKUP_WAIT_CAUSES = Object.freeze({
   BACKUP_DISK_FULL: "space",
   BACKUP_FOLDER_MISSING: "drive",
+  BACKUP_RECOVERY_KEY_MISSING: "drive",
   BACKUP_FILE_IN_USE: "busy",
   BACKUP_WORKSPACE_CLOSING: "busy",
   SNAPSHOT_CANCELLED: "interrupted",
@@ -521,7 +524,8 @@ export const BACKUP_WAIT_SENTENCES = Object.freeze({
   data: "Backups are waiting for space. Murage needs about {size} more on this computer's drive, where Murage keeps its data. Remove some files. The backup starts by itself when there's room.",
   dataUnknown: "Backups are waiting for space on this computer's drive, where Murage keeps its data. Remove some files. The backup starts by itself when there's room.",
   spaceUnknown: "Backups are waiting for space on the drive with your backup folder. Remove some files or choose a different folder. The backup starts by itself when there's room.",
-  drive: "Your backup drive isn't connected. Connect it and Murage backs up right away.",
+  recovery: "Murage can't find your recovery key. Connect its drive or put the key back. The backup then starts by itself.",
+  drive: "Murage can't find your backup folder. If it is on a drive, connect it. If it was moved or renamed, put it back. The backup then starts by itself.",
   busy: "Backups are waiting because a file Murage needs was in use. Murage tries again by itself soon.",
   interrupted: "Murage starts a new backup by itself soon, so your latest changes get backed up.",
 });
@@ -532,6 +536,7 @@ export function backupWaitSentence(wait, translate) {
   const say = (key, size) => typeof translate === "function"
     ? translate(BACKUP_SENTENCE_KEYS.wait[key], size ? { size } : undefined)
     : size ? BACKUP_WAIT_SENTENCES[key].replace("{size}", size) : BACKUP_WAIT_SENTENCES[key];
+  if (cause === "drive" && wait.code === "BACKUP_RECOVERY_KEY_MISSING") return say("recovery");
   if (cause === "space") {
     const size = backupSizeWords(wait.neededBytes);
     const key = wait.drive === "data" ? "data" : "space";

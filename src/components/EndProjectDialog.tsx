@@ -9,8 +9,12 @@ import "./project-board.css";
 export default function EndProjectDialog({ layerLifecycle,native,groupId,onClose,returnFocusRef}:{groupId:string;onClose:()=>void;returnFocusRef?:RefObject<HTMLElement|null>} & { layerLifecycle?: LoadedLayerProps; native?: boolean }) {
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   async function end(){if(busy)return;setBusy(true);const result=await projectClient.end(groupId);if(result.ok){await refreshProject(groupId);onClose();}else setError(result.reason);setBusy(false);}
-  return <ProjectBoardDialog native={native} layerLifecycle={layerLifecycle} title={t("projects.end.title")} onClose={onClose} returnFocusRef={returnFocusRef}>
+  return <ProjectBoardDialog size={440} native={native} layerLifecycle={layerLifecycle} title={t("ux.face-g3.end")} onClose={onClose} returnFocusRef={returnFocusRef}
+    actions={<>
+      <button type="button" className={BOARD_BUTTON} data-kind="quiet" onClick={onClose}>{t("ux.face-g3.keep")}</button>
+      <button type="button" className={BOARD_BUTTON} data-kind="primary" disabled={busy} onClick={end}>{t("projects.end.title")}</button>
+    </>}>
     <p>{t("projects.end.effects")}</p>
-    {error && <p role="alert">{error}</p>}<button className={BOARD_BUTTON} disabled={busy} onClick={end}>{t("projects.end.title")}</button>
+    {error && <p role="alert">{error}</p>}
   </ProjectBoardDialog>;
 }

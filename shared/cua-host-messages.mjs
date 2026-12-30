@@ -6,6 +6,9 @@
 export const HOST_DESKTOP = "murage:host-desktop";
 export const HOST_DESKTOP_READY = "murage:host-desktop-ready";
 export const CUA_GENERATION = "murage:cua-generation";
+export const CUA_RELEASE = "murage:cua-release";
+export const CUA_RESTART = "murage:cua-restart";
+export const CUA_PREVIOUS = "murage:cua-previous";
 export const CUA_STUCK = "murage:cua-stuck";
 export const CUA_INTEGRITY = "murage:cua-integrity";
 
@@ -26,6 +29,9 @@ export const hostDesktopReadyMessage = () => ({ type: HOST_DESKTOP_READY });
 export const liveMessage = (generation) => ({ type: CUA_GENERATION, live: generation ?? null });
 export const withdrawnMessage = (generation, cause) => ({ type: CUA_GENERATION, withdrawn: generation, cause });
 export const retiredMessage = (generation) => ({ type: CUA_GENERATION, retired: generation, exitConfirmed: true });
+export const releaseMessage = (generation) => ({ type: CUA_RELEASE, generation });
+/** Main itself starts a new driver after stopping this generation. null: that restart has ended or was called off. */
+export const restartMessage = (generation) => ({ type: CUA_RESTART, generation: generation ?? null });
 export const stuckMessage = (generation) => ({ type: CUA_STUCK, generation });
 export const integrityMessage = (generation) => ({ type: CUA_INTEGRITY, generation });
 
@@ -47,6 +53,10 @@ export function parseHostMessage(message) {
         return { type: CUA_GENERATION, retired: message.retired, exitConfirmed: true };
       }
       return null;
+    case CUA_RESTART:
+      return keys === "generation,type" && (message.generation === null || GENERATION.test(message.generation)) ? { type: CUA_RESTART, generation: message.generation } : null;
+    case CUA_RELEASE:
+    case CUA_PREVIOUS:
     case CUA_STUCK:
     case CUA_INTEGRITY:
       return keys === "generation,type" && GENERATION.test(message.generation) ? { type: message.type, generation: message.generation } : null;

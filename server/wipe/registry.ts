@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { PathPort, PathStat, RegistryStats } from './types.ts';
+import type { PathPort, PathStat, ProjectList, RegistryStats } from './types.ts';
 import { mountedRoots } from './mounts.ts';
 import { canonicalPath, physicalPath, systemPathPort } from './roots.ts';
 type Trie={count:number;subtreeCount:number;children:Map<string,Trie>};
 const node=():Trie=>({count:0,subtreeCount:0,children:new Map()});
-export class RootRegistry {
+export class RootRegistry implements ProjectList {
  private tree=node();
  private owners=new Map<string,Map<string,Set<string>>>();
  private botOwners=new Map<string,Set<string>>();
@@ -22,6 +22,7 @@ export class RootRegistry {
   this.port=port;let baseline=mountStats.mountRefreshes;
   this.stats={replaceCalls:0,trieNodesTouched:0,realpathCalls:0,queries:0,get mountRefreshes(){return mountStats.mountRefreshes-baseline;},set mountRefreshes(value:number){baseline=mountStats.mountRefreshes-value;}};
  }
+ /** After a failed build the list may be empty or partial: every question about it answers 'unknown' until a retry succeeds. */
  lazyBuild(build:()=>void):void {this.initializer=build;this.ready=false;}
  ensureBuilt():void {if(!this.ready){this.ready=true;this.buildFault=false;try{this.initializer?.();}catch{this.buildFault=true;this.retry=setTimeout(()=>this.retryBuild(),60000);this.retry.unref();}}}
  retryBuild():void {if(this.buildFault){clearTimeout(this.retry);this.ready=false;this.ensureBuilt();}}
@@ -72,25 +73,30 @@ export class RootRegistry {
  drop(owner:string):void {this.replace(owner,[]);}
  dropBot(botId:string):void {for(const owner of this.botOwners.get(botId)??[])this.drop(owner);this.botOwners.delete(botId);}
  /** Immediate trie edges include intermediate ancestors and never truncate protected targets. */
- protectedSubtreeChildren(dir:string):string[] {
-  this.ensureBuilt();let current=this.tree;
+ protectedSubtreeChildren(dir:string):string[]|'unknown' {
+  this.ensureBuilt();if(this.buildFault)return 'unknown';let current=this.tree;
   for(const part of canonicalPath(dir).split('/').filter(Boolean)){
    const child=current.children.get(part);if(!child)return [];current=child;
   }
   const prefix=dir==='/'?'/':dir+'/';
   return Array.from(current.children.keys(),part=>prefix+part);
  }
- protectedChildren(dir:string):string[] {this.ensureBuilt();const roots:string[]=[];for(const path of this.children.get(dir)?.keys()??[]){roots.push(path);if(roots.length===256)break;}return roots;}
- contains(canonical:string):boolean {
-  this.ensureBuilt();this.stats.queries++;let current=this.tree;this.stats.trieNodesTouched++;
+ protectedChildren(dir:string):string[]|'unknown' {this.ensureBuilt();if(this.buildFault)return 'unknown';const roots:string[]=[];for(const path of this.children.get(dir)?.keys()??[]){roots.push(path);if(roots.length===256)break;}return roots;}
+ contains(canonical:string):boolean|'unknown' {
+  this.ensureBuilt();if(this.buildFault)return 'unknown';this.stats.queries++;let current=this.tree;this.stats.trieNodesTouched++;
   for(const part of canonical.split('/').filter(Boolean)){const child=current.children.get(part);if(!child)return false;current=child;this.stats.trieNodesTouched++;}
   return current.subtreeCount>0;
  }
- containsIdentity(stat:PathStat):boolean {this.ensureBuilt();return this.identities.has(String(stat.dev)+':'+String(stat.ino));}
+ containsIdentity(stat:PathStat):boolean|'unknown' {this.ensureBuilt();return this.buildFault?'unknown':this.identities.has(String(stat.dev)+':'+String(stat.ino));}
  /** Integration inventory handoff: include every indexed lexical/physical root. */
- snapshot():readonly string[] {this.ensureBuilt();if(this.buildFault)throw Error('wipe-root-inventory-unavailable');return [...new Set([...this.owners.values()].flatMap(paths=>[...paths.values()].flatMap(forms=>[...forms])))];}
+ snapshot():readonly string[] {
+  this.ensureBuilt();if(this.buildFault)throw Error('wipe-root-inventory-unavailable');
+  const roots=new Set<string>();
+  for(const paths of this.owners.values())for(const forms of paths.values())for(const form of forms)roots.add(form);
+  return [...roots];
+ }
  rootForOwner(owner:string):string|undefined {this.ensureBuilt();return this.owners.get(owner)?.keys().next().value;}
- containsRoot(path:string):boolean {return this.contains(canonicalPath(path));}
+ containsRoot(path:string):boolean|'unknown' {return this.contains(canonicalPath(path));}
  clear():void {this.children.clear();this.tree=node();this.owners.clear();this.botOwners.clear();this.faults.clear();this.ownerIdentities.clear();this.identities.clear();}
  resetStats():void {for(const key of Object.keys(this.stats) as (keyof RegistryStats)[])this.stats[key]=0;}
 }

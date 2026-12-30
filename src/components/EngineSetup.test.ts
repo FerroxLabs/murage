@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { EngineSetup, installCommandFor, needsCli, needsSignIn, setupStep } from "./EngineSetup";
 import { installProgressLine } from "./EngineManagement";
+
 import { setLocale } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 
@@ -22,6 +23,11 @@ describe("Pi below the version Murage can run", () => {
     expect(html).toContain("curl -fsSL https://pi.dev/install.sh | sh");
     expect(html).not.toContain("Install Pi");
   });
+});
+
+it("an unanswered version check is a check step even on a sign-in card", () => {
+  const unknown = instance({ state: "unavailable", authUnverified: true });
+  expect(setupStep(unknown, { authRequired: true })).toBe("check");
 });
 
 describe("bundled engine repair", () => {
@@ -98,6 +104,7 @@ describe("set-up steps", () => {
     expect(html).not.toContain("npm");
     expect(html).not.toContain("Node.js");
     expect(html).not.toContain("Open install in Terminal");
+    expect(html).not.toContain("Open setup window");
   });
   it("away from the desktop says where to go instead of a button that cannot work", () => {
     vi.stubGlobal("window", { muragebox: { platform: "linux" } });
@@ -118,7 +125,9 @@ describe("set-up steps", () => {
   it("leaves the npm-only and vendor-script rows as they are", () => {
     desktop();
     const grok = (platform: "linux" | "win32"): InstanceInfo => ({ ...instance({ state: "unavailable" }), driverKind: "grokAgent", displayName: "Grok", install: { command: { linux: "curl -fsSL https://x.ai/cli/install.sh | bash" }, platform } });
-    expect(renderToStaticMarkup(createElement(EngineSetup, { instance: grok("linux") }))).toContain("Open install in Terminal");
+    const html = renderToStaticMarkup(createElement(EngineSetup, { instance: grok("linux") }));
+    expect(html).toContain("Open setup window");
+    expect(html).not.toContain("Terminal");
     expect(renderToStaticMarkup(createElement(EngineSetup, { instance: grok("win32") }))).toContain("one-line installer");
   });
 });
@@ -197,4 +206,27 @@ describe("B3(d): marked reply-check copy", () => {
     expect(ordinary).toContain(signedIn);
     expect(ordinary).not.toContain(line);
   });
+});
+
+it("a broken Codex offers engine repair without reinstalling Murage", async () => {
+  vi.stubGlobal("window", { muragebox: { platform: "linux" } });
+  const value: InstanceInfo = { ...instance({ state: "unavailable", setupAction: "repair", reason: "Codex did not start" }),
+    driverKind: "codex", displayName: "Codex", install: { command: { linux: "install-engine" }, platform: "linux" } };
+  expect(() => renderToStaticMarkup(createElement(EngineSetup, { instance: value }))).not.toThrow();
+  await import("@/lib/settings-copy");
+  const html = renderToStaticMarkup(createElement(EngineSetup, { instance: value }));
+  expect(html).toContain("Repair Codex");
+  expect(html).toContain("Codex did not start");
+  expect(html).toContain("install-engine");
+  expect(html).not.toContain("Reinstall the official Murage");
+});
+
+it("an unanswered version check offers Check again alone", () => {
+  vi.stubGlobal("window", { muragebox: { platform: "linux" } });
+  const value: InstanceInfo = { ...instance({ state: "unavailable", authUnverified: true }),
+    driverKind: "museCode", displayName: "Muse Code", install: { command: { linux: "install-engine" }, platform: "linux" } };
+  const html = renderToStaticMarkup(createElement(EngineSetup, { instance: value }));
+  expect(html).toContain("could not check Muse Code");
+  expect(html).toContain("Check again");
+  expect(html).not.toMatch(/install-engine|Install Muse|Repair Muse/);
 });

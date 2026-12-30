@@ -153,6 +153,8 @@ it.each(["Main", "Second", "stale task", "bot refusal", "bot busy", "server erro
       await act(async () => dispatch({ type: "deleteBot", source: "local", botId: bot.id, attempt: crypto.randomUUID() }));
     } else {
       await press("Chat list");
+      const actions = document.querySelector<HTMLButtonElement>('[data-task-nav][aria-current]')!.parentElement!.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+      await act(async () => actions.click());
       await press("Delete chat");
       await press("Delete");
     }

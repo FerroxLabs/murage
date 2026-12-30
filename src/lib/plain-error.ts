@@ -7,7 +7,9 @@
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { plainTurnError } from "../../shared/turn-error-code.ts";
-import { CLAUDE_NO_ANSWER_SENTENCE, ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
+import { LOCAL_SERVER_KIND_LABELS } from "../../shared/local-models";
+import { localTimeoutLine, CLAUDE_NO_ANSWER_SENTENCE, ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
+import { ENGINE_EXIT_DISK, ENGINE_EXIT_MEMORY } from "../../shared/engine-exit-reason.ts";
 import { FUIGO_SIGN_IN_SENTENCES } from "../../shared/fuigo-sign-in.ts";
 import { SIDEBAR_TEXT_CHARS } from "../../shared/sidebar-line.ts";
 
@@ -21,14 +23,26 @@ export function localizedEngineClose(message: string, sidebar = false): string |
   const marker = /^error:\s*/.exec(message)?.[0] ?? "";
   const raw = message.slice(marker.length).trim();
   const line = plainTurnError(raw) ?? raw;
+  const codexKey = /^Check the ([a-z][\w-]{0,79}) API key( \([a-z_][\w]{0,79}\))? in Codex\.$/i.exec(line);
+  if (codexKey) return t("engineCheck.codexProvider", { provider: codexKey[1], variable: codexKey[2] ?? "" });
+  const refused = /^Your ([a-z][\w-]*) key was refused$/i.exec(line);
+  if (refused) return t("providerError.named.key.title", { service: refused[1] });
+  if (line === "The MiniMax login changed. Check the key and server address.") return t("engineCheck.miniMaxChanged");
+  if (line === "Choose another model for this bot.") return t("engineCheck.otherModel");
+  if (line === "Murage could not check Codex just now. Try again.") return t("connectorHealth.unverified", { app: "Codex" });
   const truncated = sidebar && [...message].length === SIDEBAR_TEXT_CHARS;
   const matches = (sentence: string) => line === sentence || (truncated &&
     [...`${marker}${sentence}`].slice(0, SIDEBAR_TEXT_CHARS).join("") === message);
   if (matches(ENGINE_STOP_UNCONFIRMED_SENTENCE)) return t("engineClose.stopUnconfirmed");
+  for (const engine of Object.values(LOCAL_SERVER_KIND_LABELS)) {
+    if (matches(localTimeoutLine(engine))) return t("engineClose.localTimeout", { engine });
+  }
   if (matches(CLAUDE_NO_ANSWER_SENTENCE)) return t("engineClose.noAnswer");
   if (line === RESTORE_ENGINE_NOT_CLOSED_ERROR) return t("engineClose.restoreBlocked");
   if (matches(FUIGO_SIGN_IN_SENTENCES.chatgpt)) return t("fuigoSignIn.chatgpt");
   if (matches(FUIGO_SIGN_IN_SENTENCES.xai)) return t("fuigoSignIn.xai");
+  const closed = /^([^\r\n]+?) closed(?: \([^()\r\n]*\))? before it finished its reply: ([^\r\n]+)$/.exec(line);
+  if (closed && (closed[2] === ENGINE_EXIT_MEMORY || closed[2] === ENGINE_EXIT_DISK)) return t(closed[2] === ENGINE_EXIT_MEMORY ? "engineClose.outOfMemory" : "engineClose.diskFull", { engine: closed[1]! });
   const separator = line.indexOf(" has not finished closing");
   if (separator <= 0) return undefined;
   const engine = line.slice(0, separator);

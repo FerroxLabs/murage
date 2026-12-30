@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ABSENT_PINS, valuePins, type PinRun } from "../shared/arg-vocabulary.ts";
 import * as procs from "./procs.ts";
-import { comparePowerShellCheck, setExecEnvBotReader, setExecEnvOriginReader, compareCheck, execEnvHanded, execEnvNow, handedPinsOf, handEnv, noteStartupFileEvent, type HandedEnv } from "./engine-env.ts";
+import { comparePowerShellCheck, setExecEnvBotReader, setExecEnvOriginReader, compareCheck, execEnvHanded, execEnvNow, handedPinsOf, handEnv, handedEngineEnv, noteStartupFileEvent, type HandedEnv } from "./engine-env.ts";
 import { envInfoOf, isExecEnv } from "../shared/mount-identity.ts";
 import { askTouchesStartup } from "./startup-files.ts";
 import { captureOwnerEnv, invalidateEnvCapture, ownerEnvState, parseEnvBlock, readCapture, resetPathCacheForTests, setOwnerEnvStore } from "./env-path.ts";
@@ -92,6 +92,16 @@ function readdirFile(folder: string): string {
 }
 
 describe("the handed map (Rule 74a(3), 74c)", () => {
+  it("Windows engine launches replace all instance spellings with the desktop account", async () => {
+    vi.stubEnv("USERNAME", "Ü fixture");
+    vi.stubEnv("USERDOMAIN", "domain");
+    try {
+      const { env } = await handedEngineEnv({ platform: "win32", run: noRun, extra: { UserName: "other", USERDOMAIN: "other", userdomain: "other" } });
+      expect(Object.entries(env).filter(([key]) => /^USER(NAME|DOMAIN)$/i.test(key)).sort())
+        .toEqual([["USERDOMAIN", "domain"], ["USERNAME", "Ü fixture"]]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("writes every value pin last and deletes every absence pin, recording it as trusted absence", async () => {
     const owner = { env: { PATH: "/usr/bin", HOME: "/h", PAGER: "less", PYTHONINSPECT: "1", BASH_ENV: "/h/.bashrc", OPENAI_API_KEY: "x" }, capture: "session" as const };
     const handed = await handEnv(owner, { platform: "linux", run: noRun, strip: (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !/KEY|SECRET|TOKEN/.test(name))) });

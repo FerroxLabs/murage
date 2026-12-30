@@ -19,6 +19,7 @@ import { pairedProfileHeaders } from "../companion/src/routes.ts";
 import { proofMessage } from "./approval-fresh-auth.ts";
 import { makeTestHome, removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { assertSafeToWipe } from "./testing/safe-wipe.mjs";
+import { openSse } from "./testing/sse.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { sessionBoundAcpPermissionEnvironment } from "./testing/acp-permission-fixture.ts";
@@ -70,7 +71,9 @@ async function waitIdle(botId: string, threadId: string, ms = 60_000) {
   }, ms);
 }
 
-const companion = { "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
+// Both pairing doors forward the owner's transcript context alongside the separate acting proof.
+const profile = { "x-murage-paired-profile": COMPANION_TOKEN };
+const companion = { ...profile, "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
 const POINT = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]).toString("base64url");
@@ -199,13 +202,28 @@ describe.skipIf(process.platform === "win32")("a high-risk Allow from a phone ne
   it("Allow for this task signs its own decision", async () => {
     const { bot, requestHandle } = await stoppedBot("Fresh auth task deleter");
     const respond = (body: object) => request("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, ...body }, appWithKey);
-    const ch = (await respond({ action: "allow", allowForTask: true })).body.challenge;
+    const first = await respond({ action: "allow", allowForTask: true });
+    expect(first).toMatchObject({ status: 403, body: { code: "fresh_auth" } });
+    const ch = first.body.challenge;
     expect(ch.decision).toBe("allow-task");
     const asPlainAllow = signFor(bot.threadId, requestHandle, { ...ch, decision: "allow" });
     expect((await respond({ action: "allow", allowForTask: true, freshAuth: { nonce: ch.nonce, signature: asPlainAllow } })).body.code).toBe("fresh_auth_failed");
     const next = (await respond({ action: "allow", allowForTask: true })).body.challenge;
-    expect((await respond({ action: "allow", allowForTask: true, freshAuth: { nonce: next.nonce, signature: signFor(bot.threadId, requestHandle, next) } })).body).toMatchObject({ ok: true });
-    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    const desktop = await openSse(base + "/api/events", desktopHeaders);
+    try {
+      await desktop.until(frame => frame.kind === "hello");
+      expect((await respond({ action: "allow", allowForTask: true, freshAuth: { nonce: next.nonce, signature: signFor(bot.threadId, requestHandle, next) } })).body).toMatchObject({ ok: true });
+      expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+      const update = await desktop.until(frame => frame.kind === "bot" && frame.bot.id === bot.id && frame.bot.taskAllowanceCount === 1);
+      expect(update.bot.alwaysAllow ?? []).toEqual([]);
+      const roster = (await desktopApi("GET", "/api/bots?messages=0")).body.bots;
+      expect(roster.find((row: any) => row.id === bot.id).taskAllowanceCount).toBe(1);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "and again" })).status).toBe(202);
+      const repeat = await poll(async () => (await threadMessages(bot.threadId)).find(m =>
+        m.tool?.name?.includes("(allowed for this task)") || (m.card?.requestHandle && !m.card.answered)) ?? null, 20_000);
+      expect(repeat?.tool?.name).toContain("(allowed for this task)");
+      expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    } finally { desktop.close(); }
   }, 90_000);
 
   it("an app device without a key, or a companion with no approval headers, is told to approve on the computer; deny still works", async () => {
@@ -222,9 +240,9 @@ describe.skipIf(process.platform === "win32")("a high-risk Allow from a phone ne
 
   it("a refused Allow records no answer, so the card is not marked answered on desktop", async () => {
     const { bot, requestHandle } = await stoppedBot("Fresh auth refused");
-    await request("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "allow" }, companion);
+    expect((await request("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "allow" }, companion)).status).toBe(403);
     expect((await cardByHandle(bot.threadId, requestHandle))?.answered).toBeUndefined();
-    await request("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "deny" });
+    expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "deny" })).body).toMatchObject({ ok: true, outcome: "rejected" });
     expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
   }, 90_000);
 
@@ -276,9 +294,14 @@ describe.skipIf(process.platform === "win32")("a high-risk Allow from a phone ne
 
   it("approval headers without the launch proof prove nothing", async () => {
     const { bot, requestHandle } = await stoppedBot("Fresh auth forged");
-    const forged = { "x-murage-companion": "1", "x-murage-approval-device": DEVICE, "x-murage-approval-class": "app", "x-murage-approval-key": POINT };
+    const route = `/api/threads/${bot.threadId}/respond`;
+    const unpaired = { ...appWithKey, "x-murage-paired-profile": "" };
+    for (const action of ["allow", "deny"]) {
+      expect(await request("POST", route, { requestHandle, action }, unpaired)).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    }
+    const forged = { ...profile, "x-murage-companion": "1", "x-murage-approval-device": DEVICE, "x-murage-approval-class": "app", "x-murage-approval-key": POINT };
     expect((await request("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "allow" }, forged)).status).toBe(403);
-    await request("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "deny" });
+    expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action: "deny" })).body).toMatchObject({ ok: true, outcome: "rejected" });
     expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
   }, 90_000);
 });

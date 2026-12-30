@@ -75,6 +75,13 @@ async function openChat(page: Page) {
   await expect(page.getByTestId("chat-scroll")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByPlaceholder(`Message ${BOT}`)).toBeVisible();
 }
+async function openAppSettings(page: Page) {
+  const sidebar = await openSidebar(page);
+  await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible({ timeout: 30_000 });
+  return settings;
+}
 /** One picture per theme, taken before any assertion can stop the test. */
 async function picture(page: Page, name: string, width: number) {
   if (!PICS) return;
@@ -144,15 +151,28 @@ test.describe("a workspace in use", () => {
       await openChat(page);
       const notice = page.getByTestId("update-stale-notice");
       await expect(notice).toBeVisible();
+      await expect(notice.getByRole("button", { name: "Check now", exact: true })).toBeVisible();
       await picture(page, "2-late-update", width);
-      const seen = await page.evaluate(() => {
+      const seen = await page.evaluate(async () => {
         const notice = document.querySelector("[data-testid=update-stale-notice]")!, r = notice.getBoundingClientRect();
         const link = Array.from(notice.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Check now")!;
-        const range = document.createRange(); range.selectNodeContents(link);
-        const over = Array.from(document.querySelectorAll("[data-sidebar-footer], aside[aria-label='Bots and navigation'], [data-row], [data-composer] textarea, [data-composer] button"))
-          .filter((el) => !notice.contains(el) && !el.closest("[inert]")).filter((el) => { const o = el.getBoundingClientRect(); return o.width > 0 && o.left < r.right - 1 && o.right > r.left + 1 && o.top < r.bottom - 1 && o.bottom > r.top + 1; }).map((el) => el.outerHTML.slice(0, 80));
+        // The button's layout spans have their own rectangles. Measure just the text.
+        const text = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+        const range = document.createRange(), lines = new Set<number>();
+        while (text.nextNode()) {
+          range.selectNodeContents(text.currentNode);
+          for (const rect of range.getClientRects()) if (rect.width) lines.add(rect.top);
+        }
+        // Scrolled-out messages can lie behind the band in layout coordinates.
+        const visible = await new Promise<IntersectionObserverEntry[]>((resolve) => {
+          const observer = new IntersectionObserver(entries => { observer.disconnect(); resolve(entries); });
+          document.querySelectorAll("[data-sidebar-footer], aside[aria-label='Bots and navigation'], [data-row], [data-composer] textarea, [data-composer] button")
+            .forEach(el => { if (!notice.contains(el) && !el.closest("[inert]")) observer.observe(el); });
+        });
+        const over = visible.filter(({ intersectionRect: o }) => o.width > 0 && o.height > 0 && o.left < r.right - 1 && o.right > r.left + 1 && o.top < r.bottom - 1 && o.bottom > r.top + 1)
+          .map(({ target }) => target.outerHTML.slice(0, 80));
         const scroller = document.querySelector("[data-testid=chat-scroll]")!;
-        return { noticeBottom: r.bottom, boxTop: document.querySelector("[data-composer] textarea")!.getBoundingClientRect().top, lines: range.getClientRects().length, over, atEnd: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop };
+        return { noticeBottom: r.bottom, boxTop: document.querySelector("[data-composer] textarea")!.getBoundingClientRect().top, lines: lines.size, over, atEnd: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop };
       });
       expect(seen.noticeBottom, "above the message box").toBeLessThanOrEqual(seen.boxTop);
       expect(seen.lines, "Check now is on one line").toBe(1);
@@ -164,7 +184,7 @@ test.describe("a workspace in use", () => {
       const open: Array<[string, () => Promise<void>, string]> = [
         ["needs-you", async () => { await (await openSidebar(page)).locator('[data-door="needs-you"]').first().press("Enter"); }, "H1"],
         ["team-map", async () => { await openSidebar(page); await accountMenuTrigger(page).press("Enter"); await page.getByRole("menuitem", { name: "Team map", exact: true }).press("Enter"); }, "H1"],
-        ["library", async () => { await openSidebar(page); await page.getByRole("button", { name: "New or share", exact: true }).first().press("Enter"); await page.getByRole("button", { name: "Browse templates…", exact: true }).first().press("Enter"); }, "DIV"],
+        ["library", async () => { await openSidebar(page); await page.getByRole("button", { name: "New or share", exact: true }).first().press("Enter"); await page.getByRole("menuitem", { name: "Browse the Library", exact: true }).first().press("Enter"); }, "DIV"],
       ];
       for (const [name, go, tag] of open) {
         await go();
@@ -174,8 +194,21 @@ test.describe("a workspace in use", () => {
         await page.waitForTimeout(500);
         await picture(page, `3-${name}`, width);
         expect.soft(await ring(page), `${name}: no box`).toMatchObject({ drawn: false });
+        if (name === "needs-you" && width >= 768) {
+          // The wide page puts Search before the buttons. Its label draws the focus border.
+          const search = page.getByRole("searchbox", { name: "Search Inbox", exact: true });
+          const field = search.locator("..");
+          const resting = await field.evaluate(el => getComputedStyle(el).borderColor);
+          await page.keyboard.press("Tab");
+          await expect(search).toBeFocused();
+          await expect(field).not.toHaveCSS("border-color", resting);
+          await expect(field).toHaveCSS("border-color", await search.evaluate(el => getComputedStyle(el).borderColor));
+          await expect(field).toHaveCSS("border-style", "solid");
+          await expect(field).not.toHaveCSS("border-width", "0px");
+          await picture(page, "3-search-focus", width);
+        }
         await page.keyboard.press("Tab");
-        await expect.poll(() => ring(page), { message: `${name}: the first control shows its box` }).toMatchObject({ tag: "BUTTON", drawn: true });
+        await expect.poll(() => ring(page), { message: `${name}: the first button shows its box` }).toMatchObject({ tag: "BUTTON", drawn: true });
       }
     });
 
@@ -185,7 +218,9 @@ test.describe("a workspace in use", () => {
       await page.route(/RoutineCalendarPage\.tsx|RoutinesPage\.tsx/, async (route) => { await held; await route.continue().catch(() => undefined); });
       await start(page, app, width, height);
       const door = (await openSidebar(page)).locator('[data-door="routines"]').first();
-      const railBefore = await page.screenshot({ clip: { x: 0, y: 60, width: 300, height: 60 } });
+      // The search field: the one part of the sidebar that looks the same wherever you are (a row or a place is marked).
+      const field = page.getByRole("textbox", { name: "Search bots and messages", exact: true });
+      const railBefore = width >= 768 ? await field.screenshot() : null;
       await door.click();
       const loading = page.locator("[data-lazy-overlay]");
       await expect(loading).toBeVisible();
@@ -196,7 +231,7 @@ test.describe("a workspace in use", () => {
       const layer = await loading.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, position: getComputedStyle(el).position }; });
       if (width >= 768) {
         expect(layer.left, "the sidebar stays free").toBeGreaterThanOrEqual(319);
-        expect((await page.screenshot({ clip: { x: 0, y: 60, width: 300, height: 60 } })).equals(railBefore), "the sidebar is not dimmed").toBe(true);
+        expect((await field.screenshot()).equals(railBefore!), "the sidebar is not dimmed").toBe(true);
       }
       for (const colorScheme of THEMES) {
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" }); await page.waitForTimeout(400);
@@ -228,23 +263,26 @@ test.describe("a workspace in use", () => {
     test(`5 a usage meter at 0% looks empty (${size})`, async ({ page }) => {
       await page.addInitScript(() => { try { localStorage.setItem("murage.settings.mode", "advanced"); } catch { /* blocked */ } });
       await start(page, app, width, height);
-      await openSidebar(page);
-      await page.getByRole("button", { name: "App settings" }).first().click();
-      const dialog = page.getByRole("dialog").first();
-      await expect(dialog).toBeVisible({ timeout: 30_000 });
-      if (width < 768) await dialog.getByRole("combobox", { name: "Settings page", exact: true }).selectOption({ label: "Usage" });
-      else await dialog.getByRole("button", { name: "Usage", exact: true }).click();
-      const meters = dialog.getByRole("progressbar");
-      await expect(meters).toHaveCount(4, { timeout: 20_000 });
-      await meters.nth(2).scrollIntoViewIfNeeded();
+      const settings = await openAppSettings(page);
+      if (width < 768) await settings.getByRole("combobox", { name: "Settings page", exact: true }).selectOption({ label: "Usage" });
+      else await settings.getByRole("button", { name: "Usage", exact: true }).click();
+      await expect(settings.getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
+      for (const name of [/^Read: 0 of /, /^Written: 0 of /, /^Read this month$/, /^Written this month$/]) {
+        await expect(settings.getByRole("progressbar", { name })).toBeVisible({ timeout: 20_000 });
+      }
+      const meters = await settings.getByRole("progressbar").all();
+      for (const meter of meters) {
+        expect(await meter.evaluate(el => el.getAttribute("aria-valuenow") ?? el.getAttribute("value"))).toBe("0");
+      }
+      await settings.getByRole("progressbar", { name: "Read this month" }).scrollIntoViewIfNeeded();
       await picture(page, "5-usage", width);
       for (const colorScheme of THEMES) {
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" }); await page.waitForTimeout(400);
-        for (let i = 0; i < 4; i++) {
-          await meters.nth(i).scrollIntoViewIfNeeded();
-          const r = (await meters.nth(i).boundingBox())!;
+        for (const meter of meters) {
+          await meter.scrollIntoViewIfNeeded();
+          const r = (await meter.boundingBox())!;
           const inside = await pixelContrast(page, { x: r.x + r.width / 2, y: r.y + r.height / 2 }, { x: r.x + r.width / 2, y: r.y - 3 });
-          expect.soft(inside, `meter ${i + 1} at 0% is as empty as the card (${colorScheme})`).toBeLessThanOrEqual(1.1);
+          expect.soft(inside, `${await meter.getAttribute("aria-label")} at 0% is as empty as the card (${colorScheme})`).toBeLessThanOrEqual(1.1);
         }
       }
     });
@@ -266,11 +304,10 @@ test.describe("a workspace in use", () => {
       await expect(page.locator("[data-help-panel]")).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(tab, "focus comes back to it").toBeFocused();
-      // Over a window that covers the app it is still there, on top.
-      await page.getByRole("button", { name: "App settings" }).first().click();
-      await expect(page.getByRole("dialog").first()).toBeVisible({ timeout: 30_000 });
+      await openAppSettings(page);
       await tab.click();
       await expect(page.locator("[data-help-panel]")).toBeVisible();
+      await picture(page, "6-help-settings", width);
     });
   }
 });

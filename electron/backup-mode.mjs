@@ -169,6 +169,11 @@ export async function prepareBackupRestart(send, stopped=()=>false) {
 }
 export function createBackupModeController(host) {
   let pending = false;
+  const requireSupport = async () => {
+    if (host.supported()) return;
+    await host.verifyEncrypted?.();
+    if (!host.supported()) throw new Error("BACKUP_UNAVAILABLE");
+  };
   return {
     // Why it can't open, in the same words as the Backups page (D1).
     status: () => {
@@ -180,12 +185,13 @@ export function createBackupModeController(host) {
     isPreparing: () => pending,
     async restart() {
       if (pending) throw new Error("BACKUP_BUSY");
-      if (!host.supported()) throw new Error("BACKUP_UNAVAILABLE");
       pending = true;
       try {
+        await requireSupport();
         if (backupActivityBusy(await host.readActivity())) throw new Error("BACKUP_WORK_ACTIVE");
         if (!(await host.confirm())) return { restarting: false };
-        if (!host.supported() || backupActivityBusy(await host.readActivity())) throw new Error("BACKUP_WORK_ACTIVE");
+        await requireSupport();
+        if (backupActivityBusy(await host.readActivity())) throw new Error("BACKUP_WORK_ACTIVE");
         const release=await host.prepare();
         try{await host.restart();}
         catch(error){await release();throw error;}
@@ -195,7 +201,7 @@ export function createBackupModeController(host) {
   };
 }
 /** Only a host-chosen independent file, never a renderer path or OS keychain. */
-export function readBackupIdentity(file, installation) {
+export function readBackupIdentity(file, installation, destination) {
   if(lstatSync(file).isSymbolicLink())throw new Error("BACKUP_IDENTITY_INVALID");
   // The identity is the only key that can decrypt these backups, so it must
   // not live inside the installation the backups exist to replace. Resolve
@@ -205,6 +211,7 @@ export function readBackupIdentity(file, installation) {
   // independent and the key was filed inside the thing it unlocks.
   const resolved = realpathSync.native(file), root = realpathSync.native(installation);
   if (pathWithin(root, resolved)) throw new Error("BACKUP_IDENTITY_MUST_BE_INDEPENDENT");
+  if (destination && pathWithin(realpathSync.native(destination), resolved)) throw new Error("BACKUP_RECOVERY_KEY_INSIDE_DESTINATION");
   const before = lstatSync(resolved);
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > 4096) throw new Error("BACKUP_IDENTITY_INVALID");
   const fd = openSync(resolved, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));

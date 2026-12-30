@@ -6,7 +6,7 @@
 // requires `electron`, so the server tests can load it in-process with its port wired to the harness's real handler.
 //
 // One state machine (section 4a): off -> checking -> starting(G) -> ready(G); every stop is the D15 order
-// (live:null + withdrawn:G and the descriptor deleted, then taskkill on the exact pid, then retired:G only after the
+// (live:null + withdrawn:G and the descriptor deleted, then graceful stop or taskkill on the exact pid, then retired:G only after the
 // child's own exit); every stop bumps the start epoch first (D18), so nothing that began before it can spawn, from any
 // await point; and the one process creation is spawnIfCurrent(e).
 const { withHideInherit } = require("../shared/win-hide-child-process.mjs");
@@ -20,8 +20,7 @@ const WIN_CUA_STOP_MS = 5_000;
 const HANDSHAKE_MS = 10_000;
 const PROBE_MS = 5_000;
 const GONE_POLL_MS = 100;
-const DRIVER_VERSION = "0.73.7";
-const CONTRACT_VERSION = "0.9.0";
+const { WINDOWS_DRIVER_VERSION: DRIVER_VERSION, WINDOWS_DRIVER_CONTRACT_VERSION: CONTRACT_VERSION } = require("../shared/cua-driver-windows-pins.mjs");
 const MEDIUM_LABELS = new Set(["S-1-16-8192", "S-1-16-8448"]);
 const ELEVATED_LABELS = new Set(["S-1-16-12288", "S-1-16-16384"]);
 const DRIVER_ENV = Object.freeze({
@@ -134,9 +133,10 @@ function cuaCleanupStage({ stop, ms, clock = globalThis }) {
 
 /** D10 a, D16, D20: the harness messages main routes to the runtime (the one function electron/main.mjs's server-process
  * `message` handler calls). `-ready` re-sends the desktop state, only for the server process main currently serves
- * (`isCurrent`); each of the three types is delivered to the runtime's harness handler exactly once. true = handled. */
+ * (`isCurrent`); each message is delivered to the runtime's harness handler exactly once. true = handled. */
 function routeHarnessMessage(message, { isCurrent, wire, deliver }) {
   const type = message && message.type;
+  if ((type === messages.CUA_RELEASE || type === messages.CUA_PREVIOUS) && isCurrent) { deliver(message); return true; }
   if (type !== messages.HOST_DESKTOP_READY && type !== messages.CUA_STUCK && type !== messages.CUA_INTEGRITY) return false;
   if (type === messages.HOST_DESKTOP_READY && isCurrent) wire?.onReady();
   deliver(message);
@@ -171,6 +171,7 @@ function createWindowsCuaRuntime({
   verifyExeIdentity = defaultVerifyExeIdentity,
   statIdentity = (file) => fileIdentity(nodeFs.statSync(file, { bigint: true })),
   pins,
+  previous,
   handshake,
   writeDescriptor = () => {},
   deleteDescriptor = () => {},
@@ -181,9 +182,9 @@ function createWindowsCuaRuntime({
   generationId = () => randomBytes(6).toString("hex"),
   onChange = () => {},
 } = {}) {
-  const exeDir = path.join(resourcesPath ?? "", "cua-win32-x64");
-  const driverPath = path.join(exeDir, "cua-driver.exe");
-  const cursorPath = path.join(exeDir, "cua-cursor-theme.exe");
+  const driverPath = path.join(resourcesPath ?? "", "cua-win32-x64", "cua-driver.exe");
+  const previousPath = path.join(resourcesPath ?? "", "cua-previous-win32-x64", "cua-driver.exe");
+  let usePrevious = false;
   const ownerRecordPath = path.join(runtimeDir ?? "", "driver.owner.json");
 
   let epoch = 0;
@@ -211,11 +212,15 @@ function createWindowsCuaRuntime({
     state = next;
     try { onChange(status()); } catch {}
   };
-  const unavailable = (code) => setState({ status: "unavailable", reasonCode: code, message: COPY[code] });
+  // The server waits for a driver only between these two messages. A driver that died on its own is never announced.
+  let restarting = false;
+  const restartEnded = () => { if (restarting) { restarting = false; post(messages.restartMessage(null)); } };
+  const unavailable = (code) => { restartEnded(); setState({ status: "unavailable", reasonCode: code, message: COPY[code] }); };
   const status = () => ({
     enabled,
     status: state.status,
     available: state.status === "ready",
+    driver: state.driver,
     reasonCode: state.reasonCode,
     message: state.message,
     generation: state.generation,
@@ -266,7 +271,7 @@ function createWindowsCuaRuntime({
       const list = native.processes?.();
       if (!Array.isArray(list) || !list.some((item) => item.pid === processId)) return null;
       const answers = list.filter((item) => pid === null || item.pid === pid).map((item) => (
-        typeof item.exe === "string" ? programOf(item.exe) === programOf(driverPath)
+        typeof item.exe === "string" ? [programOf(driverPath), programOf(previousPath)].includes(programOf(item.exe))
           : item.comm && item.comm.toLowerCase() !== path.basename(driverPath).toLowerCase() ? false : null));
       return answers.includes(true) ? true : answers.includes(null) ? null : false;
     } catch { return null; }
@@ -323,18 +328,18 @@ function createWindowsCuaRuntime({
   });
   const verify = (file, pin) => verifyExeIdentity(file, pin);
 
-  const spawnIfCurrent = (e, generation, driverIdentity) => {
+  const spawnIfCurrent = (e, generation, driverIdentity, file) => {
     // The compare and the spawn are one synchronous block: the only place a driver process is created.
     // never a second driver beside a live or unconfirmed one
     if (epoch !== e || retained || owned) return null;
     // D6 a: the path still names the file object hashed through the fd (the cursor hash ran after the driver's)
     let identityNow = null;
-    try { identityNow = statIdentity(driverPath); } catch {}
+    try { identityNow = statIdentity(file); } catch {}
     if (!identityNow || !driverIdentity || Object.keys(driverIdentity).some((key) => driverIdentity[key] !== identityNow[key])) return { failed: "integrity" };
     const pipe = `\\\\.\\pipe\\murage-cua-${processId}-${generation}`;
     let child;
     try {
-      child = spawn(driverPath, [
+      child = spawn(file, [
       "serve", "--embedded", "--socket", pipe,
       "--pid-file", path.join(runtimeDir ?? "", "driver.pid"),
       "--permission-mode", "standard",
@@ -385,37 +390,56 @@ function createWindowsCuaRuntime({
     const verdict = classifyWhoamiGroups(await runElevationProbe());
     if (epoch !== e) return;
     if (verdict !== "allowed") { unavailable(verdict); return; }
-    const driverOk = await verify(driverPath, pins?.driver);
+    const selected = usePrevious ? previous : pins;
+    const file = usePrevious ? previousPath : driverPath;
+    const version = selected?.version ?? DRIVER_VERSION;
+    const contractVersion = selected?.contractVersion ?? CONTRACT_VERSION;
+    const driverOk = await verify(file, selected?.driver);
     if (epoch !== e) return;
     if (!driverOk?.ok) { unavailable(integrityVerdict(driverOk)); return; }
-    const cursorOk = await verify(cursorPath, pins?.cursor);
-    if (epoch !== e) return;
-    if (!cursorOk?.ok) { unavailable(integrityVerdict(cursorOk)); return; }
+    if (selected?.cursor) {
+      const cursorOk = await verify(path.join(path.dirname(file), "cua-cursor-theme.exe"), selected.cursor);
+      if (epoch !== e) return;
+      if (!cursorOk?.ok) { unavailable(integrityVerdict(cursorOk)); return; }
+    }
     const generation = generationId();
-    const record = spawnIfCurrent(e, generation, driverOk.identity);
+    const record = spawnIfCurrent(e, generation, driverOk.identity, file);
     if (!record) { if (epoch === e) unavailable("driver-stuck"); return; }
-    if (record.failed) { if (epoch === e) unavailable(record.failed === "integrity" ? "driver-integrity" : "start-failed"); return; }
-    setState({ status: "starting", generation });
+    if (record.failed === "integrity") { unavailable("driver-integrity"); return; }
     preSpawnDone();
     let ready = false;
-    try {
-      ready = await Promise.race([
-        handshake({ pipe: record.pipe, child: record.child, timeoutMs: HANDSHAKE_MS }),
-        record.exitPromise.then(() => false),
-      ]);
-    } catch { ready = false; }
-    if (epoch !== e || owned !== record || record.exited) return; // withdrawn while starting: never enters ready(G)
-    if (!ready) { await stopGeneration("restart", { nextState: () => unavailable("start-failed") }).catch(() => {}); return; }
+    if (!record.failed) {
+      setState({ status: "starting", generation });
+      try {
+        ready = await Promise.race([
+          handshake({ pipe: record.pipe, child: record.child, timeoutMs: HANDSHAKE_MS, version, contractVersion }),
+          record.exitPromise.then(() => false),
+        ]);
+      } catch { ready = false; }
+    }
+    if (epoch !== e) return;
+    if (!ready || record.exited) {
+      // Only our own withdrawal may advance the epoch before recovery.
+      if (owned === record) {
+        await stopGeneration("restart", {});
+        if (epoch !== e + 1) return;
+      }
+      if (!previous || usePrevious) { unavailable("start-failed"); return; }
+      usePrevious = true;
+      return startCheck();
+    }
+    if (owned !== record) return;
     try {
       writeDescriptor({
         mode: "windows-supervised", platform: "win32", schemaVersion: 1, status: "ready", generation,
-        driver: { path: driverPath, version: DRIVER_VERSION, source: "bundled", sha256: pins?.driver, fileIdentity: driverOk.identity },
-        daemon: { pipe: record.pipe, pid: record.pid, contractVersion: CONTRACT_VERSION, toolsListSchemaVersion: "1", capabilityVersion: "1", mcpProtocolVersion: "2025-06-18" },
-        mcp: { command: driverPath, args: ["mcp", "--embedded", "--socket", record.pipe], env: { ...DRIVER_ENV } },
+        driver: { path: file, version, source: "bundled", sha256: selected.driver, fileIdentity: driverOk.identity },
+        daemon: { pipe: record.pipe, pid: record.pid, contractVersion, toolsListSchemaVersion: "1", capabilityVersion: "1", mcpProtocolVersion: "2025-06-18" },
+        mcp: { command: file, args: ["mcp", "--embedded", "--socket", record.pipe], env: { ...DRIVER_ENV } },
       });
     } catch { /* the harness then sees no descriptor and mounts nothing */ }
     record.ready = true;
-    setState({ status: "ready", generation });
+    setState({ status: "ready", generation, driver: { version } });
+    restarting = false; // live, below, ends the wait
     // to the harness that asked with -ready (main may not have named it as the port yet), else the port
     reply(liveHarness, messages.liveMessage(generation));
   };
@@ -441,6 +465,7 @@ function createWindowsCuaRuntime({
     try { deleteDescriptor(); } catch {}
     post(messages.retiredMessage(record.generation));
     removeOwnerRecord();
+    if (!record.ready && previous && !usePrevious) return;
     unavailable(record.ready ? "driver-exited" : "start-failed");
   };
 
@@ -463,13 +488,22 @@ function createWindowsCuaRuntime({
     post(messages.withdrawnMessage(record.generation, cause));
     try { deleteDescriptor(); } catch {}
     setState({ status: "stopping", generation: record.generation });
-    // (2) taskkill on the exact pid, then the child's own exit, bounded
-    if (!record.exited) { try { Promise.resolve(taskkill(record.pid)).catch(() => {}); } catch {} }
+    // Closing the parent-liveness pipe gives an active drag time to unwind before /F.
+    const grace = record.ready && record.child.stdin ? 150 : 0;
+    let force;
+    const kill = () => {
+      if (!record.exited) { try { Promise.resolve(taskkill(record.pid)).catch(() => {}); } catch {} }
+    };
+    if (grace && !record.exited) {
+      try { record.child.stdin.end(); } catch {}
+      force = clock.setTimeout(kill, grace);
+    } else kill();
     let timer;
     const exited = record.exited || await Promise.race([
       record.exitPromise.then(() => true),
       new Promise((resolve) => { timer = clock.setTimeout(() => resolve(false), WIN_CUA_STOP_MS); }),
     ]);
+    clock.clearTimeout(force);
     clock.clearTimeout(timer);
     await preSpawnSettled;
     if (!exited) {
@@ -513,6 +547,7 @@ function createWindowsCuaRuntime({
     // stuck only when THIS stop left something unconfirmed (it rejects and keeps `retained`), never because an earlier
     // driver-stuck is still on the card: a leftover proven gone since then must get a fresh driver
     let failed = false;
+    if (owned && enabled) { restarting = true; post(messages.restartMessage(owned.generation)); }
     await stop(cause).catch(() => { failed = true; });
     if (failed) return status();
     if (!enabled) return status();
@@ -552,6 +587,7 @@ function createWindowsCuaRuntime({
     /** D17 d: the stop starts first and does not depend on the harness or on the preference being saved. */
     async disable() {
       enabled = false;
+      restartEnded();
       const stopping = stop("disable", () => { if (!enabled) setState({ status: "off" }); }).catch(() => {});
       let saveError = null;
       try { preferenceStore.write(false); } catch (error) { saveError = error; }
@@ -596,6 +632,11 @@ function createWindowsCuaRuntime({
       }
       const generation = parsed.generation;
       if (generation !== liveGeneration()) return true; // stale: never stops G+1
+      if (parsed.type === messages.CUA_PREVIOUS && previous && !usePrevious) {
+        usePrevious = true;
+        void restart("restart");
+        return true;
+      }
       if (parsed.type === messages.CUA_STUCK) { void restart("restart"); return true; }
       if (parsed.type === messages.CUA_INTEGRITY) {
         void stop("integrity", () => unavailable("driver-integrity")).catch(() => {});
@@ -637,12 +678,12 @@ function windowsProductionDeps({ userData, env = process.env, requestPipe }) {
     taskkill: (pid) => run("taskkill.exe", ["/PID", String(pid), "/T", "/F"]).catch(() => {}),
     runProbe: ({ onChild } = {}) => run("whoami.exe", ["/groups", "/fo", "csv", "/nh"], { onChild }),
     runTasklist: (pid) => run("tasklist.exe", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]),
-    handshake: async ({ pipe, child, timeoutMs }) => {
+    handshake: async ({ pipe, child, timeoutMs, version = DRIVER_VERSION, contractVersion = CONTRACT_VERSION }) => {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline && child.exitCode === null) {
         try {
           const metadata = (await requestPipe(pipe, { method: "metadata" }))?.result;
-          return metadata?.driver_version === DRIVER_VERSION && metadata?.contract_version === CONTRACT_VERSION && metadata?.pid === child.pid;
+          return metadata?.driver_version === version && metadata?.contract_version === contractVersion && metadata?.pid === child.pid;
         } catch { await new Promise((resolve) => setTimeout(resolve, 75)); }
       }
       return false;

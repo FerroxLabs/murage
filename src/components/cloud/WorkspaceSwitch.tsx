@@ -14,15 +14,20 @@
 // home the panel is skipped, so once that home opens and says an engine it has is signed out, the Cloud home view opens too.
 // On a Mac the strip is the top of the window: it leaves the inset window buttons their room and moves the window; hidden, the same band stays
 // (WindowTopInset). The segments are not clipped by their group, so a keyboard focus ring shows whole (inside the button) and only on :focus-visible.
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { CircleAlert, Cloud, Laptop, Loader2, Plus } from "lucide-react";
+import { t } from "@/lib/i18n";
+import { drawerOpener, windowTools } from "../SidebarWindow";
+import { arrowFocus } from "@/lib/arrow-focus";
 import { cloudCopy } from "@/lib/cloud-copy";
 import { openedInBrowser } from "@/lib/open-external";
 import { cloudChoiceAction, cloudHomeBridge, loadCloudWorkspace, type CloudHomeBridge, type CloudWorkspace } from "@/lib/cloud-workspace";
-import { CloudReconnectingBannerView, REATTACH_POLL_MS, RECONNECT_GRACE_MS } from "./CloudUnreachableBanner";
+import { REATTACH_POLL_MS, RECONNECT_GRACE_MS } from "./CloudUnreachableBanner";
 import type { SignInRequest } from "./EngineSignIns";
 // The Connect panel (and its engine sign-ins) opens on a click, so it loads then, not with the first paint.
+const WorkspaceMenu = lazy(() => import("./WorkspaceMenu"));
 const ConnectHome = lazy(() => import("./ConnectHome").then((module) => ({ default: module.ConnectHome })));
 
 export type WorkspaceView = "computer" | "cloud";
@@ -39,11 +44,12 @@ export function AppUnderCloud({ covered, children }: { covered: boolean; childre
  * The top of the window when the strip is hidden: on a Mac the inset window buttons still need their room and the window still
  * needs a handle, so the strip's own band stays (same height, no switch in it). Elsewhere the window's own title bar is the top.
  */
-export function WindowTopInset({ macInset }: { macInset: boolean }) {
+export function WindowTopInset({ macInset, children }: { macInset: boolean; children?: ReactNode }) {
   if (!macInset) return null;
   return (
-    <div data-window-inset="" data-window-drag="" className="flex min-h-11 shrink-0 items-center gap-2 px-3 py-2">
+    <div data-window-inset="" data-window-drag="" className="flex min-h-11 shrink-0 items-center gap-[2px] px-[8px]">
       <div data-window-buttons-space="" aria-hidden="true" className="w-[68px] shrink-0 self-stretch" />
+      {children}
     </div>
   );
 }
@@ -54,17 +60,22 @@ export function billingUrl(site: string | undefined): string | null {
   try { const url = new URL(site); return url.protocol === "https:" && url.origin === site ? `${url.origin}/home/billing` : null; } catch { return null; }
 }
 
-export function WorkspaceSwitchView({ view, onComputer, onCloud, macInset = false, onManagePlan }: { view: WorkspaceView; onComputer(): void; onCloud(): void; macInset?: boolean; onManagePlan?(): void }) {
-  const base = "px-3 py-1 text-[13px] font-medium";
-  // The chosen segment is the brighter one with full-white text (a step up from the track in dark; the strongest fill in light);
-  // the other is transparent with muted text.
-  const tone = (on: boolean) => (on ? "bg-hairline text-white [[data-skin=light]_&]:bg-ink" : "bg-transparent text-ink-secondary hover:text-ink");
+export function WorkspaceSwitchView({ view, onComputer, onCloud, macInset = false, inSidebar = false, pair = false, onManagePlan }: { view: WorkspaceView; onComputer(): void; onCloud(): void; macInset?: boolean; /** In the sidebar's top row instead of the strip across the window. */ inSidebar?: boolean; pair?: boolean; onManagePlan?(): void }) {
+  const CloudIcon = pair ? Plus : Cloud;
+  const inset = macInset && !inSidebar;
+  const tone = (on: boolean) => `${inSidebar ? "rounded-[8px]" : "rounded-[7px]"} ${on ? "bg-raised text-ink shadow-[var(--ui-tab-shadow)]" : "bg-transparent text-ink-secondary hover:text-ink"}`;
   return (
-    <div data-workspace-strip="" data-window-drag={macInset ? "" : undefined} className="flex min-h-11 shrink-0 items-center gap-2 px-3 py-2">
-      {macInset ? <div data-window-buttons-space="" aria-hidden="true" className="w-[68px] shrink-0 self-stretch" /> : null}
-      <div role="group" aria-label="Workspace" className="inline-flex rounded-md bg-control">
-        <button type="button" aria-pressed={view === "computer" ? "true" : "false"} onClick={onComputer} className={`${base} rounded-l-md ${tone(view === "computer")}`}>{cloudCopy.switchComputer}</button>
-        <button type="button" aria-pressed={view === "cloud" ? "true" : "false"} onClick={onCloud} className={`${base} rounded-r-md ${tone(view === "cloud")}`}>{cloudCopy.switchCloudHome}</button>
+    <div data-workspace-strip="" data-window-drag={inset ? "" : undefined}
+      className={inSidebar ? "sb-switch" : "flex min-h-11 shrink-0 items-center gap-2 border-b border-[var(--lk-line)] bg-panel px-3"}>
+      {inset && <div data-window-buttons-space="" aria-hidden="true" className="w-[68px] shrink-0 self-stretch" />}
+      <div role="group" aria-label={t("ux.face-shell.workspace")} onKeyDown={(event) => arrowFocus(event, "button")} className="sb-homes">
+        <button type="button" className={tone(view === "computer")} aria-pressed={view === "computer"} onClick={onComputer}>
+          <Laptop size={15} aria-hidden="true" />{t("ux.face-shell.computer")}
+        </button>
+        <button type="button" className={tone(view === "cloud")} aria-pressed={view === "cloud"} onClick={onCloud}>
+          <CloudIcon size={15} aria-hidden="true" className={view === "cloud" && !pair ? "text-success" : undefined} />
+          <span className={pair ? "opacity-[.82]" : undefined}>{t("ux.face-shell.cloud")}</span>
+        </button>
       </div>
       {onManagePlan ? <button type="button" data-manage-plan="" onClick={onManagePlan} className="text-[13px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{cloudCopy.managePlan}</button> : null}
     </div>
@@ -73,9 +84,9 @@ export function WorkspaceSwitchView({ view, onComputer, onCloud, macInset = fals
 
 /**
  * `onViewChange(true)` while the Cloud home view stands in for the app. `cloudSlot` is where that view goes: App's layer over
- * its main area, under its dialogs, rings and toasts. Without a slot the view follows the strip (order-last: where the main area sits).
+ * its main area, under its dialogs, rings and toasts. `beforeCloud` runs `go` once the page in front may be left. Without a slot the view follows the strip (order-last: where the main area sits).
  */
-export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, onViewChange, cloudSlot = null }: { bridge?: CloudHomeBridge; macInset?: boolean; onViewChange?(cloud: boolean): void; cloudSlot?: HTMLElement | null }) {
+export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, onViewChange, beforeCloud, cloudSlot = null, homeSlot = null, onManagePlan }: { bridge?: CloudHomeBridge; macInset?: boolean; /** The sidebar's top row, while it shows: the switch and the window buttons' room go there (1.0.28). */ homeSlot?: HTMLElement | null; /** Told how to open the plan's page while the switch sits in the sidebar. */ onManagePlan?(open: (() => void) | null): void; onViewChange?(cloud: boolean): void; beforeCloud?(go: () => void): void; cloudSlot?: HTMLElement | null }) {
   const [workspace, setWorkspace] = useState<CloudWorkspace>({ enabled: false });
   const [view, setView] = useState<WorkspaceView>("computer");
   // What the last read of main said: the control plane answered 410 use_connect (this app is too old to connect).
@@ -84,13 +95,16 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   const [error, setError] = useState("");
   const [openingHome, setOpeningHome] = useState<string | null>(null);
   const [signInRequest, setSignInRequest] = useState<SignInRequest | null>(null);
+  const ask = useRef(beforeCloud);
+  ask.current = beforeCloud;
+  const toCloud = useCallback(() => { const go = () => setView("cloud"); if (ask.current) ask.current(go); else go(); }, []);
   const reload = useCallback(() => { void loadCloudWorkspace(bridge).then(setWorkspace); }, [bridge]);
   useEffect(() => { reload(); }, [reload]);
   useEffect(() => bridge?.onLive?.(() => reload()), [bridge, reload]);
   // This computer was disconnected (from the Cloud window's Settings, or from My Cloud): show the Connect panel.
-  useEffect(() => bridge?.onShowConnect?.(() => { reload(); setView("cloud"); }), [bridge, reload]);
+  useEffect(() => bridge?.onShowConnect?.(() => { reload(); toCloud(); }), [bridge, reload]);
   // The Cloud window asked for a new bot's engine sign-in: show the Connect panel, which opens it.
-  useEffect(() => bridge?.onSignInRequested?.((request) => { reload(); setView("cloud"); setSignInRequest(request); }), [bridge, reload]);
+  useEffect(() => bridge?.onSignInRequested?.((request) => { reload(); toCloud(); setSignInRequest(request); }), [bridge, reload]);
   // A Cloud link main handled (connect-cloud, a door link, an open-cloud for a home not connected here): show the card.
   // A link is not proof of Cloud: read main again (a My Cloud link has started a Connect there, a door link paired a home).
   const [linkSeen, setLinkSeen] = useState(0);
@@ -100,7 +114,7 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   useEffect(() => bridge?.onLinkEvent?.((event) => {
     reload(); setLinkSeen((n) => n + 1);
     if (event.kind === "unreachable" && event.homeId) { setError(""); setOpeningHome(event.homeId); return; }
-    if (event.kind !== "open-cloud") setView("cloud");
+    if (event.kind !== "open-cloud") toCloud();
   }), [bridge, reload]);
   // A window opened after a disconnect also lands on the Connect panel. G12: main names the site, for Manage plan.
   const signedIn = workspace.enabled && workspace.cpSignedIn;
@@ -111,7 +125,7 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
     void Promise.resolve().then(() => bridge.connectStatus()).then((status) => {
       if (!alive || !status) return;
       setSite(typeof status.site === "string" ? status.site : undefined);
-      if (!paired && status.disconnected) setView("cloud");
+      if (!paired && status.disconnected) toCloud();
     }, () => {});
     if (signedIn && !paired) void Promise.resolve(bridge.listHomes?.()).then(() => { if (alive) setUpdateNeeded(false); }, (failure: unknown) => {
       // Only the update line is shown (a CP 410 use_connect); any other refusal stays silent, as before.
@@ -147,7 +161,7 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
           // computer's sign-in rows beside it when the home says an engine it has is signed out.
           const opened = openingHome;
           void Promise.resolve(bridge.listEngines?.(opened)).then(
-            (engines) => { if (Array.isArray(engines) && engines.some((entry) => entry.installed && !entry.signedIn)) setView("cloud"); },
+            (engines) => { if (Array.isArray(engines) && engines.some((entry) => entry.installed && !entry.signedIn)) toCloud(); },
             () => {},
           );
           return;
@@ -169,18 +183,37 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   viewChanged.current = onViewChange;
   useEffect(() => { viewChanged.current?.(cloudView); }, [cloudView]);
   useEffect(() => () => viewChanged.current?.(false), []);
-  if (!bridge || !shown) return <WindowTopInset macInset={macInset} />;
-
   const billing = billingUrl(site);
+  const plan = shown && workspace.paired.length > 0 ? billing : null;
+  const openPlan = useCallback(() => { if (plan) void openedInBrowser(plan).then((opened) => { if (!opened) setError(cloudCopy.billingNotOpened); }); }, [plan]);
+  useEffect(() => { onManagePlan?.(plan && homeSlot ? openPlan : null); }, [homeSlot, onManagePlan, openPlan, plan]);
+  // Moving between the sidebar and the strip draws the switch anew: the pressed half gets the focus it had.
+  const switchFocused = useRef(false);
+  const strip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (switchFocused.current) strip.current?.querySelector<HTMLElement>('[aria-pressed="true"], [aria-haspopup=menu]')?.focus(); }, [homeSlot]);
+  const place = (row: ReactNode) => (homeSlot ? createPortal(row, homeSlot) : row);
+  const drawer = macInset && homeSlot?.hasAttribute("data-drawer") && (
+    <WindowTopInset macInset>
+      <span data-drawer-opener className="contents" ref={drawerOpener.ref} />
+      <span className="ml-auto flex items-center gap-[4px]" ref={windowTools.ref} />
+    </WindowTopInset>
+  );
+  if (!bridge || !shown) return homeSlot ? drawer : <WindowTopInset macInset={macInset} />;
+
+  const action = cloudChoiceAction(workspace);
   const chooseCloud = () => {
-    const action = cloudChoiceAction(workspace);
-    if (action.kind === "pair") { setView("cloud"); return; }
+    if (action.kind === "pair") { toCloud(); return; }
     if (openingHome) return;
     setError("");
     setOpeningHome(action.homeId);
   };
+  const pair = action.kind === "pair";
+  const issue = error || (updateNeeded ? cloudCopy.updateToReconnect : "");
+  const status = openingHome ? t("ux.face-shell.reconnect") : issue;
+  const retry = error === cloudCopy.billingNotOpened ? openPlan : error ? chooseCloud : reload;
+  const rail = homeSlot?.hasAttribute("data-rail");
   const cloudHomeView = cloudView ? (
-    <section aria-label={cloudCopy.switchCloudHome} data-cloud-home-view="" className="order-last flex min-h-0 flex-1 justify-center overflow-auto p-6">
+    <section aria-label={t("ux.face-shell.cloud")} data-cloud-home-view="" className="order-last flex min-h-0 flex-1 justify-center overflow-auto p-6">
       {/* my-auto: centred on the page when there is room, top-aligned and scrollable when there is not. */}
       <div className="my-auto w-full max-w-md">
         <Suspense fallback={null}><ConnectHome bridge={bridge} paired={workspace.paired} onChanged={panelChanged} onCancelled={reload} signInRequest={signInRequest} onSignInRequestHandled={() => setSignInRequest(null)} /></Suspense>
@@ -189,13 +222,21 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   ) : null;
   return (
     <>
-      <div className="flex shrink-0 flex-col">
-        <WorkspaceSwitchView view={cloudView ? "cloud" : "computer"} onComputer={() => setView("computer")} onCloud={chooseCloud} macInset={macInset}
-          onManagePlan={workspace.paired.length > 0 && billing ? () => { void openedInBrowser(billing).then((opened) => { if (!opened) setError(cloudCopy.billingNotOpened); }); } : undefined} />
-        {openingHome ? <div className="px-3 pb-2"><CloudReconnectingBannerView /></div> : null}
-        {error ? <p role="alert" className="px-3 pb-2 text-[13px] text-danger">{error}</p> : null}
-        {updateNeeded ? <p role="alert" className="px-3 pb-2 text-[13px] text-danger">{cloudCopy.updateToReconnect}</p> : null}
-      </div>
+      {drawer}
+      {place(<div ref={strip} className="flex shrink-0 flex-col" onFocus={() => { switchFocused.current = true; }} onBlur={() => { switchFocused.current = false; }}>
+        {rail ? (
+          <Suspense fallback={<span className="sb-home-cell" />}><WorkspaceMenu cloudView={cloudView} pair={pair} opening={!!openingHome} status={status} issue={issue}
+            onComputer={() => setView("computer")} onCloud={chooseCloud} retry={retry} /></Suspense>
+        ) : <>
+          <WorkspaceSwitchView view={cloudView ? "cloud" : "computer"} onComputer={() => setView("computer")} onCloud={chooseCloud}
+            macInset={macInset} inSidebar={Boolean(homeSlot)} pair={pair} onManagePlan={plan && !homeSlot ? openPlan : undefined} />
+          {status && <div className="sb-connection">
+            {openingHome ? <Loader2 className="animate-spin" size={14} /> : <CircleAlert size={14} />}
+            <span role={openingHome ? "status" : "alert"}>{status}</span>
+            {!openingHome && <button type="button" onClick={retry}>{t("ux.face-shell.retry")}</button>}
+          </div>}
+        </>}
+      </div>)}
       {/* The Cloud home view takes the app's place; the app stays mounted under it. */}
       {cloudHomeView && cloudSlot ? createPortal(cloudHomeView, cloudSlot) : cloudHomeView}
     </>

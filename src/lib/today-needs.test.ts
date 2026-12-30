@@ -3,13 +3,13 @@
 //
 // Today's Needs you block (Today slice 1.0.18): Decide before Worth a look, three lines then "and {n} more", the
 // badge count as the truth, one reconnect source, a failed routine dropped when its restore row lists it by key,
-// quiet at 30 minutes, busy hand-offs, and spend jumps.
+// quiet at 10 minutes, busy hand-offs, and spend jumps.
 import { describe, expect, it } from "vitest";
 import { formatClock } from "@/lib/clock-format";
 import type { RoutineRun } from "@/lib/routines";
 import type { NeedsSummaryRow } from "@/components/shell/shell-contract";
 import type { ConnectionToRestore } from "../../shared/inbox";
-import { needsLines, TODAY_QUIET_MS, type NeedsLinesInput } from "./today-needs";
+import { needsLines, type NeedsLinesInput } from "./today-needs";
 
 const MIN = 60_000;
 const at = (h: number, m = 0) => new Date(2026, 10, 4, h, m).getTime();
@@ -106,25 +106,25 @@ describe("Today's Needs you lines", () => {
     expect(result.all).toEqual([]);
   });
 
-  it("calls a working bot quiet at 30 minutes, not 29, from the later of its turn start and its last row", () => {
-    const at29 = needsLines(input({ bots: [working("nova", NOW - 60 * MIN, NOW - 29 * MIN)] }));
-    expect(at29.all).toEqual([]);
-    const at30 = needsLines(input({ bots: [working("nova", NOW - 60 * MIN, NOW - TODAY_QUIET_MS)] }));
-    expect(at30.all).toHaveLength(1);
-    expect(at30.all[0]).toMatchObject({ id: "quiet:nova", kind: "quiet", text: { key: "ux.l2a.today.look.quiet", params: { bot: "Nova", n: 30 } }, act: { key: "ux.l2a.today.act.watch" }, target: { type: "chat", botId: "nova", threadId: "nova-main" } });
+  it("CB6 calls a working bot quiet at 10 minutes, not 9, from the later of its turn start and its last row", () => {
+    const at9 = needsLines(input({ bots: [working("nova", NOW - 60 * MIN, NOW - 9 * MIN)] }));
+    expect(at9.all).toEqual([]);
+    const at10 = needsLines(input({ bots: [working("nova", NOW - 60 * MIN, NOW - 10 * MIN)] }));
+    expect(at10.all).toHaveLength(1);
+    expect(at10.all[0]).toMatchObject({ id: "quiet:nova", kind: "quiet", text: { key: "ux.l2a.today.look.quiet", params: { bot: "Nova", n: 10 } }, act: { key: "ux.l2a.today.act.watch" }, target: { type: "chat", botId: "nova", threadId: "nova-main" } });
     // Unknown timestamps never count; a waiting bot is not working.
     expect(needsLines(input({ bots: [working("nova", undefined, undefined)] })).all).toEqual([]);
     expect(needsLines(input({ bots: [{ ...working("nova", NOW - 90 * MIN, undefined), activity: "waiting-on-you", tasks: [] }] })).all).toEqual([]);
     expect(ids(needsLines(input({ bots: [working("max", NOW - 45 * MIN, undefined), working("nova", NOW - 90 * MIN, NOW - 40 * MIN)] })).all)).toEqual(["quiet:max", "quiet:nova"]);
   });
 
-  it("needs an explicit working activity: a busy-only bot (no activity) is never called quiet", () => {
+  it("CB6 includes a busy-only bot with no activity once quiet", () => {
     const busyOnly = (id: string) => {
       const bot = working(id, NOW - 90 * MIN, NOW - 60 * MIN);
       const { activity: _a, ...rest } = bot;
       return { ...rest, tasks: bot.tasks.map(({ activity: _t, ...task }) => task) };
     };
-    expect(needsLines(input({ bots: [busyOnly("nova")] })).all).toEqual([]);
+    expect(ids(needsLines(input({ bots: [busyOnly("nova")] })).all)).toEqual(["quiet:nova"]);
     // the same bot with the activity set is quiet
     expect(ids(needsLines(input({ bots: [working("nova", NOW - 90 * MIN, NOW - 60 * MIN)] })).all)).toEqual(["quiet:nova"]);
     // the bot's own fields say working for its open conversation (no task row): still explicit
@@ -202,4 +202,19 @@ describe("Today's Needs you lines", () => {
     expect(result.all.map((line) => line.kind)).toEqual(["reconnect", "failed", "quiet", "handoff", "spendJump"]);
     expect(result.decide).toBe(0);
   });
+});
+
+it.each(["stopped: the connection ended", "error: the engine stopped"])("counts a terminal %s alongside quiet work, until the chat moves on", name => {
+  const bot = { id: "max", name: "Max", threadId: "draft", tasks: [{ threadId: "draft", title: "Print proof", createdAt: 1 }],
+    sidebarLine: { role: "bot" as const, kind: "activity" as const, messageId: "m", at: NOW, tool: { name, ok: false } } };
+  const quiet = working("nova", at(10), at(11));
+  const rows = needsLines(input({ bots: [quiet, bot] }));
+  expect(rows.all.map(row => row.target)).toContainEqual({ type: "chat", botId: "max", threadId: "draft" });
+  expect(rows.look).toBe(2);
+  expect(JSON.stringify(rows.all)).not.toContain(name);
+  expect(needsLines(input({ bots: [bot], hiddenFailures: { draft: "m" } })).all).toEqual([]);
+  expect(needsLines(input({ bots: [bot], hiddenFailures: { draft: "previous" } })).look).toBe(1);
+  for (const changed of [{ ...bot, busy: true }, { ...bot, sidebarLine: undefined }]) {
+    expect(ids(needsLines(input({ bots: [quiet, changed] })).all)).toEqual(["quiet:nova"]);
+  }
 });

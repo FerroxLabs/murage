@@ -6,7 +6,7 @@ import { act, createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
 import { ConfirmDelete, useDeletionPreview } from './ConfirmDelete';
-import { ArchivedBotsPanel } from './Sidebar';
+import { ArchivedBotsPanel } from './SidebarArchived';
 import { initialState, type Bot } from '../state/store';
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), api: vi.fn(), state: {} as unknown }));
@@ -249,14 +249,14 @@ describe('archived bots panel', () => {
   const panel = (bots: Bot[]) => mount(h(ArchivedBotsPanel, { bots, groups: [], onClose: vi.fn(), onRestored: vi.fn(), onDeleted: vi.fn() }));
   it('single archived delete behaves like single: line shown and token dispatched', async () => {
     answer({ savedFiles: 0, email: { address: 'ada@example.com', confirm: 'tok-2' } });
-    panel([bot('b1', 'Ada')]); click(labelled('Delete Ada')); await settle();
+    panel([bot('b1', 'Ada')]); click(labelled('Delete… Ada')); await settle();
     expect(lineOf()).toBe('This also removes ada@example.com.');
     typeName('Ada'); click(confirmButton()); await settle();
     expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'deleteBot', botId: 'b1', archived: true, emailConfirm: 'tok-2' }));
   });
   it('single archived delete with no email sends no token', async () => {
     answer({ savedFiles: 0 });
-    panel([bot('b1', 'Ada')]); click(labelled('Delete Ada')); await settle();
+    panel([bot('b1', 'Ada')]); click(labelled('Delete… Ada')); await settle();
     typeName('Ada'); click(confirmButton()); await settle();
     const action = fixture.dispatch.mock.calls[0]![0];
     expect(action.type).toBe('deleteBot'); expect('emailConfirm' in action).toBe(false);
@@ -280,7 +280,7 @@ describe('archived bots panel', () => {
   });
   it('single archived: a double activation dispatches one Delete', async () => {
     answer({ savedFiles: 0, email: { address: 'ada@example.com', confirm: 'tok-2' } });
-    panel([bot('b1', 'Ada')]); click(labelled('Delete Ada')); await settle(); typeName('Ada');
+    panel([bot('b1', 'Ada')]); click(labelled('Delete… Ada')); await settle(); typeName('Ada');
     act(() => { confirmButton().click(); confirmButton().click(); }); await settle();
     expect(fixture.dispatch).toHaveBeenCalledTimes(1);
   });

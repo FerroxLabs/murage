@@ -10,7 +10,7 @@
 // (electron/browser-extension-host.mjs runNativeHost). Declared fakes, none of them the thing under test: the fake Claude CLI, the
 // native-messaging registration (no Chrome install in the container) and the extension's answers behind the native host.
 // Owners: this witness + browser-extension-integration.ts = q1026-browser-ext; Browser tab = q1026-browser-ui; rulings = MAIN.
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -20,7 +20,7 @@ import { runNativeHost, readHostConfig, FrameDecoder, encodeFrame } from "../ele
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
 // The broker socket must stay under the 100-byte Unix limit: a short runtime root outside the fixture's data dir.
-const runtimeRoot = mkdtempSync(join(tmpdir(), "b06t-"));
+const runtimeRoot = mkdtempSync(join(process.platform === "win32" ? tmpdir() : realpathSync("/tmp"), "b06t-"));
 const instrumentation = `
 const { registerHooks } = await import('node:module');
 process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT = ${JSON.stringify(runtimeRoot)};

@@ -36,10 +36,10 @@ test("team descriptions explain the customer outcome in cards and previews", asy
   await expectChatHeader(app);
   await openSidebar(app);
   await app.getByRole("button", { name: "New or share", exact: true }).click();
-  await app.getByRole("button", { name: "New Team", exact: true }).click();
-  const chooser = app.getByRole("dialog", { name: "New Team", exact: true });
+  await app.getByRole("menuitem", { name: "New team", exact: true }).click();
+  const chooser = app.getByRole("dialog", { name: "New team", exact: true });
   await expect(chooser).toBeVisible();
-  await chooser.getByLabel("What should it do?").fill("cold outbound outreach to prospective customers");
+  await chooser.getByLabel("What should the team do?").fill("cold outbound outreach to prospective customers");
   const description = "For businesses starting direct outreach to prospective customers. Define your audience and offer, then prepare personalized messages and follow-ups for your review.";
   const row = chooser.getByRole("button").filter({ hasText: "Cold Outbound" }).first();
   await expect(row).toBeVisible();
@@ -58,21 +58,21 @@ test("plus menu separates blank bots from specialist templates", async ({ app },
   await openSidebar(app);
   const trigger = app.getByRole("button", { name: "New or share", exact: true });
   await trigger.click();
-  await expect(app.getByRole("button", { name: "New Bot", exact: true })).toBeVisible();
+  await expect(app.getByRole("menuitem", { name: "New bot", exact: true })).toBeVisible();
   await app.screenshot({ path: testInfo.outputPath("bot-creation-options.png") });
-  await app.getByRole("button", { name: "New Bot", exact: true }).press("Escape");
+  await app.getByRole("menuitem", { name: "New bot", exact: true }).press("Escape");
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
   // New Bot opens the chooser: templates first, and nothing is made yet.
   await trigger.click();
-  await app.getByRole("button", { name: "New Bot", exact: true }).click();
-  const chooser = app.getByRole("dialog", { name: "New Bot", exact: true });
+  await app.getByRole("menuitem", { name: "New bot", exact: true }).click();
+  const chooser = app.getByRole("dialog", { name: "New bot", exact: true });
   await expect(chooser).toBeVisible();
-  await expect(chooser.getByText("or browse:")).toBeVisible();
+  await expect(chooser.getByText("Or start from a ready-made bot")).toBeVisible();
   expect((await api("GET", "/api/bots")).bots.length).toBe(before);
   await app.screenshot({ path: testInfo.outputPath("specialist-templates.png") });
   // Start blank is the quiet way to a blank bot.
-  await chooser.getByRole("button", { name: "Start blank →", exact: true }).click();
+  await chooser.getByRole("button", { name: "Start blank", exact: true }).click();
   await expect.poll(async () => (await api("GET", "/api/bots")).bots.length).toBe(before + 1);
 });
 
@@ -85,23 +85,25 @@ test("New Team files the chosen bots under a new heading with its instructions",
     await openSidebar(app);
     const trigger = app.getByRole("button", { name: "New or share", exact: true });
     await trigger.click();
-    await expect(app.getByRole("button", { name: "New Team", exact: true })).toBeVisible();
+    await expect(app.getByRole("menuitem", { name: "New team", exact: true })).toBeVisible();
     // The whole menu is on screen, on a phone as on a desktop.
     const menuBox = (await app.locator("#sidebar-create-options").boundingBox())!;
     expect(menuBox.x).toBeGreaterThanOrEqual(0);
     expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(app.viewportSize()!.width);
     // New chat leads; the template library sits between the things you create and Export.
-    expect((await app.locator("#sidebar-create-options button").allTextContents()).slice(0, 7)).toEqual(
-      ["New chat", "New Bot", "New Team", "New ChannelA chat with some bots.", "New ProjectA place for work, files and chat. A goal is optional.", "Browse templates…", "Export bots…"],
-    );
+    const menu = app.getByRole("menu", { name: "New or share" });
+    for (const name of ["New chat", "New bot", "New team", "New channel", "New project", "Browse the Library", "Export bots"]) {
+      await expect(menu.getByRole("menuitem", { name, exact: true })).toBeFocused();
+      await app.keyboard.press("ArrowDown");
+    }
     for (const skin of ["light", "dark"] as const) {
       await app.evaluate((value) => { document.documentElement.dataset.skin = value; }, skin);
       await app.screenshot({ path: testInfo.outputPath(`plus-menu-${skin}.png`) });
     }
     // New Team opens the chooser; "Pick from my bots" is the team dialog.
-    await app.getByRole("button", { name: "New Team", exact: true }).click();
-    await app.getByRole("button", { name: "Pick from my bots →", exact: true }).click();
-    const dialog = app.getByRole("dialog", { name: "New Team", exact: true });
+    await app.getByRole("menuitem", { name: "New team", exact: true }).click();
+    await app.getByRole("button", { name: "Pick from my bots", exact: true }).click();
+    const dialog = app.getByRole("dialog", { name: "New team", exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("status")).toHaveText("Give the team a name.");
     await dialog.getByRole("textbox", { name: "Team name", exact: true }).fill(team);
@@ -125,8 +127,8 @@ test("New Team files the chosen bots under a new heading with its instructions",
 
     // The same name again, in any case, is the existing team.
     await trigger.click();
-    await app.getByRole("button", { name: "New Team", exact: true }).click();
-    await app.getByRole("button", { name: "Pick from my bots →", exact: true }).click();
+    await app.getByRole("menuitem", { name: "New team", exact: true }).click();
+    await app.getByRole("button", { name: "Pick from my bots", exact: true }).click();
     await dialog.getByRole("textbox", { name: "Team name", exact: true }).fill(team.toUpperCase());
     await expect(dialog.getByRole("status")).toHaveText(`There is already a team called ${team}. To add bots to it, use Move to team… on each bot.`);
     await expect(dialog.getByRole("button", { name: "Create Team", exact: true })).toBeDisabled();
@@ -177,7 +179,7 @@ const ask = async (page: Page, answer: string) => {
 };
 
 /** THE C2 ASSERTION, in the only place it can honestly be made. */
-const fitsTheViewport = async (page: Page) => {
+const fitsTheViewport = async (page: Page, surface: "desktop" | "remote" = "desktop") => {
   await card(page).scrollIntoViewIfNeeded();
   const viewport = page.viewportSize()!;
   const box = await card(page).boundingBox();
@@ -188,10 +190,16 @@ const fitsTheViewport = async (page: Page) => {
   // The question and the way out are both still reachable, whatever came back.
   await expect(card(page).getByText(QUESTION)).toBeVisible();
   await expect(page.getByRole("button", { name: "Hide this question" })).toBeVisible();
-  // The profile is the Bot settings dialog now (not the old side panel), so
-  // its way out is the dialog's close button. Was:
-  //   await expect(page.getByRole("button", { name: "Collapse agent profile" })).toBeInViewport();
-  await expect(page.getByRole("dialog", { name: "Bot settings" }).getByRole("button", { name: "Close bot settings", exact: true })).toBeInViewport();
+  // The desktop frame returns to chat even at phone width. A remote phone still closes a window.
+  const name = FIXTURES.blank.name;
+  const settings = page.getByRole("dialog", { name: surface === "remote" ? `Bot settings: ${name}` : `${name}'s settings`, exact: true });
+  const exit = settings.getByRole("button", { name: surface === "remote" ? "Close bot settings" : `Back to chat · New task · ${name}`, exact: true });
+  await expect(exit).toBeInViewport();
+  // The footer can clip the card even when it fits inside the screen.
+  const view = await settings.locator("[data-settings-scroll]").boundingBox();
+  expect(box!.y, "the top of the card is above the page's own view").toBeGreaterThanOrEqual(view!.y - 1);
+  expect(box!.y + box!.height, "the bottom of the card is below the page's own view").toBeLessThanOrEqual(view!.y + view!.height + 1);
+  return exit;
 };
 
 test.describe("a brand new bot's deliberate profile setup", () => {
@@ -207,11 +215,6 @@ test.describe("a brand new bot's deliberate profile setup", () => {
     await expect(card(app).getByText(/Nothing in the library clearly matches/)).toBeVisible();
     // One action, and it is not a dead end.
     await expect(card(app).getByRole("button", { name: "Browse the library" })).toBeVisible();
-    // The card now sits in the modal Bot settings dialog, above the model
-    // invite, and everything outside the modal is inert, so there is nothing
-    // to dismiss first. Was:
-    //   const invite = app.getByRole("complementary", { name: "Let your bots pick the right model" });
-    //   if (await invite.isVisible()) await invite.getByRole("button", { name: "Not now", exact: true }).last().click();
     await fitsTheViewport(app);
     await app.screenshot({ path: testInfo.outputPath("intake-profile-fit.png") });
   });
@@ -233,6 +236,16 @@ test.describe("a brand new bot's deliberate profile setup", () => {
     const keep = card(app).getByRole("checkbox", { name: /^Keep the name / });
     await expect(keep).toBeChecked();
     await expect(card(app).getByText(/Keeps the name .* and switches on/)).toBeVisible();
+  });
+
+  test("a short screen leaves room to scroll to a whole result action", async ({ app }) => {
+    await app.setViewportSize({ width: 375, height: 667 });
+    await ask(app, "help me build a pitch deck");
+    const retry = card(app).getByRole("button", { name: "Ask something else", exact: true });
+    await retry.scrollIntoViewIfNeeded();
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await retry.click();
+    await expect(retry).toHaveCount(0);
   });
 
   test("a pitch deck also fits, and so does a long list of loose skills", async ({ app }) => {
@@ -290,6 +303,12 @@ test.describe("setup is somewhere you go and ask for it", () => {
     await sidebar.getByRole("textbox", { name: "Rename", exact: true }).press("Enter");
     await sidebar.getByRole("button", { name: `More actions for ${FIXTURES.blank.name}`, exact: true }).click();
     await expect(menu).toHaveAttribute("aria-expanded", "true");
+    // Escape closes one thing at a time: the menu first, then the list.
+    const actions = app.getByRole("menu").filter({ visible: true });
+    await expect(actions).toHaveCount(1);
+    await app.keyboard.press("Escape");
+    await expect(actions).toHaveCount(0);
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
     await app.keyboard.press("Escape");
     await expect(menu).toHaveAttribute("aria-expanded", "false");
     await openBotOverview(app, FIXTURES.blank.name);
@@ -304,19 +323,15 @@ test.describe("setup is somewhere you go and ask for it", () => {
       window.visualViewport!.dispatchEvent(new Event("resize"));
     });
     await expect.poll(() => app.locator("#root").evaluate((element) => element.getBoundingClientRect().height)).toBe(500);
-    await fitsTheViewport(app);
+    await expect(card(app).getByRole("textbox", { name: QUESTION })).toBeInViewport({ ratio: 1 });
+    const exit = await fitsTheViewport(app);
     const box = await card(app).boundingBox();
-    // Match the existing normal-viewport bottom-edge allowance for fractional
-    // CSS-pixel scroll rounding; root scrolling is independently forbidden.
     expect(box!.y + box!.height).toBeLessThanOrEqual(500 + 1);
-    // The screen's edge is not where the card has to end: the page scrolls in its own part of the window, and what
-    // lies past that part is behind the window's footer or clipped. The whole card shows there, and so does Close.
-    const settings = app.getByRole("dialog", { name: `Bot settings: ${FIXTURES.blank.name}`, exact: true });
-    const view = await settings.locator("[data-settings-scroll]").first().boundingBox();
-    expect(box!.y, "the top of the card is above the page's own view").toBeGreaterThanOrEqual(view!.y - 1);
-    expect(box!.y + box!.height, "the bottom of the card is below the page's own view").toBeLessThanOrEqual(view!.y + view!.height + 1);
-    const close = await settings.getByRole("button", { name: "Close bot settings", exact: true }).boundingBox();
-    expect(close!.y + close!.height, "Close is under the keyboard").toBeLessThanOrEqual(500 + 1);
+    const close = await exit.boundingBox();
+    expect(close!.y + close!.height, "Back is under the keyboard").toBeLessThanOrEqual(500 + 1);
+    const retry = card(app).getByRole("button", { name: "Ask something else", exact: true });
+    await retry.scrollIntoViewIfNeeded();
+    await expect(retry).toBeInViewport({ ratio: 1 });
     expect(await app.locator("#root").evaluate((element) => element.scrollTop)).toBe(0);
   });
   test("waits for the skill inventory before offering fresh setup", async ({ app }) => {
@@ -446,7 +461,7 @@ test.describe("the phone", () => {
 
     await openSetup(app, FIXTURES.blank.name);
     await ask(app, "help me build a pitch deck");
-    await fitsTheViewport(app);
+    await fitsTheViewport(app, "remote");
     await expect(card(app).getByText("Add this on your desktop")).toBeVisible();
     await expect(card(app).getByRole("button", { name: /^Set up .* as / })).toHaveCount(0);
     expect(deniedWrites).toEqual([]);
@@ -460,20 +475,20 @@ test("New Bot does not offer a withdrawn template", async ({ app }) => {
   const catalogReturned = app.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/team-library/catalog",
   );
-  await app.getByRole("button", { name: "New Bot", exact: true }).click();
+  await app.getByRole("menuitem", { name: "New bot", exact: true }).click();
   expect((await catalogReturned).status()).toBe(200);
-  const chooser = app.getByRole("dialog", { name: "New Bot", exact: true });
+  const chooser = app.getByRole("dialog", { name: "New bot", exact: true });
   const search = chooser.getByLabel("What should it do?");
   const find = async (query: string) => {
     await search.fill("");
-    await expect(chooser.getByText("or browse:", { exact: true })).toBeVisible();
+    await expect(chooser.getByText("Or start from a ready-made bot", { exact: true })).toBeVisible();
     const searchReturned = app.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === "/api/library/search" && url.searchParams.get("q") === query;
     });
     await search.fill(query);
     expect((await searchReturned).status()).toBe(200);
-    await expect(chooser.getByRole("heading", { name: "Best matches" })).toBeVisible();
+    await expect(chooser.getByRole("heading", { name: "Ready-made bots that do this", exact: true })).toBeVisible();
     await expect(chooser.getByText("Looking…", { exact: true })).toBeHidden();
   };
   await expect(chooser.getByText("Loading templates…", { exact: true })).toBeHidden();
@@ -483,5 +498,5 @@ test("New Bot does not offer a withdrawn template", async ({ app }) => {
   await find(retiredName);
   await expect(chooser.getByRole("alert")).toHaveCount(0);
   expect(await chooser.getByRole("button", { name: retiredName }).count()).toBe(0);
-  await expect(chooser.getByRole("button", { name: "Start blank →", exact: true })).toBeVisible();
+  await expect(chooser.getByRole("button", { name: "Start blank", exact: true })).toBeVisible();
 });

@@ -268,6 +268,13 @@ export class SendAttemptStore {
       this.setEligibility(this.byId(attemptId)!);
     });
   }
+  /** Murage closed before any engine got this room line, and only the owner's press sends it: from here no turn reads it (arrivedInRoom, undone). */
+  leftInRoom(attemptId: string): void {
+    this.transaction(() => {
+      this.db.prepare("UPDATE send_attempts SET replay_policy='exclude',revision=revision+1,updated_at=? WHERE attempt_id=? AND delivery='not_submitted'").run(Date.now(), attemptId);
+      this.setEligibility(this.byId(attemptId)!);
+    });
+  }
   bind(attemptIds: string[], binding: { generation: string; providerInstanceId: string; providerTurnId?: string }): BindingKey[] {
     return this.transaction(() => {
       if (!attemptIds.length || new Set(attemptIds).size !== attemptIds.length) throw attemptError("invalid_batch");
@@ -365,6 +372,18 @@ export class SendAttemptStore {
       this.db.prepare("UPDATE send_attempt_bindings SET sealed=1 WHERE attempt_id=? AND binding_epoch=?").run(key.attemptId, key.bindingEpoch);
       this.db.prepare("UPDATE send_attempts SET phase=?,stop_gen=COALESCE(?,stop_gen),revision=revision+1 WHERE attempt_id=?").run(stopGen ? "stopping" : "held", stopGen ?? null, key.attemptId);
       return { ...key, stopGen: stopGen ?? receipt.stopGen };
+    });
+  }
+  /** At a start: an attempt whose engine never had a word of it, by the durable record, is sealed as a closing server seals it
+   * (keepOwnerTurnForNextStart), so its message can be bound again. False when an engine may have it, or it ended or was stopped. */
+  handBackUnsent(attemptId: string): boolean {
+    return this.transaction(() => {
+      const receipt = this.byId(attemptId);
+      if (!receipt || receipt.phase === "terminal" || receipt.phase === "stopping" || receipt.delivery !== "not_submitted" || receipt.stopGen || receipt.restoreGen) return false;
+      if (this.db.prepare("SELECT 1 FROM send_attempt_bindings WHERE attempt_id=? AND active=1 AND (invocation_released<>0 OR released_writes<>0)").get(attemptId)) return false;
+      if (!Number(this.db.prepare("UPDATE send_attempt_bindings SET sealed=1 WHERE attempt_id=? AND active=1").run(attemptId).changes)) return true;
+      this.db.prepare("UPDATE send_attempts SET phase='held',revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), attemptId);
+      return true;
     });
   }
   /** The submission fence proved every released write of this binding unwritten (nothing reached the engine): the durable evidence the
@@ -473,10 +492,15 @@ export class SendAttemptStore {
     this.db.prepare("DELETE FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND kind='publication' AND status='owner_stop'")
       .run(threadId, generation);
   }
+  /** A Send again (send-actions) was accepted for this receipt: its line, or that replacement's own "Not sent" message, holds the words now. */
+  resent(attemptId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM send_actions WHERE target_attempt_id=? AND kind='resend' AND status='done' LIMIT 1").get(attemptId) !== undefined;
+  }
   /** Receivers use (thread,generation,kind,terminalRevision) as their idempotency
    * key. Publication includes the attempt/revision explanation key. A false
    * result (e.g. F5 not_ready) leaves ownership owed. Release is always last. */
   flushEffects(threadId: string, generation: string, run: (effect: CleanupEffect) => boolean | void): boolean {
+    const nested = this.db.isTransaction;
     for (const kind of effects) {
       const effect = this.owed(threadId, generation).find(item => item.kind === kind);
       if (!effect) continue;
@@ -488,7 +512,10 @@ export class SendAttemptStore {
           return true;
         });
         if (!done) return false;
-      } catch { return false; }
+      } catch (error) {
+        if (nested && !this.db.isTransaction) throw error; // the caller's transaction is gone with it (a full disk): "still owed" would hide that
+        return false;
+      }
     }
     this.db.prepare("UPDATE send_attempts SET cleanup_owed=0 WHERE attempt_id IN (SELECT attempt_id FROM send_attempt_bindings WHERE thread_id=? AND generation=?) AND phase='terminal'").run(threadId, generation);
     return true;

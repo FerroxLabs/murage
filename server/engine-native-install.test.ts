@@ -45,8 +45,13 @@ function claudeFixture(options: { binary?: Uint8Array; checksum?: string; size?:
   const run = vi.fn<NativeRun>(async (command, args, cwd, env) => {
     seen.push({ command, args, env, mode: (await stat(command)).mode & 0o777, bytes: sha(await readFile(command)) });
     if (options.run) return options.run(command, args, cwd, env);
-    if (options.found !== false) { instance.snapshot.state = "available"; instance.snapshot.version = "2.1.316 (Claude Code)"; }
-    return "ok";
+    if (options.found !== false && args[0] === "install" && env?.HOME?.includes("claude-")) {
+      const dir = join(env!.HOME!, ".local", "bin");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "claude"), binary, { mode: 0o700 });
+    }
+    if (options.found !== false && args[0] === "--version") { instance.snapshot.state = "available"; instance.snapshot.version = "2.1.316 (Claude Code)"; }
+    return args[0] === "--version" ? "2.1.316 (Claude Code)" : "ok";
   });
   const resetProbes = vi.fn();
   return { binary, calls, fetchStub, instance, run, seen, resetProbes, make: (root: string) => new EngineManager({ root, getInstance: async id => id === "claude" ? instance : undefined,
@@ -59,20 +64,23 @@ describe("Claude Code native install", () => {
     const status = await manager.install("claude");
     expect(f.calls.map(call => call.url)).toEqual([`${CLAUDE_RELEASES}/latest`, `${CLAUDE_RELEASES}/2.1.316/manifest.json`, `${CLAUDE_RELEASES}/2.1.316/darwin-arm64/claude`]);
     expect(f.calls.every(call => call.init?.redirect === "error")).toBe(true);
-    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.seen[1]!.args).toEqual(["--version"]);
+    expect(f.seen[1]!.command).toBe(join(f.seen[0]!.env!.HOME!, ".local", "bin", "claude"));
+    expect(f.seen[0]!.env!.HOME).toContain("claude-");
     expect(f.seen[0]!.args).toEqual(["install", "stable"]);
     expect(f.seen[0]!.bytes).toBe(sha(f.binary));
     if (POSIX_HOST) expect(f.seen[0]!.mode).toBe(0o700);
-    expect(await readdir(root)).toEqual([]);
+    expect(await readdir(root)).toEqual([expect.stringMatching(/^claude-/)]);
     expect(f.resetProbes).toHaveBeenCalled();
     expect(status.installedVersion).toBe("2.1.316");
     expect(status.progress).toBeUndefined();
   });
-  it("activates nothing: Claude finds its own place", async () => {
+  it("activates only the verified private Claude and never writes an owner selection directly", async () => {
     const activate = vi.fn(), root = await scratch(), f = claudeFixture();
     const manager = new EngineManager({ root, getInstance: async () => f.instance, isBusy: () => false, activate, platform: "darwin", arch: "arm64", fetch: f.fetchStub as typeof fetch, run: f.run });
     await manager.install("claude");
-    expect(activate).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledExactlyOnceWith("claude", f.seen[1]!.command, null);
     expect(f.instance.cli).toBeUndefined();
   });
   it("a checksum failure runs nothing and leaves nothing", async () => {
@@ -136,14 +144,14 @@ describe("Claude Code native install", () => {
     (manager as unknown as { deps: { getInstance: unknown } }).deps.getInstance = getInstance;
     const original = f.run.getMockImplementation()!;
     f.run.mockImplementation(async (...args) => { const before = getInstance.mock.calls.length; seen.push(await manager.status("claude")); expect(getInstance.mock.calls.length).toBe(before); return original(...args); });
-    await expect(manager.install("claude")).rejects.toThrow("Check again");
-    expect(seen).toEqual([{ supported: true, installedVersion: null, updateAvailable: false, message: "", busy: true, progress: { phase: "install", received: 9000, total: 9000 } }]);
+    await expect(manager.install("claude")).rejects.toThrow("Claude Code could not be installed. Check your connection and try again.");
+    expect(seen).toEqual([{ supported: true, installedVersion: null, updateAvailable: false, message: "", busy: true, installing: true, progress: { phase: "install", received: 9000, total: 9000 } }]);
   });
   it("clears what a crash left, on the next press", async () => {
     const root = await scratch(), f = claudeFixture();
     await writeFile(join(root, "download-left"), "stale");
     await f.make(root).install("claude");
-    expect(await readdir(root)).toEqual([]);
+    expect(await readdir(root)).toEqual([expect.stringMatching(/^claude-/)]);
   });
   it("names the vendor's own targets", () => {
     expect(claudeNativeTarget("darwin", "arm64")).toBe("darwin-arm64");
@@ -155,16 +163,19 @@ describe("Claude Code native install", () => {
   });
 });
 
+const accountName = process.platform === "win32" ? "USERNAME" : "USER";
 describe("the binary's environment", () => {
   it("is an explicit list: no NODE_OPTIONS, ELECTRON_*, MURAGE_*, keys or proxies", async () => {
+    const secondary = process.platform === "win32" ? "USERDOMAIN" : "LOGNAME"; vi.stubEnv(secondary, "session"); vi.stubEnv(accountName, "Ü fixture");
     vi.stubEnv("NODE_OPTIONS", "--require /evil.js"); vi.stubEnv("ELECTRON_RUN_AS_NODE", "1"); vi.stubEnv("MURAGE_DATA_DIR", "/data");
     vi.stubEnv("ANTHROPIC_API_KEY", "key"); vi.stubEnv("HTTPS_PROXY", "http://p"); vi.stubEnv("HOME", "/home/owner");
     const root = await scratch(), f = claudeFixture();
     await f.make(root).install("claude");
     const env = f.seen[0]!.env!;
-    expect(env.PATH).toBe("/usr/bin"); expect(env.HOME).toBe("/home/owner");
+    expect(env[accountName]).toBe("Ü fixture");
+    expect(env.PATH).toBe("/usr/bin"); expect(env.HOME).toContain("claude-"); expect(env.HOME).not.toBe("/home/owner"); expect(env.USERPROFILE).toBe(env.HOME);
     expect(Object.keys(env).filter(name => /^(NODE_|ELECTRON_|MURAGE_|ANTHROPIC_)|PROXY/i.test(name))).toEqual([]);
-    expect(Object.keys(nativeInstallEnv({ temp: "/t", source: { NODE_OPTIONS: "x", FOO: "y" } })).sort()).toEqual(["PATH", "TEMP", "TMP", "TMPDIR"]);
+    expect(Object.keys(nativeInstallEnv({ temp: "/t", source: { NODE_OPTIONS: "x", FOO: "y" } })).sort()).toEqual(["PATH", "TEMP", "TMP", "TMPDIR", accountName, secondary].sort());
   });
 });
 
@@ -202,7 +213,7 @@ const peX64 = () => { const pe = Buffer.alloc(128); pe.write("MZ"); pe.writeUInt
 const manifest = (over: Record<string, string> = {}) => Buffer.from(JSON.stringify({ version: "1.2.0", target: "x86_64-unknown-linux-musl", entrypoint: "bin/codex", pathDir: "codex-path", ...over }));
 const TAG = "https://api.github.com/repos/openai/codex/releases/tags/rust-v1.2.0";
 const ASSET_HOST = "https://release-assets.githubusercontent.com/github-production-release-asset/1/abc?sig=1";
-function codexFixture(options: { platform?: NodeJS.Platform; archive?: Buffer; digest?: string; size?: number; probe?: string; location?: string; busy?: () => boolean; hops?: number; activateFails?: boolean; otherClis?: (id: string) => readonly string[] } = {}) {
+function codexFixture(options: { platform?: NodeJS.Platform; archive?: Buffer; digest?: string; size?: number; probe?: string; location?: string; busy?: () => boolean; hops?: number; activateFails?: boolean; catalogFails?: boolean; otherClis?: (id?: string) => readonly string[] } = {}) {
   const platform = options.platform ?? "linux", windows = platform === "win32";
   const target = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-musl";
   const name = windows ? `codex-${target}.exe.zip` : `codex-package-${target}.tar.gz`;
@@ -227,7 +238,8 @@ function codexFixture(options: { platform?: NodeJS.Platform; archive?: Buffer; d
   const activate = vi.fn(async (_id: string, cli: string) => { if (options.activateFails) throw new Error("no"); instance.cli = cli; instance.snapshot.version = "1.2.0"; });
   const seen: Array<{ command: string; env?: NodeJS.ProcessEnv; bytes: Buffer; mode: number }> = [];
   const run = vi.fn<NativeRun>(async (command, _args, _cwd, env) => { seen.push({ command, env, bytes: await readFile(command), mode: (await stat(command)).mode & 0o777 }); return options.probe ?? "codex-cli 1.2.0"; });
-  return { calls, fetchStub, instance, activate, run, seen, url, make: (root: string) => new EngineManager({ root, getInstance: async () => instance, isBusy: options.busy ?? (() => false), activate, platform, arch: "x64", fetch: fetchStub as typeof fetch, run, envPath: "/usr/bin", otherClis: options.otherClis ?? (() => []) }) };
+  const codexProbe = vi.fn(async () => options.catalogFails ? null : { default: "fixture", options: [{ id: "fixture", label: "Fixture" }] });
+  return { calls, fetchStub, instance, activate, run, seen, url, codexProbe, make: (root: string) => new EngineManager({ root, getInstance: async () => instance, isBusy: options.busy ?? (() => false), activate, codexProbe, platform, arch: "x64", fetch: fetchStub as typeof fetch, run, envPath: "/usr/bin", otherClis: options.otherClis ?? (() => []) }) };
 }
 
 describe("Codex native install", () => {
@@ -316,16 +328,37 @@ describe("Codex native install", () => {
       expect(f.run).not.toHaveBeenCalled(); expect(await readdir(root)).toEqual([]);
     }
   });
-  it("the managed package it replaced leaves once the new one is live; a custom engine stays, and a failed switch keeps the old one", async () => {
+  it("keeps the working Codex when the new version prints but its app server fails", async () => {
+    const root = await scratch(), old = join(root, "codex-1.1.0-previous", "bin");
+    const f = codexFixture({ platform: HOST_PACKAGE, catalogFails: true });
+    await mkdir(old, { recursive: true });
+    f.instance.cli = join(old, "codex");
+    await writeFile(f.instance.cli, "previous");
+    const result = await f.make(root).install("codex").catch(error => error);
+    expect(existsSync(old)).toBe(true);
+    expect(result).toBeInstanceOf(Error);
+    expect(f.codexProbe).toHaveBeenCalledOnce();
+    expect(f.activate).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual(["codex-1.1.0-previous"]);
+  });
+
+  it("the replaced package leaves only after another good activation; a custom engine stays, and a failed switch keeps the old one", async () => {
     const root = await scratch(), old = join(root, "codex-1.1.0-abc123", "bin"), f = codexFixture({ platform: HOST_PACKAGE });
     await mkdir(old, { recursive: true }); await writeFile(join(old, "codex"), "old");
     f.instance.cli = join(old, "codex");
     await f.make(root).install("codex");
-    expect((await readdir(root)).filter(name => name.startsWith("codex-")).length).toBe(1);
+    expect((await readdir(root)).filter(name => name.startsWith("codex-"))).toHaveLength(2);
+    expect(existsSync(old)).toBe(true);
+    const first = f.instance.cli!;
+    await f.make(root).install("codex");
+    expect(existsSync(first)).toBe(true);
+    expect(f.instance.cli).not.toBe(first);
     expect(existsSync(old)).toBe(false);
-    const sharedRoot = await scratch(), both = join(sharedRoot, "codex-1.1.0-both", "bin"), s = codexFixture({ platform: HOST_PACKAGE, otherClis: () => [join(both, "codex")] });
+    const sharedRoot = await scratch(), both = join(sharedRoot, "codex-1.1.0-both01", "bin"), s = codexFixture({ platform: HOST_PACKAGE, otherClis: () => [join(both, "codex")] });
     await mkdir(both, { recursive: true }); await writeFile(join(both, "codex"), "both");
     s.instance.cli = join(both, "codex");
+    await s.make(sharedRoot).install("codex");
+    expect(existsSync(join(both, "codex"))).toBe(true);
     await s.make(sharedRoot).install("codex");
     expect(existsSync(join(both, "codex"))).toBe(true);
     const kept = await scratch(), mine = join(kept, "codex-1.1.0-mine", "bin"), other = codexFixture({ platform: HOST_PACKAGE });
@@ -345,11 +378,13 @@ describe("Codex native install", () => {
     expect(f.run).toHaveBeenCalled(); expect(calls).toBe(2); expect(f.activate).not.toHaveBeenCalled(); expect(await readdir(root)).toEqual([]);
   });
   it("runs --version with a pinned env and an empty home", async () => {
+    vi.stubEnv(accountName, "Ü fixture");
     vi.stubEnv("NODE_OPTIONS", "x"); vi.stubEnv("ELECTRON_RUN_AS_NODE", "1"); vi.stubEnv("MURAGE_SECRET", "x"); vi.stubEnv("OPENAI_API_KEY", "x");
     const root = await scratch(), f = codexFixture({ platform: HOST_PACKAGE });
     await f.make(root).install("codex");
     const env = f.seen[0]!.env!;
     expect(Object.keys(env).filter(name => /^(NODE_|ELECTRON_|MURAGE_|OPENAI_)/.test(name))).toEqual([]);
+    expect(env[accountName]).toBe("Ü fixture");
     // the download folder sits under realpath(root): on a Windows runner that is the long form of an 8.3 temp path
     expect(env.HOME).toContain(await realpath(root)); expect(env.CODEX_HOME).toContain("codex-home");
   });
@@ -465,4 +500,17 @@ describe("install failures name their cause (SE23)", () => {
     const failure = await f.make(root).install("codex").catch((error: Error) => error) as Error;
     expect(failure.message).toBe("Codex could not be installed because the download did not match its published checksum, so Murage did not run it. Your previous engine is unchanged. Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software.");
   });
+});
+
+it("offers the working npm install on Windows ARM64 and keeps native Windows x64", async () => {
+  const { CodexDriver } = await import("./drivers/codex.ts");
+  const original = process;
+  const install = (arch: string) => {
+    vi.stubGlobal("process", Object.create(original, { platform: { value: "win32" }, arch: { value: arch } }));
+    try { return CodexDriver.install; } finally { vi.unstubAllGlobals(); }
+  };
+  expect(install("x64")?.native).toBe(true);
+  expect(install("arm64")?.command?.win32).toBe("npm install -g @openai/codex");
+  expect(install("arm64")?.needsNode).toBe(true);
+  expect(install("arm64")?.native).toBeFalsy();
 });

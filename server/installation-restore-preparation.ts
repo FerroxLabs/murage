@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, writeFileSync } from "./counted-fs.ts";
 import { constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { openSqlite } from "./sqlite-open.ts";
+import { openSqlite, type DatabaseSync } from "./sqlite-open.ts";
 import { inspectInstallationArchive, type ArchiveLimits, type InstallationArchiveManifest } from "./installation-archive.ts";
 import { InstallationSnapshotError, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
-import { projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
+import { projectOwnerPreferences, projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
 import { DEFAULT_INSTANCES } from "./default-instances.ts";
 import { RESTORED_CONNECTIONS_FILE } from "../electron/restored-connections.mjs";
 import { RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
@@ -17,11 +17,37 @@ export const RESTORE_UNRECOGNISED = "Not something Murage restores, so the resto
 import { notificationPreferencesSchema } from "../shared/notification-preferences.ts";
 import { hermesProfileCarry } from "../shared/hermes-profile-name.ts";
 import { settleFtsCopy } from "./settle-copy.ts";
+import { refreshApprovalTriggers } from "./decision/records.ts";
+import legacyTriggers from "./decision/approval-triggers-legacy.json" with { type: "json" };
 import { discardInboxProjection } from "./inbox.ts";
 import { validateSharingPaused } from "./sharing-restore.ts";
 import { prepareRestoredDatabase, prepareRestoredRecords, readRestoreJson, writeRestoreJsonAtomic, type RestoreIo } from "./restore-prep-core.ts";
 
 type RecordValue = Record<string, unknown>;
+
+/** Older backups omitted answered cards but retained the branch index. Only bridge a listed omission
+ * when the approval receipt, storage sequence and both links through the empty slot agree. */
+function linkOmittedApprovals(db: DatabaseSync, skipped: InstallationArchiveManifest["skipped"]) {
+  const omitted = new Set(skipped?.filter(item => item.reason === "unreadable" && item.path.startsWith("messages.db/conversation ")).map(item => item.path));
+  if (!omitted.size || !db.prepare("PRAGMA table_info(messages)").all().some(row => row.name === "seq") ||
+    db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('approval_records','msg_branch','thread_key')").all().length !== 3) return;
+  const links = db.prepare(`SELECT c.rowid AS child, c.thread_id AS thread, a.chat_message_id AS lost, p.id AS parent
+    FROM messages p JOIN msg_branch b ON b.mrow=p.rowid JOIN msg_branch gap ON gap.mrow=b.next
+    JOIN messages c ON c.rowid=gap.next AND c.thread_id=p.thread_id AND c.seq=p.seq+2
+    JOIN thread_key k ON k.thread_id=c.thread_id AND k.state=2
+    JOIN approval_records a ON a.thread_id=c.thread_id AND a.chat_message_id=json_extract(c.json,'$.parentId')
+    WHERE a.source_kind='engine' AND a.state='answered' AND p.rowid<gap.mrow AND gap.mrow<c.rowid
+      AND NOT EXISTS (SELECT 1 FROM messages WHERE rowid=gap.mrow)
+      AND NOT EXISTS (SELECT 1 FROM messages WHERE thread_id=c.thread_id AND id=a.chat_message_id)
+    GROUP BY c.rowid HAVING count(*)=1`).all();
+  // An out-of-order branch could close a loop. Leave it alone.
+  const forward = db.prepare(`SELECT 1 FROM messages m JOIN messages p ON p.thread_id=m.thread_id
+    AND p.id=json_extract(m.json,'$.parentId') WHERE m.thread_id=? AND p.rowid>m.rowid LIMIT 1`);
+  const splice = db.prepare("UPDATE messages SET json=json_set(json,'$.parentId',?) WHERE rowid=?");
+  for (const link of links) {
+    if (omitted.has(`messages.db/conversation ${link.thread}/message ${link.lost}`) && !forward.get(link.thread)) splice.run(link.parent, link.child);
+  }
+}
 const object = (value: unknown): value is RecordValue => value !== null && typeof value === "object" && !Array.isArray(value);
 function fail(code: string): never { throw new InstallationSnapshotError(code); }
 const id = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,160}$/.test(value);
@@ -182,8 +208,9 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
       if (config !== undefined) {
         if (!object(config)) fail("INVALID_RESTORE_CONFIG");
         if (config.notifications !== undefined && !notificationPreferencesSchema.safeParse(config.notifications).success) fail("INVALID_RESTORE_CONFIG");
-        const safe: RecordValue = {};
+        const safe = projectOwnerPreferences(config, "INVALID_RESTORE_CONFIG");
         safe.engineDiscovery = "explicit";
+        if (config.settingsDefaultMode === "simple" || config.settingsDefaultMode === "advanced") safe.settingsDefaultMode = config.settingsDefaultMode;
         const instances: RecordValue = Object.fromEntries(Object.entries(DEFAULT_INSTANCES).map(([key, value]) => [key, { driver: value.driver, enabled: false }]));
         for (const key of ["profile", "language", "rooms", "localVm", "browserProfiles", "notifications"]) if (Object.hasOwn(config, key)) safe[key] = config[key];
         const webSearch = projectWebSearchPermission(config.webSearch, "INVALID_RESTORE_CONFIG");
@@ -224,6 +251,9 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
         // or writes its messages (dropped with foreign keys off, so no cascade,
         // trigger or archive expression runs: H56 (2)), rebuilt on first open.
         discardInboxProjection(db);
+        // 1.0.24 and 1.0.25 stored these unversioned triggers. Match the entire set before replacing any of it.
+        const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='messages' AND name=?");
+        if (Object.entries(legacyTriggers).every(([name, sql]) => trigger.get(name)?.sql === sql)) refreshApprovalTriggers(db);
         const counts = inspectInstallationDatabase(db);
         if (inspected.manifest.database.status !== "copied" || counts.messages !== inspected.manifest.database.messages || counts.threads !== inspected.manifest.database.threads) fail("INVALID_DATABASE_MANIFEST");
         const reviewPath = join(state, RESTORE_REVIEW_FILE);
@@ -231,6 +261,7 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
         writeFileSync(preparingPath, JSON.stringify({ version: 1, status: "preparing", snapshotId: inspected.manifest.snapshotId, archiveSha256: inspected.sha256 }) + "\n", { mode: 0o600, flush: true });
         renameSync(preparingPath, reviewPath);
         disposition = "retained-preparing";
+        linkOmittedApprovals(db, inspected.manifest.skipped);
         prepareRestoredDatabase(db, { generation, profile: "archive", quarantineId: inspected.manifest.snapshotId, modifications, state, files, sharingBots, sharingGroups, botIds,
           beforeCommit: db => db.exec("DROP TABLE IF EXISTS restore_pending"),
           persistRosters });

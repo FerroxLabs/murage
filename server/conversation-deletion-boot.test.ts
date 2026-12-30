@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { ConversationDeletions, runConversationDeletion, type DeletionServiceOptions, type PendingConversationDeletion } from "./conversation-deletion.ts";
+import { ConversationDeletions, runConversationDeletion, type DeletionEngineHome, type DeletionServiceOptions, type PendingConversationDeletion } from "./conversation-deletion.ts";
 import { fsOps } from "./engine-fs.ts";
 import { engineHistoryTestHooks, runEngineHistoryOffThread, type EngineHistoryJob, type EngineHistoryResult } from "./engine-history-offthread.ts";
 import { runEngineHistoryJob } from "./engine-history-run.ts";
@@ -110,8 +110,8 @@ function artifactService() {
   writeFileSync(join(dataDir, "pending-deletions.json"), JSON.stringify([record({ engineHomes: [] })]));
   return { db, deletions: new ConversationDeletions({ dataDir, database: () => db }) };
 }
-const redoJournal = (dataDir: string, engine: string, home: string) => {
-  const file = join(dataDir, "engine-redo", `${"a".repeat(32)}.json`);
+const redoJournal = (dataDir: string, engine: string, home: string, name = "a") => {
+  const file = join(dataDir, "engine-redo", `${name.repeat(32)}.json`);
   mkdirSync(join(dataDir, "engine-redo"), { recursive: true });
   writeFileSync(file, JSON.stringify({ v: 2, kind: "rows", engine, home, path: join(home, "history.jsonl"), dev: "1", ino: "2", rows: [], how: "lock", format: "x" }));
   return file;
@@ -325,6 +325,36 @@ it("a crash journal holds its engine's turns from before the port opens until re
   expect(release).toHaveBeenCalledTimes(1);
 });
 
+it("a crash journal's hold ends with the last deletion that can repair it, not with every other deletion of the pass", async () => {
+  const release = vi.fn();
+  const { deletions, dataDir } = service([record({ id: "other-1", threadIds: ["other-chat"], desks: [{ botId: BOT, threadId: "other-chat" }], engineHomes: [{ engine: "claude", home: HOME_B }] }), record({ engineHomes: [{ engine: "codex", home: HOME_A }] })], { holdHomesNow: () => release });
+  redoJournal(dataDir, "codex", HOME_A);
+  const seen: Array<[string[], number]> = [];
+  script.gate = (job) => { if (job.kind === "plan") seen.push([job.only ?? [], release.mock.calls.length]); };
+  const ids = deletions.triage(never, rows);
+  await deletions.prepareBoot(ids);
+  await deletions.drain(ids);
+  expect(seen[0], "the journaled home's own deletion comes first, still held").toEqual([[KEY_A], 0]);
+  expect(seen.filter(([only]) => only.includes(KEY_B)).map(([, released]) => released), "turns on that engine no longer wait").toEqual([1]);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it("a repaired engine's turns do not wait for another engine's crash journal", async () => {
+  const held = new Set<string>();
+  const { deletions, dataDir } = service([record({ engineHomes: [{ engine: "codex", home: HOME_A }] }), record({ id: "other-1", threadIds: ["other-chat"], desks: [{ botId: BOT, threadId: "other-chat" }], engineHomes: [{ engine: "claude", home: HOME_B }] })],
+    { holdHomesNow: (homes) => { const keys = homes.map((home) => `${home.engine}\0${home.home}`); for (const key of keys) held.add(key); return () => { for (const key of keys) held.delete(key); }; } });
+  const journal = redoJournal(dataDir, "codex", HOME_A);
+  redoJournal(dataDir, "claude", HOME_B, "b");
+  script.gate = (job) => { if (job.kind === "recover") removeTempDirSync(journal); };
+  const ids = deletions.triage(never, rows);
+  expect([...held].sort()).toEqual([KEY_B, KEY_A].sort());
+  await (deletions as unknown as { recovery: Promise<void> }).recovery;
+  expect([...held], "the repaired engine goes on, the other one waits").toEqual([KEY_B]);
+  await deletions.prepareBoot(ids);
+  await deletions.drain(ids);
+  expect([...held]).toEqual([]);
+});
+
 it("a crash journal recover could not clear keeps the hold until the pass ends; dispose lets go too", async () => {
   const release = vi.fn();
   const first = service([record({ engineHomes: [] })], { holdHomesNow: () => release });
@@ -345,12 +375,12 @@ it("a crash journal recover could not clear keeps the hold until the pass ends; 
 });
 
 it("crash journals that cannot be listed hold every pending home", () => {
-  const holdHomesNow = vi.fn(() => () => {});
+  const holdHomesNow = vi.fn((_homes: DeletionEngineHome[]) => () => {});
   const { deletions, dataDir } = service([record()], { holdHomesNow });
   mkdirSync(join(dataDir, "engine-redo"));
   vi.spyOn(fsOps, "readdir").mockImplementation(() => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
   deletions.triage(never, rows);
-  expect(holdHomesNow).toHaveBeenCalledWith(record().engineHomes);
+  expect(holdHomesNow.mock.calls.flatMap(([homes]) => homes)).toEqual(record().engineHomes);
   deletions.dispose();
 });
 

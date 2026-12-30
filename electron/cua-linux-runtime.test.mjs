@@ -65,7 +65,7 @@ function fakeChild(pid = 4321) {
 function handshake(pid = 4321) {
   return {
     metadata: {
-      driver_version: "0.73.7",
+      driver_version: "0.84.1",
       contract_version: "0.9.0",
       tools_list_schema_version: "1",
       capability_version: "1",
@@ -85,10 +85,10 @@ function healthyWaylandHealth() {
       structuredContent: {
         schema_version: "1",
         platform: "linux",
-        driver_version: "0.73.7",
+        driver_version: "0.84.1",
         overall: "ok",
         checks: [
-          { name: "binary_version", status: "pass", message: "cua-driver 0.73.7" },
+          { name: "binary_version", status: "pass", message: "cua-driver 0.84.1" },
           { name: "platform_supported", status: "pass", message: "Ubuntu 24.04" },
           { name: "session_active", status: "pass", message: "MCP session is active." },
           { name: "ax_capability", status: "pass", message: "AT-SPI is reachable." },
@@ -130,7 +130,7 @@ function harness({
       path: binary,
       fileIdentity,
       source: "environment",
-      driverVersion: "0.73.7",
+      driverVersion: "0.84.1",
       manifestSchema: "1",
       mcp: { command: binary, args: ["mcp"] },
       doctor: { ok: true, probes: [], warnings: [] },
@@ -188,6 +188,79 @@ afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+describe("X11 background input on the supervised driver", () => {
+  it("only releases unmatched daemon presses on Stop and exit, across drag connections", async () => {
+    const net = require("node:net");
+    const socket = () => Object.assign(new EventEmitter(), {
+      writable: true, write: vi.fn(() => true), end: vi.fn(), resume: vi.fn(), pipe: vi.fn(),
+      destroy: vi.fn(), setTimeout: vi.fn(), unref: vi.fn(),
+    });
+    const control = socket();
+    let accept = () => {};
+    const server = Object.assign(new EventEmitter(), { listen: vi.fn(), listening: true, close: vi.fn() });
+    const listener = vi.spyOn(net, "createServer").mockImplementation(callback => { accept = callback; return server; });
+    const sockets = vi.spyOn(net, "createConnection").mockReturnValueOnce(control).mockImplementation(socket);
+    const { runtime, child, binary, spawnProcess } = harness();
+    const stat = fs.lstatSync, exists = fs.existsSync, open = fs.openSync;
+    const files = vi.spyOn(fs, "lstatSync").mockImplementation((file, options) =>
+      file === "/tmp/.X11-unix/X0" ? { uid: 0, isSocket: () => true } : stat(file, options));
+    const library = vi.spyOn(fs, "existsSync").mockImplementation(file => String(file).endsWith("cua-x11.so") || exists(file));
+    const handle = vi.spyOn(fs, "openSync").mockImplementation((file, ...args) =>
+      String(file).endsWith("cua-x11.so") ? open(binary, "r") : open(file, ...args));
+    try {
+      const { generation } = await runtime.enable();
+      const { env } = spawnProcess.mock.calls[0][2];
+      const authority = env.MURAGE_X11_AUTHORITY;
+      const connect = (trusted = true) => {
+        const peer = socket();
+        accept(peer);
+        const cookie = trusted && authority ? fs.readFileSync(authority).subarray(-16) : Buffer.alloc(16);
+        const hello = Buffer.concat([Buffer.from([108, 0, 11, 0, 0, 0, 18, 0, 16, 0, 0, 0]), Buffer.from("MIT-MAGIC-COOKIE-1"), Buffer.alloc(2), cookie]);
+        peer.emit("data", hello.subarray(0, 8));
+        peer.emit("data", hello.subarray(8));
+        return peer;
+      };
+      const send = (peer, type, detail, x = 0) => {
+        const event = Buffer.alloc(44);
+        event.set([25, 0, 11, 0, 42], 0);
+        event[12] = type;
+        event[13] = detail;
+        event[24] = 42;
+        event[36] = x;
+        peer.emit("data", event.subarray(0, 20));
+        peer.emit("data", event.subarray(20));
+      };
+      const stranger = connect(false);
+      send(stranger, 2, 37);
+      const first = connect();
+      send(first, 4, 1);
+      first.emit("close");
+      const next = connect();
+      send(next, 6, 0, 70);
+      send(next, 2, 65);
+      send(next, 2, 50);
+      runtime.onHarnessMessage({ type: "murage:cua-release", generation });
+      send(next, 3, 50);
+      const releases = () => control.write.mock.calls.map(([b]) => b).filter(b => b[0] === 25)
+        .map(b => [b[4], b[8], b[12], b[13], b[36]]);
+      await vi.waitFor(() => expect(releases()).toEqual([[42, 2, 3, 65, 0], [42, 8, 5, 1, 70]]));
+      expect(stranger.destroy).toHaveBeenCalled();
+      expect(env.DISPLAY).toBe(":0");
+      expect(env.XAUTHORITY).toBeUndefined();
+      send(next, 4, 3);
+      runtime.onHarnessMessage({ type: "murage:cua-release", generation: "aaaaaaaaaaaa" });
+      await new Promise(resolve => setTimeout(resolve, 120));
+      expect(releases()).toHaveLength(2);
+      child.crash();
+      expect(releases().slice(2)).toEqual([[42, 8, 5, 3, 0]]);
+      expect(fs.existsSync(authority)).toBe(false);
+    } finally {
+      for (const mock of [files, library, handle, sockets, listener]) mock.mockRestore();
+      await runtime.shutdown();
+    }
+  });
 });
 
 describe("unavailable Linux CUA runtime", () => {
@@ -400,7 +473,7 @@ describe.skipIf(process.platform === "win32")("Linux CUA opt-in and lifecycle", 
       generation: "0123456789ab",
       driver: {
         path: context.binary,
-        version: "0.73.7",
+        version: "0.84.1",
         source: "environment",
         manifestSchema: "1",
         fileIdentity: validateDriverCandidate(context.binary).fileIdentity,

@@ -16,6 +16,7 @@
 // The answer's shape is the shell contract's EngineHealthAnswer
 // (src/components/shell/shell-contract.ts); it is repeated here because the
 // server build does not read src/.
+import { healthEngineLabel } from "../shared/local-models.ts";
 import { checkFluxKey, fluxKeyRefused, requestFluxKeyRecheck, type FluxKeyCheck } from "./flux-key-health.ts";
 
 export const ENGINE_HEALTH_PATH = "/api/engine-health";
@@ -40,7 +41,7 @@ export function dropEngineHealthMemo(memo: EngineHealthMemo): void {
 }
 
 export type EngineHealthState = "ready" | "checking" | "signed-out" | "limit" | "off" | "missing";
-export type FluxHealthState = "ok" | "allowance-used-up" | "key-problem" | "none";
+export type FluxHealthState = "ok" | "allowance-used-up" | "key-blocked" | "key-problem" | "none";
 /** `usedBy`: how many bots run on this engine. `fuigo`: the bundled Fuigo, whose state Flux Router speaks for. */
 export interface EngineHealthRow { id: string; label: string; state: EngineHealthState; line: string; usedBy: number; fuigo?: true }
 /** The Flux Router figures from the same cached /key/info answer: only from a valid check, never a stale or made-up figure. */
@@ -95,19 +96,20 @@ export function engineRow(instance: EngineHealthInstance, usedBy = 0): EngineHea
   const state: EngineHealthState = instance.enabled === false
     ? "off"
     : instance.snapshot.state !== "available"
-      ? "missing"
+      ? instance.snapshot.authUnverified ? "checking" : "missing"
       : instance.snapshot.authenticated === false && instance.driverKind !== "fuigoAgent" ? "signed-out"
         : instance.snapshot.authUnverified === true ? "checking" : "ready";
-  return { id: instance.instanceId, label: instance.displayName, state, line: LINE[state], usedBy, ...(instance.driverKind === "fuigoAgent" ? { fuigo: true as const } : {}) };
+  return { id: instance.instanceId, label: healthEngineLabel(instance), state, line: LINE[state], usedBy, ...(instance.driverKind === "fuigoAgent" ? { fuigo: true as const } : {}) };
 }
 
 /** The Flux key in one word. "unknown" from Flux is "ok": a slow or failed check is never reported as a problem. */
 export function fluxHealthFrom(key: string | null, refused: boolean, check: FluxKeyCheck | null): FluxHealthState {
   if (!key || !key.trim()) return "none";
+  if (check?.state === "valid" && check.info.blocked) return "key-blocked";
   if (refused || check?.state === "invalid") return "key-problem";
   if (check?.state === "valid") {
-    const { blocked, maxBudget, spend } = check.info;
-    if (blocked || (maxBudget !== null && spend !== null && maxBudget > 0 && spend >= maxBudget)) return "allowance-used-up";
+    const { maxBudget, spend } = check.info;
+    if (maxBudget !== null && spend !== null && maxBudget > 0 && spend >= maxBudget) return "allowance-used-up";
   }
   return "ok";
 }

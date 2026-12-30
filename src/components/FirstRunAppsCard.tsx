@@ -25,6 +25,7 @@
 // The connecting itself is `connectApp`, the standalone version of what the
 // connected apps dialog does, so the card holds no OAuth knowledge of its own.
 
+import FluxWordmark from "./FluxWordmark";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -170,7 +171,10 @@ export function FirstRunAppsCard({ settled }: { settled: boolean }) {
       {copy.rows.some((row) => {
         const state = status[row.slug];
         return Boolean(state?.connected && !state.pending) && !justConnected.includes(row.slug);
-      }) && <FirstRunLine quiet>{copy.cameWithKey}</FirstRunLine>}
+      }) && <div className="mt-3">
+        <FluxWordmark />
+        <FirstRunLine quiet>{copy.cameWithKey}</FirstRunLine>
+      </div>}
 
       <ul className="mt-3 grid gap-2">
         {copy.rows.map((row) => {

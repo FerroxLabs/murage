@@ -174,13 +174,16 @@ test("shortcuts, Expand, and the header button use the current bot", async ({ pa
   await expect(page.getByRole("textbox", { name: "Search chats", exact: true })).toBeFocused();
   await expect(page.getByText("Chats with Chats fixture", { exact: false })).toBeVisible();
   // H45 (board :35052): wide chat lists dock before they can open the filtered All chats page.
-  if (!(await phoneLayout(page))) {
+  const phone = await phoneLayout(page);
+  if (!phone) {
     const dock = page.getByRole("button", { name: "Dock the chat list beside the chat", exact: true });
     await expect(dock).toBeVisible();
     await dock.click();
     await expect(page.getByRole("complementary", { name: "Chats with Chats fixture", exact: true })).toBeVisible();
   }
-  const expand = page.getByRole("button", { name: "Expand to All chats", exact: true });
+  if (phone) await page.locator("[data-chat-list-menu]").getByRole("button", { name: "More actions", exact: true }).click();
+  const expand = phone ? page.getByRole("menuitem", { name: "All chats", exact: true })
+    : page.getByRole("button", { name: "Expand to All chats", exact: true });
   await expect(expand).toBeVisible();
   await expand.click();
   await expect(page.getByRole("combobox", { name: "Bot", exact: true })).toHaveValue(ids.bot);
@@ -209,7 +212,7 @@ test("shortcuts, Expand, and the header button use the current bot", async ({ pa
     await expect(page.getByRole("button", { name: /^New chat$/ })).toBeVisible();
     await page.keyboard.press("Escape");
   } else {
-    await expect(page.locator("[data-chat-header-secondary]").getByRole("button", { name: "New chat", exact: true })).toBeVisible();
+    await expect(page.locator("[data-chat-header]").getByRole("button", { name: /^New chat with / })).toBeVisible();
   }
 });
 
@@ -246,14 +249,20 @@ test("with a phone keyboard up the chat pop-up scrolls above it: every row and e
   // the list keeps about two rows, and scrolls on its own
   expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(88);
   expect(await list.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
-  // every footer button can be scrolled into the space above the keyboard and takes a tap there
-  for (const name of [/^Export conversation/, /^New chat$/]) {
-    const button = menu.getByRole("button", { name });
+  // Export now lives in the phone header menu. Both actions must still take a tap above the keyboard.
+  await menu.getByRole("button", { name: "More actions", exact: true }).click();
+  const download = page.getByRole("menuitem", { name: "Export this chat", exact: true });
+  for (const button of [download, menu.getByRole("button", { name: "New chat", exact: true })]) {
     await button.scrollIntoViewIfNeeded();
     const box = (await button.boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.y + box.height).toBeLessThanOrEqual(visible);
     await button.click({ trial: true });
+    if (button === download) {
+      const file = page.waitForEvent("download");
+      await download.click();
+      expect(await (await file).failure()).toBeNull();
+    }
   }
   // and so can the last row and the button below it
   await list.evaluate(node => { node.scrollTop = node.scrollHeight; });
@@ -267,7 +276,10 @@ test("with a phone keyboard up the chat pop-up scrolls above it: every row and e
   // the keyboard goes down: the pop-up takes the full space again, the list is the part that grows
   await keyboard(0);
   await expect.poll(async () => (await list.boundingBox())!.height).toBeGreaterThan(200);
-  expect(await bottomOf(menu)).toBeLessThanOrEqual(844 - 8);
+  // The phone sheet now meets the bottom edge. Keep its action clear of that edge.
+  expect(await bottomOf(menu)).toBe(844);
+  expect((await menu.boundingBox())!.height).toBe(Math.floor(844 * 0.78));
+  expect(await bottomOf(menu.getByRole("button", { name: "New chat", exact: true }))).toBeLessThanOrEqual(844 - 8);
   expect(await menu.evaluate(node => getComputedStyle(node).overflowY)).toBe("hidden");
   await expect(menu.getByRole("button", { name: /^New chat$/ })).toBeInViewport();
 });

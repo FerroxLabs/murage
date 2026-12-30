@@ -2,17 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMW r4.1 (MEMW-POSTINGS-OVERSIZE): the oversize postings path, one row operation a transaction. E1-E3 and E7 (E4-E6 are the geometry tests of
 // index-wal), D14' (stored-text price), and the inline gate, the part partition and the seq rule. Each test is one mutant away from red.
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openTestIndex, put } from "./testing/open-index.ts";
 import type { IndexedMemory, MemoryIndex } from "./index.ts";
 import { MEMW_ENVELOPE_FRAMES, pOp, stepFrames, stepPrice } from "./postings-steps.ts";
+import { postingFiller } from "./postings.ts";
 
-const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
-const open = () => { const d = mkdtempSync(join(tmpdir(), "memw-ovs-")); dirs.push(d); return openTestIndex(join(d, "i.db")); };
+async function open() {
+  const dir = mkdtempSync(join(tmpdir(), "memw-ovs-"));
+  let index: MemoryIndex | undefined;
+  onTestFinished(() => {
+    index?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  index = await openTestIndex(join(dir, "i.db"));
+  return index;
+}
 type Any = { db: import("node:sqlite").DatabaseSync; writer: { L(): number; pageSize: number; write: (...a: unknown[]) => unknown }; settle(): Promise<boolean> };
 const raw = (index: MemoryIndex) => index as unknown as Any;
 const n = (index: MemoryIndex, sql: string, ...args: unknown[]) => Number(raw(index).db.prepare(sql).get(...args as never[])!.n);
@@ -65,7 +73,6 @@ describe("E1: every drop, fill, list, unlist, C1 and C2 transaction changes exac
     // The posting debt is paid, but the Forget still owes the word-table scrub (MAIN-RULING :43899; it was never armed before).
     expect(index.postingDropOwed()).toBe(false);
     expect(index.deletionScrubPending()).toBe(true);
-    index.close();
   });
   it("control: a 1-term part (a record with one long term) takes one posting step, C1, C2", async () => {
     const index = await open();
@@ -73,7 +80,6 @@ describe("E1: every drop, fill, list, unlist, C1 and C2 transaction changes exac
     await backfill(index);
     await put(index, [rec(1, "", { deleted: true })]);
     expect((await dropAll(index)).map(s => s.shape)).toEqual(["posting", "empty", "complete"]);
-    index.close();
   });
 });
 
@@ -94,7 +100,6 @@ describe("E2: declared prices equal the design exactly and bound every step's lo
     expect(prices.get("complete")).toBe(2 * (13 * 21 + 2 + 2) + 324); // 878: the part row and its posting_drop_seq row
     expect(stepPrice.todo()).toBe(601);
     expect(pOp(20, 196_608 + 24) + 324).toBe(697);
-    index.close();
   });
   it("control: 33 short terms", async () => {
     const index = await open();
@@ -102,7 +107,6 @@ describe("E2: declared prices equal the design exactly and bound every step's lo
     await backfill(index);
     await put(index, [rec(1, "", { deleted: true })]);
     for (const s of await dropAll(index)) { expect(frames(index, s.rise)).toBeLessThanOrEqual(s.price); expect(s.price).toBeLessThanOrEqual(1018); }
-    index.close();
   });
 });
 
@@ -123,7 +127,6 @@ describe("E3: completion runs in its own payload-free transactions", () => {
     expect(n(index, "SELECT count(*) AS n FROM posting_drop")).toBe(0);
     expect(n(index, "SELECT count(*) AS n FROM posting_drop INDEXED BY posting_drop_seq WHERE seq=?", seq)).toBe(0);
     expect(index.postingDropStep()).toBe("none");
-    index.close();
   });
 });
 
@@ -145,7 +148,6 @@ describe("E7: the picker skips a listed seq while parts remain, and opens no wri
     expect(index.postingsOwed()).toBe(true);
     await backfill(index);
     expect(n(index, "SELECT count(*) AS n FROM postings WHERE scope=? AND seq=?", scope, seq)).toBe(300);
-    index.close();
   });
 });
 
@@ -155,26 +157,31 @@ describe("the inline gate, the part partition and the seq rule", () => {
     await put(index, [rec(1, ["t".repeat(2_000), ...words(10)].join(" "))]);
     expect(n(index, "SELECT count(*) AS n FROM postings")).toBe(0);
     expect(n(index, "SELECT count(*) AS n FROM posting_todo")).toBe(1);
-    index.close();
   });
   it("D4 control: a 512 B token is inline", async () => {
     const index = await open();
     await put(index, [rec(1, ["t".repeat(512), ...words(10)].join(" "))]);
     expect(n(index, "SELECT count(*) AS n FROM postings")).toBe(11);
     expect(n(index, "SELECT count(*) AS n FROM posting_todo")).toBe(0);
-    index.close();
   });
   it("D15: 5,000 short terms: every part holds at most 33 terms and together they are the term set", async () => {
     const index = await open();
     const all = words(5_000);
-    await put(index, [rec(1, all.join(" "))]);
+    const row = rec(1, all.join(" "));
+    await put(index, [row]);
+    // Resume a partial fill so the partition test needn't fsync once per fixture term.
+    const db = raw(index).db;
+    const seq = n(index, "SELECT seq AS n FROM posting_todo");
+    postingFiller(db)(row.scopeId, row.text, seq, all.slice(0, -1));
+    expect(n(index, "SELECT count(*) AS n FROM postings")).toBe(all.length - 1);
     await backfill(index);
+    expect(index.postingsOwed()).toBe(false);
+    expect(db.prepare("SELECT term FROM postings WHERE seq=?").all(seq).map(r => r.term).sort()).toEqual([...all].sort());
     await put(index, [rec(1, "", { deleted: true })]);
     const rows = raw(index).db.prepare("SELECT terms FROM posting_drop ORDER BY id").all().map(r => JSON.parse(String(r.terms)) as string[]);
     expect(rows.length).toBeGreaterThan(1);
     for (const r of rows) expect(r.length).toBeLessThanOrEqual(33);
     expect(rows.flat().sort()).toEqual([...all].sort());
-    index.close();
   });
   it("D9: a forgotten record's seq with debt pending is never reused by a new record (also with no other entries)", async () => {
     const index = await open();
@@ -187,7 +194,6 @@ describe("the inline gate, the part partition and the seq rule", () => {
     expect(n(index, "SELECT rowid AS n FROM entries WHERE id='memory:2'")).toBeGreaterThan(debtSeq);
     await dropAll(index);
     expect(n(index, "SELECT count(*) AS n FROM postings p JOIN entries e ON e.rowid=p.seq")).toBe(3);
-    index.close();
   });
   it("an oversize record replaced by a short text drains its old postings and keeps the new ones", async () => {
     const index = await open();
@@ -197,7 +203,6 @@ describe("the inline gate, the part partition and the seq rule", () => {
     expect(n(index, "SELECT count(*) AS n FROM posting_drop")).toBeGreaterThan(0);
     await dropAll(index);
     expect(n(index, "SELECT count(*) AS n FROM postings")).toBe(2);
-    index.close();
   });
 });
 
@@ -211,6 +216,5 @@ describe("D14': the price of a stored text", () => {
     expect(none).toBe(4 * fz); // no side: postingsCost(0) is the bare +4
     expect(one).toBeGreaterThanOrEqual(8 * (bytes + 64) + 2 * Math.ceil(4 * bytes / page) * fz); // a stored text of 196,608 B prices >= the mutant (stored x R_d dropped)
     expect(frames(index, one)).toBeGreaterThan(98);
-    index.close();
   });
 });

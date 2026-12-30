@@ -1,3 +1,6 @@
+import { Cloud, Server, CircleCheck } from "lucide-react";
+import { backupWords } from "./backup-words";
+import { useFrameDraft } from "@/lib/settings-drafts";
 import {useEffect,useRef,useState} from "react";
 import {resticS3TargetSchema,resticS3CredentialsSchema,sftpFolderSchema,sftpHostSchema,sftpPortSchema,sftpUserSchema} from "../../server/backup-restic-target";
 import type {BackupRemoteStatus} from "../../server/backup-remote-host";
@@ -81,7 +84,7 @@ export function remoteBackupStatus(value:unknown):BackupRemoteStatus{
  const upload=v.lastUpload as Record<string,unknown>|undefined;
  if(upload){if(!["not-uploaded","needs-review","verified"].includes(String(upload.state))||typeof upload.jobId!=="string"||!/^[a-f0-9]{64}$/.test(upload.jobId))throw Error("Invalid upload status");result.lastUpload={state:upload.state as "not-uploaded"|"needs-review"|"verified",jobId:upload.jobId,...(upload.lockRelease==="unconfirmed"?{lockRelease:"unconfirmed" as const}:{})};}
  const automatic=v.automaticUpload as Record<string,unknown>|undefined;
- if(automatic!==undefined){if(!automatic||typeof automatic.enabled!=="boolean"||!(automatic.enabled?["enabled","needs-review"]:["disabled"]).includes(String(automatic.state)))throw Error("Invalid automatic upload policy");result.automaticUpload={enabled:automatic.enabled,state:automatic.state as "disabled"|"enabled"|"needs-review"};}
+ if(automatic!==undefined){if(!automatic||typeof automatic.enabled!=="boolean"||!(automatic.enabled?["enabled","needs-review","waiting"]:["disabled"]).includes(String(automatic.state)))throw Error("Invalid automatic upload policy");result.automaticUpload={enabled:automatic.enabled,state:automatic.state as "disabled"|"enabled"|"needs-review"|"waiting"};}
  const retention=v.retention as Record<string,unknown>|null|undefined;
  if(retention!==undefined){
   if(!retention||!["forgetting","pruning","complete","needs-review"].includes(String(retention.state))||(retention.removed!==undefined&&(!Number.isSafeInteger(retention.removed)||Number(retention.removed)<0))||(retention.error!==undefined&&!Object.hasOwn(retentionIssues,String(retention.error)))||(retention.previewId!==undefined&&(typeof retention.previewId!=="string"||!/^[a-f0-9]{64}$/.test(retention.previewId))))throw Error("Invalid retention status");
@@ -182,6 +185,8 @@ export function useBackupRemote(){
  },[status?.supported,status?.checking,bridge]);
  const locked=!bridge||!status?.supported||status.pending||!!busy||stale;
  const payload=remoteBackupInput(draft),configured=status?.configured===true;
+ useFrameDraft(Boolean(maintenance.accessKeyId || maintenance.secretAccessKey) || ((!configured || editing) &&
+   (kind === "s3" ? Object.keys(empty).some(key => draft[key as keyof RemoteDraft] !== empty[key as keyof RemoteDraft]) : JSON.stringify(sftpDraft) !== JSON.stringify(emptySftp))));
  const binding=typeof status?.remoteRef==="string"&&Number.isSafeInteger(status.revision)?{ref:status.remoteRef,revision:status.revision!}:null;
  const available=catalogue&&binding&&catalogue.ref===binding.ref&&catalogue.revision===binding.revision?catalogue:null;
  const retentionPolicy=remoteRetentionPolicy(retentionDraft);
@@ -234,7 +239,7 @@ function SftpKeySteps({r}:{r:RemoteController}){
  </div>;
 }
 /** Destination, password file, connection, uploads and automatic uploads. */
-export function OffsiteDetails({r}:{r:RemoteController}){
+export function OffsiteDetails({r,guided=false}:{r:RemoteController;guided?:boolean}){
  const {bridge,status,latest,draft,editing,setEditing,setDraft,uploadConsent,setUploadConsent,busy,run,refresh,mounted,setNotice,locked,payload,configured,binding,change,kind,setKind,sftpDraft,setSftpDraft,changeSftp,sftpPayload,trust,setTrust,removing,setRemoving}=r;
  const sftp=status?.kind==="sftp";
  const connectDisabled=locked||!binding||!status?.passwordSelected||status.state==="needs-review"||status.state==="initializing";
@@ -252,72 +257,116 @@ export function OffsiteDetails({r}:{r:RemoteController}){
   const result=await api.testConnection(next.remoteRef,next.revision!);await refresh(expected);
   if(mounted.current)setNotice(result.state==="connected"?(result.created?"Server trusted and connected. Murage created the off-site copy in this folder. Nothing has been uploaded yet.":"Server trusted and connected to the existing off-site copy. Nothing has been uploaded."):"Server trusted. Test the connection again.");
  });
- return <div className="space-y-3">
-  <p className="text-[13px] text-ink-secondary">Keep a second encrypted copy away from this computer: in S3-compatible storage (such as Amazon S3, Backblaze B2, Cloudflare R2 or MinIO), or on an SFTP server such as a NAS, a home server or a VPS. Saving settings doesn't connect or upload anything.</p>
+ const w=backupWords();
+ const [details,setDetails]=useState(false);
+ const [manage,setManage]=useState(false);
+ const step=!configured||editing?(details?1:0):!status?.passwordSelected?2:status.state!=="connected"?3:4;
+ const setup=guided&&!manage;
+ const toggleDestination=()=>{
+  setDetails(false);setEditing(!editing);setDraft(empty);setRemoving(false);
+  setSftpDraft(sftp&&status?.sftp?{label:status.label??"Off-site copy",host:status.sftp.host,port:String(status.sftp.port),user:status.sftp.user,folder:status.sftp.folder}:emptySftp);
+  setKind(sftp?"sftp":"s3");
+ };
+ const steps=[w.where,w.details,w.protection,w.test,w.turn];
+ const progress=guided&&status?.supported&&<div className="space-y-3">
+   <ol className="flex flex-wrap gap-2 text-[12px] font-medium">
+     {steps.map((label,i)=><li key={label} aria-current={i===step?"step":undefined}
+       className={`flex min-h-8 items-center gap-1.5 rounded-full border px-2 ${i===step?"border-hairline bg-card text-ink":"border-transparent text-ink-secondary"}`}>
+       {i<step?<CircleCheck aria-hidden className="text-success" size={15}/>:<span className="grid size-4 place-items-center rounded-full bg-raised">{i+1}</span>}{label}
+     </li>)}
+   </ol>
+   {configured&&!editing&&<button type="button" className={buttonClass} aria-expanded={manage} onClick={()=>setManage(!manage)}>{w.manage}</button>}
+ </div>;
+ if(guided&&status?.supported&&step===0)return <div className="space-y-4">
+   {progress}
+   <fieldset disabled={locked} className="grid min-w-0 gap-3 @min-[460px]:grid-cols-2">
+     <legend className="sr-only">{w.where}</legend>
+     {(["s3","sftp"] as const).map(value=><label key={value}
+       className={`cursor-pointer space-y-3 rounded-2xl border bg-card p-4 text-[13px] focus-within:ring-2 focus-within:ring-focus ${kind===value?"border-ink":"border-hairline/50"}`}>
+       <span className="flex items-center justify-between">{value==="s3"?<Cloud size={21}/>:<Server size={21}/>}
+         <input type="radio" name="offsite-kind" checked={kind===value} value={value} className="size-4 accent-accent" onChange={()=>{setKind(value);setUploadConsent(false);}}/></span>
+       <span className="block font-semibold">{value==="s3"?w.provider:w.server}</span>
+       <span className="block text-ink-secondary">{value==="s3"?w.providerHint:w.serverHint}</span>
+     </label>)}
+   </fieldset>
+   <button type="button" className="min-h-9 rounded-[10px] bg-accent px-4 text-[13px] font-semibold text-accent-ink focus-visible:outline-focus" disabled={locked} onClick={()=>setDetails(true)}>{w.continue}</button>
+   {editing&&<button type="button" className={buttonClass} disabled={locked} onClick={toggleDestination}>{w.cancel}</button>}
+   <p className="rounded-2xl bg-card p-4 text-[13px]">{w.twoFiles}</p>
+ </div>;
+ return <div className={guided?"space-y-4 rounded-2xl bg-card p-4":"space-y-3"}>
+  {progress}
+  {guided&&step===1&&<button type="button" className={buttonClass} disabled={locked} onClick={()=>setDetails(false)}>{w.where}</button>}
+  {!guided&&<p className="text-[13px] text-ink-secondary">Keep a second encrypted copy away from this computer: in S3-compatible storage (such as Amazon S3, Backblaze B2, Cloudflare R2 or MinIO), or on an SFTP server such as a NAS, a home server or a VPS. Saving settings doesn't connect or upload anything.</p>}
   {status?.supported&&<>
-   {configured&&<div className="space-y-2"><p className="break-words text-[13px] text-ink-secondary">Saved destination: {status.label??"Off-site copy"} ({sftp?"SFTP server":"S3-compatible storage"})</p><button className={buttonClass} type="button" disabled={locked} onClick={()=>{setEditing(value=>!value);setDraft(empty);setSftpDraft(sftp&&status.sftp?{label:status.label??"Off-site copy",host:status.sftp.host,port:String(status.sftp.port),user:status.sftp.user,folder:status.sftp.folder}:emptySftp);setKind(sftp?"sftp":"s3");setRemoving(false);}}>{editing?"Cancel destination changes":"Change destination"}</button></div>}
+   {configured&&(!setup||editing)&&<div className="space-y-2"><p className="break-words text-[13px] text-ink-secondary">Saved destination: {status.label??"Off-site copy"} ({sftp?"SFTP server":"S3-compatible storage"})</p><button className={buttonClass} type="button" disabled={locked} onClick={toggleDestination}>{editing?"Cancel destination changes":w.change}</button></div>}
    {(!configured||editing)&&<div className="space-y-3">
-    <fieldset disabled={locked} className="min-w-0 space-y-2"><legend className="text-[13px] font-medium text-ink">Where to keep the off-site copy</legend>
+    {!guided&&<fieldset disabled={locked} className="min-w-0 space-y-2"><legend className="text-[13px] font-medium text-ink">Where to keep the off-site copy</legend>
      {([["s3","S3-compatible storage"],["sftp","SFTP server (NAS, home server or VPS)"]] as const).map(([value,text])=><label key={value} className="flex min-h-11 items-center gap-3 text-[13px] text-ink"><input type="radio" name="offsite-kind" value={value} checked={kind===value} onChange={()=>{setKind(value);setUploadConsent(false);}} className="size-4 shrink-0 accent-accent focus-visible:ring-2 focus-visible:ring-accent-border"/><span>{text}</span></label>)}
-    </fieldset>
+    </fieldset>}
     {kind==="s3"?<form className="space-y-3" onSubmit={event=>{event.preventDefault();if(locked||!payload)return;void run("save",async(api,expected)=>{
      try{await api.save(status.revision??0,payload);}finally{setDraft(current=>({...current,accessKeyId:"",secretAccessKey:"",sessionToken:""}));}
      await refresh(expected);if(mounted.current){setEditing(false);setNotice("Destination saved securely. Nothing has been connected or uploaded.");}
     });}}>
      <p className="text-[13px] text-ink-secondary">Use the endpoint, bucket, region and access keys from your storage provider. The bucket must already exist. Murage creates the backup repository in it when you test the connection.</p>
-     <fieldset disabled={locked} className="min-w-0 space-y-3"><legend className="text-[13px] font-medium text-ink">Destination details</legend>
-     {([['label','Destination name',80],['endpoint','S3 endpoint (HTTPS)',2048],['bucket','Bucket name',63],['prefix','Repository folder',512],['region','Region',64]]as const).map(([key,label,maxLength])=><label key={key} className="block text-[13px] text-ink-secondary">{label}<input className={inputClass} value={draft[key]} maxLength={maxLength} autoComplete="off" spellCheck={false} onChange={event=>change(key,event.target.value)} required/></label>)}
-     <div className="space-y-3"><p className="text-[13px] font-medium text-ink">Connection option</p><label className="block text-[13px] text-ink-secondary">Bucket addressing<select className={inputClass} value={draft.bucketLookup} onChange={event=>change("bucketLookup",event.target.value)}><option value="auto">Automatic</option><option value="path">Path</option><option value="dns">DNS</option></select></label></div>
-     {([['accessKeyId','Access key ID'],['secretAccessKey','Secret access key'],['sessionToken','Session token (optional)']]as const).map(([key,label])=><label key={key} className="block text-[13px] text-ink-secondary">{label}<input className={inputClass} type="password" value={draft[key]} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>change(key,event.target.value)} required={key!=="sessionToken"}/></label>)}
+     <fieldset disabled={locked} className="min-w-0 space-y-3"><legend className="text-[13px] font-medium text-ink">{w.details}</legend>
+     {([['label',w.destination,80],['endpoint',w.endpoint,2048],['bucket',w.bucket,63],['prefix',w.prefix,512],['region',w.region,64]]as const).map(([key,label,maxLength])=><label key={key} className="block text-[13px] text-ink-secondary">{label}<input className={inputClass} value={draft[key]} maxLength={maxLength} autoComplete="off" spellCheck={false} onChange={event=>change(key,event.target.value)} required/></label>)}
+     <div className="space-y-3"><p className="text-[13px] font-medium text-ink">{w.addressing}</p><label className="block text-[13px] text-ink-secondary">{w.addressing}<select className={inputClass} value={draft.bucketLookup} onChange={event=>change("bucketLookup",event.target.value)}><option value="auto">{w.automatic}</option><option value="path">{w.path}</option><option value="dns">DNS</option></select></label></div>
+     {([['accessKeyId',w.identifier],['secretAccessKey',w.privateField],['sessionToken',w.session]]as const).map(([key,label])=><label key={key} className="block text-[13px] text-ink-secondary">{label}<input className={inputClass} type="password" value={draft[key]} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>change(key,event.target.value)} required={key!=="sessionToken"}/></label>)}
      <p className="text-[12px] text-ink-secondary">Access keys are saved in the operating system’s encrypted store and cleared from this form after saving. Changing a destination requires entering its complete details and keys.</p>
-     </fieldset><div className={`${BOX_SAVE_ROW} bg-card`}><button className={buttonClass} type="submit" disabled={locked||!payload}>{busy==="save"?"Saving destination…":"Save off-site destination"}</button></div>
+     </fieldset><div className={`${BOX_SAVE_ROW} bg-card`}><button className={buttonClass} type="submit" disabled={locked||!payload}>{busy==="save"?w.saving:w.saveDestination}</button></div>
     </form>:<form className="space-y-3" onSubmit={event=>{event.preventDefault();if(locked||!sftpPayload)return;void run("save",async(api,expected)=>{
      await api.save(status.revision??0,sftpPayload);
      await refresh(expected);if(mounted.current){setEditing(false);setNotice("Destination saved. Murage made an SSH key for it: add the key shown below to the server, then test the connection. Nothing has been connected or uploaded.");}
     });}}>
      <p className="text-[13px] text-ink-secondary">Murage makes its own SSH key for this destination and shows you the public half to add to the server. It never asks for the server password.</p>
      <fieldset disabled={locked} className="min-w-0 space-y-3"><legend className="text-[13px] font-medium text-ink">SFTP server details</legend>
-     {([['label','Destination name',80,"Off-site copy"],['host','Server (name or IP address)',253,"nas.example.com"],['port','Port',5,"22"],['user','User name',64,"backup"],['folder','Folder on the server',512,"murage-backups"]]as const).map(([key,label,maxLength,placeholder])=><label key={key} className="block text-[13px] text-ink-secondary">{label}<input className={inputClass} value={sftpDraft[key]} maxLength={maxLength} placeholder={placeholder} inputMode={key==="port"?"numeric":undefined} autoComplete="off" autoCapitalize="off" spellCheck={false} onChange={event=>changeSftp(key,event.target.value)} required/></label>)}
+     {([['label',w.destination,80,"Off-site copy"],['host',w.host,253,"nas.example.com"],['port',w.port,5,"22"],['user',w.user,64,"backup"],['folder',w.serverFolder,512,"murage-backups"]]as const).map(([key,label,maxLength,placeholder])=><label key={key} className="block text-[13px] text-ink-secondary">{label}<input className={inputClass} value={sftpDraft[key]} maxLength={maxLength} placeholder={placeholder} inputMode={key==="port"?"numeric":undefined} autoComplete="off" autoCapitalize="off" spellCheck={false} onChange={event=>changeSftp(key,event.target.value)} required/></label>)}
      <p className="text-[12px] text-ink-secondary">A folder without a leading slash is inside the user's home folder on the server. Murage creates the folder if it is missing. Use letters, numbers, dots, dashes and underscores; spaces are not accepted.</p>
-     </fieldset><div className={`${BOX_SAVE_ROW} bg-card`}><button className={buttonClass} type="submit" disabled={locked||!sftpPayload}>{busy==="save"?"Saving destination…":"Save off-site destination"}</button></div>
+     </fieldset><div className={`${BOX_SAVE_ROW} bg-card`}><button className={buttonClass} type="submit" disabled={locked||!sftpPayload}>{busy==="save"?w.saving:w.saveDestination}</button></div>
     </form>}
    </div>}
    {configured&&!editing&&<div className="space-y-3">
     {sftp&&<SftpKeySteps r={r}/>}
     {status.serverCheck==="host-key-changed"&&<p role="alert" className="text-[13px] text-warning">The server's identity changed since you trusted it. Murage refuses to connect until you check it. If the server was not reinstalled or replaced, ask whoever runs it. If it was, choose Change destination and save it again to see the new fingerprint.</p>}
     {status.serverCheck==="key-refused"&&<p role="alert" className="text-[13px] text-warning">The server did not accept Murage's key the last time. Add the key shown above to the server's authorized keys, then test the connection again.</p>}
+    {(!setup||step===2||step===3)&&<>
     <p className="text-[13px] text-ink-secondary">Off-site password: {status.passwordSelected?"ready":"not set up yet"}. It locks the off-site copy and is separate from your recovery key and {sftp?"the SSH key":"storage access keys"}.</p>
     {!status.passwordSelected&&<p className="text-[12px] text-ink-secondary">Setting up a new destination? Let Murage create the password. Restoring on a new computer? Choose the password file you kept.</p>}
     <div className="flex flex-wrap gap-2">
-     {bridge?.createRepositoryPassword&&!status.passwordSelected&&<button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("create-password",async(api,expected)=>{if(!binding||!api.createRepositoryPassword)return;const result=await api.createRepositoryPassword(binding.ref,binding.revision);await refresh(expected);if(mounted.current)setNotice(`Murage created your off-site password file: ${result.path}. Keep a copy away from this computer, as you do with your recovery key: you need both to restore the off-site copy on a new computer.`);})}>{busy==="create-password"?"Creating password…":"Create off-site password"}</button>}
-     <button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("password",async(api,expected)=>{if(!binding)return;const result=await api.selectRepositoryPassword(binding.ref,binding.revision);await refresh(expected);if(mounted.current)setNotice(result.cancelled?"Password selection cancelled. Saved settings are unchanged.":"Off-site password file chosen. Nothing has been connected or uploaded.");})}>{status.passwordSelected?"Choose a different password file":"Choose a password file I already have"}</button>
-     {bridge?.saveRepositoryPasswordCopy&&status.passwordSelected&&<button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("copy-password",async(api)=>{if(!binding||!api.saveRepositoryPasswordCopy)return;const result=await api.saveRepositoryPasswordCopy(binding.ref,binding.revision);if(mounted.current)setNotice(result.cancelled?"No copy was saved.":`Copy saved: ${result.path}`);})}>{busy==="copy-password"?"Saving copy…":"Save a copy of the off-site password…"}</button>}
+     {bridge?.createRepositoryPassword&&!status.passwordSelected&&<button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("create-password",async(api,expected)=>{if(!binding||!api.createRepositoryPassword)return;const result=await api.createRepositoryPassword(binding.ref,binding.revision);await refresh(expected);if(mounted.current)setNotice(`Murage created your off-site password file: ${result.path}. Keep a copy away from this computer, as you do with your recovery key: you need both to restore the off-site copy on a new computer.`);})}>{busy==="create-password"?"Creating password…":w.createLock}</button>}
+     <button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("password",async(api,expected)=>{if(!binding)return;const result=await api.selectRepositoryPassword(binding.ref,binding.revision);await refresh(expected);if(mounted.current)setNotice(result.cancelled?"Password selection cancelled. Saved settings are unchanged.":"Off-site password file chosen. Nothing has been connected or uploaded.");})}>{status.passwordSelected?"Choose a different password file":w.selectLock}</button>
+     {bridge?.saveRepositoryPasswordCopy&&status.passwordSelected&&<button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("copy-password",async(api)=>{if(!binding||!api.saveRepositoryPasswordCopy)return;const result=await api.saveRepositoryPasswordCopy(binding.ref,binding.revision);if(mounted.current)setNotice(result.cancelled?"No copy was saved.":`Copy saved: ${result.path}`);})}>{busy==="copy-password"?"Saving copy…":w.copyLock}</button>}
     </div>
+    </>}
+    {(!setup||step===3||trust)&&<>
     <p className="text-[12px] text-ink-secondary">Test connection checks the {sftp?"server, the key and that the folder can be written to":"storage and your access keys"}, then opens the backup repository there, or creates it when there isn't one yet. Nothing is uploaded.</p>
-    <button className={buttonClass} type="button" disabled={connectDisabled} onClick={testConnection}>{busy==="connect"?"Testing connection…":"Test connection"}</button>
+    <button className={buttonClass} type="button" disabled={connectDisabled} onClick={testConnection}>{busy==="connect"?w.connecting:w.connect}</button>
     {trust&&binding&&trust.ref===binding.ref&&trust.revision===binding.revision&&<div role="group" aria-label="Trust this server" className="space-y-2 rounded-lg border border-hairline/40 p-3">
      <p className="text-[13px] font-medium text-ink">First connection to this server</p>
      <p className="text-[13px] text-ink-secondary">Its fingerprint is:</p>
      <p className="break-all font-mono text-[13px] text-ink" data-testid="sftp-fingerprint">{trust.fingerprint}</p>
      <p className="text-[12px] text-ink-secondary">Key type {trust.keyType}. If you can, compare it with the fingerprint the server itself shows (for example with ssh-keygen -lf on the server). Murage remembers it and refuses to connect if it ever changes.</p>
-     <div className="flex flex-wrap gap-2"><button className={buttonClass} type="button" disabled={locked} onClick={trustServer}>{busy==="trust"?"Trusting and connecting…":"Trust this server"}</button><button className={buttonClass} type="button" disabled={!!busy} onClick={()=>setTrust(null)}>Cancel</button></div>
+     <div className="flex flex-wrap gap-2"><button className={buttonClass} type="button" disabled={locked} onClick={trustServer}>{busy==="trust"?w.trusting:w.trust}</button><button className={buttonClass} type="button" disabled={!!busy} onClick={()=>setTrust(null)}>Cancel</button></div>
     </div>}
-    {latest?<p className="text-[13px] text-ink-secondary">Latest verified local backup: {new Date(latest.verifiedAt).toLocaleString()} · {latest.bytes.toLocaleString()} bytes.</p>:<p className="text-[13px] text-ink-secondary">Complete a scheduled local backup first. Only a locally verified backup can be uploaded here.</p>}
-    {status.lastUpload&&<p role="status" className="text-[13px] text-ink-secondary">Recorded off-site result for the latest backup: {status.lastUpload.state==="verified"?"copy verified by readback":status.lastUpload.state==="needs-review"?"needs review; no automatic retry":"not uploaded"}. This is saved evidence, not a live storage check.</p>}
-    {status.lastUpload?.lockRelease==="unconfirmed"&&<p className="text-[12px] text-warning">The {sftp?"server":"storage provider"} did not confirm the repository lock was released after this upload. Later removal may be refused until the lock is cleared.</p>}
-    {status.lastUpload?.state==="needs-review"&&<div className="space-y-2"><p className="text-[12px] text-ink-secondary">Check whether the original upload finished. This downloads and verifies the existing encrypted copy; it does not upload again.</p><button className={buttonClass} type="button" disabled={locked||!binding||!latest||!bridge?.reconcileLatest} onClick={()=>void run("reconcile",async(api,expected)=>{if(!binding||!latest)return;const result=await api.reconcileLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice(result.state==="verified"?"Existing off-site copy verified. Nothing was uploaded again.":"The existing off-site copy could not be verified. Review is still required; nothing was uploaded again.");})}>{busy==="reconcile"?"Checking existing copy…":"Check existing off-site copy"}</button></div>}
-    <label className="flex min-h-11 items-start gap-3 py-2 text-[13px] text-ink"><input type="checkbox" checked={uploadConsent} disabled={locked||status.state!=="connected"||!latest} onChange={event=>setUploadConsent(event.target.checked)} className="mt-1 size-4 shrink-0 accent-accent focus-visible:ring-2 focus-visible:ring-accent-border"/><span>{sftp?"Upload this encrypted backup to my SFTP server.":"Upload this encrypted backup to my off-site storage."}</span></label>
-    <button className={buttonClass} type="button" disabled={locked||!binding||status.state!=="connected"||!latest||!uploadConsent} onClick={()=>void run("upload",async(api,expected)=>{if(!binding||!latest)return;const result=await api.uploadLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice((result.state==="verified"?"Off-site copy uploaded and verified by readback. Your local backup is unchanged.":"Upload needs review. Your local backup is unchanged; nothing will be retried automatically.")+((result as {lockRelease?:string}).lockRelease==="unconfirmed"?" The provider did not confirm the repository lock was released.":""));})}>{busy==="upload"?"Uploading and verifying…":"Upload latest verified backup"}</button>
+    </>}
+    {(!setup||step===4||status.lastUpload?.state==="needs-review")&&<>
+    {latest?<p className="text-[13px] text-ink-secondary">{w.latest}: {new Date(latest.verifiedAt).toLocaleString()} · {latest.bytes.toLocaleString()} bytes.</p>:<p className="text-[13px] text-ink-secondary">{w.localFirst}</p>}
+    {status.lastUpload&&<p role="status" className="text-[13px] text-ink-secondary">{guided&&status.lastUpload.jobId!==latest?.jobId?w.elsewhere:w.lastResult}: {status.lastUpload.state==="verified"?w.readBack:status.lastUpload.state==="needs-review"?(status.automaticUpload?.state==="waiting"?w.remoteUnconfirmed:w.reviewUpload):w.notUploaded} {w.recordOnly}</p>}
+    {status.lastUpload?.lockRelease==="unconfirmed"&&<p className="text-[12px] text-warning">{sftp?w.serverLock:w.storageLock}</p>}
+    {status.lastUpload?.state==="needs-review"&&<div className="space-y-2"><p className="text-[12px] text-ink-secondary">{w.reviewHow}</p><button className={buttonClass} type="button" disabled={locked||!binding||!latest||!bridge?.reconcileLatest} onClick={()=>void run("reconcile",async(api,expected)=>{if(!binding||!latest)return;const result=await api.reconcileLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice(result.state==="verified"?w.checkedUpload:w.uncheckedUpload);})}>{busy==="reconcile"?w.checkingUpload:w.checkUpload}</button></div>}
+    <label className="flex min-h-11 items-start gap-3 py-2 text-[13px] text-ink"><input type="checkbox" checked={uploadConsent} disabled={locked||status.state!=="connected"||!latest} onChange={event=>setUploadConsent(event.target.checked)} className="mt-1 size-4 shrink-0 accent-accent focus-visible:ring-2 focus-visible:ring-accent-border"/><span>{sftp?w.consentSftp:w.consentStorage}</span></label>
+    <button className={buttonClass} type="button" disabled={locked||!binding||status.state!=="connected"||!latest||!uploadConsent} onClick={()=>void run("upload",async(api,expected)=>{if(!binding||!latest)return;const result=await api.uploadLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice((result.state==="verified"?w.uploadDone:w.uploadReview)+((result as {lockRelease?:string}).lockRelease==="unconfirmed"?" "+(sftp?w.serverLock:w.storageLock):""));})}>{busy==="upload"?w.sending:status.automaticUpload?.state==="waiting"||status.automaticUpload?.state==="needs-review"?w.tryNow:w.upload}</button>
     <div className="space-y-3 border-t border-hairline/40 pt-3">
-     <h4 className="text-[13px] font-medium text-ink">Automatic off-site uploads</h4>
-     <p className="text-[13px] text-ink-secondary">When enabled, future locally verified backups are uploaded to this saved destination while Murage is open. Existing backups are not uploaded.</p>
-     <p role="status" className="text-[13px] text-ink">{status.automaticUpload?.state==="needs-review"?"Automatic uploads paused for review.":status.automaticUpload?.enabled?"Automatic uploads enabled while Murage is open.":"Automatic uploads are off."}</p>
-     {status.automaticUpload?.state==="needs-review"&&<p className="text-[13px] text-ink-secondary">Review the uncertain upload first. To allow future backups afterward, disable automatic uploads and enable them again. This does not retry the same backup.</p>}
-     <p className="text-[12px] text-ink-secondary">Changing the destination, {sftp?"trusting a server":"access keys"} or off-site password file turns automatic uploads off and requires your permission again.</p>
-     <button className={buttonClass} type="button" disabled={locked||!binding||!bridge?.setAutomaticUpload||(!status.automaticUpload?.enabled&&(status.state!=="connected"||!status.passwordSelected))} onClick={()=>void run("automatic",async(api,expected)=>{if(!binding||!api.setAutomaticUpload)return;const enabled=!status.automaticUpload?.enabled;await api.setAutomaticUpload(binding.ref,binding.revision,enabled);await refresh(expected);if(mounted.current)setNotice(enabled?"Automatic uploads enabled for future verified backups. Existing backups were not uploaded.":"Automatic uploads disabled. A running upload is not cancelled.");})}>{busy==="automatic"?"Saving automatic upload setting…":status.automaticUpload?.enabled?"Disable automatic uploads":"Enable automatic uploads"}</button>
-     {!bridge?.setAutomaticUpload&&<p className="text-[12px] text-ink-secondary">Automatic uploads require an updated desktop app.</p>}
+     <h4 className="text-[13px] font-medium text-ink">{w.automaticTitle}</h4>
+     <p className="text-[13px] text-ink-secondary">{guided?w.auto:"When enabled, future locally verified backups are uploaded to this saved destination while Murage is open."} {w.noUpload} {w.retryWait}</p>
+     <p role="status" className="text-[13px] text-ink">{status.automaticUpload?.state==="waiting"?w.remoteWaiting:status.automaticUpload?.state==="needs-review"?w.autoPaused:status.automaticUpload?.enabled?w.autoOn:w.autoOff}</p>
+     {status.automaticUpload?.state==="needs-review"&&<p className="text-[13px] text-ink-secondary">{w.autoReview}</p>}
+     <p className="text-[12px] text-ink-secondary">{sftp?w.autoServer:w.autoStorage}</p>
+     <button className={buttonClass} type="button" disabled={locked||!binding||!bridge?.setAutomaticUpload||(!status.automaticUpload?.enabled&&(status.state!=="connected"||!status.passwordSelected))} onClick={()=>void run("automatic",async(api,expected)=>{if(!binding||!api.setAutomaticUpload)return;const enabled=!status.automaticUpload?.enabled;await api.setAutomaticUpload(binding.ref,binding.revision,enabled);await refresh(expected);if(mounted.current)setNotice(enabled?w.autoStarted:w.autoStopped);})}>{busy==="automatic"?w.autoSaving:status.automaticUpload?.enabled?w.disableUpload:w.enableUpload}</button>
+     {!bridge?.setAutomaticUpload&&<p className="text-[12px] text-ink-secondary">{w.autoUpdate}</p>}
     </div>
-    {bridge?.remove&&<div className="space-y-2 border-t border-hairline/40 pt-3">
+    </>}
+    {bridge?.remove&&!setup&&<div className="space-y-2 border-t border-hairline/40 pt-3">
      {!removing?<button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>setRemoving(true)}>Remove this destination</button>:<>
       <p className="text-[13px] text-ink">Remove {status.label??"this destination"}? Murage forgets its settings{sftp?", its SSH key and the trusted server fingerprint":" and access keys"}. Backups already stored there are not deleted.{sftp?" You can remove Murage's key from the server's authorized keys afterwards.":""}</p>
       <div className="flex flex-wrap gap-2"><button className={buttonClass} type="button" disabled={locked||!binding} onClick={()=>void run("remove",async(api,expected)=>{if(!binding||!api.remove)return;await api.remove(binding.ref,binding.revision);await refresh(expected);if(mounted.current)setNotice("Destination removed. Copies already stored there were not deleted.");})}>{busy==="remove"?"Removing…":"Remove destination"}</button><button className={buttonClass} type="button" disabled={!!busy} onClick={()=>setRemoving(false)}>Keep destination</button></div>
@@ -325,6 +374,7 @@ export function OffsiteDetails({r}:{r:RemoteController}){
     </div>}
    </div>}
   </>}
+  {guided&&manage&&<><OffsiteRecover r={r} mode="advanced"><MovingAdvice/></OffsiteRecover><OffsiteCleanup r={r}/></>}
  </div>;
 }
 /** Maintenance key and preview-before-remove retention ("Clean up old off-site copies"). */
@@ -334,8 +384,8 @@ export function OffsiteCleanup({r}:{r:RemoteController}){
  // One SFTP key both writes and removes; only S3 separates a maintenance key.
  const sftp=status.kind==="sftp",maintenanceReady=sftp||status.maintenanceSelected;
  return <div className="space-y-3 border-t border-hairline/40 pt-3">
-  <h4 className="text-[13px] font-medium text-ink">Clean up old off-site copies</h4>
-  <p className="text-[13px] text-ink-secondary">Remove older off-site copies of this installation only after you preview them. The latest verified copy is always kept. Other installations and older untagged copies are never removed. Removing copies cannot be undone.</p>
+  <h4 className="text-[13px] font-medium text-ink">{backupWords().cleanup}</h4>
+  <p className="text-[13px] text-ink-secondary">{backupWords().retentionHelp}</p>
   {sftp?<p className="text-[13px] text-ink-secondary">Removals use this destination's SSH key.</p>:<>
   <p role="status" className="text-[13px] text-ink">Maintenance access key: {status.maintenanceSelected?"saved":"not saved"}. Use a separate key that may delete repository data; routine uploads never use it.</p>
   <form className="space-y-3" onSubmit={event=>{event.preventDefault();if(locked||!binding||!maintenance.accessKeyId||!maintenance.secretAccessKey)return;void run("maintenance",async(api,expected)=>{
@@ -366,10 +416,21 @@ export function OffsiteCleanup({r}:{r:RemoteController}){
   <RemoteMessages r={r} area="cleanup"/>
  </div>;
 }
+export function MovingAdvice(){
+ const w=backupWords();
+ return <aside className="space-y-2 rounded-2xl bg-card p-4 text-[13px] text-ink-secondary">
+  <h3 className="font-medium text-ink">{w.moving}</h3>
+  <p>{w.moveFolders}</p>
+  <p>{w.moveFiles}</p>
+  <p className="text-ink">{w.moveLimit}</p>
+  <p>{w.moveAfter}</p>
+ </aside>;
+}
+
 /** Find, download and open Backup mode for an off-site copy. */
-export function OffsiteRecover({r,mode}:{r:RemoteController;mode?:SettingsMode}){
+export function OffsiteRecover({r,mode,children}:{r:RemoteController;mode?:SettingsMode;children?:React.ReactNode}){
  const {bridge,status,busy,run,mounted,version,setNotice,locked,binding,available,setCatalogue,selectedBackup,setSelectedBackup,downloaded,setDownloaded}=r;
- if(!status?.supported||status.configured!==true||r.editing)return <p className="text-[13px] text-ink-secondary">Set up and connect an off-site copy to recover from it here.</p>;
+ if(!status?.supported||status.configured!==true||r.editing)return <p className="text-[13px] text-ink-secondary">{backupWords().recoverRemote}</p>;
  return <div className="space-y-3">
   {mode!=="simple"&&<p className="text-[13px] text-ink-secondary">You can recover an off-site copy even if the original local backup is gone{status.kind==="sftp"?", or on a new computer: add the SFTP destination there, add its new key to the server, choose the same off-site password file and test the connection":""}. Finding and downloading use your {status.kind==="sftp"?"SFTP connection":"storage connection"}. Your current Murage data stays unchanged.</p>}
   <button className={buttonClass} type="button" disabled={locked||!binding||status.state!=="connected"||!bridge?.listBackups} onClick={()=>void run("list",async(api,expected)=>{if(!binding)return;const value=remoteBackupCatalogue(await api.listBackups(binding.ref,binding.revision));if(mounted.current&&version.current===expected){setCatalogue({...value,...binding});setSelectedBackup("");setDownloaded(null);}})}>{busy==="list"?"Finding backups…":"Find off-site backups"}</button>
@@ -381,11 +442,13 @@ export function OffsiteRecover({r,mode}:{r:RemoteController;mode?:SettingsMode})
     <button className={buttonClass} type="button" disabled={locked||!binding||!available.backups.some(item=>item.snapshotId===selectedBackup)||!bridge?.downloadBackup} onClick={()=>void run("download",async(api,expected)=>{if(!binding)return;r.setDownloadPhase("choosing");const stop=api.onDownloadPhase?.(phase=>{if(mounted.current&&version.current===expected)r.setDownloadPhase(phase);});let result;try{result=await api.downloadBackup(binding.ref,binding.revision,selectedBackup);}finally{stop?.();}if(!mounted.current||version.current!==expected)return;if(result.cancelled){setNotice("Download cancelled. Your current installation is unchanged.");return;}if(result.saved!==true||typeof result.archivePath!=="string"||!result.archivePath||result.archivePath.length>8192)throw Error("Unconfirmed download");setDownloaded(result.archivePath);setNotice("Encrypted backup downloaded and verified. Nothing has been restored or restarted.");})}>{busy==="download"?(r.downloadPhase==="choosing"?"Choose where to save it…":"Downloading and verifying…"):"Download verified copy"}</button>
    </>}
   </>}
-  {downloaded&&<div className="space-y-2"><p className="break-all text-[13px] text-ink-secondary">Saved backup: {downloaded}</p>{mode!=="simple"&&<p className="text-[13px] text-ink-secondary">Finish current work, then open Backup mode. Choose this backup.age file and your recovery key. It is restored into a new folder for you to review, and your current data stays as it is.</p>}{mode==="simple"&&<p className="text-[13px] text-ink-secondary">Restore closes this window and opens Backup mode.</p>}<button className={buttonClass} type="button" disabled={locked||!window.muragebox?.backup} onClick={()=>void run("restore",async()=>{const result=await window.muragebox!.backup!.restart();if(mounted.current&&result.restarting===false)setNotice("Backup mode was not opened. The downloaded copy is still saved.");})}>Open Backup mode to restore</button></div>}
+  {downloaded&&<div className="space-y-2"><p className="break-all text-[13px] text-ink-secondary">Saved backup: {downloaded}</p>{mode!=="simple"&&<p className="text-[13px] text-ink-secondary">Finish current work, then open Backup mode. Choose this backup.age file and your recovery key. It is restored into a new folder for you to review, and your current data stays as it is.</p>}{mode==="simple"&&<p className="text-[13px] text-ink-secondary">Restore closes this window and opens Backup mode.</p>}
+   {children}
+   <button className={buttonClass} type="button" disabled={locked||!window.muragebox?.backup} onClick={()=>void run("restore",async()=>{const result=await window.muragebox!.backup!.restart();if(mounted.current&&result.restarting===false)setNotice("Backup mode was not opened. The downloaded copy is still saved.");})}>Open Backup mode to restore</button></div>}
   <RemoteMessages r={r} area="restore"/>
  </div>;
 }
 /** Manual status refresh, kept under Advanced. */
 export function OffsiteRefresh({r}:{r:RemoteController}){
- return r.bridge?<button className={buttonClass} type="button" disabled={!!r.busy} onClick={r.refreshNow}>Refresh off-site status</button>:null;
+ return r.bridge?<button className={buttonClass} type="button" disabled={!!r.busy} onClick={r.refreshNow}>{backupWords().refreshRemote}</button>:null;
 }

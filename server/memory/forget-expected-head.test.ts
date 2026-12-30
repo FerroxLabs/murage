@@ -130,3 +130,14 @@ it('M0: an archived confirmation for an active family refuses (a NULL never matc
   const h = head();
   await refusedUnchanged(a.id, a.version, { familyId: h.family_id, sequence: h.sequence, memberRecordId: a.id, memberVersion: a.version, state: 'archived' });
 });
+
+it('A2 inspect supplies the active and archived confirmations and rollover invalidates the first', async () => {
+  const a = published(captured('message-a', 'First observation.'));
+  const inspect = (row: typeof a) => memoryOwnerRoute('/api/memory/action', { action: 'inspect', ...row }, ownerMemoryTicket(), roster) as Promise<{ expectedHead: object }>;
+  const shown = await inspect(a);
+  expect(shown.expectedHead).toEqual({ familyId: head().family_id, recordId: a.id, version: a.version, state: 'active' });
+  const b = published(captured('message-b', 'Second observation.'));
+  await refusedUnchanged(a.id, a.version, shown.expectedHead);
+  archiveMemoryRecord(ownerMemoryTicket(), b.id, b.version);
+  expect((await inspect(b)).expectedHead).toEqual(archivedRow());
+});

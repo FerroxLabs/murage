@@ -36,8 +36,9 @@ entries:
       - Can a bot send email for me?
       - Does a bot need my approval to send email?
     answer: >
-      Yes. Under Settings, Connected apps, Bot email, a bot can have its own address through Flux
-      Router. In your own chat with a bot, it can send an email you ask for, even to a new address,
+      A bot can have its own email address once bot email is available on your Flux Router account.
+      Open your bot's settings → Email to check availability and set up the address.
+      In your own chat with a bot, it can send an email you ask for, even to a new address,
       without your approval, also when you choose nobody. For everything else, it waits for you at
       Ask first. Between Ask first and No limits, you choose who it can email without asking: nobody,
       or people who have emailed it, after you approve its first reply to each new person. At No
@@ -45,14 +46,14 @@ entries:
     limits: >
       Needs a Flux Router account with email on. Below No limits, email to many addresses waits for
       you, and so can long email or email with attachments. There is a daily limit.
-    settings_path: Settings → Connected apps → Bot email
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
       - settings-card:connections/bot-email
+      - 'file:src/components/bot-pages/BotEmailPage.tsx#BotEmailSectionHost bot={bot}'
       - 'file:shared/email-copy.ts#Nobody. I approve every email'
       - 'file:shared/email-copy.ts#Anything long, with attachments or with many addresses still waits for you'
-    verified: 1.0.11
+    verified: 1.0.28
     doc: features/bot-tools#bot-email
     internal: CHECK-AHEAD-1011 self-knowledge gap, docs patch in 1.0.12.
 
@@ -68,18 +69,38 @@ entries:
       you can watch it and take over at any time. It is on by default. Switch it off for every bot
       under Settings, Computer & browser, Built-in browser, or for one bot in its Bot settings.
     limits: >
-      It works on the engines that take Murage's browser: Fuigo, Claude, Codex and the agent engines
-      without tools of their own. OpenClaw, Pi, Antigravity and OpenAI-compatible engines do not get it.
+      OpenAI-compatible engines can use it in chats and rooms where you're the only person.
+      Draft-only bots and text-only models have no tools. OpenClaw, Pi and Antigravity do not get this browser.
     settings_path: Settings → Computer & browser → Built-in browser
     platforms: [mac, windows, linux]
-    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline]
+    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, openai-compatible]
     anchors:
       - settings-card:companion/browser
       - file:server/config.ts#export function builtInBrowserEnabled
       - "file:server/drivers/acp/core.ts#browserMcp: !support.ownTools"
-    verified: 1.0.10
+      - 'file:server/drivers/openai-chat.ts#browserMcp: true, agentsMcp: true'
+    verified: 1.0.28
     doc: features/settings-guide#built-in-browser
-    internal: KB apps-30. Engine list from browserMcp (claude.ts, codex.ts true; ACP core true unless ownTools).
+
+  - id: apps.browser-upload
+    name: Attach files to a web page
+    status: can
+    questions:
+      - Can my bot upload a file to a website?
+      - Can a bot attach a document to a form?
+      - Which files can my bot send to a web page?
+    answer: >
+      Yes. In the built-in browser a bot can attach files from its own folder or a folder you gave it.
+      Below No limits, it asks you first.
+    limits: >
+      Even at No limits, Murage blocks keys and sign-in files it recognizes. Check files for private information before sharing them.
+    platforms: [mac, windows, linux]
+    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, openai-compatible]
+    anchors:
+      - file:server/browser-upload-files.ts#export function readUploadFiles
+      - file:server/browser-levels.ts#UPLOAD_OPERATIONS.has(opName)
+    since: 1.0.27
+    verified: 1.0.28
 
   - id: apps.webhook-routines
     name: Start a routine from a webhook
@@ -101,7 +122,7 @@ entries:
     engines: [all]
     anchors:
       - 'file:server/webhook-ingress.ts#const host = options.host ?? "127.0.0.1"'
-      - 'file:src/components/WebhooksPanel.tsx#New local webhook'
+      - 'file:src/components/WebhooksPanel.tsx#setEditor("new")'
       - 'file:server/drivers/agents-proxy.ts#On the desktop app that link listens on this computer only'
     verified: 1.0.14
     doc: features/automation#routines

@@ -62,8 +62,10 @@ export interface OwnWriteHold {
   ref: string; state: OwnWriteState; revision: number; restoreToken: string | null;
   createdAt: number; updatedAt: number; deadline: number | null; receipt: string | null; result: string | null;
 }
-export type OwnWriteCompletion = { status: number; body: unknown };
-export type PreparedOwnWrite = { cancel?(): void; run(beforeEffect: () => void): Promise<OwnWriteCompletion> | OwnWriteCompletion };
+export type OwnWriteCompletion = { status: number; body: unknown; declined?: true };
+/** `ownTime`: the work always ends by itself, on a clock the owner was told about (a phone request: phones/jobs.ts). OWN_WRITE_APPLY_MS is for
+ *  a change Murage makes by itself, so here it only bounds the start, never the wait. A Stop still cancels it. */
+export type PreparedOwnWrite = { ownTime?: true; cancel?(): void; run(beforeEffect: () => void): Promise<OwnWriteCompletion> | OwnWriteCompletion };
 export class OwnWriteRefusal extends Error { readonly beforeEffect = true; }
 export interface OwnWriteHost {
   db(): DatabaseSync; atomic?<T>(operation: () => T): T; now?: () => number; restoreToken(): string | null;
@@ -205,7 +207,7 @@ export class OwnWriteHolds {
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const remainingMs = Math.max(1, row.deadline! - this.now());
-      const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { prepared.cancel?.(); reject(new OwnWriteRefusal(OWN_WRITE_COPY.unknown)); }, remainingMs); timer.unref?.(); });
+      const deadline = new Promise<never>((_resolve, reject) => { if (prepared.ownTime) return; timer = setTimeout(() => { prepared.cancel?.(); reject(new OwnWriteRefusal(OWN_WRITE_COPY.unknown)); }, remainingMs); timer.unref?.(); });
       const operation = Promise.resolve().then(() => { invoked = true; return prepared.run(() => {
         if (dispatched) return;
         const live = this.get(id);
@@ -219,7 +221,7 @@ export class OwnWriteHolds {
       if (!dispatched) throw new OwnWriteRefusal("The operation did not start.");
       const current = this.get(id)!;
       if (current.state !== "applying") return current;
-      row = this.transition(current, "applied", { result: "Change made." }) ?? this.get(id)!;
+      row = (completion.declined ? this.transition(current, "declined") : this.transition(current, "applied", { result: "Change made." })) ?? this.get(id)!;
       this.project(row, completion); return row;
     } catch (error) {
       const current = this.get(id)!;

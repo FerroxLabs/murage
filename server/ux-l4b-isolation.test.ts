@@ -43,7 +43,7 @@ it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replac
     }}})},
     stopCloseConfirmed:()=>true,
     // STOP-VS-REFUSAL ruling: a confirmed close is recorded per generation (the real set is PendingTurnKeys in fold-steps.ts)
-    confirmedStopGenerations:new PendingTurnKeys(),
+    confirmedStopGenerations:new PendingTurnKeys(),stopCloseDenied:new PendingTurnKeys(),
     // CHIEF-TRIAGE: a confirmed Stop closes the triage proposals of its generation (index.ts:12775, the real store); this fixture issued none
     triageProposals:new TriageProposals({now:Date.now,chiefBinding:()=>undefined,patchClosed:()=>{}}),
     // LLS: no ledger refusal in this schedule (the refused-Stop join has its own witnesses)
@@ -56,7 +56,7 @@ it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replac
     watchdog:{settleSetup:()=>effects.push("watchdog")},
     replySpeakerTurns:{ended:()=>effects.push("reply-ended")},
     store:{setTaskActivity:()=>effects.push("idle")},
-    trackStopAskedInterrupt:()=>{},
+    trackStopAskedInterrupt:()=>{}, confirmFollowUpStop:()=>{}, followUpStopFailed:()=>{},
     browserExtension:undefined, // the browser-ext fold: Stop closes browser cards; no extension in this rig
     // the release tail starts what waited behind the stopped run; a stale cleanup of a replaced generation shows up here too
     retryDelegationsWaitingOn:()=>effects.push("retry"),drainQueuedSends:()=>effects.push("drain"),drainConnectorResumes:()=>{},drainSecretResumes:()=>{},

@@ -38,6 +38,8 @@ it("no index is created on the messages table beyond the shipped list", () => {
   const shipped = new Set(["messages_thread", "messages_at", "messages_inbox_kind_thread_at", "messages_inbox", "messages_inbox_text_artifact", "messages_pending_browser_check", "messages_thread_seq", "messages_id"]);
   const seqModule = join(root, "transcript-seq.ts");
   expect(readFileSync(seqModule, "utf8")).toContain('export const SEQ_INDEX = "messages_thread_seq";');
+  const turnModule = join(root, "message-tables.ts");
+  expect(readFileSync(turnModule, "utf8")).toContain('export const TURN_INDEX = "messages_turn";');
   const idModule = join(root, "message-id-index.ts");
   expect(readFileSync(idModule, "utf8")).toContain('export const MESSAGE_ID_INDEX = "messages_id";');
   const found: string[] = [];
@@ -50,6 +52,8 @@ it("no index is created on the messages table beyond the shipped list", () => {
       if (name === "${SEQ_INDEX}" && path === seqModule) continue;
       // messages_id (message-id-index.ts MESSAGE_ID_INDEX): the copy-ancestry seek by id alone, the same idle-window life as the sequence index
       if (name === "${MESSAGE_ID_INDEX}" && path === idModule) continue;
+      if (path === turnModule && (name === "${TURN_INDEX}" || name === "messages_turn_v2")) continue;
+      if (path === join(root, "owner-limit-continuation.ts") && name === "messages_engine_limit_notice") continue;
       found.push(`${relative(root, path)}: ${name}`);
     }
   }
@@ -58,12 +62,12 @@ it("no index is created on the messages table beyond the shipped list", () => {
 
 it("only the UI load and the exports read or walk a whole thread", () => {
   const allowed = [
-    "{ bots: store.bots, messagesFor: (threadId) => store.messagesFor(threadId), routesThroughFlux: isFluxModel },",
     // the same UI loads, their rows gated through wireThread (transcript-page.ts) for the sequence (ROOM-ORDER-DESIGN r8 R8): the gate reads
     // only the rows the load already holds (a row's number by key, the thread's newest by the index), never the thread again
     "...wireThread(store, bot.threadId, { messages: store.messagesFor(bot.threadId) }, { slim: false }),",
+    "...wireThread(store, bot.threadId, { messages: store.messagesFor(bot.threadId), activeLeafId: store.activeLeaf(bot.threadId) }, { slim: false, hiddenReply, viewer }),",
     "...wireThread(store, group.threadId, { messages: store.messagesFor(group.threadId) }, { slim: false }),",
-    "if (limit === undefined) return wireThread(store, threadId, { messages: store.messagesFor(threadId) }, { slim: false, ownerOnly });",
+    "if (limit === undefined) return wireThread(store, threadId, { messages: store.messagesFor(threadId) }, { slim: false, ownerOnly, hiddenReply, viewer });",
     "activePath: threadId => store.activePath(threadId),",
   ];
   const lines = code(join(root, "index.ts")).map((line) => line.trim()).filter((line) => /\b(?:messagesFor|activePath|walkActivePath)\(/.test(line));

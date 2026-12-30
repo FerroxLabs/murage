@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "flux-refusal-copy-reader",
+    "account": "gpt-6.3-astra read-only, codex acct9"
+  },
+  "author": "cl-1028-facetrain",
+  "date": "2026-12-29",
+  "base": "041eb1a72ed58ccdf85afbea155eacd748ff8156",
+  "scope": "Failed replies, saved files, file questions and Help",
+  "strings": {
+    "en:ux.l4a.screen.needs-you.tip3": {
+      "text": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "en:ux.l4a.screen.files.tip1": {
+      "text": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "de:ux.l4a.screen.needs-you.tip3": {
+      "text": "Mit S stellst du eine Anfrage zurück. Sobald sie wieder erscheint, zählt sie wieder mit. Unter „Einen Blick wert“ kannst du bei einer fehlgeschlagenen Antwort den Chat öffnen und es erneut versuchen oder den Hinweis verwerfen.",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "de:ux.l4a.screen.files.tip1": {
+      "text": "Klicke auf eine Datei, um sie neben dem Chat anzusehen. Wähle „Gespeicherte Dateien aller Bots“, um die gespeicherten Kopien aus allen Chats zu sehen.",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "es:ux.l4a.screen.needs-you.tip3": {
+      "text": "Pulsa S para posponer una solicitud. Volverá a contar cuando reaparezca. En «Vale la pena mirar», abre la respuesta fallida en su chat para volver a intentarlo o descarta el aviso.",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "es:ux.l4a.screen.files.tip1": {
+      "text": "Haz clic en un archivo para verlo junto al chat. Elige «Archivos guardados de todos los bots» para ver las copias guardadas en todos los chats.",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "fr:ux.l4a.screen.needs-you.tip3": {
+      "text": "Appuie sur S pour reporter une demande. Elle est de nouveau comptée quand elle réapparaît. Si une réponse a échoué, va dans « À regarder » et ouvre la discussion pour réessayer ou ignore l’avis.",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "fr:ux.l4a.screen.files.tip1": {
+      "text": "Clique sur un fichier pour en voir un aperçu à côté de la discussion. Choisis « Fichiers enregistrés de tous les bots » pour voir les copies enregistrées dans toutes les discussions.",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "hi:ux.l4a.screen.needs-you.tip3": {
+      "text": "अनुरोध स्नूज़ करने के लिए S दबाएँ। लौटने पर इसे फिर से गिना जाएगा। “एक नज़र डालें” में जिस चैट में जवाब पूरा नहीं हो सका, उसे खोलकर फिर से कोशिश करें या सूचना हटा दें।",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "hi:ux.l4a.screen.files.tip1": {
+      "text": "चैट के बगल में पूर्वावलोकन के लिए किसी फ़ाइल पर क्लिक करें। सभी चैट की सहेजी गई प्रतियाँ देखने के लिए “सभी बॉट की सहेजी गई फ़ाइलें” चुनें।",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "ja:ux.l4a.screen.needs-you.tip3": {
+      "text": "S キーで依頼をスヌーズします。再び表示されると件数に含まれます。「確認するとよいもの」で返信に失敗したチャットを開いて再試行するか、お知らせを閉じてください。",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "ja:ux.l4a.screen.files.tip1": {
+      "text": "ファイルをクリックすると、チャットの横にプレビューが表示されます。「すべてのボットの保存済みファイル」を選ぶと、すべてのチャットで保存したコピーを確認できます。",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l4a.screen.needs-you.tip3": {
+      "text": "Pressione S para adiar uma solicitação. Ela volta a contar quando reaparece. Em “Vale uma olhada”, abra a conversa em que a resposta falhou para tentar de novo ou dispense o aviso.",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l4a.screen.files.tip1": {
+      "text": "Clique em um arquivo para ver uma prévia ao lado do chat. Escolha “Arquivos salvos de todos os bots” para ver as cópias salvas em todos os chats.",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    },
+    "zh:ux.l4a.screen.needs-you.tip3": {
+      "text": "按 S 推迟请求。请求再次出现时会重新计入。在“值得一看”中，你可以打开失败回复所在的聊天重试，也可以忽略这条通知。",
+      "en": "S snoozes. Items count on return. Retry in chat or dismiss under Worth a look.",
+      "verdict": "pass"
+    },
+    "zh:ux.l4a.screen.files.tip1": {
+      "text": "点击文件即可在聊天旁边预览。选择“所有机器人的已保存文件”可查看所有聊天中保存的副本。",
+      "en": "Click to preview beside chat. Find copies across chats in All bots’ saved files.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

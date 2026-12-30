@@ -27,6 +27,12 @@ export function turnSucceeded(event: TerminalTurn): boolean {
   return event.ok && !turnStopped(event);
 }
 
+/** What the turn handed over is whole: it ran to its end, or only its closing text was cut off. Its hand-offs run and its files are listed;
+ * the turn itself still counts as not finished. */
+export function turnWorkWhole(event: TerminalTurn & { closingTextCut?: true }): boolean {
+  return turnSucceeded(event) || !turnStopped(event) && event.closingTextCut === true;
+}
+
 /** A turn the CLOSING server ended: STOP-NONACP makes a dispose end every live turn with the engine-closed line (ok:false). Nobody stopped it, so what it
  * queued is kept for the next start's boot drain. A Stop is ok:true "cancelled" (turnStopped) and is never a close, even when its completion lands after the
  * close began: an asked Stop still discards the queue. `closing` is the server's dispatch gate (turnDispatchClosed). */

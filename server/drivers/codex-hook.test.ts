@@ -901,8 +901,13 @@ describe("T86 and T103: a Codex delivery as a decision", () => {
     expect(routeDelivery(delivery("mcp__my_crm__lookup", {}), twin)).toMatchObject({ route: "ask" });
   });
 
-  it("lets exactly update_plan through as an ordinary local tool, judges view_image like a read, and denies the rest", () => {
-    expect(CODEX_LOCAL_ORDINARY).toEqual(["update_plan"]);
+  it("limits ordinary local tools to planning, discovery and waits, judges view_image like a read, and denies the rest", () => {
+    expect(CODEX_LOCAL_ORDINARY).toEqual([
+      "update_plan", "clockcurr_time", "clocksleep", "list_agent_models", "tool_search", "collaborationlist_agents", "collaborationwait_agent",
+    ]);
+    for (const name of CODEX_LOCAL_ORDINARY) {
+      expect(routeDelivery(delivery(name, {}), ctx({ noLimits: true }))).toMatchObject({ route: "ask", tool: name });
+    }
     expect(routeDelivery(delivery("update_plan", { plan: [] }), ctx())).toEqual({ route: "allow", final: true, why: "local-ordinary" });
     writeFileSync(join(project, "shot.png"), "x");
     writeFileSync(join(project, ".env"), "KEY=1");

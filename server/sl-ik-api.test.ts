@@ -125,9 +125,61 @@ it("a chat with no model follows the bot; Switch them too brings a picked chat b
   expect((await api("PATCH", `/api/bots/${b.id}/tasks/${picked.threadId}`, { modelSelection: { instanceId: "codex", model: "gpt-fake-default" } })).status).toBe(200);
   expect((await task(b.id, b.threadId)).followsBotModel).toBe(true);
   expect((await task(b.id, picked.threadId)).followsBotModel).toBe(false);
-  const switched = await api("POST", `/api/bots/${b.id}/threads/follow-model`, {});
+  const switched = await api("POST", `/api/bots/${b.id}/threads/follow-model`, { modelSelection: { instanceId: "verification", model: claudeModel } });
   expect(switched.body).toMatchObject({ switched: 1, busy: 0 });
   expect((await task(b.id, picked.threadId)).followsBotModel).toBe(true);
+}, 60000);
+
+it.each([
+  ["another engine, picked in another window", { instanceId: "codex", model: "gpt-fake-default" }],
+  ["another model of the same engine", { instanceId: "verification", model: "another-model" }],
+])("Switch them too moves nothing when the bot's saved choice is no longer the one on its button: %s", async (_name, now) => {
+  const shown = { instanceId: "verification", model: claudeModel }, own = { instanceId: "codex", model: "a-model-of-its-own" };
+  const b = await bot(shown), route = `/api/bots/${b.id}/threads/follow-model`;
+  const picked = (await api("POST", `/api/bots/${b.id}/tasks`, { title: "Picked" })).body.task;
+  expect((await api("PATCH", `/api/bots/${b.id}/tasks/${picked.threadId}`, { modelSelection: own })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${b.id}`, { modelSelection: now, settingsScope: "defaults" })).status).toBe(200);
+  const kept = async () => expect(await task(b.id, picked.threadId)).toMatchObject({ followsBotModel: false, modelSelection: own });
+  // the same model from another account, and a press that does not say what it showed, are refused as well
+  for (const body of [{ modelSelection: shown }, { modelSelection: { ...now, connectionId: "another-account" } }, {}, { modelSelection: "gpt-fake-default" }]) {
+    const late = await api("POST", route, body);
+    expect(late, JSON.stringify(body)).toMatchObject({ status: 409, body: { code: "stale", error: "This bot's engine changed. Check it and try again.", bot: { id: b.id, modelSelection: now } } });
+    await kept();
+  }
+  // the button says the new choice now, and does it; an effort is not on the button and refuses nothing
+  expect((await api("POST", route, { modelSelection: { ...now, effort: "low" } })).body).toMatchObject({ switched: 1, busy: 0 });
+  expect((await task(b.id, picked.threadId)).followsBotModel).toBe(true);
+}, 60000);
+
+it("a pick and Switch them too sent at once: the chats are moved to what the button said, or not at all", async () => {
+  const shown = { instanceId: "verification", model: claudeModel }, next = { instanceId: "codex", model: "gpt-fake-default" };
+  for (let round = 0; round < 4; round++) {
+    const b = await bot(shown);
+    const picked = (await api("POST", `/api/bots/${b.id}/tasks`, { title: "Picked" })).body.task;
+    expect((await api("PATCH", `/api/bots/${b.id}/tasks/${picked.threadId}`, { modelSelection: { instanceId: "codex", model: "a-model-of-its-own" } })).status).toBe(200);
+    const [pick, press] = await Promise.all([api("PATCH", `/api/bots/${b.id}`, { modelSelection: next, settingsScope: "defaults" }), api("POST", `/api/bots/${b.id}/threads/follow-model`, { modelSelection: shown })]);
+    expect(pick.status).toBe(200);
+    // written: the answer still holds the choice on the button. Refused: the chat keeps its own.
+    if (press.status === 200) expect(press.body.bot.modelSelection).toMatchObject(shown);
+    else { expect(press.status).toBe(409); expect((await task(b.id, picked.threadId)).followsBotModel).toBe(false); }
+  }
+}, 60000);
+
+it("the routine setup preview names the active backup and the chat model after reset", async () => {
+  const original = { instanceId: "limited", model: claudeModel };
+  const b = await bot(original);
+  const path = `/api/bots/${b.id}`;
+  const preview = async () => (await api("GET", `${path}?routineSetup=${b.threadId}`)).body;
+  const backup = { instanceId: "codex", model: "gpt-fake-default" };
+  expect((await api("PUT", path + "/limit-backup", { selection: backup })).status).toBe(200);
+  expect(await preview()).not.toHaveProperty("afterReset");
+  expect((await api("POST", path + "/messages", { threadId: b.threadId, text: "routine-preview" })).status).toBe(202);
+  await expect.poll(() => codexPrompts().includes("routine-preview"), { timeout: 30000 }).toBe(true);
+  await idle(b.id);
+  expect(await preview()).toMatchObject({ setupModel: backup, afterReset: original });
+  const next = { instanceId: "verification", model: claudeModel };
+  expect((await api("PATCH", path, { settingsScope: "defaults", modelSelection: next })).status).toBe(200);
+  expect(await preview()).toMatchObject({ setupModel: backup, afterReset: next });
 }, 60000);
 
 it("an engine at its limit before it did anything: the plain line, a card naming what each engine bills, one switch, and the message answered once", async () => {
@@ -164,6 +216,7 @@ it("an engine at its limit before it did anything: the plain line, a card naming
   await idle(b.id);
   expect((await lines(b.threadId)).some(line => /This engine hit its limit; Account 2 took over until it resets/.test(line))).toBe(true);
   expect(codexCalls("turn/start"), "the double answer resent nothing").toBe(turnsBefore + 1);
+  expect((await cardByHandle(b.threadId, card)).subtitle ?? "").not.toContain("send it again");
   expect((await api("GET", `/api/bots/${b.id}`)).body.bot.limitBackup).toMatchObject({ selection: { instanceId: "codex" }, routines: false });
   // with the backup chosen, the next chat fails over by itself, without a card
   const other = (await api("POST", `/api/bots/${b.id}/tasks`, { title: "Second" })).body.task;
@@ -308,10 +361,10 @@ it("#3 #9 a saved backup hidden behind the hide check (a stale save, a crash rem
   const stale = await api("POST", `/api/threads/${b.threadId}/respond`, { requestHandle: card.requestHandle, limitOptionIndex: card.options.length, behavior: "answer", limitNextTime: true });
   expect(stale).toMatchObject({ status: 409, body: { error: "This choice is no longer available." } });
   // and the request-id form a stale client could still hold (the original case, REVIEW-FENCEG7-ASTRA-1216 item 4): the hidden engine's label
-  // names no card engine, so the answer is a Wait (limitCardAnswer): 200 wait, nothing starts, nothing is saved
+  // names no card engine, so it closes the offer without a Wait, a start or a saved choice
   const staleLabel = await api("POST", `/api/threads/${b.threadId}/respond`, { requestId: await storedRequestId(b.threadId, card), behavior: "answer", message: "Spare fixture (your plan)", limitNextTime: true });
   expect(staleLabel.status, JSON.stringify(staleLabel.body)).toBe(200);
-  expect(staleLabel.body.outcome).toBe("wait");
+  expect(staleLabel.body.outcome).toBe("dismissed");
   await idle(b.id);
   expect(spareCalls(), "the hidden engine never started from the stale answer").toBe(turnsBefore);
   expect((await task(b.id, b.threadId))?.modelSelection?.instanceId).not.toBe("spare");
@@ -381,3 +434,52 @@ it("FAILOVER-BEFORE a line a word Forget recorded before the owner picked the ba
     turns: codexCalls("turn/start") - turnsBefore, prompt: codexPrompts().includes("by the kiln") })
     .toEqual({ resendRows: [], worded: 0, turns: 0, prompt: false });
 }, 120000);
+
+it.each([{ behavior: "deny" }, { message: "Wait" }, { action: "deny" }])("a conflicting limit answer %j cannot switch the payer", async conflict => {
+  const b = await bot({ instanceId: "limited", model: claudeModel });
+  const { threadId } = b;
+  const text = "Describe the harbour";
+  expect((await api("POST", `/api/bots/${b.id}/messages`, { threadId, text })).status).toBe(202);
+  const offer = async () => (await messages(threadId)).find(m => m.card?.tool === "murage_limit_offer")?.card;
+  await expect.poll(offer, { timeout: 30000 }).toBeDefined();
+  await idle(b.id);
+  const card = await offer();
+  const respond = (answer: unknown) => api("POST", `/api/threads/${threadId}/respond`, answer);
+  const selection = card.options[displayedLimitOptionIndex(card, "codex")];
+  const result = await respond(limitAnswer(card, selection, conflict));
+  expect(result.status).toBe(400);
+  expect((await offer()).answered).toBeFalsy();
+  const replies = await Promise.all([respond(limitAnswer(card, "Wait")), respond(limitAnswer(card, "Wait"))]);
+  expect(replies.map(r => r.status).sort()).toEqual([200, 409]);
+  expect((await offer()).answered).toBe("Wait");
+  expect((await messages(threadId)).filter(m => m.role === "user").map(m => m.text)).toEqual([text]);
+  expect((await task(b.id, threadId)).modelSelection?.instanceId).not.toBe("codex");
+}, 60000);
+
+it.each(["dismiss", "free text", "Stop", "Stop everything", "Wait"])("the receipt distinguishes %s from a live Wait", async action => {
+  const b = await bot({ instanceId: "limited", model: claudeModel });
+  const { threadId } = b;
+  expect((await api("POST", `/api/bots/${b.id}/messages`, { threadId, text: "One question" })).status).toBe(202);
+  const offer = async () => (await messages(threadId)).find(m => m.card?.tool === "murage_limit_offer")?.card;
+  await expect.poll(offer, { timeout: 30000 }).toBeDefined();
+  await idle(b.id);
+  const card = await offer();
+  if (action.startsWith("Stop")) {
+    const stopped = await api("POST", `/api/bots/${b.id}/interrupt`, action === "Stop" ? { threadId } : { all: true });
+    expect(stopped.status).toBe(200);
+  }
+  const answer = action === "dismiss" || action === "free text"
+    ? { requestId: await storedRequestId(threadId, card), behavior: action === "dismiss" ? "deny" : "answer", message: "Other" }
+    : limitAnswer(card, "Wait");
+  const result = await api("POST", `/api/threads/${threadId}/respond`, answer);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+  try {
+    const receipt = db.prepare("SELECT delivery, answer FROM approval_records WHERE thread_id=? AND chat_message_id=?").get(threadId, card.requestHandle.slice(2));
+    const choice = receipt?.answer && JSON.parse(JSON.parse(String(receipt.answer)).message).choice;
+    expect(receipt?.delivery === "accepted" && choice === "Wait").toBe(action === "Wait");
+  } finally { db.close(); }
+  if (!action.startsWith("Stop")) expect(result.status).toBe(200);
+  expect(Boolean((await offer()).dismissed)).toBe(action !== "Wait");
+  if (!action.startsWith("Stop")) expect(result.body.outcome).toBe(action === "Wait" ? "wait" : "dismissed");
+}, 60000);

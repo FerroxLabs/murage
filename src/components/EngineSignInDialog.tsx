@@ -1,127 +1,206 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//
-// The sign-in dialog behind EngineSignInButton. It opens by a press and most people press it once, so it and the session it
-// runs load on that press, not with the first paint (src/first-paint.test.ts). Opening starts nothing: it names the engine
-// and the account folder, and only the press inside starts the engine's own login.
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CheckCircle2, Clock, Loader2 } from "lucide-react";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { TerminalSquare } from "lucide-react";
-
 import { t } from "@/lib/i18n";
 import { LOCAL_LOGIN_START, openLocalLogin, type LocalEngineLoginBridge, type LocalLoginSession, type LocalLoginState } from "@/lib/local-engine-login";
-import type { LocaleKey } from "@/locales";
-import { CommandLine, primary } from "./EngineSignInButton";
-import { BOX_DIALOG, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
+import { en } from "@/locales";
+import words from "@/locales/en.json?signin-words";
+import { useStoreIfAny } from "@/state/store";
+import { CommandLine, type SignInReceipt } from "./EngineSignInButton";
+import { ProviderMark } from "./ProviderIcons";
+import { BOX_DIALOG, BoxBody, BoxHead } from "./ui/BoxShell";
+import { Button } from "./ui/Button";
 
-const quiet = "rounded-md bg-control px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-inset disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
+Object.assign(en, words);
 
-/** A translated line with one word set apart, so a language can put the word where its grammar wants it. */
-function withPlaced(key: LocaleKey, name: string, word: ReactNode, params?: Record<string, string>): ReactNode {
-  const [before, after = ""] = t(key, params).split(`{${name}}`);
-  return <>{before}{word}{after}</>;
+type Actions = Pick<LocalLoginSession, "open" | "openTerminal" | "reopen"> & { retry(): void; close(): void };
+const button = "h-auto min-h-11 max-w-full whitespace-normal rounded-[10px] px-[18px] text-sm leading-5 max-[520px]:w-full";
+const small = "text-[12.5px] leading-[18px] text-ink-secondary";
+
+function content(state: LocalLoginState, label: string, actions: Actions, plan: boolean) {
+  const { phase, result, terminal, code } = state;
+  const only = state.kind === "terminal";
+  const retry = only ? actions.openTerminal : actions.reopen;
+  const line = (key: keyof typeof en) => t(key, { label });
+  if (state.kind === "none" || state.message) return {
+    title: state.message ? label : line("signInWindow.startFailed"), body: state.message,
+    main: t("engineSignIn.close"), press: actions.close, single: true,
+  };
+  if (code === "api-key-configured" || result === "api-key-configured") return {
+    title: t("signInWindow.codex"), body: t("signInWindow.billing"), main: t("signInWindow.keep"), press: actions.close,
+  };
+  if (code === "no-browser") return {
+    title: t("modelSignIn.error.browser"), body: line("signInWindow.explain"), main: t("signInWindow.open"), press: actions.openTerminal,
+  };
+  if (code === "busy") return { title: t("signInWindow.busy"), body: t("signInWindow.finishFirst"), main: t("engineSignIn.close"), press: actions.close, single: true };
+  if (code === "unreachable" || code === "closing") return {
+    title: t("signInWindow.starting"), body: t("signInWindow.moment"), main: t("engineSignIn.tryAgain"), press: state.kind ? retry : actions.retry,
+  };
+  if (phase === "refused" || result === "failed") return {
+    title: line("signInWindow.startFailed"), body: t("signInWindow.unchanged"), main: t("engineSignIn.tryAgain"), press: state.kind ? retry : actions.retry,
+  };
+  if (phase === "ready") return {
+    title: !plan ? line("engineSignIn.title") : label === "Claude" ? t("signInWindow.subscription") : line("signInWindow.plan"),
+    body: line(only ? "signInWindow.only" : "signInWindow.intro"),
+    main: only ? t("signInWindow.open") : t("engineSignIn.button", { name: label }), press: only ? actions.openTerminal : actions.open,
+    quiet: t("signInWindow.later"), folder: true,
+  };
+  if (phase === "finishing") return {
+    title: line("signInWindow.check"), body: t("signInWindow.duration"), status: line(state.testing ? "signInWindow.testing" : "signInWindow.checking"),
+    main: t("engineSignIn.cancel"), press: actions.close, single: true, secondary: true,
+  };
+  if (phase === "waiting") {
+    const quiet = t("engineSignIn.cancel");
+    if (terminal === "opened") return {
+      title: t("signInWindow.window"), body: line("signInWindow.opened"), status: line("signInWindow.waiting"),
+      main: t("signInWindow.reopen"), press: actions.openTerminal, secondary: true, quiet,
+    };
+    return {
+      title: line(state.slow ? "signInWindow.slow" : "signInWindow.finish"),
+      body: line(state.slow ? "signInWindow.missing" : "signInWindow.browser"),
+      status: line(state.slow ? "signInWindow.still" : "signInWindow.waiting"),
+      main: t("signInWindow.again"), press: actions.reopen, secondary: !state.slow, quiet, folder: !state.slow,
+    };
+  }
+  if (terminal === "failed") return {
+    title: t("signInWindow.failed"), body: t("signInWindow.unavailable"), main: t("engineSignIn.tryAgain"), press: actions.openTerminal,
+  };
+  if (result === "timeout") return {
+    title: t("signInWindow.timeout"), body: t("signInWindow.limit"), status: t("signInWindow.stopped"),
+    main: t("signInWindow.restart"), press: retry,
+  };
+  if (result === "signed-in") return {
+    title: line("signInWindow.success"), body: t("signInWindow.closing"), status: line(state.resumed ? "signInWindow.sending" : "signInWindow.ready"),
+    main: t("signInWindow.done"), press: actions.close, single: true,
+  };
+  return {
+    title: line("signInWindow.negative"), body: line(only ? "signInWindow.explain" : "signInWindow.retry"),
+    main: t(only ? "signInWindow.open" : "engineSignIn.tryAgain"), press: retry, alternative: !only,
+  };
 }
 
-export type EngineSignInActions = Pick<LocalLoginSession, "open" | "openTerminal"> & { retry(): void };
+export function signInName(driverKind: string | undefined, name: string) {
+  return driverKind === "claudeAgent" ? "Claude" : driverKind === "codex" ? "ChatGPT" : driverKind === "grokAgent" ? "Grok" : name;
+}
 
-const closedLine = (state: LocalLoginState, label: string): string => {
-  if (state.result === "signed-in") return t("engineSignIn.signedIn", { label });
-  if (state.message) return state.message;
-  if (state.result === "not-finished") return t("engineSignIn.notFinished");
-  if (state.result === "stopped") return t("engineSignIn.stopped");
-  return t("engineSignIn.failed");
-};
-
-/** Terminal as the way on, with its progress. */
-function TerminalPress({ state, primaryPress, actions }: { state: LocalLoginState; primaryPress: boolean; actions: EngineSignInActions }) {
+export function EngineSignInBody({ state, name, command, actions, notice, plan = false }: { plan?: boolean; state: LocalLoginState; name: string; command?: string; actions: Actions; notice?: string }) {
+  const label = signInName(state.driverKind, state.label || name);
+  command = state.accountCommand ?? command;
+  if (state.result === "stopped") return null;
+  if (state.phase === "loading" || state.terminal === "opening") return <>
+    <p role="status">{t("engineSignIn.gettingReady", { label })}</p>
+    <Button className={`mt-6 ${button}`} onClick={actions.close}>{t("engineSignIn.cancel")}</Button>
+  </>;
+  const view = content(state, label, actions, plan);
+  const success = state.result === "signed-in";
+  const [before, after] = t("signInWindow.folder").split("{folder}");
+  const status = view.status && <div role="status" className={`mt-4 flex items-start gap-2 font-medium ${success ? "text-sm leading-[21px]" : "text-[13.5px] leading-5 text-ink-secondary"}`}>
+    {success ? <CheckCircle2 aria-hidden size={16} className="mt-0.5 shrink-0 text-success" />
+      : state.result === "timeout" ? <Clock aria-hidden size={16} className="mt-0.5 shrink-0" />
+      : <Loader2 aria-hidden size={16} className="mt-0.5 shrink-0 motion-safe:animate-spin" />}
+    {view.status}
+  </div>;
   return <>
-    <div><button type="button" data-engine-signin-terminal className={primaryPress ? primary : quiet} disabled={state.terminal === "opening"} onClick={() => void actions.openTerminal()}>{primaryPress ? <TerminalSquare size={14} aria-hidden /> : null}{state.terminal === "opening" ? t("setup.openingTerminal") : primaryPress ? t("setup.openSignIn") : t("engineSignIn.useTerminal")}</button></div>
-    {state.terminal === "failed" && state.phase !== "closed" ? <p role="alert" className="text-danger">{state.message || t("engineSignIn.terminal.failed")}</p> : null}
+    <BoxHead className="justify-start gap-3.5">
+      {state.driverKind && state.driverKind !== "copilotAgent" && <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-[11px] bg-ink/10 empty:hidden">
+        <ProviderMark officialOnly driverKind={state.driverKind} size={24} />
+      </span>}
+      <h2 className="min-w-0 text-lg font-semibold leading-[26px]">{view.title}</h2>
+    </BoxHead>
+    <BoxBody className="-mx-1.5 px-1.5 pb-1.5">
+      {success && status}
+      {view.body && <p className={`text-sm leading-[21px] text-ink-secondary ${success ? "mt-1.5" : "mt-3.5"}`}>{view.body}</p>}
+      {state.kind === "none" && <div className="mt-3.5 text-sm" role="status">{command
+        ? <CommandLine command={command} name={label} />
+        : t("providerError.named.signIn.resolution", { service: label })}</div>}
+      {!success && status}
+      {notice && <p role="status" className="mt-2 text-sm text-ink-secondary">{notice}</p>}
+      <div className="mt-6 flex flex-wrap items-center gap-2.5 max-[520px]:flex-col">
+        <Button className={button} kind={view.secondary ? "secondary" : "primary"} onClick={view.press}
+          data-engine-signin-open={state.phase === "ready" || undefined} data-engine-signin-retry={state.phase === "refused" || undefined}
+          data-engine-signin-terminal={view.press === actions.openTerminal || undefined}>{view.main}</Button>
+        {state.terminal === "failed" && state.kind === "headless" && <Button className={button} onClick={actions.reopen}>{t("signInWindow.instead")}</Button>}
+        {!view.single && <Button className={button} kind="quiet" onClick={actions.close}>{view.quiet ?? t("engineSignIn.close")}</Button>}
+      </div>
+      {state.phase === "waiting" && state.slow && <button type="button" className="mt-2 min-h-11 rounded-md text-left text-[13.5px] font-medium underline underline-offset-2 max-[520px]:w-full" data-engine-signin-terminal onClick={actions.openTerminal}>{t("signInWindow.another")}</button>}
+      {state.code === "no-browser" && command && <CommandLine command={command} name={label} />}
+      {view.alternative && <div className="mt-6 border-t border-hairline/30 pt-5">
+        <h3 className="text-sm font-semibold leading-[21px]">{t("signInWindow.alternative")}</h3>
+        <p className="mt-1 text-[13.5px] leading-5 text-ink-secondary">{t("signInWindow.explain", { label })}</p>
+        <Button className={`mt-3.5 ${button}`} data-engine-signin-terminal onClick={actions.openTerminal}>{t("signInWindow.open")}</Button>
+      </div>}
+      {state.phase === "ready" && <p className={`mt-5 ${small}`}>{t("signInWindow.all", { label })}</p>}
+      {view.folder && state.accountRoot && <details className={`mt-0.5 ${small}`}>
+        <summary className="inline-flex min-h-11 cursor-pointer items-center rounded-md underline underline-offset-2">{t("signInWindow.saved")}</summary>
+        <p data-signin-account>{before}<code className="break-all text-ink">{state.accountRoot}</code>{after}</p>
+      </details>}
+    </BoxBody>
   </>;
 }
 
-/** What the dialog shows for a state. No hooks on the session: every kind can be drawn and tested from a state alone. */
-export function EngineSignInBody({ state, name, command, actions }: { state: LocalLoginState; name: string; command?: string; actions: EngineSignInActions }) {
-  const label = state.label || name;
-  const box = "flex min-w-0 flex-col gap-3 text-[13px] text-ink";
-  if (state.phase === "refused") {
-    return (
-      <div className={box}>
-        <p role="status" className="min-w-0 break-words">{state.message || t("engineSignIn.startFailed")}</p>
-        <div><button type="button" data-engine-signin-retry className={primary} onClick={actions.retry}>{t("engineSignIn.tryAgain")}</button></div>
-      </div>
-    );
-  }
-  if (state.phase === "loading") return <p role="status" className="text-[13px] text-ink-secondary">{t("engineSignIn.gettingReady", { label })}</p>;
-  if (state.phase === "closed") {
-    return (
-      <div className={box}>
-        <p role="status" className="min-w-0 break-words">{closedLine(state, label)}</p>
-        {state.result === "not-finished" || state.result === "failed" ? (state.kind === "none" ? null : <TerminalPress state={state} primaryPress={false} actions={actions} />) : null}
-      </div>
-    );
-  }
-  if (state.terminal === "opened") return <div className={box}><p role="status">{t("engineSignIn.terminal.opened", { label })}</p></div>;
-  if (state.phase === "finishing") return <div className={box}><p role="status">{t("engineSignIn.finishing")}</p></div>;
-  if (state.phase === "waiting") {
-    return (
-      <div className={box}>
-        <p role="status">{t("engineSignIn.waitingBrowser")}</p>
-        {state.slow || state.terminal !== "idle" ? <TerminalPress state={state} primaryPress={false} actions={actions} /> : null}
-      </div>
-    );
-  }
-  const account = state.accountRoot ? <p data-signin-account className="min-w-0 text-[13px] text-ink-secondary">{withPlaced("engineSignIn.desktop.account", "folder", <code className="break-all text-ink">{state.accountRoot}</code>, { label })}</p> : null;
-  if (state.kind === "headless") {
-    return (
-      <div className="flex min-w-0 flex-col gap-3">
-        {account}
-        <div><button type="button" data-engine-signin-open className={primary} onClick={() => void actions.open()}>{t("engineSignIn.openSignIn")}</button></div>
-      </div>
-    );
-  }
-  if (state.kind === "terminal") {
-    return (
-      <div className={box}>
-        {account}
-        <p role="status">{t("engineSignIn.terminal.line", { label })}</p>
-        <TerminalPress state={state} primaryPress actions={actions} />
-      </div>
-    );
-  }
-  return (
-    <div className={box}>
-      <p role="status">{t("engineSignIn.none", { label })}</p>
-      {command ? <CommandLine command={command} name={label} /> : null}
-    </div>
-  );
-}
-
-export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, command, onClose: requestedClose }: { bridge: LocalEngineLoginBridge; instanceId: string; name: string; command?: string; onClose(): void } & { layerLifecycle?: LoadedLayerProps }) {
+export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, command, autoStart, onSignedIn, onClose: requestedClose }: {
+  layerLifecycle?: LoadedLayerProps; bridge: LocalEngineLoginBridge; instanceId: string; name: string; command?: string; autoStart?: boolean;
+  onSignedIn?: (signal: AbortSignal, freshLogin?: boolean, replyProof?: string) => Promise<SignInReceipt | undefined>; onClose(): void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const native = useNativeDialogLayer(dialog, { name: "engine-sign-in", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
-  const onClose = () => native.dismiss(requestedClose);
   const session = useRef<LocalLoginSession | null>(null);
+  const closing = useRef(false);
+  const close = async () => {
+    if (closing.current) return;
+    closing.current = true;
+    if (await session.current?.stop() === false) {
+      closing.current = false;
+      setState(previous => ({ ...previous, phase: "closed", terminal: "idle", message: t("signInWindow.negative", { label: signInName(previous.driverKind, previous.label || name) }) }));
+      return;
+    }
+    native.dismiss(requestedClose);
+  };
+  const store = useStoreIfAny();
+  const refresh = store?.refreshInstances;
+  const snapshot = store?.state.instances.find(row => row.instanceId === instanceId)?.snapshot;
+  const plan = snapshot?.state === "available" && snapshot.authenticated === true && !snapshot.authUnverified && snapshot.billing === "subscription";
+  const [notice, setNotice] = useState("");
   const [state, setState] = useState<LocalLoginState>(LOCAL_LOGIN_START);
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => { native.show(); }, []);
-  useEffect(() => {
-    // StrictMode mounts, unmounts and mounts again: opening reads a preview and starts nothing, so a second read costs nothing.
-    const current = openLocalLogin({ bridge, instanceId, onState: setState });
+  useLayoutEffect(() => { native.show(); }, []);
+  useLayoutEffect(() => {
+    const current = openLocalLogin({ bridge, instanceId, autoStart, scoped: !!onSignedIn, onState: async (next, signal) => {
+      if (next.result === "stopped") { close(); return; }
+      if (next.result === "signed-in") {
+        if (onSignedIn && (next.freshLogin || next.replyProof || next.terminal !== "opened")) {
+          setState({ ...next, phase: "finishing", result: undefined });
+          const receipt = await onSignedIn(signal, next.freshLogin, next.replyProof).catch(() => undefined);
+          if (signal.aborted) return;
+          setNotice(receipt?.notice ?? "");
+          next = { ...next, resumed: receipt?.resumed === true };
+        }
+        void refresh?.().catch(() => {});
+      }
+      setState(next);
+    } });
     session.current = current;
     return () => { current.stop(); session.current = null; };
-  }, [bridge, instanceId, attempt]);
-  const actions: EngineSignInActions = {
+  }, [bridge, instanceId, autoStart, attempt]);
+  useEffect(() => {
+    dialog.current?.querySelector("button")?.focus();
+    if (state.result !== "signed-in") return;
+    const timer = setTimeout(close, 3000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const actions: Actions = {
     open: async () => { await session.current?.open(); },
+    reopen: async () => { await session.current?.reopen(); },
     openTerminal: async () => { await session.current?.openTerminal(); },
-    retry: () => { setState(LOCAL_LOGIN_START); setAttempt((current) => current + 1); },
+    retry: () => { setState(LOCAL_LOGIN_START); setAttempt(value => value + 1); },
+    close,
   };
-  const live = state.phase === "waiting" || state.phase === "finishing";
-  return <dialog ref={dialog} aria-label={t("engineSignIn.title", { label: state.label || name })} data-engine-signin-dialog onCancel={onClose} onClose={() => { if (!dialog.current?.open) onClose(); }}
-    className={`${BOX_DIALOG} m-auto w-[min(480px,calc(100vw-24px))] rounded-2xl border border-hairline bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/60`}>
-    <BoxHead className="border-b border-hairline/40 px-4 py-3"><h2 className="min-w-0 break-words text-[15px] font-semibold">{t("engineSignIn.title", { label: state.label || name })}</h2></BoxHead>
-    <BoxBody className="p-4"><EngineSignInBody state={state} name={name} command={command} actions={actions} /></BoxBody>
-    <BoxFoot className="border-t border-hairline/40 px-4 py-3"><button type="button" className={quiet} onClick={onClose}>{live ? t("engineSignIn.cancel") : t("engineSignIn.close")}</button></BoxFoot>
+  return <dialog ref={dialog} aria-label={t("engineSignIn.title", { label: state.label || name })} data-engine-signin-dialog
+    onCancel={event => { event.preventDefault(); void close(); }} onClose={() => { if (!dialog.current?.open) close(); }}
+    className={`${BOX_DIALOG} m-auto w-[min(480px,calc(100vw-24px))] max-w-none rounded-[18px] border border-hairline/50 bg-card p-7 pb-[22px] text-left text-ink shadow-(--pop-shadow) [overflow-wrap:anywhere] backdrop:bg-black/50 [[data-skin=light]_&]:backdrop:bg-black/20 max-[520px]:p-5 max-[520px]:pb-3.5`}>
+    <EngineSignInBody plan={plan} state={state} name={name} command={command} actions={actions} notice={notice} />
   </dialog>;
 }

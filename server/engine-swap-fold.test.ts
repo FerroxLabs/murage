@@ -1,4 +1,5 @@
 import { appendFixtureMessage } from './testing/approval-card.ts';
+import { StepRows } from "./step-rows.ts";
 import { BotOutsideWrites } from "./bot-outside-writes.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { productionAdmittedInstance } from "./testing/admission-fence.ts";
@@ -70,6 +71,7 @@ import { createReplySpeakerTurns } from "./reply-speaker-guard.ts";
 import type { RuntimeEvent, SourceContext } from "./contracts.ts";
 import { ShellSessionRegistry } from "./shell-session-state.ts";
 import { TurnUsageRoutines } from "./turn-usage-routine.ts";
+import { StepDetailStore } from "./step-detail.ts";
 
 type FixtureRun = { id: string; threadId: string; status: string };
 function fixtureRoutines(listRuns: () => FixtureRun[] = () => []) {
@@ -89,11 +91,11 @@ const INDEX_SOURCE = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 // declaration, so an absent trailing substring cannot pull server startup in.
 const INDEX_AST = ts.createSourceFile("index.ts", INDEX_SOURCE, ts.ScriptTarget.Latest, true);
 const FOLD_SOURCE = [...INDEX_AST.statements.filter(statement => ts.isFunctionDeclaration(statement)
-  && ["runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
+  && ["stepWithWords", "runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
   // The actual owner stream and terminal release share these declarations with the fold.
   ...INDEX_AST.statements.filter(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name)
-      && ["ownerStreamTail", "OWNER_STREAM_TAIL_MAX", "OWNER_STREAM_KINDS", "streamDelta", "pendingReplies", "releasedAdmissions", "releasedSpeech", "speechEligibleItems"].includes(declaration.name.text))),
+      && ["STEP_WORDS", "ownerStreamTail", "OWNER_STREAM_TAIL_MAX", "OWNER_STREAM_KINDS", "streamDelta", "pendingReplies", "releasedAdmissions", "releasedSpeech", "speechEligibleItems"].includes(declaration.name.text))),
   INDEX_AST.statements.find(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === "foldRuntimeEvent"))!
 ].map(statement => statement.getText(INDEX_AST)).join("\n");
@@ -179,7 +181,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     engineSignInResume: new EngineSignInResume(),
     stopTurnKey: (threadId: string, turnId: string | undefined) => turnId ? `${threadId}\n${turnId}` : undefined,
     releaseLocalVmThread: noop, retiredProviderTurns: new Set(), removeGroupGoalCoordinatorTurn: noop,
-    turnUsage: new Map(), lateMemoryRedispatches: new Map(), lateRebuildWatches: new Map(), turnRefusalNotes: new Map(),
+    turnUsage: new Map(), lateMemoryRedispatches: new Map(), lateRebuildWatches: new Map(), turnRefusalNotes: new Map(), closeNotices: new Map(),
     takeReleasedStoppedTurn: () => false, consumeReleasedStoppedTurn: noop, settleDirectAttempts: noop,
     // TURNKEEP W17 (index.ts keptStoppedTurnEnded): a stopped kept turn's terminal event ends its parked passes; no kept turn is parked here
     keptStoppedTurnEnded: noop,
@@ -194,7 +196,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     fluxSpend: { markStale: noop }, spendGate: { endTurn: noop, onSettled: noop },
     // index.ts module declarations the terminal fold reads (1.0.23 queuedsend): the background-cap stop reason, and the line-requeue
     // step (its own witnesses are in the queuedsend lane's tests; this fixture owns no send queue).
-    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", requeueUnansweredSteers: noop,
+    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", endFollowUps: noop, confirmFollowUpStop: noop,
     // index.ts releaseDirect now also retries connector and credential cards answered while the bot was busy; this fixture holds none
     drainConnectorResumes: noop, drainSecretResumes: noop,
     drainQueuedSends: noop, finishDirectAttemptEffects: noop, retryDelegationsWaitingOn: noop, finalizeDelegationWatch: noop,
@@ -229,6 +231,8 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     toolStartedTurns: new Set(), TOOL_STARTED_TURNS_MAX: 4096,
     // the engines that last said they need signing in (index.ts module declaration, engine-signin-owed.ts): the real one, none marked
     engineSignInOwed: new EngineSignInOwed(),
+    // what single steps were asked and answered (index.ts module declaration, step-detail.ts): the real store, no call in it
+    stepDetails: new StepDetailStore(),
     // which tools are shell commands (auto-approve.ts), the real one, as in production
     isCommandTool,
     fluxMemoryCapture: { begin() {}, observe() {}, release() {} },
@@ -242,7 +246,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     groupSpeakers: new Map(), turnEngineByThread: stamps, memoryDispatches: new Map(),
     // the model Flux reported serving each thread's turn (usage-tags: stored on the reply), empty: these fixtures are no Flux turn
     turnServedModelByThread: new Map(),
-    toolMessageByItem: new Map(), toolRowByItem: new Map(), narrateTool: () => "Sending", screenTouchingTool: () => false,
+    stepRows: new StepRows(), toolMessageByItem: new Map(), toolRowByItem: new Map(), narrateTool: () => "Sending", screenTouchingTool: () => false,
     turnOutputRoots: new Map(), freshReplayConfirmations: new WeakMap(), isMemoryProvenanceEcho: () => false, lastReply: new Map(), sessionAudienceByThread: new Map(), registry: { get: () => instance },
     isUnattended: () => false, exactAllowKeyFor: noop, routineRunLevel: () => null,
     routinePeerSources: new Map(), routinePeerApprover: (value: unknown) => value,

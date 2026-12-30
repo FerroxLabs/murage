@@ -220,6 +220,8 @@ if (WHATSAPP_ENTRY_POINTS.length > 0) {
 }
 await import("./stage-whatsapp-runtime.mjs");
 
+// Both the desktop export and the server adapter launch this worker outside the app archive.
+await build({entryPoints:[join(root,"electron","backup-archive.mjs")],bundle:true,platform:"node",format:"esm",outfile:join(root,"dist-server","backup-archive.mjs")});
 copyFileSync(join(root,"shared","memory-model-manifest.json"),join(root,"dist-server","memory-model-manifest.json"));
 await import("./stage-memory-runtime.mjs");
 

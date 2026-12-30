@@ -9,13 +9,13 @@ import { parse } from "yaml";
 export const excludedPackage = name => name === "sharp" || name.startsWith("@img/");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const allowed = new Set(["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "BlueOak-1.0.0", "Zlib"]);
-export function licenseAllowed(name, expression) {
+export function licenseAllowed(expression) {
   const tokens = String(expression ?? "").match(/\(|\)|AND|OR|[A-Za-z0-9.+-]+/g) ?? [];
   let i = 0;
   const atom = () => {
     if (tokens[i] === "(") { i++; const value = or(); if (tokens[i++] !== ")") throw Error("Invalid licence"); return value; }
     const id = tokens[i++];
-    return allowed.has(id) || name === "libsignal" && ["GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later"].includes(id);
+    return allowed.has(id);
   };
   const and = () => { let value = atom(); while (tokens[i] === "AND") { i++; const next = atom(); value = value && next; } return value; };
   const or = () => { let value = and(); while (tokens[i] === "OR") { i++; const next = and(); value = value || next; } return value; };
@@ -112,7 +112,7 @@ export function generateInventory({ server, lockfile, write = true }) {
     const integrity = lock.packages?.[identity]?.resolution?.integrity;
     if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? "")) throw Error(`Missing registry integrity: ${identity}`);
     const license = pkg.license ?? (pkg.licenses?.map(item => item.type).join(" OR ")) ?? (identity === "exif-parser@0.1.12" ? "MIT" : null);
-    if (!licenseAllowed(name, license)) throw Error(`Review licence: ${identity}: ${license}`);
+    if (!licenseAllowed(license)) throw Error(`Review licence: ${identity}: ${license}`);
     let files = notices(dir);
     if (!files.length) files = licenceDocuments(dir);
     // A few permissive packages publish no licence file. Their notice is generated from the
@@ -143,8 +143,8 @@ export function verifyInventory({ server, lockfile, advisory, requireAdvisory = 
   if (requireAdvisory) {
     const record = JSON.parse(readFileSync(advisory, "utf8"));
     const baileys = actual.find(pkg => pkg.name === "baileys");
-    if (record.status !== "reviewed" || record.id !== "GHSA-qvv5-jq5g-4cgg" ||
-      record.source !== "https://github.com/advisories/GHSA-qvv5-jq5g-4cgg" ||
+    if (record.status !== "reviewed" || record.id !== "GHSA-gr39-hf76-ppfv" ||
+      record.source !== "https://github.com/advisories/GHSA-gr39-hf76-ppfv" ||
       !/^\d{4}-\d{2}-\d{2}$/.test(record.checkedAt ?? "") || !record.affectedRange || !record.patchedRange ||
       !record.distTagLatest || record.version !== baileys.version || record.integrity !== baileys.integrity) throw Error("WhatsApp advisory review evidence is required");
   }

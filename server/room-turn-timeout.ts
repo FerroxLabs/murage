@@ -69,9 +69,9 @@ export class RoomTurnStallRegistry {
 
 /** The room's stall line: the direct turns' "no activity" wording, plus the
  * close receipt a room claim still waits for (RoomPendingStop). */
-export function roomTurnStallMessage(minutes: number): string {
+export function roomTurnStallMessage(minutes: number, tail = "stopping; waiting for the engine to confirm close"): string {
   const unit = minutes === 1 ? "minute" : "minutes";
-  return `error: no activity for ${minutes} ${unit}: stopping; waiting for the engine to confirm close`;
+  return `error: no activity for ${minutes} ${unit}: ${tail}`;
 }
 /** One stopped room claim. Re-observe a bounded close receipt, never re-kill
  * or turn an elapsed deadline into permission to release the owner. */

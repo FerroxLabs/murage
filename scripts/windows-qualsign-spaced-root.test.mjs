@@ -2,6 +2,7 @@ import {cpSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'nod
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {stripVTControlCharacters} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {afterAll,describe,expect,it} from 'vitest';
 const root=fileURLToPath(new URL('..',import.meta.url));
@@ -22,7 +23,7 @@ describe('qualification suites run from a checkout whose path has a space',()=>{
   for(const name of ['windows-qualsign-aot','windows-qualsign-aothang','windows-qualsign-crossos']) it(`${name} passes from a spaced checkout`,()=>{
     stageFile(`${name}.test.mjs`);
     const result=run(process.execPath,[join(stage,'node_modules/vitest/vitest.mjs'),'run','--retry=0',`scripts/${name}.test.mjs`]);
-    expect({status:result.status,failed:/ENOENT/.test(result.stdout+result.stderr),ran:/Tests\s+[1-9]\d* passed/.test(result.stdout)}).toEqual({status:0,failed:false,ran:true});
+    expect({status:result.status,failed:/ENOENT/.test(result.stdout+result.stderr),ran:/Tests\s+[1-9]\d* passed/.test(stripVTControlCharacters(result.stdout))}).toEqual({status:0,failed:false,ran:true});
   });
   it('windows-qualsign-verify spawns its fixed CLI from a spaced checkout',()=>{
     stageFile('windows-qualsign-verify.mjs');stageFile('windows-qualsign-verify.test.mjs');

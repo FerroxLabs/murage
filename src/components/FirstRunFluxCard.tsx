@@ -35,6 +35,7 @@
 // uses (src/lib/flux-signin.ts). Without it (a browser, or switched off in
 // config.json) this card is the paste card it was.
 
+import FluxWordmark from "./FluxWordmark";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ExternalLink, LoaderCircle, TriangleAlert } from "lucide-react";
 
@@ -45,16 +46,17 @@ import { ActionButton } from "./ActionButton";
 import {
   FLUX_KEY_NOT_A_KEY,
   FLUX_KEY_REJECTED,
+  FLUX_SIGNIN_KEY_REFUSED,
   fluxBridge,
   readFluxStatus,
   saveAndProveFluxKey,
 } from "@/lib/flux-key-paste";
 import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
-import { cancelFluxSignin, fluxSigninBridge, openFluxSignin, signInAndProveFlux, unsavedFluxKey, type FluxSigninOutcome } from "@/lib/flux-signin";
+import { cancelFluxSignin, fluxSigninBridge, openFluxSignin, recheckFluxSignin, refusedFluxSignin, signInAndProveFlux, unsavedFluxKey, type FluxSigninOutcome } from "@/lib/flux-signin";
 import { SETUP_FLUX_PROVED_ANSWER, SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { opensPurchasePages } from "@/lib/native-shell";
-import { api, useStore } from "@/state/store";
+import { api, useStore, type Bot } from "@/state/store";
 import { FLUX_ACCOUNT_URL, FLUX_SIGNUP_URL, fluxSigninError } from "./FluxRouterConnection";
 import {
   FIRST_RUN_CHIP,
@@ -71,7 +73,9 @@ import {
   openOutside,
   skipSetupStep,
   useSetupView,
+  useChatSetupView,
 } from "./FirstRunChrome";
+import { enterSaves } from "@/lib/composer-enter";
 
 const copy = FIRST_RUN_COPY.flux.key;
 
@@ -106,6 +110,13 @@ export function fluxRecommendation(view: { agents?: readonly unknown[]; signedOu
   if (found.some((agent) => !(agent as { localModel?: unknown }).localModel)) return copy.recommendationBonus;
   if (found.length > 0) return copy.recommendation;
   return (view.signedOutAgents?.length ?? 0) > 0 ? copy.recommendation : copy.recommendationBare;
+}
+
+function FluxBubble({ children }: { children: ReactNode }) {
+  return <FirstRunBubble>
+    <h3 className="mb-2"><FluxWordmark /></h3>
+    {children}
+  </FirstRunBubble>;
 }
 
 /**
@@ -158,7 +169,7 @@ function FirstRunFluxKeyInput({ value, busy, onChange, onSubmit, className = "" 
       disabled={busy}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") {
+        if (enterSaves(event)) {
           event.preventDefault();
           onSubmit();
         }
@@ -223,7 +234,7 @@ export function FirstRunFluxConnect({
   onCancel: () => void;
 }) {
   return (
-    <FirstRunBubble>
+    <FluxBubble>
       <div className="text-[15px] font-semibold text-ink">{onAgain ? copy.connectHeading : copy.connectHeadingInApp}</div>
       <FirstRunLine>{onAgain ? copy.connectLead : copy.connectLeadInApp}</FirstRunLine>
       {!onAgain ? (
@@ -256,14 +267,14 @@ export function FirstRunFluxConnect({
       </div>
       </>)}
       <FirstRunFailure message={failure} />
-    </FirstRunBubble>
+    </FluxBubble>
   );
 }
 
-export function FirstRunFluxCard({ settled }: { settled: boolean }) {
+export function FirstRunFluxCard({ settled, bot }: { settled: boolean; bot?: Bot }) {
   // Live, because what is true about this key depends on what else this
   // machine can think with, and that can change while the card is on screen.
-  const { view } = useSetupView();
+  const view = useChatSetupView(bot);
   const desktop = useDesktopSurface();
   const { state, dispatch, refreshAfterKey } = useStore();
   const [key, setKey] = useState("");
@@ -271,7 +282,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
   // through useAction so a page that will not open says so.
   const openAccount = useAction(() => openOutside(FLUX_ACCOUNT_URL));
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState(() => (!settled && unsavedFluxKey() ? fluxSigninError(unsavedFluxKey()) : ""));
+  const [failure, setFailure] = useState(() => (settled ? "" : unsavedFluxKey() ? fluxSigninError(unsavedFluxKey()) : refusedFluxSignin() ? FLUX_SIGNIN_KEY_REFUSED : ""));
   // THE SIGN-UP SCREEN. 1.0.12 (UX-FIRSTRUN-SCALE-1012 §1.5) puts the key
   // field on the card itself, for somebody who already has a key, with
   // "I need a key" opening the sign-up page and switching to this screen,
@@ -402,14 +413,30 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
     if (settled && screen === "waiting") void cancelFluxSignin(signinBridge);
   }, [settled, screen]);
 
+  const afterSignin = {
+    request: api,
+    refresh: refreshAfterKey,
+    answer: (proof: "proved" | "unproved") => answerSetupStep("flux", proof === "proved" ? SETUP_FLUX_PROVED_ANSWER : SETUP_FLUX_UNPROVED_ANSWER),
+  };
   const signIn = () => {
     if (busy || !signinBridge || needsInternet()) return;
-    void follow(signInAndProveFlux({
-      bridge: signinBridge,
-      request: api,
-      refresh: refreshAfterKey,
-      answer: (proof) => answerSetupStep("flux", proof === "proved" ? SETUP_FLUX_PROVED_ANSWER : SETUP_FLUX_UNPROVED_ANSWER),
-    }));
+    void follow(signInAndProveFlux({ bridge: signinBridge, ...afterSignin }));
+  };
+
+  /** A key that is saved and not accepted yet is asked about again. A second sign-in would only make a second key. */
+  const tryAgain = async () => {
+    if (!refusedFluxSignin()) return signIn();
+    if (busy || needsInternet()) return;
+    setBusy(true);
+    const outcome = await recheckFluxSignin(afterSignin);
+    if (!shown.current) return;
+    setBusy(false);
+    if (!outcome.ok && outcome.code === "no-key") return signIn();
+    if (!outcome.ok) return setFailure(fluxSigninError(outcome.cause));
+    setFailure("");
+    setActed(true);
+    setProved(outcome.proof === "proved");
+    setScreen(outcome.proof === "proved" ? "connected" : "ready");
   };
 
   /** End the open sign-in, then do `next`, unless it had already finished. */
@@ -443,7 +470,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
   const noBrain = view?.nothingToThinkWith === true;
   const canCarryOn = (view?.agents.length ?? 0) > 0;
   // §1.5: the ghost names the local model only on a machine that has one.
-  const onLocal = (view?.agents ?? []).some((agent) => Boolean(agent.localModel));
+  const onLocal = (view?.agents ?? []).some((agent) => agent.localModel?.place === "here");
   const fluxStep = view?.steps.find((step) => step.id === "flux");
   const allowanceUsed = fluxStep?.status === "blocked" && fluxStep.block?.reason === "payment-required";
 
@@ -491,7 +518,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
 
   if (screen === "waiting") {
     return (
-      <FirstRunBubble>
+      <FluxBubble>
         <div className="text-[15px] font-semibold text-ink">{copy.waitingHeading}</div>
         <FirstRunLine>{copy.waitingLead}</FirstRunLine>
         <div role="status" className={`${BIG} bg-control text-ink`}>
@@ -503,14 +530,13 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
           [copy.pasteInstead, () => stopSignin(() => goTo("paste"))],
           [dismissLabel, () => stopSignin(notNowPressed)],
         ]} />
-      </FirstRunBubble>
+      </FluxBubble>
     );
   }
 
   if (screen === "connected") {
     return (
-      <FirstRunBubble>
-        <div className="text-[15px] font-semibold text-ink">{copy.cardTitle}</div>
+      <FluxBubble>
         <div role="status" className="mt-2.5 flex items-start gap-2.5 rounded-lg bg-success-soft px-3 py-2.5 text-[13.5px] text-ink">
           <Check size={14} aria-hidden="true" className="mt-1 shrink-0 text-success" />
           <span className="min-w-0">
@@ -519,7 +545,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
           </span>
         </div>
         <FirstRunLine>{copy.signedInNext}</FirstRunLine>
-      </FirstRunBubble>
+      </FluxBubble>
     );
   }
 
@@ -545,23 +571,23 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
 
   if (offerSignin && screen === "unfinished") {
     return (
-      <FirstRunBubble>
+      <FluxBubble>
         <div className="text-[15px] font-semibold text-ink">{copy.unfinishedHeading}</div>
         <div role="alert" className="mt-2.5 flex items-start gap-2.5 rounded-lg bg-danger-soft px-3 py-2.5 text-[13.5px] text-danger">
           <TriangleAlert size={14} aria-hidden="true" className="mt-1 shrink-0" />
           <span className="min-w-0 break-words">{failure}</span>
         </div>
-        <FirstRunFluxMain disabled={busy} onClick={signIn}>{copy.tryAgain}</FirstRunFluxMain>
+        <FirstRunFluxMain disabled={busy} onClick={() => void tryAgain()}>{copy.tryAgain}</FirstRunFluxMain>
         <FirstRunFluxWays disabled={busy} ways={[pasteWay, otherWay, notNowWay]} />
         {offlineLine}
         {declined}
-      </FirstRunBubble>
+      </FluxBubble>
     );
   }
 
   if (offerSignin && screen === "paste") {
     return (
-      <FirstRunBubble>
+      <FluxBubble>
         <div className="text-[15px] font-semibold text-ink">{copy.fieldLabel}</div>
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <div className="min-w-0 flex-1 basis-56">
@@ -576,19 +602,18 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
         {offlineLine}
         <FirstRunFailure message={failure} />
         {declined}
-      </FirstRunBubble>
+      </FluxBubble>
     );
   }
 
   return (
-    <FirstRunBubble>
-      {/* NO EYEBROW HERE: the step separator above the card already says
-          "Flux Router". The example brief sits above this bubble (§1.5). */}
+    <FluxBubble>
       <div className="text-[17px] font-semibold text-ink">
         {allowanceUsed ? copy.allowanceHeading : noBrain ? copy.headingBare : copy.heading}
       </div>
       <FirstRunLine>{allowanceUsed ? copy.allowanceLead : fluxRecommendation(view)}</FirstRunLine>
 
+      <FirstRunLine>{copy.memory}</FirstRunLine>
       {offerSignin && (
         <>
           <FirstRunFluxMain disabled={busy} onClick={signIn}>
@@ -666,7 +691,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
       <FirstRunFailure message={failure} />
 
       {declined}
-    </FirstRunBubble>
+    </FluxBubble>
   );
 }
 

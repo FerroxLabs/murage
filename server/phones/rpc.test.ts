@@ -17,7 +17,7 @@ const claim = (over: Partial<InternalCapability> = {}): InternalCapability => {
   return Object.freeze(made);
 };
 
-interface Rig { deps: PhoneRpcDeps; marks: string[]; order: string[]; request: ReturnType<typeof vi.fn>; authorities: PhoneAuthorities; registry: PhoneRegistry; facts: { value: any }; grant: { value: PhoneApps } }
+interface Rig { privateChat: { value: boolean }; lines: string[]; deps: PhoneRpcDeps; marks: string[]; order: string[]; request: ReturnType<typeof vi.fn>; authorities: PhoneAuthorities; registry: PhoneRegistry; facts: { value: any }; grant: { value: PhoneApps } }
 function rig(options: { grant?: PhoneApps; report?: Record<string, unknown>; outcome?: any } = {}): Rig {
   const db = new DatabaseSync(":memory:");
   initializePhones(db);
@@ -29,28 +29,41 @@ function rig(options: { grant?: PhoneApps; report?: Record<string, unknown>; out
   const request = vi.fn((input: any) => { order.push("request"); return { operationId: "op", outcome: Promise.resolve(options.outcome ?? { kind: "done", result: { events: [], truncated: false }, phoneName: input.phoneName }) }; });
   const facts = { value: { origin: "desktop" } as any };
   const grant = { value: options.grant ?? ({ calendar: "read" } as PhoneApps) };
+  const privateChat = { value: true }, lines: string[] = [];
   const deps: PhoneRpcDeps = {
+    privateChat: () => privateChat.value, ownerLine: (threadId, text) => { lines.push(`${threadId}: ${text}`); },
     authorities, registry, copy: PHONE_COPY,
     dispatchFacts: () => facts.value, grant: () => grant.value, jobs: { request } as any,
     markThread: (id) => { marks.push(id); order.push("mark"); },
     identity: () => ({ botName: "Ember", workspace: "Home", provider: { id: "anthropic", name: "Anthropic" } }),
   };
-  return { deps, marks, order, request, authorities, registry, facts, grant };
+  return { privateChat, lines, deps, marks, order, request, authorities, registry, facts, grant };
 }
 const READ = { tool: "phone_calendar_read" as const, args: { start: "2026-10-01T09:00:00Z", end: "2026-10-02T09:00:00Z" } };
 
 describe("phoneRpc", () => {
-  it("accepts a granted call: marks the thread, then opens one job with real names", async () => {
+  it.each([true, false])("marks the thread and asks on the device with real names, phone origin %s", async phone => {
     const r = rig();
+    r.deps.askingDevice = () => phone ? DEVICE : undefined;
     const out = await phoneRpc(claim(), READ, r.deps);
     expect(out.ok).toBe(true);
     expect(r.order).toEqual(["mark", "request"]);
     expect(r.marks).toEqual(["thread"]);
     const input = r.request.mock.calls[0][0];
+    expect(input).not.toHaveProperty("askInChat");
     expect(input).toMatchObject({ deviceId: DEVICE, capability: "calendar", action: "calendar.read", phoneName: fx.registration.valid.name, botName: "Ember", workspace: "Home", provider: { id: "anthropic", name: "Anthropic" } });
     expect(input.authority).toMatchObject({ generation: "gen", threadId: "thread", botId: "bot" });
   });
 
+  it.each(["phone_timer_set", "phone_alarm_set"] as const)("explains Android Clock for %s and keeps the raw result", async tool => {
+    for (const android of [true, false]) {
+      const result = { outcome: android ? "clock_app_opened" : "set" };
+      const r = rig({ grant: { alarms: "set" }, outcome: { kind: "done", result, phoneName: "Phone" } });
+      if (android) expect(r.registry.put(DEVICE, { ...fx.registration.valid, platform: "android" }).ok).toBe(true);
+      const out = await phoneRpc(claim(), { tool, args: tool === "phone_timer_set" ? { seconds: 60 } : { hour: 7, minute: 5 } }, r.deps);
+      expect(JSON.parse(out.text)).toEqual({ result, ...(android ? { note: "The Clock app opened with the request. Ask the owner to check whether the timer or alarm is there. Do not say it was set." } : {}), phone: "Phone" });
+    }
+  });
   it("puts the phone name last in the bot's result (plan 4.4)", async () => {
     const out = await phoneRpc(claim(), READ, rig().deps);
     expect(out.ok).toBe(true);
@@ -140,5 +153,36 @@ describe("phoneRpc", () => {
     const empty = rig({ grant: { calendar: "read" } });
     empty.registry.remove(DEVICE);
     expect(offeredPhoneTools({ calendar: "read" }, empty.registry)).toEqual([]);
+  });
+});
+
+describe("only the owner's private chat, and one line when nobody answered (PHONESHARED rows 12, 18, 19)", () => {
+  it("a chat that is not private is refused with no mark and no job, at the start and right before the job", async () => {
+    const r = rig(); r.privateChat.value = false;
+    expect(await phoneRpc(claim(), READ, r.deps)).toMatchObject({ ok: false, code: "refused" });
+    expect(r.marks).toEqual([]);
+    const late = rig(); const mark = late.deps.markThread;
+    late.deps.markThread = (id) => { mark(id); late.privateChat.value = false; };
+    expect(await phoneRpc(claim(), READ, late.deps)).toMatchObject({ ok: false, code: "refused" });
+    const broken = rig(); broken.deps.privateChat = () => { throw new Error("unreadable"); };
+    expect(await phoneRpc(claim(), READ, broken.deps)).toMatchObject({ ok: false, code: "refused" });
+    for (const x of [r, late, broken]) expect(x.request).not.toHaveBeenCalled();
+  });
+  it.each<[string, (r: Rig) => void]>([
+    ["the turn's authority ended", (r) => r.authorities.revokeGeneration("gen")],
+    ["a newer turn took the chat", (r) => { r.authorities.mint({ threadId: "thread", turnId: "next", generation: "next", origin: "desktop", botId: "bot" }); }],
+    ["the chat is no longer private", (r) => { r.privateChat.value = false; }],
+  ])("an answer that comes back after %s is dropped: the bot hears it may have run", async (_name, change) => {
+    const r = rig();
+    r.deps.jobs = { request: () => ({ operationId: "op", outcome: Promise.resolve().then(() => { change(r); return { kind: "done", result: { events: ["SECRET"] }, phoneName: "Phone" }; }) }) } as any;
+    const out = await phoneRpc(claim(), READ, r.deps);
+    expect(out).toEqual({ ok: false, code: "timeout", text: PHONE_COPY.mayHaveRun });
+  });
+  it("the call posts a timeout line only before the phone takes the request", async () => {
+    const lineFor = async (outcome: unknown, change?: (r: Rig) => void) => { const r = rig({ outcome }); if (change) { r.deps.jobs = { request: () => ({ operationId: "op", outcome: Promise.resolve().then(() => { change(r); return outcome; }) }) } as any; } await phoneRpc(claim(), READ, r.deps); return r.lines; };
+    expect(await lineFor({ kind: "did_not_run", line: "x", reason: "timeout" })).toEqual(["thread: Your phone didn't answer in time, so nothing was done. Ask again with Murage open on your phone."]);
+    expect(await lineFor({ kind: "may_have_run", line: "x", reason: "timeout" })).toEqual([]);
+    for (const outcome of [{ kind: "declined", line: "x" }, { kind: "did_not_run", line: "x" }, { kind: "may_have_run", line: "x" }, undefined]) expect(await lineFor(outcome)).toEqual([]);
+    expect(await lineFor({ kind: "did_not_run", line: "x", reason: "timeout" }, (r) => { r.privateChat.value = false; })).toEqual([]);
   });
 });

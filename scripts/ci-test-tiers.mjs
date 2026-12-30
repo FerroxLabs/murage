@@ -41,6 +41,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, globSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
@@ -231,9 +232,27 @@ export function privateOnlyLeftOut(root = ROOT) {
   return file => absent.some(dir => file.startsWith(`${dir}/`));
 }
 
+const guardCall = /(?:describe|it|test)\.(skipIf|runIf)\(/;
+
 export function check(root = ROOT) {
-  const { gate, extended } = readLists(root);
-  const files = vitestFiles(root);
+  return checkFiles(root, readLists(root), vitestFiles(root));
+}
+
+export async function checkRepository() {
+  const lists = readLists(ROOT);
+  const files = vitestFiles(ROOT);
+  const sources = new Map();
+  // Overlap cold Windows reads without opening the whole suite at once.
+  const gate = files.filter(file => lists.gate.has(file));
+  for (let i = 0; i < gate.length; i += 32) {
+    await Promise.all(gate.slice(i, i + 32).map(async file => {
+      sources.set(file, await readFile(join(ROOT, file), "utf8"));
+    }));
+  }
+  return checkFiles(ROOT, lists, files, sources);
+}
+
+function checkFiles(root, { gate, extended }, files, sources) {
   const nodeFiles = nodeTestFiles(root);
   const wired = new Set(nodeGateFiles(root));
   const known = new Set([...files, ...nodeFiles, ...wired]);
@@ -250,7 +269,9 @@ export function check(root = ROOT) {
   const vitest = new Set(files);
   for (const [file, { oses, osText }] of gate) {
     if (!vitest.has(file) || !existsSync(join(root, file))) continue;
-    const source = readFileSync(join(root, file), "utf8");
+    const source = sources?.get(file) ?? readFileSync(join(root, file), "utf8");
+    // Only a guard can make an imported platform flag restrict the file's OSes.
+    if (!guardCall.test(source)) continue;
     const runs = guardedOses(source, importedPlatformNames(root, file, source));
     if (runs === PLATFORM_GUARD) {
       if (osText === "all") problems.push(`gate file ${file} claims all but a platform guard decides where its whole body runs: list the OSes it runs on (linux+mac+windows when it runs on all three)`);
@@ -269,7 +290,7 @@ export function check(root = ROOT) {
   for (const [file, { where }] of readByDesign(root)) if (!gate.has(file)) problems.push(`${where}: ${file} is not a gate file`);
   if (existsSync(join(root, MAC_SET))) {
     const listed = new Set(readMacSet(root));
-    const ruled = macSpecificFiles(root, gate);
+    const ruled = macSpecificFiles(root, gate, sources);
     for (const file of ruled) if (!listed.has(file)) problems.push(`${MAC_SET}: ${file} is a Mac-specific test file and must be listed`);
     for (const file of listed) if (!ruled.includes(file)) problems.push(`${MAC_SET}: ${file} is not a Mac-specific test file`);
   }
@@ -347,9 +368,9 @@ export function macSpecific(path, source) {
   return path.startsWith("electron/") || /(^|[/_.-])(darwin|macos|mac)([/_.-]|$)/.test(path) || DARWIN_CHECK.test(source);
 }
 
-export function macSpecificFiles(root = ROOT, gate = readLists(root).gate) {
+export function macSpecificFiles(root = ROOT, gate = readLists(root).gate, sources) {
   const files = [...[...gate].filter(([, row]) => row.oses.includes("mac")).map(([file]) => file), ...nodeTestFiles(root).filter(file => !gate.has(file))];
-  return files.filter(file => existsSync(join(root, file)) && macSpecific(file, readFileSync(join(root, file), "utf8"))).sort();
+  return files.filter(file => existsSync(join(root, file)) && macSpecific(file, sources?.get(file) ?? readFileSync(join(root, file), "utf8"))).sort();
 }
 
 function readMacSet(root) {
@@ -371,12 +392,11 @@ function planShardOf(files, index, count, root, path) {
   return [...files.filter(file => plan.get(file) === index), ...extra].sort();
 }
 
-/** Shard i of the per-change Mac set: longest file first, each to the shard with the least time so far, by the times of the full Mac plan. Dealt by
- * hash, one more file moved every file after it to another shard and could put the two longest together. */
-function timedMacShardOf(files, index, count, root) {
-  const seconds = new Map(readFileSync(join(root, PLANS["mac-full"].path), "utf8").split("\n").filter(line => line.trim() && !line.startsWith("#"))
-    .map(line => line.split("\t")).map(([, file, time]) => [file, Number(time)]));
-  const time = file => seconds.get(file) ?? 1.42; // a file the plan does not know yet: the median file
+/** Longest file first, each to the shard with the least estimated time so far. */
+function timedShardOf(files, index, count, root, path, estimate) {
+  const seconds = new Map(readFileSync(join(root, path), "utf8").split("\n").filter(line => line.trim() && !line.startsWith("#"))
+    .map(line => line.split("\t").slice(-2)).map(([file, time]) => [file, Number(time)]));
+  const time = file => seconds.get(file) ?? estimate;
   const shards = Array.from({ length: count }, () => ({ time: 0, files: [] }));
   for (const file of [...files].sort((a, b) => time(b) - time(a) || (a < b ? -1 : 1))) {
     const lightest = shards.reduce((a, b) => b.time < a.time ? b : a);
@@ -384,6 +404,9 @@ function timedMacShardOf(files, index, count, root) {
   }
   return shards[index - 1].files.sort();
 }
+
+// This file alone took 63 minutes on 26 Dec 2026.
+const EXTENDED_ALONE = "server/email/email-cold-1026.test.ts";
 
 /** Stable, directory-spreading order: sort by a hash of the path, then deal round-robin. */
 function shardOf(files, index, count, linuxTrain) {
@@ -433,7 +456,15 @@ export function select({ tier, os, shard, skip = [], config, scope, plan }, root
   if (shard) {
     const [index, count] = shard.split("/").map(Number);
     if (!(count >= 1 && index >= 1 && index <= count)) fail(`bad --shard ${shard}`);
-    files = plan ? planShardOf(files, index, count, root, PLANS[plan].path) : scope && os === "mac" ? timedMacShardOf(files, index, count, root) : shardOf(files, index, count, tier === "gate" && os === "linux" && !config && count === 30);
+    if (tier === "extended" && count > 1 && files.includes(EXTENDED_ALONE)) {
+      // The 448 completed files averaged 47.46 seconds, including the long tail.
+      files = index === count ? [EXTENDED_ALONE]
+        : timedShardOf(files.filter(file => file !== EXTENDED_ALONE), index, count - 1, root, "ci/extended-seconds.tsv", 47.46);
+    } else {
+      files = plan ? planShardOf(files, index, count, root, PLANS[plan].path)
+        : scope && os === "mac" ? timedShardOf(files, index, count, root, PLANS["mac-full"].path, 1.42)
+        : shardOf(files, index, count, tier === "gate" && os === "linux" && !config && count === 30);
+    }
   }
   const chosen = new Set(files);
   const lowered = files.map(file => file.toLowerCase());
@@ -480,7 +511,7 @@ export function guardedOses(source, platformNames = []) {
     if (op) return [not ? { "===": "!==", "!==": "===" }[op] : op, os];
     return /process\.platform/.test(text) || [...text.matchAll(/\w+/g)].some(([word]) => fromPlatform.has(word)) ? PLATFORM_GUARD : undefined;
   };
-  const guard = String.raw`(?:describe|it|test)\.(skipIf|runIf)\(\s*([^()]*?(?:\([^()]*\)[^()]*?)*)\s*\)`;
+  const guard = guardCall.source + String.raw`\s*([^()]*?(?:\([^()]*\)[^()]*?)*)\s*\)`;
   const aliases = new Map();
   for (const [, name, kind, text] of source.matchAll(new RegExp(String.raw`^(?:const|let|var)\s+(\w+)\s*=\s*${guard}\s*;?\s*$`, "gm"))) {
     const resolved = condition(text);
@@ -574,11 +605,11 @@ function importTable(table, root = ROOT) {
   console.log(`gate ${gate.length}, extended ${extended.length}`);
 }
 
-function main(argv) {
+async function main(argv) {
   const [command, ...rest] = argv;
   const option = name => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
   if (command === "check") {
-    const result = check();
+    const result = await checkRepository();
     for (const problem of result.problems) console.error(`::error::${problem}`);
     if (result.problems.length) process.exit(1);
     for (const file of result.leftOut) console.log(`private-only, not in this tree: ${file} (${PRIVATE_ONLY})`);
@@ -622,7 +653,7 @@ function main(argv) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    main(process.argv.slice(2));
+    await main(process.argv.slice(2));
   } catch (error) {
     console.error(`::error::${error.message}`);
     process.exit(1);

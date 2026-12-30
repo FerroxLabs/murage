@@ -515,7 +515,9 @@ describe("removing a paired device asks first", () => {
 
   it("clicking the row's remove control only asks: it never calls revoke", () => {
     const src = source();
-    const trash = src.slice(src.indexOf("aria-label={`Revoke ${device.name}`}") - 400, src.indexOf("aria-label={`Revoke ${device.name}`}"));
+    const label = src.indexOf('aria-label={sw("settings.phone.removeName", { name: device.name })}');
+    expect(label).toBeGreaterThan(0);
+    const trash = src.slice(label - 400, label);
     expect(trash).toContain("setRevoking(device.id)");
     expect(trash).not.toContain("companion.revoke");
   });
@@ -672,5 +674,15 @@ describe("a removal that has not finished", () => {
     const source = readFileSync(fileURLToPath(new NodeURL("./CompanionSection.tsx", import.meta.url)), "utf8");
     expect(source).toContain("device.removalPending");
     expect(source).toMatch(/<RemovalPendingNote[\s\S]*?onRetry=\{\(\) => void revokeAndRecord\(device\.id\)\}/);
+  });
+});
+
+describe("the paired device's computer switch says what it allows", () => {
+  it("names viewing and control of a bot's computer, and routines, with the switch unchanged", () => {
+    const source = readFileSync(fileURLToPath(new NodeURL("./CompanionSection.tsx", import.meta.url)), "utf8");
+    expect(source).toContain(">Can view and control a bot's computer</div>");
+    expect(source).toContain("Also lets this device add and change routines.");
+    expect(source).not.toContain("Allow computer view");
+    expect(source).toContain("companion.cloudDesktop(device.id, !device.cloudDesktopAccess)");
   });
 });

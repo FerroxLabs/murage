@@ -5,11 +5,13 @@
 // while a call runs, and by the broker right before the action is sent.
 import {
   CUA_GENERATION,
+  CUA_RESTART,
   HOST_DESKTOP,
   HOST_DESKTOP_READY,
   hostDesktopReadyMessage,
   integrityMessage,
   parseHostMessage,
+  releaseMessage,
   stuckMessage,
 } from "../shared/cua-host-messages.mjs";
 import { botUsesHostComputer } from "./local-routing.ts";
@@ -20,14 +22,24 @@ export type HostGateRefusal =
   | { code: "host-locked" }
   | { code: "host-off"; cause: "bot-off" | "disable" | "restart" | "integrity" | "quit" | "update" };
 
+/** How long one restart that Murage started may be waited for, counted once from its start. The Windows stop, probe and
+ * handshake limits add up to this. */
+export const HOST_RESTART_MS = 20_000;
+
 type WithdrawCause = "disable" | "restart" | "integrity" | "quit" | "update";
 
 /** One harness process's view. Every harness process starts here: desktop unknown (= refuse), no live generation. */
 export function createHostGateState() {
   let hostDesktop: "locked" | "active" | "unknown" = "unknown";
   let liveGeneration: string | null = null;
+  let restarting: string | undefined;
+  const restartUntil = new Map<string, number>();
   const withdrawn = new Map<string, WithdrawCause>();
   return {
+    /** The generation Murage is restarting right now, while its one deadline lasts. */
+    get restart() { return restarting !== undefined && Date.now() < restartUntil.get(restarting)! ? restarting : undefined; },
+    /** Murage itself stopped this generation to start another one. */
+    wasRestarted: (generation: string) => restartUntil.has(generation),
     get hostDesktop() { return hostDesktop; },
     get liveGeneration() { return liveGeneration; },
     withdrawnCause: (generation: string) => withdrawn.get(generation),
@@ -36,11 +48,18 @@ export function createHostGateState() {
       const parsed = parseHostMessage(message);
       if (!parsed) return false;
       if (parsed.type === HOST_DESKTOP) { hostDesktop = parsed.state; return true; }
+      if (parsed.type === CUA_RESTART) {
+        restarting = parsed.generation ?? undefined;
+        if (restarting && !restartUntil.has(restarting)) restartUntil.set(restarting, Date.now() + HOST_RESTART_MS);
+        return true;
+      }
       if (parsed.type === CUA_GENERATION) {
         if ("live" in parsed) {
           // a generation main already withdrew in this harness never becomes live again
           liveGeneration = parsed.live !== null && withdrawn.has(parsed.live) ? null : parsed.live;
+          if (liveGeneration) restarting = undefined;
         } else if ("withdrawn" in parsed) {
+          if (parsed.cause !== "restart") restarting = undefined;
           withdrawn.set(parsed.withdrawn, parsed.cause);
           if (liveGeneration === parsed.withdrawn) liveGeneration = null;
         }
@@ -74,6 +93,7 @@ export function handleHostMessage(message: unknown, broker: Pick<HostComputerBro
 export function createHostComputerBroker(post: ((message: object) => void) | undefined, start?: ConstructorParameters<typeof HostComputerBroker>[0]): HostComputerBroker {
   const tell = (message: object) => { try { post?.(message); } catch { /* main re-reads the driver state on its own clock */ } };
   return new HostComputerBroker(start, {
+    onRelease: generation => tell(releaseMessage(generation)),
     onIntegrity: generation => { if (generation) tell(integrityMessage(generation)); },
     onUnconfirmedLoss: generation => { if (generation) tell(stuckMessage(generation)); },
   });

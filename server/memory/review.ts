@@ -39,7 +39,7 @@ export const WAITING_SCOPE_SQL = `SELECT id FROM memory_records WHERE scope_id=?
 
 export type SubjectKind = "bot" | "room" | "other";
 export interface Subject { kind: SubjectKind; id: string; name: string }
-export type Origin = "owner-said" | "bot-worked-out" | "tool-result" | "imported";
+export type Origin = "owner-said" | "other-said" | "bot-worked-out" | "tool-result" | "imported";
 export interface WaitingEntry {
   id: string; version: number; text: string; group: "everyday" | "one-by-one"; rank: number; reasons: AskReason[];
   origin: Origin; at: number; later: boolean; scopeLabel: string;
@@ -55,7 +55,7 @@ const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 
 // ── Later: one binding row, JSON, capped ─────────────────────────────────
 interface LaterEntry { version: number; at: number; actionId: string }
-function readLater(db: DatabaseSync): Record<string, LaterEntry> {
+export function readLater(db: DatabaseSync): Record<string, LaterEntry> {
   const row = db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(LATER_ROW);
   if (!row) return {};
   try {
@@ -131,7 +131,8 @@ function originOf(db: DatabaseSync, row: Record<string, unknown>): Origin {
   if (row.assertion === "unverified-import") return "imported";
   const source = db.prepare("SELECT s.speaker FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id AND s.revision=e.source_revision WHERE e.record_id=? AND e.record_version=? LIMIT 1").get(row.id as string, row.version as number);
   const speaker = String(source?.speaker ?? "");
-  if (speaker === "owner" || speaker.startsWith("person:")) return "owner-said";
+  if (speaker === "owner") return "owner-said";
+  if (speaker.startsWith("person:")) return "other-said"; // SPEAKER-1027: another person's words are never shown as the owner's
   if (speaker === "tool") return "tool-result";
   return "bot-worked-out";
 }
@@ -275,7 +276,7 @@ export function reviewSources(ticket: object, roster: MemoryRoster, input: { id:
       const speaker = String(row.speaker);
       return {
         where: groupId ? { kind: "room" as const, name: index.groups.get(groupId)!.name } : botId ? { kind: "chat" as const, name: index.bots.get(botId)!.name } : { kind: "other" as const, name: "" },
-        who: speaker === "owner" || speaker.startsWith("person:") ? "you" as const : speaker === "tool" ? "tool" as const : "bot" as const,
+        who: speaker === "owner" ? "you" as const : speaker.startsWith("person:") ? "person" as const : speaker === "tool" ? "tool" as const : "bot" as const,
         at: Number.isSafeInteger(payload.occurredAt) ? payload.occurredAt as number : null,
         excerpt: bytes.length > 400 ? `${bytes.slice(0, 399).trimEnd()}…` : bytes,
       };
@@ -467,9 +468,15 @@ export function reviewDrop(ticket: object, roster: MemoryRoster, input: { id: st
   return { result: { status: "dropped" as const, id: input.id, version: input.version }, summary: waitingSummary(roster) };
 }
 
-export function reviewBack(ticket: object, roster: MemoryRoster, input: { id: string }) {
+export function reviewBack(ticket: object, roster: MemoryRoster, input: { id: string; version?: number }) {
   requireMemoryOwner(ticket);
-  transaction(db => dropFromLater(db, [input.id]));
+  transaction(db => {
+    if (input.version !== undefined) {
+      if (readLater(db)[input.id]?.version !== input.version) throw fail("MEMORY_VERSION_CONFLICT");
+      candidateRow(db, input.id, input.version);
+    }
+    dropFromLater(db, [input.id]);
+  });
   return { result: { status: "waiting" as const, id: input.id }, summary: waitingSummary(roster) };
 }
 

@@ -243,7 +243,7 @@ describe("direct run settlement across a late close and a pre-accept exit", () =
     expect((await botView(bot.id))?.tasks?.[0]?.activity).toBe("idle");
     const rows = await messagesOf(bot.threadId);
     expect(rows.filter(message => message.kind === "activity" && message.tool?.ok === false).map(message => message.tool?.name)).toEqual([
-      "error: Claude closed (exit code 5) before it finished its reply: claude: API error: read ECONNRESET",
+      "error: Claude closed (exit code 5) before it got your message: claude: API error: read ECONNRESET",
     ]);
     expect(rows.filter(message => message.role === "bot" && message.kind === "text" && message.turnId)).toEqual([]);
   }

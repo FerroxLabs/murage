@@ -61,7 +61,7 @@ entries:
     engines: [all]
     anchors:
       - settings-control:models/plan-sign-in
-      - "file:src/locales/en.json#\"modelPicker.signIn.claude\": \"Claude Code runs Claude models."
+      - "file:src/locales/en-settings/picker.json#\"modelPicker.signIn.claude\": \"Claude Code runs Claude models."
       - file:src/lib/engine-chat-link.ts#PLAN_SIGNIN_ANCHOR
     verified: 1.0.14
     doc: providers#use-a-plan-you-already-have
@@ -82,8 +82,8 @@ entries:
       [Set up Claude Code](murage://engine/set-up?engine=claude), or
       [Sign in to Claude](murage://engine/sign-in?engine=claude) for sign-in alone. Never run the login.
       Without a button: Find Claude Code and tell me what it shows. Install Claude Code: press it,
-      no Node.js needed, and Murage checks the download. Sign in to Claude Code: press it, then
-      Open sign-in, and finish in the browser. Browser did not open? Press Use Terminal.
+      no Node.js needed, and Murage checks the download. Sign in to Claude Code: press it and finish
+      in the browser. No page? Press Open the page again or wait for Still nothing? Sign in another way.
       Signed in means the login worked.
     limits: >
       A Claude plan cannot be used through Fuigo. Never put a sign-in code or key in a chat.
@@ -95,8 +95,8 @@ entries:
       - settings-card:models/engines
       - "file:src/locales/en.json#\"engineInstall.install\": \"Install {name}\""
       - "file:src/locales/en.json#\"engineSignIn.button\": \"Sign in to {name}\""
-      - "file:src/locales/en.json#\"engineSignIn.openSignIn\": \"Open sign-in\""
-      - "file:src/locales/en.json#\"engineSignIn.useTerminal\": \"Didn't open? Use Terminal\""
+      - "file:src/locales/en.json#\"signInWindow.again\": \"Open the page again\""
+      - "file:src/locales/en.json#\"signInWindow.another\": \"Still nothing? Sign in another way\""
       - "file:server/drivers/claude.ts#signInCommand: \"claude auth login\""
       - file:src/lib/engine-chat-link.ts#ENGINE_CHAT_LINK_DRIVERS
     verified: 1.0.14
@@ -117,9 +117,9 @@ entries:
       Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or
       [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi,
       cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal.
-      Terminal is a window for typed commands. Open install in Terminal copies the command and opens
-      a blank one; nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press
-      Enter, wait, then press Check again. To sign in, press Sign in, then Open sign-in. No button?
+      Terminal is a window for typed commands. Open setup window copies the install command and opens
+      a blank Terminal window. Nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press
+      Enter, wait, then press Check again. Press Sign in and follow the steps. No button?
       Tell your bot what shows.
     limits: >
       If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again. Never put a
@@ -130,9 +130,9 @@ entries:
     anchors:
       - settings-card:models/engines
       - "file:electron/main.mjs#clipboard.writeText(result.command);"
-      - "file:src/locales/en.json#\"setup.openInstall\": \"Open install in Terminal\""
+      - "file:src/locales/en.json#\"setup.openInstall\": \"Open setup window\""
       - "file:src/locales/en.json#\"engineInstall.install\": \"Install {name}\""
-      - "file:src/locales/en.json#\"engineSignIn.openSignIn\": \"Open sign-in\""
+      - "file:src/locales/en.json#\"signInWindow.again\": \"Open the page again\""
       - "file:src/components/EngineSetup.tsx#setup.getNode"
       - "file:src/components/EngineSetup.tsx#View setup guide"
       - file:src/components/EngineSignInButton.tsx#export function EngineSignInButton
@@ -200,7 +200,7 @@ entries:
       Codex default takes precedence. Saved choices, including Claude Sonnet 5, GPT-6.1 Sol and GPT-5.6 Sol,
       stay as they are. The picker marks the current catalog recommendation.
     limits: >
-      Desktop Murage bundles Fuigo 1.0.53; install or update Claude Code and Codex separately.
+      Desktop Murage bundles Fuigo 1.0.54; install or update Claude Code and Codex separately.
       Cloud home includes Claude Code and Codex.
       Describe your model from the turn’s engine
       facts, not these recommendations.
@@ -211,7 +211,7 @@ entries:
       - settings-card:models/engines
       - 'file:server/drivers/claude.ts#default: "claude-sonnet-5-5"'
       - 'file:server/drivers/claude.ts#id: "claude-fable-5-2"'
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.53"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.54"'
       - 'file:server/drivers/codex-catalog.ts#default: "gpt-6.2-sol"'
       - file:server/default-engine.ts#export function defaultModel
       - file:server/capabilities-primer.ts#const modelId =
@@ -230,7 +230,7 @@ entries:
       Meta API key. Meta bills your own account or key, and Meta's terms apply. It never goes through
       Flux Router. Murage always runs Muse Code on a regular model, never a Contributor model, and if Muse
       won't take a regular model, Murage doesn't send your message.
-    limits: Not on Murage Cloud yet. At Ask first and Auto, Muse Code cannot write files; it writes files only at Automatic or No limits. Install and update it from Meta yourself.
+    limits: Not on Murage Cloud yet. At Ask first and Auto, Muse Code cannot write files; it writes files only at Full access or No limits. Install and update it from Meta yourself.
     settings_path: Settings → Models & engines → Engines
     platforms: [mac, windows, linux]
     engines: [muse]
@@ -253,11 +253,11 @@ entries:
       - Can Command Code see images in Murage?
       - Is Command Code on Murage Cloud?
     answer: >
-      Yes, in the desktop app. Install Command Code (npm install -g command-code, which needs Node.js), then run
-      cmd login in a terminal or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage
+      Yes, in the desktop app. In Settings, Models & engines, press Install Command Code. It needs Node.js
+      with npm. Then press Sign in, run cmd login in a terminal, or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage
       always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can
       send it images, and your Murage tools and MCP servers are handed to it.
-    limits: Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Install and update it yourself.
+    limits: Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Use Update Command Code for a copy installed by Murage. For a separate copy, use its original installer.
     settings_path: Settings → Models & engines → Engines
     platforms: [mac, windows, linux]
     engines: [commandcode]
@@ -390,13 +390,13 @@ entries:
       - What version of Fuigo comes with Murage?
       - Which Fuigo is bundled with this Murage?
     answer: >
-      Desktop Murage bundles Fuigo 1.0.53, so it is the version your bots use unless you point Murage at another Fuigo yourself.
+      Desktop Murage bundles Fuigo 1.0.54, so it is the version your bots use unless you point Murage at another Fuigo yourself.
     limits: >
-      Older release notes name the Fuigo that shipped with that release; 1.0.53 is the current one.
+      Older release notes name the Fuigo that shipped with that release; 1.0.54 is the current one.
     platforms: [mac, windows, linux]
     engines: [fuigo]
     anchors:
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.53"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.54"'
     verified: 1.0.24
     since: 1.0.24
     doc: providers#built-in-engines

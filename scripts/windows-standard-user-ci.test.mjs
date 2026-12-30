@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { check, select } from "./ci-test-tiers.mjs";
+import { checkRepository, select } from "./ci-test-tiers.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const ROUND_TRIP = "server/installation-windows-backup-roundtrip.test.ts";
@@ -57,8 +57,8 @@ describe("the Windows round trip runs only as a standard user", () => {
     expect(ci, "the workflow itself never sets it").not.toContain("MURAGE_TEST_STANDARD_USER_RT");
   });
 
-  it("the round-trip file stays a classified Windows gate test", () => {
-    expect(check().problems.filter(problem => problem.includes(ROUND_TRIP))).toEqual([]);
+  it("the round-trip file stays a classified Windows gate test", async () => {
+    expect((await checkRepository()).problems.filter(problem => problem.includes(ROUND_TRIP))).toEqual([]);
     expect(select({ tier: "gate", os: "windows" }).files).toContain(ROUND_TRIP);
   });
 

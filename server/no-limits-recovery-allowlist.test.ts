@@ -5,7 +5,8 @@ import {recoveryExecutesScript} from './no-limits-wipe-scripts.ts';
 import {MountInventory} from './wipe/mounts.ts';
 // Fixture repair: the ordinary /tmp Git cleanup is outside this caller's
 // home/data/project roots, rather than above the runner's throwaway home.
-const context={cwd:'/work',project:'/work',home:'/home/fixture',dataDir:'/home/fixture/.murage',mountInventory:new MountInventory(()=>[])};
+// An ordinary project folder: /work itself is a mounted drive in the test container, and a repository cleanup of a drive always asks (r1635).
+const context={cwd:'/work/project',project:'/work/project',home:'/home/fixture',dataDir:'/home/fixture/.murage',mountInventory:new MountInventory(()=>[])};
 
 it.each([
  "rg --pre=./cleanup.sh x README.md",

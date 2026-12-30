@@ -10,7 +10,7 @@ import { removeTempDir } from '../testing/cleanup.ts';
 import { guardEngineRelease, holdEnginePermissionReply } from './provider-release.ts';
 import { PERMISSION_REPLY_TOO_LARGE } from '../permission-reply.ts';
 import { fixture, d, baseCard, card } from './fixture.ts';
-// On a Mac /etc is itself a link, and a delete through a link to a link never empties the folder. One link to the real folder does, on every system.
+// Resolve the Mac /etc alias before adding the fixture links.
 const ETC = process.platform === 'win32' ? '/etc' : realpathSync('/etc');
 const FAILED = 'The tool permission could not be delivered. Nothing was confirmed.';
 const roots: string[] = [];
@@ -49,13 +49,12 @@ it('H206 a refused wipe release keeps the card open with its new target and is n
   } finally { f.dispose(); }
 });
 
-it.skipIf(process.platform === 'win32')('H206 a refused wipe release through a link to a link keeps the card open with its new target; a Mac empties nothing there and does not ask', async () => {
+it.skipIf(process.platform === 'win32')('H206 a refused wipe release through a link to a link keeps the card open with its new target', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-reopen-chain-')); roots.push(cwd);
   const hop = join(cwd, 'hop'); symlinkSync(ETC, hop); symlinkSync(hop, join(cwd, 'notes'));
   const input = { path: 'notes/', cwd }, f = fixture(); let released: boolean | undefined;
   try {
     const outcome = d.decide(f.open('chain', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } }), baseCard);
-    if (process.platform === 'darwin') { expect(outcome.kind).toBe('run'); return; }
     const ref = card(outcome);
     await d.presentApproval(ref, { title: 'Wipe', subtitle: 'Inert fixture' });
     f.respond.mockImplementation(async target => {

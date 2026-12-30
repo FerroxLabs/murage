@@ -306,7 +306,7 @@ test.beforeAll(async () => {
         // stubbed as "no budget stop" so the page mounts as an ordinary call.
         if (id === "\0host-call") return `export const useOnCall=()=>"bot-1";export const currentCall=()=>"bot-1";export const onCallChange=()=>()=>{};export const deferCallCleanup=()=>{};export const endCall=()=>{};export const startCall=()=>{};export const takeCallRequest=()=>false;export const useCallRequest=()=>null;export const useCallBudgetEnded=()=>null;export const callBudgetEnded=()=>null;export const dismissCallBudgetEnded=()=>{};`;
         if (id === "\0host-push") return `export const usePushToTalk=()=>false;`;
-        if (id === "\0host-vad") return `export const SPEECH_CONFIDENCE=0.7;export class SileroVad{static async load(){if(window.__noVad)throw new Error("no model");return new SileroVad()}async push(f){window.__vadFrames=(window.__vadFrames||0)+1;let s=0;for(const x of f)s+=x*x;const loud=Math.sqrt(s/f.length)>0.01;if(window.__vadNoise)return 0;if(window.__vadSparse)return window.__vadFrames%6===0?1:0;return ["linux","ios"].includes(new URLSearchParams(location.search).get("os"))?(loud?1:0):1}reset(){}}`;
+        if (id === "\0host-vad") return `export const SPEECH_CONFIDENCE=0.7;export class SileroVad{static async load(){if(window.__noVad)throw new Error("no model");return new SileroVad()}async push(f){window.__vadFrames=(window.__vadFrames||0)+1;let s=0;for(const x of f)s+=x*x;const loud=Math.sqrt(s/f.length)>0.01;if(window.__vadNoise)return 0;if(loud)window.__vadLoud=(window.__vadLoud||0)+1;if(window.__vadSparse)return window.__vadFrames%6===0?1:0;return ["linux","ios"].includes(new URLSearchParams(location.search).get("os"))?(loud?1:0):1}reset(){}}`;
         // a Mac (on-device dictation) unless the page says otherwise
         if (id === "\0host-caps") return `export const useDesktopCapabilities=()=>({ready:true,capabilities:{dictation:{available:!["linux","ios"].includes(new URLSearchParams(location.search).get("os"))},host:{platform:"darwin"}}});`;
         if (id !== "\0host-entry") return;
@@ -521,7 +521,7 @@ async function callSpeechServer(page: Page, spoken: string[], allowed: (route: R
   return { hostStream };
 }
 
-async function harness(page: Page, os: "mac" | "linux" | "ios" = "mac", options: { query?: string; ready?: boolean } = {}) {
+async function harness(page: Page, os: "mac" | "linux" | "ios" = "mac", options: { query?: string; ready?: boolean; hangUp?: string } = {}) {
   const spoken: string[] = [];
   const cues: string[] = [];
   const hostBodies: any[] = [];
@@ -566,7 +566,7 @@ async function harness(page: Page, os: "mac" | "linux" | "ios" = "mac", options:
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ text: heard.shift() ?? "" }) });
   });
   await page.goto(`${origin}/__call?os=${os}${options.query ?? ""}`);
-  await expect(page.locator('button[aria-label="Hang up"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: options.hangUp ?? "Hang up", exact: true })).toBeVisible();
   // the microphone opens asynchronously; a Mac call is ready once the
   // recognizer has been started
   if (os === "mac") await expect.poll(() => page.evaluate(() => (window as any).__speech.starts)).toBeGreaterThan(0);
@@ -731,7 +731,7 @@ test("a hand-down the harness refuses is said out loud, and the host is told not
     { role: "host", text: "Let me look into that.", handDown: { id: expect.any(String), request: "AI news from the last 48 hours" } },
   ]);
   expect(last.handDowns).toEqual([
-    { id: last.history[1].handDown.id, request: "AI news from the last 48 hours", at: expect.any(Number), state: "refused", reason: "This bot's model needs an AI provider connected first." },
+    { id: last.history[1].handDown.id, request: "AI news from the last 48 hours", sendId: expect.any(String), at: expect.any(Number), state: "refused", reason: "This bot's model needs an AI provider connected first." },
   ]);
 });
 
@@ -756,7 +756,7 @@ for (const [locale, sentence] of [
 ]) {
   test(`SR11c tells the owner how to continue when a chat stays busy (${locale})`, async ({ page }) => {
     await page.addInitScript(language => localStorage.setItem("murage-ui-language", language), locale);
-    const h = await harness(page);
+    const h = await harness(page, "mac", { hangUp: locale === "de" ? "Auflegen" : "Hang up" });
     await expect.poll(() => page.locator("html").getAttribute("lang")).toBe(locale);
     h.replies.push([{ type: "sentence", text: "Let me look into that." }, { type: "hand_down", request: "Check the project" }, { type: "done" }]);
     await page.evaluate(() => (window as any).__say("Check the project"));
@@ -788,19 +788,40 @@ test("while the engine works and the call is quiet, the bot says what it is doin
   expect(h.spoken.filter((s) => s.startsWith("Still on it")).length).toBe(1);
 });
 
+/** A line on the Mac page with the owner's voice behind it: the page's
+ *  microphone hears nothing as speech (quietRoom) until the call listens. */
+const quietRoom = async (page: Page) => {
+  const quiet = () => { (window as any).__vadNoise = true; };
+  await page.addInitScript(quiet);
+  await page.evaluate(quiet);
+};
+async function sayAloud(page: Page, text: string) {
+  // a pause first: one long tone would be one long utterance, begun too early
+  await page.waitForTimeout(700);
+  await expect(page.getByText("Listening", { exact: true })).toBeVisible();
+  await page.evaluate(() => { (window as any).__vadLoud = 0; (window as any).__vadNoise = false; });
+  // the fake microphone is silent for seconds between two tones: wait for sound
+  await page.waitForFunction(() => (window as any).__vadLoud >= 3, undefined, { timeout: 8_000 });
+  await page.evaluate((t) => { (window as any).__say(t); (window as any).__vadNoise = true; }, text);
+}
+
 test("an approval is asked in plain words, and a question about it goes to the host, never deciding it", async ({ page }) => {
+  await quietRoom(page);
   const h = await harness(page);
   await page.evaluate(() => (window as any).__setBot({ busy: true, messages: [
     { id: "ap1", role: "bot", kind: "options", at: 1, card: { tool: "other", subtitle: "Agents_web_search", requestId: "req-1", options: ["Allow", "Deny"] } },
   ] }));
-  // the first approval of a call also offers a yes for the rest of the call
-  await expect.poll(() => h.spoken).toContain("Can I search the web? Say yes, no, or yes for the rest of the call, which covers searches and lookups.");
+  await expect.poll(() => h.spoken).toContain("Can I search the web? Yes or no.");
   h.replies.push([{ type: "sentence", text: "It wants to search for this week's AI news. Yes or no?" }, { type: "done" }]);
-  await page.evaluate(() => (window as any).__say("What is it searching for?"));
+  await sayAloud(page, "What is it searching for?");
   await expect.poll(() => h.spoken.at(-1)).toBe("It wants to search for this week's AI news. Yes or no?");
   expect(h.hostBodies.at(-1)).toMatchObject({ text: "What is it searching for?", approval: "Can I search the web? Yes or no." });
   expect((await actions(page)).some((a) => a.type === "decideRequest")).toBe(false);
-  await page.evaluate(() => (window as any).__say("Yes"));
+  // the answer came after the prompt: a yes gets the prompt again, and counts after it
+  await sayAloud(page, "Yes");
+  await expect.poll(() => h.spoken.at(-1)).toBe("Please say yes or no, or use the buttons. Can I search the web? Yes or no.");
+  expect((await actions(page)).some((a) => a.type === "decideRequest")).toBe(false);
+  await sayAloud(page, "Yes");
   await expect.poll(async () => (await actions(page)).at(-1)).toMatchObject({ type: "decideRequest", requestId: "req-1", behavior: "allow" });
 });
 
@@ -830,12 +851,13 @@ test("an approval raised while the owner's line waits is never answered by the r
   expect(h.spoken).toEqual([]);
   await page.evaluate(() => (window as any).__say("yes", true));
   h.replies.push([{ type: "sentence", text: "Sure thing." }, { type: "done" }]);
+  await quietRoom(page);
   await page.evaluate(() => (window as any).__say("yes, book the table."));
-  await expect.poll(() => h.spoken).toEqual(["Sure thing.", "Can I search the web? Say yes, no, or yes for the rest of the call, which covers searches and lookups."]);
+  await expect.poll(() => h.spoken).toEqual(["Sure thing.", "Can I search the web? Yes or no."]);
   expect(h.hostBodies.filter((b) => !b.warm).map((b) => b.text)).toEqual(["Go ahead and yes, book the table."]);
   expect((await actions(page)).some((a) => a.type === "decideRequest")).toBe(false);
   // asked in full: now a yes answers it
-  await page.evaluate(() => (window as any).__say("Yes"));
+  await sayAloud(page, "Yes");
   await expect.poll(async () => (await actions(page)).at(-1)).toMatchObject({ type: "decideRequest", requestId: "req-1", behavior: "allow" });
 });
 
@@ -873,15 +895,17 @@ test("an approval that lands while the host fetches its answer is asked after th
   const h = await harness(page);
   h.delayMs = 800;
   h.replies.push([{ type: "sentence", text: "Nara has a table at eight." }, { type: "done" }]);
+  await quietRoom(page);
   await page.evaluate(() => (window as any).__say("Can we get dinner at Nara?"));
   await expect.poll(() => h.hostBodies.filter((b) => !b.warm).length).toBe(1);
   await page.evaluate(() => (window as any).__setBot({ busy: true, messages: [
     { id: "ap1", role: "bot", kind: "options", at: 1, card: { tool: "other", subtitle: "Agents_web_search", requestId: "req-1", options: ["Allow", "Deny"] } },
   ] }));
   // the reply is not silenced by the prompt: it is said, then the prompt
-  await expect.poll(() => h.spoken).toEqual(["Nara has a table at eight.", "Can I search the web? Say yes, no, or yes for the rest of the call, which covers searches and lookups."]);
+  await expect.poll(() => h.spoken).toEqual(["Nara has a table at eight.", "Can I search the web? Yes or no."]);
   h.delayMs = 0;
-  await page.evaluate(() => (window as any).__say("Yes"));
+  await sayAloud(page, "Yes");
+  await page.evaluate(() => { (window as any).__vadNoise = false; });
   await expect.poll(async () => (await actions(page)).at(-1)).toMatchObject({ type: "decideRequest", requestId: "req-1", behavior: "allow" });
   // and the host remembers what it said, because it was heard
   await page.evaluate(() => (window as any).__setBot({ busy: false, messages: [] }));
@@ -895,50 +919,29 @@ test("an approval that lands while the host fetches its answer is asked after th
   ]);
 });
 
-test("a yes for the rest of the call, said any way, answers every ordinary request until hang-up", async ({ page }) => {
-  const h = await harness(page);
-  // the engine stamps an everyday lookup low-risk; only such a card is answered by the call-long yes
-  const card = (id: string, subtitle: string, tool = "Local computer approval") => ({ id, role: "bot", kind: "options", at: 1, card: { tool, subtitle, requestId: `req-${id}`, options: ["Allow", "Deny"], lowRisk: tool === "other" } });
-  await page.evaluate((c) => (window as any).__setBot({ busy: true, messages: [c] }), card("a1", "composio__COMPOSIO_SEARCH_TOOLS", "other"));
-  await expect.poll(() => h.spoken.at(-1)).toBe("Can I look up which app tools to use? Say yes, no, or yes for the rest of the call, which covers searches and lookups.");
-  // heard live: not "yes" first, so it used to be neither yes nor no
-  await page.evaluate(() => (window as any).__say("I'll allow it for the rest of the call"));
-  await expect.poll(async () => (await actions(page)).filter((a) => a.type === "decideRequest").length).toBe(1);
-  await expect.poll(() => h.spoken.at(-1)).toBe("Okay, for the rest of the call I'll go ahead with web searches and lookups. I'll still ask you first before sending a message, paying, deleting, running a command, changing a file, or using your computer.");
-  const spokenBefore = h.spoken.length;
-
-  // a covered lookup goes through without a word; anything else (a command, an
-  // app action that does something) still gets its own card and its own yes
-  const answered = { ...card("a1", "composio__COMPOSIO_SEARCH_TOOLS", "other"), card: { ...card("a1", "composio__COMPOSIO_SEARCH_TOOLS", "other").card, answered: "allow" } };
-  await page.evaluate((cards) => (window as any).__setBot({ busy: true, messages: cards }), [answered, card("a2", "composio__COMPOSIO_SEARCH_TOOLS", "other")]);
-  await expect.poll(async () => (await actions(page)).filter((a) => a.type === "decideRequest").map((a) => a.requestId)).toEqual(["req-a1", "req-a2"]);
-  await page.evaluate((cards) => (window as any).__setBot({ busy: true, messages: cards }), [card("a3", 'python3 -c "import json"', "shell")]);
-  await expect.poll(() => h.spoken.at(-1)).toBe("Can I run a small script on your computer? Yes or no.");
-  expect((await actions(page)).filter((a) => a.type === "decideRequest").map((a) => a.requestId)).toEqual(["req-a1", "req-a2"]);
-  void spokenBefore;
-});
-
-test("an approval allowed for the call that fails to save is asked aloud, not left waiting", async ({ page }) => {
-  const h = await harness(page);
-  const card = (id: string, subtitle: string, tool: string) => ({ id, role: "bot", kind: "options", at: 1, card: { tool, subtitle, requestId: `req-${id}`, options: ["Allow", "Deny"], lowRisk: tool === "other" } });
-  await page.evaluate((c) => (window as any).__setBot({ busy: true, messages: [c] }), card("a1", "composio__COMPOSIO_SEARCH_TOOLS", "other"));
-  await expect.poll(() => h.spoken.at(-1)).toContain("Say yes, no, or yes for the rest of the call, which covers searches and lookups.");
-  await page.evaluate(() => (window as any).__say("yes for the rest of the call"));
-  await expect.poll(() => h.spoken.at(-1)).toBe("Okay, for the rest of the call I'll go ahead with web searches and lookups. I'll still ask you first before sending a message, paying, deleting, running a command, changing a file, or using your computer.");
-  await page.evaluate(() => { (window as any).__refuseDecisions = "the request is no longer open"; });
-  await page.evaluate((c) => (window as any).__setBot({ busy: true, messages: [c] }), card("a2", "composio__COMPOSIO_SEARCH_TOOLS", "other"));
-  await expect.poll(() => h.spoken.at(-1)).toBe("I couldn't allow that on my own. Can I look up which app tools to use? Yes or no.");
-});
-
-test("a yes that does not start with yes still answers the approval", async ({ page }) => {
+test("a line that is not a plain answer decides nothing: the bot says so once, then a yes counts", async ({ page }) => {
+  await quietRoom(page);
   const h = await harness(page);
   await page.evaluate(() => (window as any).__setBot({ busy: true, messages: [
-    { id: "ap1", role: "bot", kind: "options", at: 1, card: { tool: "other", subtitle: "Agents_web_search", requestId: "req-1", options: ["Allow", "Deny"] } },
+    { id: "ap1", role: "bot", kind: "options", at: 1, card: { tool: "other", subtitle: "Agents_web_search", requestId: "req-1", options: ["Allow", "Deny"], lowRisk: true } },
   ] }));
-  await expect.poll(() => h.spoken).toContain("Can I search the web? Say yes, no, or yes for the rest of the call, which covers searches and lookups.");
-  await page.evaluate(() => (window as any).__say("You can go ahead"));
+  await expect.poll(() => h.spoken).toEqual(["Can I search the web? Yes or no."]);
+  await sayAloud(page, "I'll allow it for the rest of the call");
+  await expect.poll(() => h.spoken.at(-1)).toBe("Please say yes or no, or use the buttons.");
+  await sayAloud(page, "You can go ahead");
+  await expect(page.getByText("Listening", { exact: true })).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(h.spoken).toEqual(["Can I search the web? Yes or no.", "Please say yes or no, or use the buttons."]);
+  expect((await actions(page)).some((a) => a.type === "decideRequest")).toBe(false);
+  expect(h.hostBodies.filter((b) => !b.warm)).toEqual([]);
+  await sayAloud(page, "Yes, go ahead.");
   await expect.poll(async () => (await actions(page)).at(-1)).toMatchObject({ type: "decideRequest", requestId: "req-1", behavior: "allow" });
-  expect(h.hostBodies.some((b) => b.text === "You can go ahead")).toBe(false);
+  // the next lookup is asked again: no yes covers the rest of the call
+  await page.evaluate(() => (window as any).__setBot({ busy: true, messages: [
+    { id: "ap2", role: "bot", kind: "options", at: 2, card: { tool: "other", subtitle: "composio__COMPOSIO_SEARCH_TOOLS", requestId: "req-2", options: ["Allow", "Deny"], lowRisk: true } },
+  ] }));
+  await expect.poll(() => h.spoken.at(-1)).toBe("Can I look up which app tools to use? Yes or no.");
+  expect((await actions(page)).filter((a) => a.type === "decideRequest").map((a) => a.requestId)).toEqual(["req-1"]);
 });
 
 test("cancel from the host stops the running turn", async ({ page }) => {
@@ -1249,7 +1252,7 @@ const diag = (page: Page) => {
 };
 const LONG = `## Today's AI news\n\n${"- A long bullet about a launch that goes on for a while. ".repeat(12)}`;
 const approvalCard = { id: "ap1", role: "bot", kind: "options", at: 1, card: { tool: "other", subtitle: "Agents_web_search", requestId: "req-1", options: ["Allow", "Deny"] } };
-const APPROVAL_PROMPT = "Can I search the web? Say yes, no, or yes for the rest of the call, which covers searches and lookups.";
+const APPROVAL_PROMPT = "Can I search the web? Yes or no.";
 const count = (list: string[], text: string) => list.filter((s) => s === text).length;
 
 test("iPhone: a whole turn runs through the shell's engine, streamed with no MediaSource, and the page builds no AudioContext or Audio", async ({ page }) => {
@@ -1610,9 +1613,12 @@ test("a browser call whose microphone cannot open still asks an approval open at
   }, approvalCard);
   const h = await harness(page, "linux", { ready: false });
   await expect.poll(() => h.spoken).toEqual([APPROVAL_PROMPT]);
-  await expect(page.getByText("The microphone couldn't start. Check Microphone access for Murage.", { exact: true })).toBeVisible();
+  const note = page.getByRole("status");
+  await expect(note.getByText("The microphone couldn't start.", { exact: true })).toBeVisible();
+  await expect(note.getByText("Check Microphone access for Murage.", { exact: true })).toBeVisible();
   await page.waitForTimeout(800);
-  await expect(page.getByText("The microphone couldn't start. Check Microphone access for Murage.", { exact: true })).toBeVisible();
+  await expect(note.getByText("The microphone couldn't start.", { exact: true })).toBeVisible();
+  await expect(note.getByText("Check Microphone access for Murage.", { exact: true })).toBeVisible();
   expect(h.spoken).toEqual([APPROVAL_PROMPT]);
 });
 
@@ -1778,11 +1784,17 @@ test("Flux talk-over: a hold while the transcript is awaited drops it, and nothi
   expect(h.hostBodies.length).toBe(asked);
 });
 
-test("Flux talk-over: a one-word yes over an approval being read answers it", async ({ page }) => {
+test("Flux talk-over: a one-word yes over an approval being read decides nothing; the whole prompt is asked again, and a yes after it counts", async ({ page }) => {
   const h = await botTalking(page, { prompt: approvalCard });
-  h.heard.push("yes");
+  // the prompt asked again is a short clip
+  await page.evaluate(() => ((window as any).__native.clipMs = 60));
+  h.heard.push("yes", "yes");
   h.transcribeDelayMs = 2_000;
   await talkOver(page, 400);
+  await expect.poll(() => h.spoken.at(-1), { timeout: 8_000 }).toBe("Please say yes or no, or use the buttons. Can I search the web? Yes or no.");
+  expect((await actions(page)).some((a) => a.type === "decideRequest")).toBe(false);
+  await expect(page.getByText("Listening", { exact: true })).toBeVisible();
+  await call(page, "__talk", 400);
   await expect.poll(async () => (await actions(page)).find((a) => a.type === "decideRequest"), { timeout: 8_000 }).toMatchObject({ requestId: "req-1", behavior: "allow" });
   expect(await speakerControls(page)).not.toContain("resume");
 });
@@ -2297,28 +2309,29 @@ export const useFixtureRoom = () => useSyncExternalStore(subscribe, () => window
       server: { host: "127.0.0.1", watch: null, hmr: false },
       plugins: [tailwindcss(), {
         name: "room-call-fixture", enforce: "pre",
-        resolveId(id, importer) {
-          const map: Record<string, string> = { "@/state/store": "store", "@/lib/call": "call", "@/lib/push-to-talk": "push" };
+        resolveId(id) {
+          const map: Record<string, string> = { "@/state/store": "store", "@/lib/push-to-talk": "push" };
           for (const [alias, key] of Object.entries(map)) if (id === alias || id.endsWith("/src/" + alias.slice(2))) return "\0room-" + key;
-          if (id === "./call" && importer?.includes("/src/lib/")) return "\0room-call";
           if (id === "/__room.js") return "\0room-entry";
         },
         load(id) {
           if (id.endsWith("/src/styles.css")) return readFileSync(id, "utf8").replace('@import "tailwindcss";', '@import "tailwindcss" source(none);\n@source "./components";');
           if (id === "\0room-store") return ROOM_STORE;
           if (id === "\0room-push") return `export const usePushToTalk=()=>false;`;
-          if (id === "\0room-call") return `export const useOnCall=()=>"room1";export const currentCall=()=>"room1";export const onCallChange=()=>()=>{};export const deferCallCleanup=()=>{};export const endCall=()=>{};export const startCall=()=>{};export const takeCallRequest=()=>false;export const useCallRequest=()=>null;`;
           if (id !== "\0room-entry") return;
           return `
 import React from "react"; import { createRoot } from "react-dom/client";
 import { useFixtureRoom } from "@/state/store"; import { GroupCall } from "/src/components/GroupCallView.tsx"; import { registerCallSlot } from "/src/lib/call-slot.ts"; import "/src/styles.css";
+import { startCall, useOnCall } from "@/lib/call";
+startCall("room1");
 function Fixture() {
+  const active = useOnCall();
   const room = useFixtureRoom();
   const slotRef = React.useRef(null);
   React.useEffect(() => { registerCallSlot(slotRef.current); return () => registerCallSlot(null); }, []);
   return React.createElement(React.Fragment, null,
     React.createElement("div", { ref: slotRef, style: { position: "fixed", inset: 0, pointerEvents: "none" } }),
-    React.createElement(GroupCall, { group: room.group, members: room.members }));
+    active === room.group.id && React.createElement(GroupCall, { group: room.group, members: room.members }));
 }
 createRoot(document.getElementById("root")).render(React.createElement(Fixture));`;
         },
@@ -2389,6 +2402,10 @@ createRoot(document.getElementById("root")).render(React.createElement(Fixture))
     expect(h.hostBodies[0]).toMatchObject({ text: "what's left this week?", groupId: "room1", threadId: "room1-thread", history: [], handDowns: [], roomHeard: [] });
     expect(await sends(page)).toEqual([]);
     await expect.poll(() => listening(page)).toBe(true);
+    const hangUp = page.getByRole("button", { name: "Hang up", exact: true });
+    await hangUp.click();
+    await expect(hangUp).toBeHidden();
+    await expect.poll(() => listening(page)).toBe(false);
   });
 
   test("a line for nobody in particular goes to the lead's voice", async ({ page }) => {

@@ -238,16 +238,20 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   const resend = source.indexOf("function resendFailover(row: FailoverRow): void {");
   expect(resend).toBeGreaterThan(0);
   expect(callers.filter(at => at > resend && at < source.indexOf("\n}\n", resend))).toHaveLength(1);
-  const resume = source.indexOf("function resumeStoppedSend(source: ResumeSource): void {");
+  const check = source.indexOf("function resumableLine(source: ResumeSource, flux: boolean) {");
+  expect(check).toBeGreaterThan(0);
+  const resume = source.indexOf('function resumeStoppedSend(source: ResumeSource, mode: "flux" | "subscription" | "metered" | "unknown") {');
   expect(resume).toBeGreaterThan(0);
   const afterResume = source.indexOf("\n}\n", resume);
   expect(callers.filter(at => at > resume && at < afterResume)).toHaveLength(1);
-  expect(source.slice(resume, afterResume)).toContain('if (!bot || !message || message.role !== "user" || typeof message.text !== "string" || !message.text.trim() || message.via) return;');
+  expect(source.slice(resume, afterResume)).toContain("const line = resumableLine(source, flux);\n  if (!line) return;");
+  expect(source.slice(check, source.indexOf("\n}\n", check))).toContain('if (!bot || !message || message.role !== "user" || typeof message.text !== "string" || !message.text.trim() || message.via) return;');
   // the failover's thread is a task of the bot it fails over (failOverThread resolves it before the resend)
   // (U22 G20 #8: the backup gate may refuse first and return its refusal; it never reaches the resend either)
   // MAIN RULING INT-CONFLICT-DEFAULT: 12a1e5046b -> f61c62cf35 adds the reviewed failover application/ticket metadata; all task/ordering guards below remain.
   // q1026-busyresendfix 12fab26744 adds busyResent (an automatic busy resend's failover); the guards below are unchanged.
-  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; sourceMessageId: string; busyResent?: boolean; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, now: number): FailoverRow | { refused: BackupRefusal } | null {");
+  // 1.0.29 adds limitAccount (the refused sign-in the row keeps); the guards below are unchanged.
+  const failOver = source.indexOf("function failOverThread(turn: { botId: string; threadId: string; selection: ModelSelection; limitAccount?: string; sourceMessageId: string; busyResent?: boolean; phoneHeld?: boolean; rowId?: string; application?: LimitApplication; ticket?: object }, to: ModelSelection, now: number): FailoverRow | { refused: BackupRefusal } | null {");
   expect(failOver).toBeGreaterThan(0);
   const failOverEnd = source.indexOf("\n}\n", failOver);
   const taskCheck = source.indexOf("\n  const task = store.taskByThread(turn.botId, turn.threadId);\n  if (!task) return null;", failOver);

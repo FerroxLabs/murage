@@ -63,7 +63,7 @@ export async function kiroSignedIn(env: Record<string, string | undefined>, plat
   }
 }
 
-const DISCOVERY: AcpDiscoveryOptions = { passthrough: AGENT_DEFAULT, clientCapabilitiesMeta: KIRO_CLIENT_META, exitGraceMs: 1_000 };
+const DISCOVERY: AcpDiscoveryOptions = { passthrough: AGENT_DEFAULT, clientCapabilitiesMeta: KIRO_CLIENT_META, exitGraceMs: 1_000, lateCatalogMs: 5_000 };
 
 export function resolveKiroModels(env: Record<string, string | undefined>, config: Pick<AcpConfig, "cli">): Promise<ModelCatalog> {
   return discoverAcpModels(env, config.cli, SPAWN_ARGS, DISCOVERY);
@@ -116,6 +116,7 @@ export const kiroSupport: AcpSupport = {
   pickAuthMethod: (methods) => AUTH_METHODS.find((id) => methods.some((method) => method.id === id)) ?? null,
   authFailure: "continue",
   isAuthenticated: (env) => kiroSignedIn(env),
+  loginFiles: env => [join(kiroDataDir(env), "data.sqlite3")],
   async configureSession({ request, sessionId }) {
     try {
       await NotModelRequest("ACP session configuration sets the permission mode on an existing session; no session/prompt is submitted", request("session/set_config_option", { sessionId, configId: "autopilot", value: KIRO_AUTOPILOT }));

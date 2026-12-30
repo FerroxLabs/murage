@@ -1,4 +1,11 @@
 export const updateRecoveryCopy = Object.freeze({
+  "retry-backup": "Try again",
+  "remoteUnconfirmed": "Off-site copy not confirmed",
+  "remoteWaiting": "Murage could not confirm the off-site copy. It will try again while open.",
+  "update-without-backup": "Update without a backup",
+  "backup-confirm": "Update without a new backup?",
+  "backup-cancel": "Cancel",
+  "backup-failed": "The backup didn’t finish. Try again or update without a new backup.",
   "BACKUP_UPGRADE_STAGED": "Murage is still installing the update. If this takes more than a few minutes, quit Murage, open Activity Monitor, select the process named ShipIt for Murage, and choose Force Quit. Then open Murage again. Your backup is kept.",
   "BACKUP_UPGRADE_REVIEW_REQUIRED": "This check stopped without changing anything, because the update may still be installing. Quit Murage and open it again. If this page comes back, open the diagnostics folder and contact support. Your backup is kept.",
   "landed-not-running": "The updated app is on disk, but this copy is still running the older version. Choose Return to workspace to try opening the updated app once more, or quit and open the updated copy. Your backup is kept.",
@@ -20,6 +27,13 @@ export const updateRecoveryCopy = Object.freeze({
 });
 const translations = {
   "de": {
+    "retry-backup": "Erneut versuchen",
+    "remoteUnconfirmed": "Externe Kopie nicht bestätigt",
+    "remoteWaiting": "Murage konnte die externe Kopie nicht bestätigen. Solange Murage geöffnet ist, versucht es das erneut.",
+    "update-without-backup": "Ohne Sicherung aktualisieren",
+    "backup-confirm": "Ohne neue Sicherung aktualisieren?",
+    "backup-cancel": "Abbrechen",
+    "backup-failed": "Die Sicherung wurde nicht abgeschlossen. Versuche es erneut oder aktualisiere ohne neue Sicherung.",
     "BACKUP_UPGRADE_STAGED": "Murage installiert das Update noch. Wenn das länger als ein paar Minuten dauert, beende Murage, öffne die Aktivitätsanzeige, wähle den Prozess ShipIt für Murage und dann Sofort beenden. Öffne Murage danach erneut. Dein Backup bleibt erhalten.",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "Diese Prüfung hat angehalten, ohne etwas zu ändern, weil das Update möglicherweise noch installiert wird. Beende Murage und öffne es erneut. Wenn diese Seite wieder erscheint, öffne den Diagnoseordner und kontaktiere den Support. Dein Backup bleibt erhalten.",
     "landed-not-running": "Die aktualisierte App liegt auf der Festplatte, aber diese Kopie verwendet noch die ältere Version. Wähle Zurück zum Arbeitsbereich, um die aktualisierte App noch einmal zu öffnen, oder beende Murage und öffne die aktualisierte Kopie. Dein Backup bleibt erhalten.",
@@ -40,6 +54,13 @@ const translations = {
     "lease-invalid": "Murage kann die Sperre seines Datenordners nicht lesen und kann daher nicht erkennen, ob eine andere Kopie von Murage deine Daten verwendet, deshalb startet es nicht. Deine Daten bleiben unverändert. Erneut versuchen oder ein Backup wiederherstellen ändert daran nichts. Die Details stehen in {log file}."
   },
   "es": {
+    "retry-backup": "Reintentar",
+    "remoteUnconfirmed": "Copia externa sin confirmar",
+    "remoteWaiting": "Murage no pudo confirmar la copia externa. Volverá a intentarlo mientras siga abierto.",
+    "update-without-backup": "Actualizar sin copia de seguridad",
+    "backup-confirm": "¿Actualizar sin una copia nueva?",
+    "backup-cancel": "Cancelar",
+    "backup-failed": "La copia no terminó. Vuelve a intentarlo o actualiza sin una copia nueva.",
     "BACKUP_UPGRADE_STAGED": "Murage sigue instalando la actualización. Si tarda más de unos minutos, cierra Murage, abre Monitor de Actividad, selecciona el proceso ShipIt de Murage y elige Forzar salida. Luego vuelve a abrir Murage. Tu copia de seguridad se conserva.",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "Esta comprobación se detuvo sin cambiar nada, porque es posible que la actualización aún se esté instalando. Cierra Murage y vuelve a abrirlo. Si esta página vuelve a aparecer, abre la carpeta de diagnósticos y contacta con soporte. Tu copia de seguridad se conserva.",
     "landed-not-running": "La aplicación actualizada está en el disco, pero esta copia sigue ejecutando la versión anterior. Elige Volver al espacio de trabajo para intentar abrir la aplicación actualizada una vez más, o cierra y abre la copia actualizada. Tu copia de seguridad se conserva.",
@@ -60,6 +81,13 @@ const translations = {
     "lease-invalid": "Murage no puede leer el bloqueo de su carpeta de datos, así que no puede saber si otra copia de Murage está usando tus datos, y no se iniciará. Tus datos se conservan tal como están. Reintentar o restaurar una copia de seguridad no cambiará esto. Los detalles están en {log file}."
   },
   "fr": {
+    "retry-backup": "Réessayer",
+    "remoteUnconfirmed": "Copie distante non confirmée",
+    "remoteWaiting": "Murage n’a pas pu confirmer la copie distante. Il réessaiera tant qu’il reste ouvert.",
+    "update-without-backup": "Mettre à jour sans sauvegarde",
+    "backup-confirm": "Installer la mise à jour sans nouvelle sauvegarde ?",
+    "backup-cancel": "Annuler",
+    "backup-failed": "La sauvegarde n’a pas abouti. Réessaie ou installe la mise à jour sans nouvelle sauvegarde.",
     "BACKUP_UPGRADE_STAGED": "Murage installe encore la mise à jour. Si cela prend plus de quelques minutes, quitte Murage, ouvre Moniteur d’activité, sélectionne le processus ShipIt de Murage et choisis Forcer à quitter. Rouvre ensuite Murage. Ta sauvegarde est conservée.",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "Cette vérification s’est arrêtée sans rien modifier, car la mise à jour est peut-être encore en cours d’installation. Quitte Murage et rouvre-le. Si cette page revient, ouvre le dossier de diagnostics et contacte l’assistance. Ta sauvegarde est conservée.",
     "landed-not-running": "L’application mise à jour est sur le disque, mais cette copie utilise encore l’ancienne version. Choisis Retour à l’espace de travail pour essayer d’ouvrir encore une fois l’application mise à jour, ou quitte et ouvre la copie mise à jour. Ta sauvegarde est conservée.",
@@ -80,6 +108,13 @@ const translations = {
     "lease-invalid": "Murage ne peut pas lire le verrou de son dossier de données, il ne peut donc pas savoir si une autre copie de Murage utilise tes données, et il ne démarrera pas. Tes données sont conservées telles quelles. Réessayer ou restaurer une sauvegarde n’y changera rien. Les détails se trouvent dans {log file}."
   },
   "pt-br": {
+    "retry-backup": "Tentar novamente",
+    "remoteUnconfirmed": "Cópia externa não confirmada",
+    "remoteWaiting": "O Murage não conseguiu confirmar a cópia externa. Ele tentará de novo enquanto estiver aberto.",
+    "update-without-backup": "Atualizar sem backup",
+    "backup-confirm": "Atualizar sem um novo backup?",
+    "backup-cancel": "Cancelar",
+    "backup-failed": "O backup não terminou. Tente de novo ou atualize sem um novo backup.",
     "BACKUP_UPGRADE_STAGED": "O Murage ainda está instalando a atualização. Se isso levar mais de alguns minutos, encerre o Murage, abra o Monitor de Atividade, selecione o processo ShipIt do Murage e escolha Forçar Encerrar. Depois abra o Murage novamente. Seu backup será mantido.",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "Esta verificação parou sem alterar nada, porque a atualização ainda pode estar sendo instalada. Encerre o Murage e abra novamente. Se esta página voltar, abra a pasta de diagnósticos e entre em contato com o suporte. Seu backup será mantido.",
     "landed-not-running": "O aplicativo atualizado está no disco, mas esta cópia ainda está executando a versão anterior. Escolha Voltar ao espaço de trabalho para tentar abrir o aplicativo atualizado mais uma vez, ou encerre e abra a cópia atualizada. Seu backup será mantido.",
@@ -100,6 +135,13 @@ const translations = {
     "lease-invalid": "O Murage não consegue ler o bloqueio da sua pasta de dados, então não consegue saber se outra cópia do Murage está usando seus dados, e não vai iniciar. Seus dados são mantidos como estão. Tentar novamente ou restaurar um backup não vai mudar isso. Os detalhes estão em {log file}."
   },
   "ja": {
+    "retry-backup": "再試行",
+    "remoteUnconfirmed": "外部コピーを確認できません",
+    "remoteWaiting": "Murage は外部コピーを確認できませんでした。開いている間に再試行します。",
+    "update-without-backup": "バックアップせずに更新",
+    "backup-confirm": "新しいバックアップなしで更新しますか？",
+    "backup-cancel": "キャンセル",
+    "backup-failed": "バックアップが完了しませんでした。再試行するか、新しいバックアップなしで更新してください。",
     "BACKUP_UPGRADE_STAGED": "Murage はまだアップデートをインストールしています。数分以上かかる場合は Murage を終了し、アクティビティモニタで Murage の ShipIt プロセスを選び、強制終了してください。その後 Murage をもう一度開いてください。バックアップは保持されます。",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "アップデートがまだインストール中の可能性があるため、この確認は何も変更せずに停止しました。Murage を終了してもう一度開いてください。このページが再び表示される場合は、診断フォルダを開いてサポートに連絡してください。バックアップは保持されます。",
     "landed-not-running": "更新済みのアプリはディスクにありますが、このコピーはまだ以前のバージョンを実行しています。「ワークスペースに戻る」を選んで更新済みアプリをもう一度開くか、終了して更新済みのコピーを開いてください。バックアップは保持されます。",
@@ -120,6 +162,13 @@ const translations = {
     "lease-invalid": "Murage はデータフォルダーのロックを読み取れないため、Murage の別のコピーがデータを使用しているかどうかを判断できず、起動しません。データはそのまま保持されます。再試行やバックアップの復元では解決しません。詳細は {log file} にあります。"
   },
   "zh": {
+    "retry-backup": "重试",
+    "remoteUnconfirmed": "未确认异地副本",
+    "remoteWaiting": "Murage 无法确认异地副本。保持应用打开，Murage 会重试。",
+    "update-without-backup": "不备份直接更新",
+    "backup-confirm": "要在没有新备份的情况下更新吗？",
+    "backup-cancel": "取消",
+    "backup-failed": "备份未完成。请重试或直接更新，不创建新备份。",
     "BACKUP_UPGRADE_STAGED": "Murage 仍在安装更新。如果超过几分钟，请退出 Murage，打开“活动监视器”，选择 Murage 的 ShipIt 进程，然后选择“强制退出”。之后重新打开 Murage。你的备份会保留。",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "更新可能仍在安装，因此本次检查已停止，未做任何更改。请退出 Murage 并重新打开。如果再次出现此页面，请打开诊断文件夹并联系支持。你的备份会保留。",
     "landed-not-running": "更新后的应用已在磁盘上，但此副本仍在运行旧版本。选择“返回工作区”以再次尝试打开更新后的应用，或退出并打开更新后的副本。你的备份会保留。",
@@ -140,6 +189,13 @@ const translations = {
     "lease-invalid": "Murage 无法读取其数据文件夹上的锁，因此无法判断是否有另一个 Murage 副本正在使用你的数据，所以不会启动。你的数据保持原样。重试或恢复备份都无法改变这一点。详细信息在 {log file} 中。"
   },
   "hi": {
+    "retry-backup": "फिर से कोशिश करें",
+    "remoteUnconfirmed": "बाहरी कॉपी की पुष्टि नहीं हुई",
+    "remoteWaiting": "Murage बाहरी कॉपी की पुष्टि नहीं कर सका। खुले रहने पर यह फिर कोशिश करेगा।",
+    "update-without-backup": "बिना बैकअप अपडेट करें",
+    "backup-confirm": "नए बैकअप के बिना अपडेट करें?",
+    "backup-cancel": "रद्द करें",
+    "backup-failed": "बैकअप पूरा नहीं हुआ। फिर कोशिश करें या नए बैकअप के बिना अपडेट करें।",
     "BACKUP_UPGRADE_STAGED": "Murage अभी अपडेट इंस्टॉल कर रहा है। अगर इसमें कुछ मिनट से ज़्यादा लगें, तो Murage बंद करें, Activity Monitor खोलें, Murage का ShipIt नाम का प्रोसेस चुनें और Force Quit चुनें। फिर Murage दोबारा खोलें। आपका बैकअप रखा गया है।",
     "BACKUP_UPGRADE_REVIEW_REQUIRED": "यह जाँच बिना कुछ बदले रुक गई, क्योंकि हो सकता है कि अपडेट अभी भी इंस्टॉल हो रहा हो। Murage बंद करके दोबारा खोलें। अगर यह पेज फिर आए, तो डायग्नोस्टिक्स फ़ोल्डर खोलें और सहायता से संपर्क करें। आपका बैकअप रखा गया है।",
     "landed-not-running": "अपडेट किया गया ऐप डिस्क पर है, लेकिन यह कॉपी अभी पुराना संस्करण चला रही है। अपडेट किया गया ऐप एक बार और खोलने के लिए कार्यक्षेत्र पर वापस जाएँ चुनें, या बंद करके अपडेट की गई कॉपी खोलें। आपका बैकअप रखा गया है।",

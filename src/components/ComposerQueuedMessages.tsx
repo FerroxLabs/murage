@@ -10,12 +10,12 @@
 // 1.0.15 COMPOSER-QUEUE-COMPACT: a queued line takes one line, not half the
 // screen. Two or more waiting lines fold behind one count row; opened, each
 // is one line with an ellipsis and its attachments as a small chip; a tap on
-// a line shows all of it. The whole stack stays inside a
-// quarter of the view with its own scroll, in the column's normal flow, so it
+// a line shows all of it. It lies in the composer's one scrolling area
+// (Composer.tsx), in normal flow, so it
 // never lays over the transcript or the approval panel. A refused line never
 // folds: it is waiting for the person, not for a turn.
 import { useEffect, useState } from "react";
-import { Clock, FileText, Image as ImageIcon, ChevronDown, ChevronUp, TriangleAlert, X } from "lucide-react";
+import { Clock, FileText, Image as ImageIcon, TriangleAlert, X } from "lucide-react";
 import {
   attachmentBasename,
   attachmentImageUrl,
@@ -33,7 +33,7 @@ export interface QueuedComposerItem {
   text: string;
   sending?: boolean;
   /** The bot or room could not start this message: the words wait for "Send again" or "Dismiss". */
-  refused?: { notice: SendNoticeCode };
+  refused?: { notice: SendNoticeCode; stopGen?: string; restoreGen?: string; forgetUnreadable?: true };
   /** Accepted and waiting, with a word from the server about it (the server is restarting: saved, runs when it is back). */
   saved?: { notice: SendNoticeCode };
 }
@@ -66,7 +66,7 @@ export function QueuedComposerMessages({
   const saved = waiting.find((item) => item.saved)?.saved;
   return (
     <div
-      className="mb-2 flex max-h-[25dvh] w-full flex-col gap-1.5 overflow-y-auto overscroll-contain px-1"
+      className="mb-2 flex w-full flex-col gap-1.5 rounded-[14px] bg-(--tile) px-1"
       aria-label="Queued messages"
       data-queued-stack
     >
@@ -90,6 +90,10 @@ function refusedQueuedRow(
   onCancel: (queueId: string) => void,
   onResend?: (item: QueuedComposerItem) => void,
 ) {
+  const notice = item.refused?.forgetUnreadable ? t("sendNotice.forgetUnreadable")
+    : item.refused?.notice === "forgotten" && item.refused.restoreGen && item.text ? t("sendNotice.restoredHold")
+    : item.refused?.notice === "notConfirmed" && item.refused.stopGen
+    ? t("sendNotice.stopped") : item.refused && sendNoticeText(item.refused.notice);
   // item.text is the composed prompt (attachment tags, pasted-text
   // wrappers). Show it the way the transcript bubble does: words as
   // words, images and files as chips, never a composed tag or its path.
@@ -107,8 +111,8 @@ function refusedQueuedRow(
       {item.refused && (
         <div className="mt-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px] text-ink-secondary/75" data-testid="refused-send">
           <TriangleAlert size={11} aria-hidden="true" />
-          <span role="status" title={sendNoticeText(item.refused.notice)}>{t("sendNotice.refusedLabel")}</span>
-          <span className="max-w-[28rem]">{sendNoticeText(item.refused.notice)}</span>
+          <span role="status" title={notice}>{t("sendNotice.refusedLabel")}</span>
+          <span className="max-w-[28rem]">{notice}</span>
           {/* a chip a Forget holds is never sent again (DESIGN-FENCEPOST-1216 C): its only action is Dismiss */}
           {onResend && item.refused.notice !== "forgotten" && (
             <button type="button" onClick={() => onResend(item)} className="rounded px-1.5 py-0.5 text-accent-text hover:bg-raised">
@@ -132,43 +136,42 @@ function WaitingQueued({ items, onCancel, phone, initialExpanded, initialOpenId 
   initialExpanded: boolean;
   initialOpenId: string | null;
 }) {
-  const [expanded, setExpanded] = useState(initialExpanded);
+  const [expanded, setExpanded] = useState(initialExpanded || items.length === 1);
   const [openId, setOpenId] = useState<string | null>(initialOpenId);
   const count = items.length;
   // The fold starts closed again once the queue has drained.
-  useEffect(() => { if (count < 2) setExpanded(false); }, [count]);
-  const rows = items.map((item) => (
+  useEffect(() => { if (count === 1) setExpanded(true); }, [count]);
+  const rows = items.map((item, index) => (
     <QueuedComposerRow
       key={item.queueId}
       item={item}
+      position={index + 1}
       open={openId === item.queueId}
       onToggle={() => setOpenId((prev) => (prev === item.queueId ? null : item.queueId))}
       onCancel={onCancel}
-      label={count === 1 && !phone}
     />
   ));
-  if (count === 1) return <div className="rounded-xl border border-hairline/60 bg-panel/80">{rows}</div>;
-  const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
-    <div className="rounded-xl border border-hairline/60 bg-panel/80" data-queued-group>
+    <div data-queued-group={count > 1 ? "" : undefined}>
       <button
         type="button"
         aria-expanded={expanded}
+        aria-label={!phone && count > 1 ? `${t("composer.queue.count", { count })} · ${t(expanded ? "composer.queue.hide" : "composer.queue.show")}` : undefined}
+        title={count > 1 ? t(phone ? "composer.queue.hintPhone" : "composer.queue.hint") : undefined}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex min-h-8 w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[13px] text-ink-secondary hover:text-ink"
+        className="flex min-h-8 w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[12.5px] text-ink-secondary hover:text-ink"
       >
         <Clock size={13} aria-hidden="true" className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">
-          {t(phone ? "composer.queue.countShort" : "composer.queue.count", { count })}
+          {t("composer.queue.countShort", { count })}
         </span>
-        <span className="sr-only">{expanded ? t("composer.queue.hide") : t("composer.queue.show")}</span>
-        <Chevron size={13} aria-hidden="true" className="shrink-0" />
+        <span>{expanded ? t("composer.queue.hide") : t("composer.queue.show")}</span>
       </button>
       {/* Folded rows are not rendered: the count row is the summary a screen reader hears. */}
       {expanded && (
         <>
           {rows}
-          <div className="border-t border-hairline/40 px-3 py-1.5 text-[11px] text-ink-secondary/75">{t(phone ? "composer.queue.hintPhone" : "composer.queue.hint")}</div>
+          {count > 1 && <div className="sr-only">{t(phone ? "composer.queue.hintPhone" : "composer.queue.hint")}</div>}
         </>
       )}
     </div>
@@ -189,13 +192,12 @@ function AttachmentChip({ images, files }: { images: string[]; files: Array<{ na
 }
 
 /** One queued line: one line with an ellipsis, or opened in full. */
-export function QueuedComposerRow({ item, open = false, onToggle, onCancel, label = false }: {
+export function QueuedComposerRow({ item, position = 1, open = false, onToggle, onCancel }: {
   item: QueuedComposerItem;
+  position?: number;
   open?: boolean;
   onToggle?: () => void;
   onCancel?: (queueId: string) => void;
-  /** A single waiting line on a wide screen says what it is in words. */
-  label?: boolean;
 }) {
   const { display, images, files } = splitTranscriptAttachments(item.text, { hidePasteWrappers: true });
   // A line that is only an attachment reads as the attachment's name.
@@ -205,7 +207,7 @@ export function QueuedComposerRow({ item, open = false, onToggle, onCancel, labe
   const attachedCount = images.length + files.length;
   return (
     <div className="flex flex-col border-t border-hairline/40 first:border-t-0" data-queued-row>
-      <div className="flex min-h-9 items-center gap-2 py-1 pl-3 pr-1">
+      <div className="flex min-h-10 items-center gap-2 py-1 pl-3 pr-1">
         {!open && <AttachmentChip images={images} files={files} />}
         {onToggle ? (
           <button
@@ -220,12 +222,12 @@ export function QueuedComposerRow({ item, open = false, onToggle, onCancel, labe
           >
             <span className="sr-only">{open ? t("composer.queue.less") : t("composer.queue.full")}: </span>
             {summary}
-            {attachedCount > 0 && display && <span className="sr-only"> ({t("composer.queue.attached", { count: attachedCount })})</span>}
+            {attachedCount > 0 && display && <span className="block text-[12.5px] text-ink-secondary">({t("composer.queue.attached", { count: attachedCount })})</span>}
           </button>
         ) : (
           <span className="min-w-0 flex-1 truncate text-[14px] text-ink-secondary">
             {summary}
-            {attachedCount > 0 && display && <span className="sr-only"> ({t("composer.queue.attached", { count: attachedCount })})</span>}
+            {attachedCount > 0 && display && <span className="block text-[12.5px] text-ink-secondary">({t("composer.queue.attached", { count: attachedCount })})</span>}
           </span>
         )}
         {item.sending ? (
@@ -235,13 +237,12 @@ export function QueuedComposerRow({ item, open = false, onToggle, onCancel, labe
           </span>
         ) : (
           <>
-            {label && <span className="hidden shrink-0 text-[11px] text-ink-secondary/75 sm:inline">{t("composer.queue.one")}</span>}
-            {!label && <span className="sr-only">{t("composer.queue.one")}</span>}
+            <span className="sr-only">{t("composer.queue.one")}</span>
             {waiting && onCancel && (
               <button
                 type="button"
                 onClick={() => onCancel(item.queueId)}
-                aria-label={t("composer.queue.removeLabel")}
+                aria-label={`${t("composer.queue.removeLabel")} ${position} · ${summary.slice(0, 48).trim()}`}
                 title={t("composer.queue.removeLabel")}
                 className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
               >

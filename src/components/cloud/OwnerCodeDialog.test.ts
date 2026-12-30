@@ -14,27 +14,27 @@ const session = (over: Partial<OwnerCodeSession> = {}): OwnerCodeSession => ({ p
 const view = (over: Partial<Parameters<typeof OwnerCodeDialogView>[0]> = {}) => renderToStaticMarkup(createElement(OwnerCodeDialogView, { session: session(), digits: emptyDigits(), secondsLeft: 0, onChange: noop, onKey: noop, onConfirm: noop, onResend: noop, onCancel: noop, ...over }));
 
 describe("OwnerCodeDialog", () => {
-  it("says One more step, the masked email and the act, with 6 labelled one-time-code boxes", () => {
+  it("says One more step, the masked email and the act, with a labelled one-time-code field", () => {
     const html = view();
     expect(html).toContain("One more step.");
     expect(html).toContain("We sent a 6-digit code to s***@gmail.com. Enter it to turn on Full access for Dax.");
-    expect(html.match(/<input /g)).toHaveLength(6);
-    expect(html.match(/autoComplete="one-time-code"|autocomplete="one-time-code"/gi)).toHaveLength(6);
-    expect(html.match(/inputMode="numeric"|inputmode="numeric"/gi)).toHaveLength(6);
-    expect(html).toContain('aria-label="Digit 1 of 6"');
-    expect(html).toContain('aria-label="Digit 6 of 6"');
+    expect(html).toContain('pattern="[0-9]{6}"');
+    expect(html).toMatch(/autocomplete="one-time-code"/i);
+    expect(html).toMatch(/inputmode="numeric"/i);
+    expect(html).toContain('aria-label="6-digit code"');
+    expect(html).toContain('aria-describedby="owner-code-error"');
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
-    expect(html).toContain("Confirm");
+    expect(html).toContain("Continue");
     expect(html).toContain("Send a new code");
     expect(html).not.toMatch(DASHES);
   });
-  it("Send a new code is off while resendIn runs, Confirm is off until all 6 digits are in", () => {
+  it("Send a new code is off while resendIn runs, Continue is off until all 6 digits are in", () => {
     const waiting = view({ secondsLeft: 12 });
-    expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>Send a new code/);
+    expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>(?:<span[^>]*>)*Send a new code/);
     expect(waiting).toContain("another code in 12 seconds");
-    expect(view({ digits: ["1", "2", "3", "4", "5", "6"] })).not.toMatch(/<button[^>]*disabled=""[^>]*>Confirm/);
-    expect(view()).toMatch(/<button[^>]*disabled=""[^>]*>Confirm/);
+    expect(view({ digits: ["1", "2", "3", "4", "5", "6"] })).not.toMatch(/<button[^>]*disabled=""[^>]*>(?:<span[^>]*>)*Continue/);
+    expect(view()).toMatch(/<button[^>]*disabled=""[^>]*>(?:<span[^>]*>)*Continue/);
   });
   it("shows the refusal words in an alert", () => {
     expect(view({ session: session({ error: "That code didn't work. Try again." }) })).toContain("That code didn&#x27;t work. Try again.");

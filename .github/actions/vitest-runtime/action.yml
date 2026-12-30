@@ -5,6 +5,10 @@
 # both run the suite against the same runtime.
 name: Vitest runtime
 description: Prepare the pinned memory model, Electron, backup fixtures, server bundle and native test helpers.
+inputs:
+  shard:
+    description: Gate shard number. The first shard on each OS checks the server before emitting it.
+    default: '1'
 runs:
   using: composite
   steps:
@@ -83,7 +87,15 @@ runs:
         echo "RESTIC_REAL_BIN=$RUNNER_TEMP/restic" >> "$GITHUB_ENV"
     - name: Build the server bundle that packaged-layout tests import
       shell: bash
-      run: pnpm build:server
+      env:
+        SHARD: ${{ inputs.shard }}
+      run: |
+        if [[ "$SHARD" =~ ^([2-9]|[1-9][0-9]+)$ ]]; then
+          node scripts/typecheck-budget.mjs server-emit
+          node scripts/bundle-server.mjs
+        else
+          pnpm build:server
+        fi
     - uses: ./.github/actions/windows-engine-exclusion
       if: runner.os == 'Windows'
     - name: Build the engine-exclusion addon

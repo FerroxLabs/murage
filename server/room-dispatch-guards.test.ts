@@ -41,7 +41,7 @@ function roomWiring(names: string[], globals: Record<string, unknown>) {
   }).join("\n");
   // locals of runGroupMemberTurnDispatch the extracted declarations read, at a plain desktop room turn's values: no inherited sender,
   // no Telegram run (telegramRoomRun, Projects), no stop note yet (roomStopNote, Projects); a fixture passes its own to override
-  const context = vm.createContext({ Map, Promise, roomSender: undefined, telegramRun: undefined, roomStopNote: undefined, ...globals });
+  const context = vm.createContext({ Map, Promise, roomSender: undefined, telegramRun: undefined, roomStopNote: undefined, roomStopTrigger: undefined, ...globals });
   vm.runInContext(ts.transpileModule(`${body}\nglobalThis.result={${names.join(",")}};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None },
   }).outputText, context);
@@ -101,13 +101,14 @@ function stopFixture(observe = vi.fn(async (_thread: string, _turn: string) => (
     retireProviderTurn: vi.fn(), stopCloseConfirmed, ledgerProviderInstances: new WeakMap(),
   }).admitLedgerLease;
   const room = roomWiring([
-    "roomProviderStops", "interruptRoomTurn", "roomProviderCloses", "observeRoomTurn", "ledgerLease", "pendingStop", "beginRoomStop", "stopRoomTurn",
+    "roomProviderStops", "interruptRoomTurn", "roomProviderCloses", "observeRoomTurn", "ledgerLease", "pendingStop", "closeStallNotice", "beginRoomStop", "stopRoomTurn",
   ], {
     instance: { adapter }, threadId: "room", providerTurnId, bot: { id: "member" }, group: { id: "group" },
     internalGeneration: "generation", roomTurnLineage: {}, submissionBoundary: {}, admitLedgerLease: ledger,
     RoomPendingStop, roomSpeaker: speaker, pendingRoomStops, roomStopRequests: new Map(), cancelRoomTurn: undefined, roomStopClosed: false, groupSpeakers,
     store: { group: () => ({ busyBotId: "member" }), patchGroup, bot: () => ({ busy: false }) },
     projectTurnLeases: { complete, confirmClosed: vi.fn(), markStopRequested: vi.fn() }, releaseDeferredRoomClaim: vi.fn(),
+    queueMicrotask, drainQueuedChannelSends: vi.fn(),
     drainQueuedSends: vi.fn(), drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainTeamIncidents: vi.fn(),
     browserSetup: undefined, browserExtension: undefined, abandonProviderTurn: vi.fn(), finish: vi.fn(), stopCloseConfirmed,
   });
@@ -132,7 +133,7 @@ it("room watchdog and ledger share one exact-child interrupt and in-flight close
   answer({ closeConfirmed: false });
   await owner;
   await vi.advanceTimersByTimeAsync(1000);
-  expect(f.adapter.interruptTurn).toHaveBeenCalledExactlyOnceWith("room", "original-child");
+  expect(f.adapter.interruptTurn).toHaveBeenCalledExactlyOnceWith("room", "original-child", undefined);
   expect(f.adapter.awaitTurnTeardown).toHaveBeenCalledExactlyOnceWith("room", "original-child");
   expect(f.complete).not.toHaveBeenCalled();
   expect(f.patchGroup).not.toHaveBeenCalled();
@@ -172,14 +173,15 @@ it("owner cancellation reaches the room invocation after cancelling every queued
     expect(operations.every(operation => operation.cancelled && operation.cancellation.signal.aborted)).toBe(true);
     return closed;
   });
-  const cancel = wiring(["cancelGroupTurnOperations"], {
+  const cancel = wiring(["cancelGroupTurnOperations", "stopBeforeEngine"], {
+    WINDOW_WAKE: "window", groupSpeakers: new Map(), roomEngineAsked: new WeakSet(), registry: { get: () => undefined },
     recordMemorySettlement: vi.fn(), revokeInternalThread: vi.fn(), store: { activeLeaf: () => "leaf" },
     noteStopPressed: vi.fn(), groupTurnOperations: new Map([["group", new Set(operations)]]), finishGroupGoalRun: vi.fn(),
     roomStopRequests: new Map([["room", stop]]),
   }).cancelGroupTurnOperations;
   expect(cancel("group", "room")).toBe(closed);
   await expect(closed).resolves.toEqual({ closeConfirmed: true });
-  expect(stop).toHaveBeenCalledExactlyOnceWith();
+  expect(stop).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
   expect(cancel("group", "another-room")).toBeUndefined();
   expect(stop).toHaveBeenCalledTimes(1);
 });
@@ -203,7 +205,7 @@ it("a repeat owner Stop re-issues the engine interrupt after the first receipt s
   f.adapter.interruptTurn.mockResolvedValueOnce({ closeConfirmed: false }).mockResolvedValueOnce({ closeConfirmed: true });
   await expect(f.stopRoomTurn()).rejects.toThrow("provider_stop_unconfirmed");
   await expect(f.stopRoomTurn()).resolves.toEqual({ closeConfirmed: true });
-  expect(f.adapter.interruptTurn.mock.calls).toEqual([["room", "original-child"], ["room", "original-child"]]);
+  expect(f.adapter.interruptTurn.mock.calls).toEqual([["room", "original-child", undefined], ["room", "original-child", undefined]]);
 });
 
 // Each confirmed Stop must find the room already released (busy cleared once, claim and pending stop gone).
@@ -362,7 +364,7 @@ it.skipIf(process.platform === "win32")("a room turn stopped before launch relea
         expect(Date.now() - at).toBeLessThan(30000);
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("room", turnId);
+      expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("room", turnId, undefined);
       expect(f.complete).toHaveBeenCalledExactlyOnceWith("room", turnId);
       expect(f.patchGroup.mock.calls).toEqual([["group", { busyBotId: null }], ["group", { unread: true }]]);
       expect(f.pendingRoomStops.size).toBe(0);

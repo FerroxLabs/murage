@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The trusted terminal launcher (ENGINE-SIGNIN-SIMPLE-1014, Terminal fallback): the recipe argv on the owner's own environment, account keys pinned, a supervisor, no command text from a window.
+import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { launchRecipeTerminal, LINUX_TERMINALS, linuxTerminalLaunch, macCommandFile, terminalEnv, windowsConsoleLine } from "./engine-login-terminal.mjs";
@@ -93,9 +94,16 @@ describe("Linux", () => {
   });
   it("keeps the emulator's pid as the supervisor, and ends its group", async () => {
     const killed = [];
-    const result = await launchRecipeTerminal(recipe, { platform: "linux", exists: () => true, start: spawned(), kill: (pid, signal) => { killed.push([pid, signal]); } });
+    const start = spawned();
+    const result = await launchRecipeTerminal(recipe, { platform: "linux", exists: () => true, start, kill: (pid, signal) => { killed.push([pid, signal]); } });
     expect(result.supervisor.alive()).toBe(true);
-    await result.supervisor.stop();
+    const finished = vi.fn();
+    const stopping = result.supervisor.stop().then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    start.mock.results[0].value.emit("exit", 0);
+    await stopping;
+    expect(result.supervisor.alive()).toBe(false);
     expect(killed).toEqual([[-77, "SIGTERM"]]);
   });
   it("reports an emulator that failed to start", async () => {
@@ -104,6 +112,27 @@ describe("Linux", () => {
 });
 
 describe("Windows", () => {
+  it.each(["codex.exe", "firefox-login.exe"])("Cancel in the Windows terminal closes the login and spares its browser (%s)", async exe => {
+    const alive = new Set([77, 78, 79, 80]);
+    const cmd = Object.assign(new EventEmitter(), { pid: 77, unref() {}, kill() { alive.delete(77); queueMicrotask(() => cmd.emit("exit")); } });
+    const start = file => {
+      if (file.endsWith("cmd.exe")) { queueMicrotask(() => cmd.emit("spawn")); return cmd; }
+      const killer = new EventEmitter();
+      queueMicrotask(() => { alive.clear(); killer.emit("exit"); });
+      return killer;
+    };
+    const argv = ["C:\\tools\\node.exe", "codex.js", "login"];
+    const native = {
+      processes: () => [["cmd.exe"], argv, [exe, "login"], ["browser.exe", "page"]].map((args, i) =>
+        ({ pid: 77 + i, ppid: 76 + i, start: 77 + i, mine: true, exe: args[0], argv: args })),
+      processStart: pid => String(pid * 1e7),
+      terminateIfStart(pid, start) { if (start !== this.processStart(pid)) return "mismatch"; alive.delete(pid); return "terminated"; },
+      processPresence: pid => alive.has(pid) ? "present" : "absent",
+    };
+    const { supervisor } = await launchRecipeTerminal({ argv, driverKind: "codex" }, { platform: "win32", start, native });
+    await supervisor.stop();
+    expect([...alive]).toEqual([80]);
+  });
   it("opens the recipe through cmd's start, so it has a real console, with the owner's env and every word quoted", async () => {
     const start = spawned();
     const windows = { argv: ["C:\\nodejs\\node.exe", "C:\\npm\\cli.js", "auth"], env: {}, accountEnv: { CODEX_HOME: "C:\\acct" } };
@@ -112,7 +141,8 @@ describe("Windows", () => {
     const [file, args, options] = start.mock.calls[0];
     expect(file).toBe("C:\\Windows\\System32\\cmd.exe");
     expect(args).toEqual(['/d /c start "Murage sign-in" /wait "C:\\nodejs\\node.exe" "C:\\npm\\cli.js" "auth"']);
-    expect(options).toEqual({ env: { Path: "C:\\bin", SystemRoot: "C:\\Windows", CODEX_HOME: "C:\\acct" }, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, shell: false });
+    const hide = process.platform === "win32" ? { NODE_OPTIONS: `--require=${JSON.stringify(fileURLToPath(new URL("../shared/win-hide-child-process.cjs", import.meta.url)))}` } : {};
+    expect(options).toEqual({ env: { ...hide, Path: "C:\\bin", SystemRoot: "C:\\Windows", CODEX_HOME: "C:\\acct" }, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, shell: false });
   });
   it("a word cmd would read refuses the launch, and & stays inside its quotes", async () => {
     for (const word of ['C:\\a"b.exe', "C:\\%PATH%\\x.exe"]) {

@@ -16,11 +16,13 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { cleanupEnabled, setCleanupEnabled } from "@/lib/dictation-cleanup";
 import { Switch } from "./SettingsPrimitives";
+import { FluxMark } from "./ProviderIcons";
 import { VoicePicker } from "./VoicePicker";
 import { FLUX_ELEVEN_NOTE, needsAdding, voicesUrl, isVoicePreview, previewMessageId, markAssigned, rowPreview, type FluxElevenStatus, type PickerVoice } from "./voice-picker-model";
 import { useBotSettingsDraft } from "./bot-settings-drafts";
 import { systemVoiceOffer } from "../../shared/system-voices";
 import { opensPurchasePages } from "@/lib/native-shell";
+import { enterSaves } from "@/lib/composer-enter";
 
 const SAMPLE = "Morning. Overnight the tests went green, and I left two notes for you in the thread.";
 
@@ -228,7 +230,7 @@ export function VoiceSettings({
       {(fluxAvailable || xaiAvailable || provider === "flux" || provider === "xai" || systemVoicesAvailable || provider === "system") && (
         <div className="mt-4">
           <div className="mb-2 text-[13px] text-ink-secondary">Voice engine</div>
-          <div className="inline-flex rounded-xl bg-inset p-1" role="radiogroup" aria-label="Voice engine">
+          <div className="inline-flex flex-wrap rounded-xl bg-inset p-1" role="radiogroup" aria-label="Voice engine">
             {([
               { value: "flux", label: hostedLabel, available: fluxAvailable, hint: "Add a Flux key, or an OpenAI key, in Settings to use these voices." },
               { value: "xai", label: "xAI", available: xaiAvailable, hint: "Connect an xAI key in Settings, Models, to use xAI's voices." },
@@ -250,6 +252,7 @@ export function VoiceSettings({
                   provider === option.value ? "bg-raised text-ink shadow" : "text-ink-secondary hover:text-ink",
                 )}
               >
+                {option.value === "flux" && hostedVia !== "openai" && <FluxMark className="me-1 inline-block align-middle" />}
                 {option.label}
               </button>
             ))}
@@ -289,7 +292,7 @@ export function VoiceSettings({
             type="password"
             value={key}
             onChange={(e) => setKey(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && key.trim() && void saveKey()}
+            onKeyDown={(e) => enterSaves(e) && key.trim() && void saveKey()}
             placeholder={configured ? "••••••••  (paste to replace)" : "Paste your ElevenLabs API key"}
             aria-label="ElevenLabs key"
             autoComplete="off"

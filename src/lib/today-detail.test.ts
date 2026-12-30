@@ -163,13 +163,14 @@ describe("Done today detail (D2)", () => {
   const row = { botName: "Nova", time: "09:00" };
   it("joins bot, time, took, cost and runs on, dropping unknown parts; a null cost says no cost reported", () => {
     expect(doneMeta(run({ startedAt: at(4, 9), finishedAt: at(4, 9, 2) + 5_000, cost: 0.12, threadId: "own" }), row, bots, instances)).toEqual([
-      { raw: "Nova" }, { raw: "09:00" }, { key: "ux.l2a.today.done.took", params: { dur: "2m 05s" } }, { raw: "$0.12" }, { key: "ux.l2a.today.done.engine", params: { engine: "Claude" } },
+      { raw: "Nova" }, { raw: "09:00" }, { key: "ux.l2a.today.done.took", params: { dur: "2m 05s" } }, { raw: "$0.12" }, { key: "ux.l2a.today.done.engine", params: { engine: "Fuigo" } },
     ]);
     expect(doneMeta(run({ startedAt: undefined, cost: null, botId: "gone" }), { botName: "", time: "" }, bots, instances)).toEqual([{ key: "ux.l2a.today.done.noCost" }]);
     expect(doneMeta(run({ cost: undefined }), row, bots, instances).some((part) => "key" in part && part.key === "ux.l2a.today.done.noCost")).toBe(true);
   });
-  it("engine: the run task's model, else the bot's (task missing or following the bot), named as it is now", () => {
-    expect(runEngine({ botId: "nova", executionThreadId: "own", threadId: "x" }, bots, instances)).toBe("Claude");
+  it("engine: the current bot or cloud runner, independent of the run chat", () => {
+    expect(runEngine({ botId: "nova", executionThreadId: "own", threadId: "x" }, bots, instances)).toBe("Fuigo");
+    expect(runEngine({ botId: "nova", runOn: "cloud" }, bots, [...instances, { instanceId: "box", driverKind: "boxAgent", displayName: "Box" }])).toBe("Box");
     expect(runEngine({ botId: "nova", threadId: "follows" }, bots, instances)).toBe("Fuigo");
     expect(runEngine({ botId: "nova", threadId: "missing" }, bots, instances)).toBe("Fuigo");
     // the engine changed after the run: the label is the bot's engine now

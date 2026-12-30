@@ -18,7 +18,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import type { LocalServerView } from "../../shared/local-models";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
-import { ServerCard } from "./LocalModelsSettings";
+import { FrameDrafts } from "../lib/settings-drafts";
+import { LocalModelsSettings, ServerCard } from "./LocalModelsSettings";
 
 const fixture = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock("../state/store", async (original) => ({ ...(await original<typeof import("../state/store")>()), api: fixture.api }));
@@ -63,7 +64,8 @@ describe("one name, one place (spec UX rule)", () => {
     for (const source of [section, engines, setup]) {
       expect(source).toContain("LOCAL_MODELS_TITLE");
     }
-    expect(picker).toContain("LOCAL_MODELS_GROUP");
+    // 1.0.28: the picker lists accounts, and this computer is one of them; its door opens this section.
+    expect(picker).toContain('door("local", "local", Monitor)');
   });
 
   it("puts no protocol jargon in the section's own copy", () => {
@@ -127,6 +129,31 @@ describe("M10 Ollama cloud model card", () => {
         surfaces: { chat: false, responses: false, messages: false }, context: { contextWindow: 4_096, source: "ollama-ps", loaded: true }, testedAt: 1, durationMs: 1 },
     }],
   });
+  it.each(["add type", "edit type", "remove key"])("protects a local server draft with only %s changed", async change => {
+    const checks = new Set<() => boolean>();
+    const dirty = () => [...checks].some(check => check());
+    fixture.api.mockResolvedValue({ servers: [{ ...ollama(false), hasKey: true }] });
+    mount(h(FrameDrafts.Provider, { value: checks }, h(LocalModelsSettings)));
+    await settle();
+    const label = change === "add type" ? "Add a server" : "Edit desktop";
+    act(() => [...document.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+    const select = document.querySelector<HTMLSelectElement>("form select")!;
+    const original = select.value;
+    const toggle = () => act(() => {
+      if (change === "remove key") document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+      else {
+        select.value = select.value === original ? "lmstudio" : original;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    expect(dirty()).toBe(false);
+    toggle();
+    expect(dirty()).toBe(true);
+    toggle();
+    expect(dirty()).toBe(false);
+    expect(fixture.api).toHaveBeenCalledTimes(1);
+  });
+
   const card = (server: LocalServerView, onChanged = vi.fn()) => mount(h(ServerCard, { server, now: 1, onChanged, onTested: vi.fn() }));
 
   it("W8b shows Runs on ollama.com under a cloud model's name, and not under a local one", async () => {

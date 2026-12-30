@@ -5,7 +5,8 @@ import { ioBudget } from "../io-budget.ts";
 import { heldStep } from "../observe.ts";
 import { ageFillBelow, ageTablesPresent, lexicalGeneration, lexicalRowidsAged } from "./age-index.ts";
 import { ownerIndexHandle } from "./index-reader.ts";
-import { ensureScope, type MemoryRoster } from "./policy.ts";
+import type { MemoryRoster } from "./policy.ts";
+import { scopeRow } from "./scope-id.ts";
 import { PIP_ALL_KINDS_SQL, isPipKind } from "./pip-kinds.ts";
 import { rolledCheckpointSql } from "./projection.ts";
 import { optionalIndexReady } from "./optional-index.ts";
@@ -58,7 +59,8 @@ export function ownerListScopes(input:OwnerListInput,roster:MemoryRoster):string
   if(!input.botId)return input.scopeId?[input.scopeId]:null;
   const bot=roster.bots.find(bot=>bot.id===input.botId);
   if(!bot)throw new Error("MEMORY_SUBJECT_UNKNOWN");
-  const ids=[ensureScope("bot",bot.id),...database().prepare(`SELECT id FROM memory_scopes WHERE
+  const own=scopeRow(database(),"bot",bot.id);
+  const ids=[...(own?[own.id]:[]),...database().prepare(`SELECT id FROM memory_scopes WHERE
     (kind='conversation' AND owner_key IN (SELECT value FROM json_each(?))) OR (kind='team' AND owner_key=?)
     UNION SELECT scope_id AS id FROM memory_scope_bindings WHERE subject_type='bot' AND subject_id=? AND state='granted'`)
     .all(JSON.stringify([bot.threadId,...(bot.tasks??[]).map(task=>task.threadId)]),bot.section?.trim()||"",bot.id).map(row=>String(row.id))];

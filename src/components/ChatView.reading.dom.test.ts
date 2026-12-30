@@ -16,6 +16,7 @@ import { sidebarBotPreview, sidebarGroupPreview } from "./Sidebar";
 import { timelineEvents } from "../lib/taskTimeline";
 import { loadKnownModels } from "../../shared/catalog-model-label";
 import { FOLDER_TRUST_STORED_NO_NAME, folderTrustChosenName, folderTrustDisplayName, folderTrustLateName, folderTrustLevelHeldName, folderTrustPassedName, folderTrustProcessName, folderTrustWithheldName } from "../../shared/folder-trust";
+import { setLocale } from "../lib/i18n";
 import { sidebarLineOf } from "../../shared/sidebar-line";
 
 const fixture = vi.hoisted(() => ({
@@ -249,7 +250,10 @@ it("keeps the hidden folder process out of search candidates and results", async
   try {
     const { container } = mount(h(SearchResults, { query: "folder", onLanded() {} }));
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-    expect.soft(container.textContent).toContain("Messages · 1");
+    const heading = container.querySelector("h3");
+    expect.soft(heading?.firstChild?.textContent).toBe("Messages");
+    expect.soft(heading?.querySelector("span")?.textContent).toBe("1");
+    expect.soft(container.querySelectorAll("[data-message-result]")).toHaveLength(1);
     expect.soft(container.textContent).toContain(notices[0]!.tool!.name);
     expect(container.textContent).not.toContain(folderTrustProcessName());
   } finally {
@@ -275,4 +279,154 @@ it("draws the engine divider on the first drawn row after a hidden folder proces
   expect.soft(dividers.map(divider => divider.closest("[data-mid]")?.getAttribute("data-mid"))).toEqual(["answer"]);
   expect.soft(dividers[0]?.textContent ?? "").toContain("Engine changed: Fuigo.");
   expect(container.querySelector("[data-mid=process], [data-mid=process-only]")).toBeNull();
+});
+
+// #10185: Ctrl or Cmd+F in an open dialog opened the find bar of the chat behind it.
+it.each(["chat", "room"] as const)("Find in a %s waits for an open dialog and for a key somebody already used", async where => {
+  const bot = botWith("An answer");
+  const group: Group = {
+    id: "fixture-room", threadId: "fixture-room-thread", name: "Fixture Room", memberIds: [bot.id],
+    defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1, messages: bot.messages,
+  };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  if (where === "room") {
+    expect(container.querySelector('[aria-label="Find in this chat"]')?.getAttribute("title") ?? "").toMatch(/^Find in this chat \(/);
+  }
+  const find = () => {
+    const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => { document.body.dispatchEvent(event); });
+    return { bar: container.querySelector('[placeholder="Find in this conversation"]') !== null, taken: event.defaultPrevented };
+  };
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+  document.body.append(dialog);
+  expect(find()).toEqual({ bar: false, taken: false });
+  dialog.remove();
+  const used = (event: Event) => event.preventDefault();
+  document.body.addEventListener("keydown", used);
+  expect(find().bar).toBe(false);
+  document.body.removeEventListener("keydown", used);
+  expect(find().taken).toBe(true);
+  await vi.waitFor(async () => { await settle(); expect(container.querySelector('[placeholder="Find in this conversation"]')).not.toBeNull(); }, 15_000);
+  // the open find bar is no dialog: the window's keys go on working beside it
+  expect(find()).toEqual({ bar: true, taken: true });
+});
+
+for (const where of ["chat", "room"]) it.each(["recovered", "signed in again", "changed engine", "another turn", "still refused"])(`saved Codex 401 belongs to the failed ${where} turn (%s)`, async state => {
+  const bot = botWith("");
+  vi.stubGlobal("muragebox", { localEngineLogin: {} });
+  const engine = { instanceId: "fixture", driverKind: "codex", model: "fixture", capabilityHash: "fixture" };
+  bot.messages = [{ id: "error", at: 1, role: "bot", kind: "activity", engine, turnId: "refused", from: { botId: bot.id, name: bot.name, color: bot.color },
+    tool: { name: "error: 401 Unauthorized", ok: false, setup: true, authRequired: true } }];
+  if (state === "recovered" || state === "another turn") bot.messages.push({ id: "reply", at: 2, role: "bot", kind: "text", text: "Ready", turnId: "next" });
+  if (state === "changed engine") bot.modelSelection = { instanceId: "other", model: "other" };
+  const selected = state === "changed engine" ? { instanceId: "other", driverKind: "claudeAgent" } : engine;
+  const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id],
+    defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1, messages: bot.messages };
+  fixture.state = { ...initialState, bots: [bot], groups: [group], instances: [{ ...selected, displayName: "Fixture engine", install: { signInCommand: "fixture login", command: {} },
+    snapshot: { state: "available", authenticated: state !== "still refused" && state !== "another turn" },
+  }] as unknown as AppState["instances"] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  expect(container.textContent).toContain("401 Unauthorized");
+  if (where === "room") expect(container.textContent?.includes("Sign in to ")).toBe(state === "still refused");
+  else {
+    const plan = () => [...container.querySelectorAll("[data-engine-choices] button")].some(b => b.textContent === "Use my ChatGPT plan");
+    if (state === "still refused") await vi.waitFor(() => expect(plan()).toBe(true));
+    else {
+      expect(container.querySelector("[data-engine-choices]")).toBeNull();
+      expect(container.textContent).not.toContain("Sign in to ");
+    }
+  }
+});
+
+it("OpenClaw refusal is visible with tool calls hidden", async () => {
+  const bot = botWith("Hello");
+  const name = "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.";
+  bot.messages = [{ id: "refusal", at: 2, role: "bot", kind: "activity", tool: { name, ok: true, notice: true } }];
+  fixture.state = { ...initialState, bots: [bot] };
+  const chat = mount(h(ChatView, { bot }));
+  await settle();
+  expect([...chat.container.querySelectorAll('[role="status"]')].map(node => node.textContent)).toContain(name);
+});
+
+const missingTools = (labels: string): Message => ({
+  id: "missing", at: 3, role: "bot", kind: "activity", turnId: "reply",
+  tool: { name: `Murage couldn't use the ${labels} for this reply.`, notice: true, ok: false },
+});
+
+it.each([
+  ["en", "memory", "Murage couldn't use memory for this reply."],
+  ["en", "memory and messaging other bots", "Murage couldn't message other bots or use memory for this reply."],
+  ["en", "messaging other bots and memory", "Murage couldn't message other bots or use memory for this reply."],
+  ["en", "connected apps, messaging other bots, and memory", "Murage couldn't message other bots, use connected apps, or use memory for this reply."],
+  ["en", "browser and messaging other bots", "Murage couldn't message other bots or use the browser for this reply."],
+  ["de", "messaging other bots and memory", "anderen Bots Nachrichten senden"],
+  ["es", "messaging other bots and memory", "enviar mensajes a otros bots"],
+  ["fr", "messaging other bots and memory", "envoyer de messages aux autres bots"],
+  ["hi", "messaging other bots and memory", "दूसरे बॉट को संदेश"],
+  ["ja", "messaging other bots and memory", "他のボットへのメッセージ送信"],
+  ["pt-br", "messaging other bots and memory", "enviar mensagens a outros bots"],
+  ["zh", "messaging other bots and memory", "向其他机器人发送消息"],
+])("shows the missing tools in %s for %s", async (locale, labels, words) => {
+  await setLocale(locale);
+  try {
+    const bot = botWith("Answer");
+    bot.messages.push({ ...missingTools(labels), parentId: "answer" });
+    fixture.state = { ...initialState, bots: [bot] };
+    const { container } = mount(h(ChatView, { bot }));
+    await settle();
+    expect(container.textContent).toContain(words);
+    expect(container.textContent).not.toContain("couldn't use the messaging");
+  } finally { await act(async () => { await setLocale("en"); }); }
+});
+
+it.each([false, true])("keeps the answer in both sidebar previews after a missing tool, unloaded %s", async unloaded => {
+  const bot = botWith("Report ready");
+  const answer = { ...bot.messages[0]!, turnId: "reply", from: { botId: bot.id, name: bot.name, color: bot.color } };
+  bot.messages = unloaded ? [] : [answer];
+  bot.messagesUnloaded = unloaded || undefined;
+  bot.activeLeafId = answer.id;
+  bot.sidebarLine = sidebarLineOf(answer);
+  const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id], defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, messages: bot.messages, messagesUnloaded: bot.messagesUnloaded, sidebarLine: bot.sidebarLine };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const step: Message = { id: "step", parentId: answer.id, at: 2, turnId: "reply", role: "bot", kind: "activity", tool: { name: "Read a file", ok: true } };
+  const warning = { ...missingTools("messaging other bots and memory"), parentId: step.id };
+  for (const threadId of [bot.threadId, group.threadId]) for (const message of [step, warning]) {
+    fixture.state = reducer(fixture.state, { type: "messageAdded", threadId, message });
+  }
+  expect.soft(sidebarBotPreview(fixture.state.bots[0]!)).toBe("Report ready");
+  expect.soft(sidebarGroupPreview(fixture.state.groups[0]!, [bot])).toBe("Fixture: Report ready");
+  if (!unloaded) {
+    const { container } = mount(h(GroupView, { group: fixture.state.groups[0]! }));
+    await settle();
+    expect(container.textContent).toContain("Murage couldn't message other bots or use memory for this reply.");
+  }
+});
+
+it.each(["chat", "room"])("shows one omission below the affected Fuigo answer in a %s", async where => {
+  const bot = botWith("First answer");
+  bot.messages.push({ ...bot.messages[0]!, id: "last", at: 2, parentId: "answer", text: "Second answer", unansweredMessageLeftOut: true });
+  bot.messages.push({ ...bot.messages[0]!, id: "more", at: 3, parentId: "last", text: "Third answer", historyLeftOut: true });
+  bot.messages.push({ ...bot.messages[0]!, id: "end", at: 4, parentId: "more", text: "Fourth answer", historyLeftOut: true, unansweredMessageLeftOut: true });
+  bot.messages[0]!.questionImagesLeftOut = true;
+  const group: Group = {
+    id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id], defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, messages: bot.messages,
+  };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  const note = "Fuigo left out an earlier unanswered message because the request was too long.";
+  expect(container.textContent).toContain("Second answer");
+  expect(container.textContent!.split(note)).toEqual([expect.stringContaining("Second answer"), expect.any(String)]);
+  const pictures = "Fuigo left out pictures from your question because the request was too large.";
+  const history = "Fuigo left out some earlier chat history because the request was too long.";
+  expect(container.textContent!.split(pictures)).toEqual([expect.stringContaining("First answer"), expect.stringContaining("Second answer")]);
+  expect(container.textContent!.split(history)).toEqual([expect.stringContaining("Third answer"), expect.stringContaining("Fourth answer")]);
+  const both = "Fuigo left out some chat history and an earlier unanswered message because the request was too long.";
+  expect(container.textContent!.split(both)).toEqual([expect.stringContaining("Fourth answer"), expect.any(String)]);
 });

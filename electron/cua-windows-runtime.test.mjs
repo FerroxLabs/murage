@@ -17,6 +17,7 @@ const { verifyExeIdentity, defaultIdentityFs } = await import("../shared/cua-dri
 const messages = await import("../shared/cua-host-messages.mjs");
 const { prepareBackedUpInstall } = await import("./preupgrade-continuation.mjs");
 const { prepareUpdaterRestart } = await import("./updater-restart.mjs");
+const { createHostGateState } = await import("../server/host-computer-gate.ts");
 
 const MEDIUM = '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192","Mandatory group, Enabled by default, Enabled group"\r\n';
 const MEDIUM_PLUS = '"Mandatory Label\\Medium Plus Mandatory Level","Label","S-1-16-8448","Mandatory group, Enabled by default, Enabled group"\r\n';
@@ -117,6 +118,7 @@ function rig(over = {}) {
     arm64: over.arm64 ?? (async () => false),
     verifyExeIdentity: over.verifyExeIdentity ?? (async () => ({ ok: true, identity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } })),
     statIdentity: over.statIdentity ?? (() => ({ dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" })),
+    previous: over.previous,
     pins: { driver: "a".repeat(64), cursor: "b".repeat(64) },
     handshake: over.handshake ?? (async () => true),
     writeDescriptor: over.writeDescriptor ?? (() => {}),
@@ -399,6 +401,22 @@ describe("W-S1 / W-S1b integrity at daemon start, fd-bound (R5)", () => {
 });
 
 describe("W-Q1 one stop barrier (R20)", () => {
+  it.each([true, false])("asks the ready driver to stop before force, graceful exit %s", async (exits) => {
+    const r = rig();
+    await r.runtime.enable();
+    const { child } = r.spawned[0];
+    child.stdin = { end: vi.fn(() => {
+      if (exits) r.clock.setTimeout(child.exit, 25);
+    }) };
+    const stopping = r.runtime.shutdown("quit");
+    await r.clock.advance(149);
+    expect(child.stdin.end).toHaveBeenCalledTimes(1);
+    expect(r.killed).toEqual([]);
+    await r.clock.advance(1);
+    expect(r.killed).toEqual(exits ? [] : [child.pid]);
+    await stopping;
+    expect(r.posted.at(-1)).toEqual(messages.retiredMessage("000000000001"));
+  });
   it("withdrawn:G is posted before taskkill, taskkill hits the exact pid, the stop settles only after exit", async () => {
     const r = rig({ exitAfterMs: 1_000 });
     await r.runtime.enable();
@@ -1213,5 +1231,129 @@ describe("GitHub #50: files a killed app left are no living driver", () => {
     const r = rig({ pref: true, native: denied({ processes }), runTasklist: async () => ({ code: 0, stdout: row }) });
     r.memFs.files.set(ownerRecordPath, record("131111111111111111"));
     expect((await r.runtime.initialize()).reasonCode).toBe("driver-stuck");
+  });
+});
+
+describe("bundled Windows recovery", () => {
+  const previous = { driver: "c".repeat(64), cursor: "d".repeat(64), version: "0.73.7", contractVersion: "0.9.0" };
+  it("retires the failed start before publishing the shipped driver on its own pipe", async () => {
+    const writes = [];
+    const r = rig({ previous, handshake: async ({ child }) => child.pid === 5001, writeDescriptor: d => writes.push(d) });
+    const starting = r.runtime.enable();
+    await r.clock.advance(1);
+    await starting;
+    expect(writes.map(d => [d.driver.path, d.driver.sha256, d.driver.version, d.daemon.contractVersion, d.daemon.pid, d.generation]))
+      .toEqual([[path.join("C:\\R", "cua-previous-win32-x64", "cua-driver.exe"), previous.driver, "0.73.7", "0.9.0", 5001, "000000000002"]]);
+    expect(r.killed).toEqual([5000]);
+    expect(r.spawned[0].child.exitCode).toBe(0);
+    expect(r.spawned[1].options.env.CUA_DRIVER_RS_UPDATE_CHECK).toBe("false");
+  });
+  it("Disable while the first exit is pending prevents a fallback spawn", async () => {
+    const r = rig({ previous, handshake: async () => false, exitAfterMs: 100 });
+    const starting = r.runtime.enable();
+    await flush();
+    const stopping = r.runtime.disable();
+    await r.clock.advance(101);
+    await Promise.all([starting, stopping]);
+    expect(r.spawned).toHaveLength(1);
+    expect(r.runtime.ownedPid).toBeNull();
+  });
+
+  it("an early process exit starts the previous driver exactly once", async () => {
+    const r = rig({ previous, handshake: async ({ child }) => {
+      if (child.pid === 5000) child.exit();
+      return true;
+    } });
+    const status = await r.runtime.enable();
+    expect([status.available, r.spawned.length, r.runtime.ownedPid]).toEqual([true, 2, 5001]);
+  });
+  it("an unconfirmed exit or bad hash never starts another driver", async () => {
+    const stuck = rig({ previous, exitOnKill: false, handshake: async () => false });
+    const starting = stuck.runtime.enable();
+    await stuck.clock.advance(30_000);
+    expect((await starting).reasonCode).toBe("driver-stuck");
+    expect(stuck.spawned).toHaveLength(1);
+    const bad = rig({ previous, verifyExeIdentity: async () => ({ ok: false, reason: "mismatch" }) });
+    expect((await bad.runtime.enable()).reasonCode).toBe("driver-integrity");
+    expect(bad.spawned).toHaveLength(0);
+  });
+});
+
+it("a request for a previous tool retires only its own live generation", async () => {
+  const writes = [];
+  const previous = { driver: "c".repeat(64), cursor: "d".repeat(64), version: "0.73.7", contractVersion: "0.9.0" };
+  const r = rig({ previous, writeDescriptor: d => writes.push(d) });
+  await r.runtime.enable();
+  const request = generation => r.runtime.onHarnessMessage({ type: "murage:cua-previous", generation });
+  request("000000000000");
+  await r.clock.advance(1);
+  expect(r.killed).toEqual([]);
+  request(writes[0].generation);
+  await r.clock.advance(1);
+  expect(writes.map(d => d.driver.version)).toEqual(["0.87.0", "0.73.7"]);
+  expect(r.killed).toEqual([5000]);
+});
+
+it("Windows capabilities follow the running driver through fallback and Disable", async () => {
+  const { desktopCapabilities } = require("./capabilities.cjs");
+  const { WINDOWS_PREVIOUS } = await import("../shared/cua-driver-windows-pins.mjs");
+  const r = rig({ previous: WINDOWS_PREVIOUS });
+  const version = () => desktopCapabilities({
+    platform: "win32", localConnection: { mode: "windows-supervised", platform: "win32", ...r.runtime.getStatus() },
+  }).localComputer.driverVersion;
+  const ready = await r.runtime.enable();
+  const primary = version();
+  r.runtime.onHarnessMessage({ type: "murage:cua-previous", generation: ready.generation });
+  await r.clock.advance(1);
+  const fallback = version();
+  const off = r.runtime.disable();
+  await r.clock.advance(1);
+  await off;
+  expect([primary, fallback, version()]).toEqual(["0.87.0", "0.73.7", undefined]);
+});
+
+describe("the server waits for a driver only while Murage restarts it", () => {
+  const G = "000000000001";
+  const watched = async (over = {}) => {
+    const state = createHostGateState();
+    const r = rig({ ...over, port: { postMessage: (message) => state.onHostMessage(message) } });
+    await r.runtime.enable();
+    expect(state.liveGeneration).toBe(G);
+    return { r, state };
+  };
+  it("a driver that dies on its own starts no wait, and Disable afterwards leaves none", async () => {
+    const { r, state } = await watched();
+    r.spawned[0].child.exit();
+    await flush();
+    expect(r.spawn).toHaveBeenCalledTimes(1);
+    expect([state.withdrawnCause(G), state.restart]).toEqual(["restart", undefined]);
+    await r.runtime.disable();
+    expect(state.restart).toBeUndefined();
+  });
+  it("a restart is announced from the stop until the next driver is live", async () => {
+    const { r, state } = await watched({ exitAfterMs: 1_000 });
+    r.runtime.onHarnessMessage(messages.stuckMessage(G), {});
+    await flush();
+    expect([state.withdrawnCause(G), state.restart]).toEqual(["restart", G]);
+    await r.clock.advance(1_100);
+    expect([state.liveGeneration, state.restart]).toEqual(["000000000002", undefined]);
+  });
+  it("a restart that cannot stop the driver ends the wait", async () => {
+    const { r, state } = await watched({ exitOnKill: false });
+    r.runtime.onHarnessMessage(messages.stuckMessage(G), {});
+    await flush();
+    expect(state.restart).toBe(G);
+    await r.clock.advance(5_001);
+    expect([r.runtime.getStatus().reasonCode, state.restart]).toEqual(["driver-stuck", undefined]);
+  });
+  it("Disable ends the wait while no driver runs", async () => {
+    let checks = 0;
+    const { r, state } = await watched({ handshake: () => ++checks === 1 ? Promise.resolve(true) : new Promise(() => {}), verifyExeIdentity: () => checks === 0
+      ? Promise.resolve({ ok: true, identity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } }) : new Promise(() => {}) });
+    r.runtime.onHarnessMessage(messages.stuckMessage(G), {});
+    await r.clock.advance(1);
+    expect([r.runtime.ownedPid, state.restart]).toEqual([null, G]);
+    void r.runtime.disable();
+    expect(state.restart).toBeUndefined();
   });
 });

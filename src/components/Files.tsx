@@ -4,15 +4,17 @@ import { api } from "@/state/store";
 import { findTask } from "@/lib/task-window";
 import { useEnsureTask } from "@/lib/use-ensure-task";
 import { desktopSurfaceHeaders, ensureDesktopSurfaceSecret } from "@/lib/live-events";
-import { t } from "@/lib/i18n";
+import { t } from "@/lib/memory-words-pack";
 import { runNativeAction } from "@/lib/native-action-error";
 import { clickDownload } from "@/lib/save-file";
 import { activeSavedFilters, formatFileSize, type SavedFilters, type SavedVersionResult } from "@/lib/files-view";
 import type { Artifact, ArtifactKind, ArtifactPage, ArtifactPreview } from "../../shared/artifacts";
 import type { WorkspaceScopeRef } from "../../shared/workspace-files";
 import { ArtifactImageMedia } from "./ImageMedia";
+import "./ui/page-area.css";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
 import { trustedPreviewDocument, useSanitizerReady } from "@/lib/trusted-html";
+import { RestoreVersion } from "./files/RestoreVersion";
 import { WorkspaceFiles, type WorkspaceOpenInPane } from "./WorkspaceFiles";
 import { SandboxedFrame } from "./SandboxedFrame";
 
@@ -48,14 +50,14 @@ export function artifactPreviewHtml(content: string) {
   return trustedPreviewDocument(content);
 }
 
-export function ArtifactCard({ artifact, busy, onPreview, onDownload, onSource, onNativeAction, onOpenHere, onDelete, inline, inlineNote, compact }: {
+export function ArtifactCard({ artifact, busy, onRestored, onPreview, onDownload, onSource, onNativeAction, onOpenHere, onDelete, inline, inlineNote, compact }: {
   artifact: Artifact; busy?: boolean; compact?: boolean;
   /** SU08: removes this saved copy (never the original in the working folder). Offered in Files. */
   onDelete?: () => void;
   /** What Preview does. Absent when the card already shows the thing
    * (INLINE1): a card with the image, player or document in it offers no
    * Preview button at all. */
-  onPreview?: () => void; onDownload: () => void;
+  onRestored?: () => void; onPreview?: () => void; onDownload: () => void;
   onSource?: () => void; onNativeAction?: NativeAction;
   /** Open the WORKING file this saved version came from, beside the chat
    * (F4-T3). Offered only while the original is still current: the pane
@@ -90,6 +92,7 @@ export function ArtifactCard({ artifact, busy, onPreview, onDownload, onSource, 
         <summary aria-label={t("chatHeader.more")} aria-describedby={nameId} className="list-none cursor-pointer rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-2 focus-visible:outline-focus"><MoreHorizontal size={16} /></summary>
         <div className="absolute right-0 top-full z-20 mt-1 min-w-max rounded-xl border border-hairline/50 bg-card p-1 shadow-xl">
           <button type="button" className={menuItem} disabled={busy || !available} onClick={onDownload}><Download size={13} />{t("workspacePane.download")}</button>
+          <RestoreVersion artifact={artifact} api={api} disabled={busy} className={menuItem} onRestored={onRestored} />
           {onNativeAction && <>
             <button type="button" className={menuItem} disabled={busy || !available} onClick={() => native("open")}><FolderOpen size={13} />{t("filesWorkspace.openInApp")}</button>
             <button type="button" className={menuItem} disabled={busy || !available} onClick={() => native("reveal")}><FolderOpen size={13} />{t("filesWorkspace.showInFolder")}</button>
@@ -109,6 +112,7 @@ export function ArtifactCard({ artifact, busy, onPreview, onDownload, onSource, 
       {onPreview && artifact.kind !== "other" && <button className={button} disabled={busy || !available} onClick={onPreview}>Preview</button>}
       {onOpenHere && artifact.sourceState === "current" && <button className={button} data-pane-action="open-here" aria-label={t("workspacePane.openHereNamed", { name: artifact.relativePath })} onClick={onOpenHere}>{t("workspacePane.openHere")}</button>}
       <button className={button} disabled={busy || !available} onClick={onDownload}>Download</button>
+      <RestoreVersion artifact={artifact} api={api} disabled={busy} className={button} onRestored={onRestored} />
       {onSource && artifact.sourceConversationAvailable && <button className={button} onClick={onSource}>Source conversation</button>}
       {onNativeAction && <><button className={button} disabled={busy || !available} onClick={() => native("open")}>Open in app</button><button className={button} disabled={busy || !available} onClick={() => native("reveal")}>Show in folder</button></>}
       {onDelete && <button className={`${button} text-danger`} data-artifact-action="delete" disabled={busy} onClick={() => { if (window.confirm(`Delete the saved copy of ${artifact.name}? The original in the working folder is not touched.`)) onDelete(); }}>Delete</button>}
@@ -135,8 +139,8 @@ export function openedArtifactScope(
   return { botId: artifact.botId, threadId: artifact.threadId };
 }
 
-export function Files({ bots, initialBotId = "", initialThreadId = "", initialArtifactId, onClose, onSource, onNativeAction, onRevealFolder, onOpenInPane, onShowPane }: {
-  bots: FilesBot[]; initialBotId?: string; initialThreadId?: string; initialArtifactId?: string; onClose?: () => void;
+export function Files({ bots, initialQuery = "", initialBotId = "", initialThreadId = "", initialArtifactId, initialSavedEveryBot = false, onClose, onSource, onNativeAction, onRevealFolder, onOpenInPane, onShowPane }: {
+  bots: FilesBot[]; initialQuery?: string; initialBotId?: string; initialThreadId?: string; initialArtifactId?: string; initialSavedEveryBot?: boolean; onClose?: () => void;
   onSource?: (artifact: Artifact) => void | Promise<void>; onNativeAction?: NativeAction;
   onRevealFolder?: (scope: WorkspaceScopeRef) => void;
   /** Open one workspace file beside the chat (F4-T3); absent in a plain browser. */
@@ -146,13 +150,13 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
 }) {
   useSanitizerReady(); // markup made before the sanitizer loaded is empty: draw again when it arrives
   const [botId, setBotId] = useState(initialBotId), [threadId, setThreadId] = useState(initialThreadId);
-  const [query, setQuery] = useState(""), [draft, setDraft] = useState(""), [kind, setKind] = useState<ArtifactKind | "">("");
+  const [query, setQuery] = useState(initialQuery), [draft, setDraft] = useState(initialQuery), [kind, setKind] = useState<ArtifactKind | "">("");
   const [since, setSince] = useState(""), [until, setUntil] = useState("");
   // The bot/task pickers say which workspace is browsed AND, by default,
   // which conversation's saved versions are listed. "All saved files" widens
   // the saved list only; it never changes the workspace being browsed, so the
   // two halves of this surface can never disagree about where you are.
-  const [savedEveryBot, setSavedEveryBot] = useState(false);
+  const [savedEveryBot, setSavedEveryBot] = useState(initialSavedEveryBot);
   const [page, setPage] = useState(0), [revision, setRevision] = useState(0);
   const [result, setResult] = useState<ArtifactPage | null>(null), [preview, setPreview] = useState<ArtifactPreview | null>(null);
   const [focusedPreview, setFocusedPreview] = useState(Boolean(initialArtifactId));
@@ -226,14 +230,15 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
     setNotice(t(saved.pinnedRevision ? "filesWorkspace.saved" : "filesWorkspace.savedUnpinned", { name: saved.artifact.name }));
     setPage(0); setRevision(value => value + 1);
   };
-  return <section className={`${BOX_FRAME} mx-auto h-full w-full max-w-5xl bg-panel text-ink`} aria-labelledby="files-title">
+  return <section className={`${BOX_FRAME} lk-page-pane mx-auto h-full w-full max-w-5xl bg-panel text-ink`} aria-labelledby="files-title">
     <h1 id="files-title" className="sr-only">Files</h1>
     {/* A saved version opened on its own hides the list and its controls; the way out stays. */}
-    <BoxHead className="flex-wrap border-b border-hairline/40 px-4 py-3 sm:px-6"><h2 className="text-[22px] font-semibold">Files</h2><div className="flex flex-wrap gap-2">{!focusedPreview && onShowPane && scope && <button className={button} data-pane-action="show" onClick={() => onShowPane(scope)}>{t("workspacePane.showPane")}</button>}{!focusedPreview && <button className={button} disabled={busy} onClick={refresh}>Refresh</button>}{onClose && <button className={button} onClick={onClose}>Close Files</button>}</div></BoxHead>
-    <BoxBody className="p-4 sm:p-6">
+    <BoxHead className="flex-wrap"><h2 className="text-[22px] font-semibold">Files</h2><div className="flex flex-wrap gap-2">{!focusedPreview && onShowPane && scope && <button className={button} data-pane-action="show" onClick={() => onShowPane(scope)}>{t("workspacePane.showPane")}</button>}{!focusedPreview && <button className={button} disabled={busy} onClick={refresh}>Refresh</button>}{onClose && <button className={button} onClick={onClose}>Close Files</button>}</div></BoxHead>
+    <BoxBody>
     {focusedPreview && !preview && <div className="space-y-3"><p role="status" className="text-[13px]">{error ?? "Opening saved version…"}</p><button className={button} onClick={() => { rescopeOpened.current = false; setFocusedPreview(false); }}>{t("filesWorkspace.savedTitle")}</button></div>}
-    {preview && <section ref={previewPanel} role="region" aria-label="File preview" className="mb-5 rounded-xl border border-hairline p-3"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="break-words text-[15px] font-medium">{preview.artifact.name}</h2><div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={() => void download(preview.artifact)}>Download saved copy</button><button className={button} onClick={() => { setPreview(null); setFocusedPreview(false); }}>Close preview</button></div></div>
+    {preview && <section ref={previewPanel} role="region" aria-label="File preview" className="mb-5 rounded-xl border border-hairline p-3"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="break-words text-[15px] font-medium">{preview.artifact.name}</h2><div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={() => void download(preview.artifact)}>Download saved copy</button><RestoreVersion key={preview.artifact.id} artifact={preview.artifact} api={api} disabled={busy} className={button} onRestored={refresh} /><button className={button} onClick={() => { setPreview(null); setFocusedPreview(false); }}>Close preview</button></div></div>
       <p className="my-2 text-[12px] text-ink-secondary">{t("filesWorkspace.savedSubtitle")}</p>
+      {preview.artifact.sourceState === "changed" && <p className="text-[13px] text-ink-secondary">{t("ux.face-last3.kept")}</p>}
       {preview.mode === "html" && <><p className="my-2 text-[12px] text-ink-secondary">Protected preview: scripts, external resources and app access are blocked.</p><SandboxedFrame title={`Preview ${preview.artifact.name}`} sandbox="" referrerPolicy="no-referrer" html={artifactPreviewHtml(preview.content ?? "")} className="h-[420px] w-full rounded-lg bg-white" /></>}
       {preview.mode === "text" && <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words text-[12px]">{preview.content}</pre>}
       {preview.mode === "image" && <ArtifactImageMedia artifact={preview.artifact} content={preview.content} />}
@@ -246,10 +251,10 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
       <label className="text-[12px]">Task<select className={`${field} mt-1 w-full`} value={threadId} disabled={!bot} onChange={event => { rescopeOpened.current = false; setThreadId(event.target.value); setPage(0); setSavedEveryBot(false); setNotice(null); }}><option value="">All tasks</option>{taskOptions.map(task => <option key={task.threadId} value={task.threadId}>{task.title}</option>)}</select></label>
     </div>
     {notice && <p role="status" className="mt-3 text-[13px] text-ink-secondary">{notice}</p>}
-    <WorkspaceFiles scope={scope} scopeLabel={scopeLabel} refreshToken={revision} renderHtml={artifactPreviewHtml} onSaved={savedFromWorkspace} onRevealFolder={onRevealFolder} onOpenInPane={onOpenInPane} />
+    <WorkspaceFiles scope={scope} scopeLabel={scopeLabel} savedEveryBot={savedEveryBot} refreshToken={revision} renderHtml={artifactPreviewHtml} onSaved={savedFromWorkspace} onRevealFolder={onRevealFolder} onOpenInPane={onOpenInPane} />
     <section aria-labelledby="files-saved-title" className="mt-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 id="files-saved-title" className="text-[16px] font-semibold">{t("filesWorkspace.savedTitle")}</h2>
+        <h2 id="files-saved-title" className="text-[16px] font-semibold">{t(savedEveryBot ? "filesWorkspace.allBotsSaved" : "filesWorkspace.savedTitle")}</h2>
         <span className="text-[12px] text-ink-secondary">{t("filesWorkspace.savedSubtitle")}</span>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -275,7 +280,7 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
       {error && <p role="alert" className="my-3 text-[13px] text-danger">{error}</p>}
       {busy && <p role="status" className="my-3 text-[12px] text-ink-secondary">Checking files…</p>}
       {result && !result.items.length && !busy && <p className="py-6 text-[13px] text-ink-secondary">No saved files match these filters.</p>}
-      <div className="space-y-3">{result?.items.map(artifact => <ArtifactCard key={artifact.id} artifact={artifact} busy={busy} onPreview={() => void act(async () => setPreview(await api(`/api/artifacts/${artifact.id}/preview`) as ArtifactPreview))} onDownload={() => void download(artifact)} onSource={onSource ? () => void act(async () => { await onSource(artifact); }) : undefined} onNativeAction={onNativeAction ? nativeAction : undefined} onOpenHere={onOpenInPane ? () => onOpenInPane({ botId: artifact.botId, threadId: artifact.threadId }, artifact.relativePath, "preview") : undefined} onDelete={() => void remove(artifact)} />)}</div>
+      <div className="space-y-3">{result?.items.map(artifact => <ArtifactCard key={artifact.id} artifact={artifact} busy={busy} onRestored={refresh} onPreview={() => void act(async () => setPreview(await api(`/api/artifacts/${artifact.id}/preview`) as ArtifactPreview))} onDownload={() => void download(artifact)} onSource={onSource ? () => void act(async () => { await onSource(artifact); }) : undefined} onNativeAction={onNativeAction ? nativeAction : undefined} onOpenHere={onOpenInPane ? () => onOpenInPane({ botId: artifact.botId, threadId: artifact.threadId }, artifact.relativePath, "preview") : undefined} onDelete={() => void remove(artifact)} />)}</div>
       {result && <footer className="mt-4 flex items-center justify-between gap-3"><button className={button} disabled={busy || !page} onClick={() => setPage(value => value - 1)}>Previous</button><span className="text-[12px]">Page {page + 1} · {result.total} files</span><button className={button} disabled={busy || (page + 1) * result.pageSize >= result.total} onClick={() => setPage(value => value + 1)}>Next</button></footer>}
     </section>
     </div>

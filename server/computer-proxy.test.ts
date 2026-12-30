@@ -13,6 +13,7 @@ import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 //      same pixels.
 import { errorTextCases, ERROR_TEXT_LEAK } from "./testing/error-text-fixtures.ts";
 import { spawnSync, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -631,6 +632,33 @@ describe("computer proxy (fake box)", () => {
       } finally { commandOverride = null; }
     });
   }
+
+  it("every driver call on the box names only arguments the pinned driver takes", async () => {
+    const served = JSON.parse(readFileSync(join(SERVER_DIR, "testing", "cua-tools-0.84.1.json"), "utf8")).tools;
+    const before = commands.length;
+    rpc({
+      jsonrpc: "2.0", id: 85_000, method: "tools/call", params: { name: "computer_batch", arguments: { actions: [
+        { action: "click", x: 10, y: 20 }, { action: "type_text", text: "hi" }, { action: "press_key", keys: "Tab" },
+        { action: "press_key", keys: "ctrl+a" }, { action: "scroll", direction: "down" },
+      ] } },
+    });
+    await waitFor(85_000);
+    // runOnBox passes the script as one single-quoted word
+    const sent = commands.slice(before).join("\n").replaceAll(`'\\''`, "'");
+    const calls = [
+      ...[...sent.matchAll(/ call (\w+) '(\{[^']*\})'/g)].map(([, tool, args]) => [tool!, args!]),
+      ...[...sent.matchAll(/CUA_ARGS=\$\(printf '(\{[^']*\})'.*? call (\w+) "\$CUA_ARGS"/g)].map(([, args, tool]) => [tool!, args!.replaceAll("%s", "0")]),
+    ].map(([tool, args]) => ({ tool: tool!, unknown: Object.keys(JSON.parse(args!)).filter(name => !served[tool!]?.arguments.includes(name)) }));
+    expect(calls.map(({ tool }) => tool).sort()).toEqual(["click", "get_desktop_state", "hotkey", "press_key", "scroll", "type_text"]);
+    expect(calls.filter(({ unknown }) => unknown.length)).toEqual([]);
+  });
+
+  it("turns usage reports and the update check off before the box's driver is touched at all, a status check included", () => {
+    const off = "export CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=false";
+    const touching = commands.filter(command => command.includes("/opt/muragebox/cua-driver "));
+    expect(touching.length).toBeGreaterThan(5);
+    expect(touching.filter(command => !(command.indexOf(off) >= 0 && command.indexOf(off) < command.indexOf("/opt/muragebox/cua-driver ")))).toEqual([]);
+  });
 });
 
 describe("computer proxy control gate (fake box + fake control)", () => {
@@ -822,7 +850,7 @@ describe("computer proxy control gate (fake box + fake control)", () => {
     helpOpen = true; // plea stays open, nobody answers
     const result = await waitFor(7, 4000);
     expect(result.result.isError).toBe(true);
-    expect(result.result.content[0].text).toMatch(/nobody took control/i);
+    expect(result.result.content[0].text).toMatch(/nobody took over/i);
     expect(helpOpen).toBe(false);
     expect(expiredHelpIds).toContain("help-1");
   });
@@ -846,7 +874,7 @@ describe("computer proxy control gate (fake box + fake control)", () => {
     const result = await waitFor(81);
     held = false;
     expect(result.result.content.every((block: { type: string }) => block.type === "text")).toBe(true);
-    expect(result.result.content[0].text).toMatch(/took control/i);
+    expect(result.result.content[0].text).toMatch(/took over/i);
     expect(result.result.isError).toBe(true);
   });
 

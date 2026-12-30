@@ -126,6 +126,13 @@ describe("the bar lists the server's five phases", () => {
     expect(html.match(/aria-current="step"/g) ?? []).toHaveLength(1);
   });
 
+  it("strikes the full visible Flux Router label when the step was passed over", () => {
+    const html = render(view({ hello: "done", detect: "done", flux: "skipped" }));
+    const pill = html.match(/<li [^>]*data-mark="skipped"[^>]*>.*?<\/li>/)?.[0];
+    expect(pill).toContain("line-through");
+    expect(pill).toContain(`>${labelFor("flux")}<span class="sr-only">, ${FIRST_RUN_PHASES.state.skipped}`);
+  });
+
   it("builds the list from the view and never from a list of its own", () => {
     // A hard-coded step list here would go stale the moment the server's
     // did, and would be able to claim progress the workspace has not earned.

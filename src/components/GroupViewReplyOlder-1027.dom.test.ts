@@ -21,8 +21,9 @@ vi.mock("@/state/store", async original => ({
 vi.mock("./PendingApprovalQueue", () => ({ PendingApprovalQueue: () => null }));
 vi.mock("./PushToTalk", () => ({ PushToTalk: () => null, browserPushToTalkFacts: () => ({}) }));
 
-import { initialState, type Group } from "@/state/store";
-import { readComposerDraft, setComposerDraftReply, setComposerDraftText, setDraftSubject } from "@/lib/drafts";
+import { httpNow } from "@/state/test-origins";
+import { initialState, reducer, type Group } from "@/state/store";
+import { persistDraft, readComposerDraft, setComposerDraftReply, setComposerDraftText, setDraftSubject } from "@/lib/drafts";
 import { installDOMHarness, mount } from "@/testing/dom-harness";
 import { GroupView } from "./GroupView";
 import { ChatView } from "./ChatView";
@@ -71,6 +72,8 @@ const otherTab = (patch: Record<string, unknown>) => {
 async function reopen(id: string, view: Parameters<typeof mount>[0]) {
   setComposerDraftReply(id, "m-old");
   setComposerDraftText(id, "What about Friday?");
+  // saved and checked: an edit still on its way stands against what another tab writes, and the owner is asked which to keep
+  await persistDraft(id);
   await flush();
   mount(view);
   await flush();
@@ -150,4 +153,45 @@ it.each([["another message", "m-other", "Lead"], ["no message", undefined, ""]] 
   // the next press sends what is shown now
   await enter(); await sent();
   expect(sends()[0].replyToId).toBe(reply);
+});
+
+it.each(["Enter", "the button"])("a send that waits for the quoted message says why after %s, and the line goes when it is read", async (how) => {
+  let found = (_: unknown) => {};
+  read = () => new Promise(resolve => { found = resolve; });
+  await reopen(DRAFT, createElement(GroupView, { group: room }));
+  const why = () => document.querySelector('[data-reply-unread]')?.textContent ?? "";
+  expect(why()).toBe("");
+  if (how === "Enter") await enter(); else { await act(async () => { sendButton().click(); }); await flush(); }
+  expect(why()).toBe("Not sent yet: the message you are replying to has not loaded. Your words are still here. Wait a moment, or cancel the reply and send.");
+  expect(sends()).toEqual([]);
+  await act(async () => { found({ messages: [older] }); }); await flush();
+  expect(why()).toBe("");
+});
+
+it("a numbered room switch shows saved words and the temporary notice", async () => {
+  const threadId = "garden";
+  const saved = { ...recent, seq: 1, text: "Plant the marigolds" };
+  const notice = { id: "notice", parentId: saved.id, at: 3, role: "bot", kind: "activity", murageLine: true, unstored: true,
+    tool: { name: "error: Your disk is almost full. Free some space to make changes again.", ok: false } } as const;
+  const switched = { ...room, threadId, messages: [saved, notice], newestSeq: 1, hasMore: false };
+  const show = () => createElement(GroupView, { group: fixture.state.groups[0] });
+  const view = mount(show());
+  fixture.state = reducer(fixture.state, { type: "groupPatched", group: switched, origin: httpNow });
+  view.rerender(show()); await flush();
+  const text = () => view.container.textContent ?? "";
+  expect(text()).toContain(saved.text);
+  expect(text()).toContain("Your disk is almost full");
+  expect(fixture.state.groups[0].tail).toBe(1);
+  fixture.state = reducer(fixture.state, { type: "messageRetracted", threadId, messageId: notice.id });
+  view.rerender(show()); await flush();
+  expect(text()).not.toContain("Your disk is almost full");
+  expect(text()).toContain(saved.text);
+  fixture.state = reducer(fixture.state, { type: "messageAdded", threadId, message: notice, newestSeq: 1 });
+  view.rerender(show()); await flush();
+  expect(text()).toContain("Your disk is almost full");
+  const { unstored: _, ...stored } = notice;
+  fixture.state = reducer(fixture.state, { type: "messageAdded", threadId, message: { ...stored, seq: 2 }, newestSeq: 2 });
+  view.rerender(show()); await flush();
+  expect(text().match(/Your disk is almost full/g)).toHaveLength(1);
+  expect(fixture.state.groups[0].tail).toBe(2);
 });

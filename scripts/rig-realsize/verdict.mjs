@@ -25,7 +25,7 @@ export const GATE = {
   dispatchRevoked: /context revoked during dispatch/,
   dispatchFailed: /dispatch preparation failed|Murage couldn't start this reply|could not set up its turn/,
   retainedFenceRefused: /\[memory\] retained fence refused/,
-  stoppedNoContext: /I stopped this turn because (?:some of its context is no longer available|it grew past a safety limit)/,
+  stoppedNoContext: /I stopped this turn because (?:some of its context is no longer available|it grew past a (?:safety )?limit)/,
   replyWithheld: /the reply is still being checked against earlier memory/,
   ownerMountLost: /\[mount-relay\] mount unavailable/,
 };

@@ -5,12 +5,12 @@ import { fileDisplayOf } from "../shared/file-display.ts";
 import { hermesProfileCarry } from "../shared/hermes-profile-name.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync, writeSync } from "./counted-fs.ts";
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_LISTED_SKIPS, MAX_RESTORABLE_PATH_BYTES, type BackupSkipReason } from "../shared/backup-limits.ts";
 import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { InstallationSnapshotError, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
+import { InstallationSnapshotError, mkdtempLongSync, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
 import { assertInstallationRecords } from "./installation-record-validation.ts";
 import { claimCopyScratch } from "./settle-copy.ts";
 import { safeBackupProgress, type BackupProgressReport } from "../shared/backup-progress.mjs";
@@ -24,7 +24,7 @@ import { classifyDataDirEntryForBackup, DATA_DIR_RECORDS, classifyDataDirEntry }
 // name that list does not know).
 const JSON_COMPONENTS = new Set(DATA_DIR_RECORDS);
 const isProjectedRecord = (path: string) => JSON_COMPONENTS.has(path) || classifyDataDirEntry(path)?.backup === "record";
-const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch", "webRead"] as const;
+const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "automationsPaused", "spend", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch", "webRead"] as const;
 type JsonObject = Record<string, unknown>;
 function object(value: unknown): value is JsonObject { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function fail(code: string, path?: string): never { throw new InstallationSnapshotError(code, path ? { path } : undefined); }
@@ -85,24 +85,23 @@ export function portableSpelling(name: string): string {
   return out;
 }
 
-/** Folders a bot's tools rebuild on demand: package installs, virtual
- * environments, compiler and framework caches. Left out of backups (and
- * listed), so a bot's ordinary `npm install` can neither fill the backup nor
- * push it past its file limit. Any folder a tool marked as its cache (a
- * CACHEDIR.TAG with the standard signature: Rust's target/, many tool caches)
- * is treated the same way. A Python virtual environment under any other name
- * is a folder of work: only the files its packages list as theirs stay out. */
-export const REBUILDABLE_FOLDERS: ReadonlySet<string> = new Set([
-  "node_modules", ".pnpm-store", ".yarn-cache", ".npm", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-  ".tox", ".nox", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".vite", ".angular", ".gradle",
-]);
-// A folder named .cache is not on the list (MAIN-RULING :32552 (8)): an owner project's .cache can hold the owner's own files. A tool's
-// cache inside it that carries CACHEDIR.TAG is still left out.
-function rebuildableFolder(absolute: string, name: string, workRoot: boolean): boolean {
-  if (REBUILDABLE_FOLDERS.has(name)) return true;
-  // A bot's own folder and a task's folder are never one tool's cache, whatever a tool left in them.
-  // An environment is walked (environmentFiles), also when its tool marked it as a cache.
-  return !workRoot && !isFile(join(absolute, "pyvenv.cfg")) && isCacheTag(join(absolute, "CACHEDIR.TAG"));
+/** A name alone says nothing about who made a folder. Walk Python
+ * environments too, keeping the files their installers cannot account for. */
+export function rebuildableFolder(absolute: string, stored: string): boolean {
+  if (WORK_ROOT.test(stored) || isFile(join(absolute, "pyvenv.cfg"))) return false;
+  if (isCacheTag(join(absolute, "CACHEDIR.TAG"))) return true;
+  if (basename(absolute) !== "node_modules") return false;
+  const manifest = join(dirname(absolute), "package.json");
+  try {
+    const stat = lstatSync(manifest);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return false;
+    const project = JSON.parse(readFileSync(manifest, "utf8"));
+    return ["dependencies", "devDependencies", "optionalDependencies"].some(field => {
+      const list = project?.[field];
+      return list && typeof list === "object" && !Array.isArray(list) &&
+        Object.entries(list).some(([name, version]) => name && typeof version === "string" && version.trim());
+    });
+  } catch { return false; }
 }
 /** https://bford.info/cachedir/: only a tag that begins with this marks a cache; an owner's file of that name does not. */
 const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
@@ -164,9 +163,32 @@ export function projectWebReadPermission(webSearch: unknown, webRead: unknown, i
   return { enabled: stored !== false && legacy !== false };
 }
 
+// The monthly reminder is an owner choice. Account identities and provider refusals belong to the old sign-in.
+export function projectOwnerPreferences(config: JsonObject, invalid: "INVALID_CONFIG_COMPONENT" | "INVALID_RESTORE_CONFIG"): JsonObject {
+  const { settingsDefaultMode, automationsPaused, spend } = config;
+  const prefs: JsonObject = {};
+  if (settingsDefaultMode !== undefined) {
+    if (settingsDefaultMode !== "simple" && settingsDefaultMode !== "advanced") fail(invalid);
+    prefs.settingsDefaultMode = settingsDefaultMode;
+  }
+  if (automationsPaused !== undefined) {
+    if (typeof automationsPaused !== "boolean") fail(invalid);
+    prefs.automationsPaused = automationsPaused;
+  }
+  if (object(spend) && spend.monthlyLimitUsd !== undefined) {
+    const limit = spend.monthlyLimitUsd;
+    if (limit !== null && !(typeof limit === "number" && limit > 0 && limit <= 1_000_000)) fail(invalid);
+    prefs.spend = { monthlyLimitUsd: limit };
+  }
+  return prefs;
+}
+
 function projectConfig(value: unknown, omit: (path: string, reason: string) => void): JsonObject {
   if (!object(value)) fail("INVALID_CONFIG_COMPONENT");
-  const projected: JsonObject = {};
+  const projected = projectOwnerPreferences(value, "INVALID_CONFIG_COMPONENT");
+  if (object(value.spend)) for (const key of Object.keys(value.spend)) {
+    if (key !== "monthlyLimitUsd") omit(`config.json/spend/${key}`, "Account or runtime state excluded");
+  }
   const webSearch = projectWebSearchPermission(value.webSearch, "INVALID_CONFIG_COMPONENT");
   if (webSearch) projected.webSearch = webSearch;
   const webRead = projectWebReadPermission(value.webSearch, value.webRead, "INVALID_CONFIG_COMPONENT");
@@ -200,10 +222,6 @@ function projectConfig(value: unknown, omit: (path: string, reason: string) => v
   if (value.hermesProfilesPinned !== undefined) {
     if (typeof value.hermesProfilesPinned !== "boolean") fail("INVALID_CONFIG_COMPONENT");
     projected.hermesProfilesPinned = value.hermesProfilesPinned;
-  }
-  if (value.settingsDefaultMode !== undefined) {
-    if (value.settingsDefaultMode !== "simple" && value.settingsDefaultMode !== "advanced") fail("INVALID_CONFIG_COMPONENT");
-    projected.settingsDefaultMode = value.settingsDefaultMode;
   }
   if (value.language !== undefined) {
     if (typeof value.language !== "string") fail("INVALID_CONFIG_COMPONENT");
@@ -334,7 +352,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
   const maxFiles = options.maxFiles ?? MAX_BACKUP_FILES;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BACKUP_BYTES || !Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > MAX_BACKUP_FILES) fail("INVALID_SNAPSHOT_LIMITS");
     if (!lstatSync(root).isDirectory()) fail("INSTALLATION_MISSING");
-    const stage = mkdtempSync(join(parent, ".murage-state-snapshot-"));
+    const stage = mkdtempLongSync(join(parent, ".murage-state-snapshot-"));
     // the stage lives on in the caller until the archive is written: claimed, so that write's own scratch sweep leaves it alone
     claimCopyScratch(stage);
     let published = false;
@@ -473,7 +491,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         return;
       }
       if (before.isDirectory()) {
-        if (depth > 0 && bot && rebuildableFolder(absolute, basename(absolute), WORK_ROOT.test(portable(source)))) {
+        if (depth > 0 && bot && rebuildableFolder(absolute, portable(source))) {
           if (!packageFolders.some(folder => absolute.startsWith(folder + sep))) skip(source, "rebuildable");
           return;
         }

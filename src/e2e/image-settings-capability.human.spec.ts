@@ -119,13 +119,13 @@ async function openApp(page: Page) {
   await expect(page.getByRole("button", { name: "App settings", exact: true }).first()).toBeVisible({ timeout: 60_000 });
 }
 async function openSettings(page: Page, section: string) {
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  if (!(await dialog.count())) await page.getByRole("button", { name: "App settings", exact: true }).first().click();
-  await expect(dialog).toBeVisible();
-  const entry = dialog.getByRole("navigation").getByRole("button", { name: section, exact: true });
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  if (!(await settings.count())) await page.getByRole("button", { name: "App settings", exact: true }).first().click();
+  await expect(settings).toBeVisible();
+  const entry = settings.getByRole("navigation").getByRole("button", { name: section, exact: true });
   await entry.click();
   await expect(entry).toHaveAttribute("aria-current", "page");
-  return dialog;
+  return settings;
 }
 /** The same locator the user smoke reads (user-smoke-0152.human.spec.ts, feature 6). */
 function imageRegion(settings: Locator) {
@@ -148,6 +148,7 @@ test("a keyless install has no image connection, and claims no model capability"
 test("a Flux Router key added in Settings → Models makes Image generation state create-and-edit", async ({ page }) => {
   await openApp(page);
   const settings = await openSettings(page, "Models & engines");
+  await settings.getByRole("button", { name: "Connect Flux Router", exact: true }).click();
   const field = settings.getByLabel("Flux Router key", { exact: true });
   // A Flux Router key is sk-flux- and at least 16 more characters
   // (src/lib/flux-key-paste.ts); anything else is refused before it is saved.
@@ -182,7 +183,7 @@ test("an OpenAI image key states create-and-edit, and switching connections swit
   const connection = images.getByRole("combobox", { name: "Image connection" });
   await expect(connection.locator("option", { hasText: "OpenAI image key" })).toHaveCount(1);
   await connection.selectOption({ label: "OpenAI image key" });
-  await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2");
+  await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-2.6-flare");
   const line = images.locator("[data-image-capability]");
   await expect(line).toHaveAttribute("data-image-capability", "edits");
   // Image generation v2: OpenAI edits take up to 16 references (was 4).
@@ -191,7 +192,7 @@ test("an OpenAI image key states create-and-edit, and switching connections swit
   await shot(images, "03-openai-creates-and-edits");
 
   await expect(images.getByText(/^Images use OpenAI image key, with that connection’s account\. /)).toBeVisible();
-  await connection.selectOption({ label: "Flux Router" });
+  await connection.selectOption({ label: "Flux Router · Flux credit" });
   // Both connections now create and edit, so the switch shows in the model
   // and the connection named for the account (D13 copy, 4a7c66b3). Was:
   //   toHaveValue("flux-image-gpt2");
@@ -214,7 +215,7 @@ test("every image-capable key saved in Models is an image connection", async ({ 
   const images = imageRegion(await openSettings(page, "Search, images and dictation"));
   await images.scrollIntoViewIfNeeded();
   const connection = images.getByRole("combobox", { name: "Image connection" });
-  for (const label of ["Flux Router", "OpenAI image key", "OpenAI", "xAI", "OpenRouter", "Google"]) await expect(connection.locator("option", { hasText: new RegExp(`^${label}$`) })).toHaveCount(1);
+  for (const label of ["Flux Router · Flux credit", "OpenAI image key", "OpenAI", "xAI", "OpenRouter", "Google"]) await expect(connection.locator("option", { hasText: new RegExp(`^${label}$`) })).toHaveCount(1);
   await connection.selectOption({ label: "Google" });
   await expect(images.getByRole("combobox", { name: "Image model" })).toHaveValue("gemini-3.1-flash-image");
   await expect(images.locator("[data-image-capability]")).toHaveAttribute("data-image-capability", "edits");

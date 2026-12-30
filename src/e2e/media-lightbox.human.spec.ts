@@ -140,7 +140,10 @@ const callerBot=${JSON.stringify(callerBot)};
 if(location.search.includes('callers'))globalThis.__callerStore={state:{...initialState,bots:[callerBot],hydrated:true},dispatch:()=>{},flushBotPatches:async()=>{},refreshInstances:async()=>{}};
 function CallerProof(){const [phase,setPhase]=React.useState(0);const message={id:'stored',role:'bot',kind:'text',text:'![Stored chat](outputs/plot.png)',at:1};
 const messages=phase===0?[message]:phase===1?[message,{id:'human',role:'user',kind:'text',text:'Next picture',at:2}]:[message,{id:'human',role:'user',kind:'text',text:'Next picture',at:2},{...message,id:'popping',text:'![Popping chat](outputs/plot.png)',at:3}];
-return h('section',{'data-testid':'caller-chat',style:{height:800}},h('button',{onClick:()=>setPhase(1)},'Start fixture turn'),h('button',{onClick:()=>setPhase(2)},'Finish fixture turn'),h(ChatView,{bot:{...callerBot,messages,busy:phase===1,activity:phase===1?'thinking':'idle',activeLeafId:null}}));}
+const busy=phase===1,activity=busy?'thinking':'idle';
+// The chat reads the turn from its own thread, as the server sends it.
+const tasks=(callerBot.tasks??[]).map(task=>task.threadId===callerBot.threadId?{...task,busy,activity}:task);
+return h('section',{'data-testid':'caller-chat',style:{height:800}},h('button',{onClick:()=>setPhase(1)},'Start fixture turn'),h('button',{onClick:()=>setPhase(2)},'Finish fixture turn'),h(ChatView,{bot:{...callerBot,messages,busy,activity,tasks,activeLeafId:null}}));}
 
 function FilesModal(){const ref=React.useRef(null);const [open,setOpen]=React.useState(false);
   React.useEffect(()=>{if(open&&!ref.current?.open)ref.current?.showModal();},[open]);
@@ -338,7 +341,7 @@ for (const skin of ["light", "dark"]) for (const [width, height] of [[390, 844],
   });
 }
 
-test("reduced motion removes the dialog animation and the thumbnail zoom", async ({ page }) => {
+test("the lightbox stays still and reduced motion removes the thumbnail zoom", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page);
   const thumb = page.getByRole("button", { name: "Preview attached image portrait-1.png" });
@@ -354,7 +357,9 @@ test("reduced motion removes the dialog animation and the thumbnail zoom", async
   const panel = lightbox(page).locator(":scope > div");
   expect(await panel.evaluate((node) => getComputedStyle(node).animationName)).toBe("none");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  expect(await panel.evaluate((node) => getComputedStyle(node).animationName)).not.toBe("none");
+  expect(await panel.evaluate((node) => getComputedStyle(node).animationName)).toBe("none");
+  await expect.poll(() => thumb.locator("img").evaluate((img) => parseFloat(getComputedStyle(img).transitionDuration)))
+    .toBeGreaterThan(0.00001);
 });
 
 test("a remote image waits for a click and a local path is never requested", async ({ page }) => {

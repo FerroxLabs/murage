@@ -6,11 +6,15 @@ icon: CalendarClock
 
 ## Routines
 
-A routine runs a bot once or on a schedule you choose. Open **Routines** in the sidebar to see every routine on a calendar (day, three-day or week view, filtered by bot), or open **Bot settings → Routines** for that bot's own. Each run uses the bot's model, tools and computer.
+A routine runs a bot once or on a schedule you choose. Open **Routines** in the sidebar to see every routine on a calendar (day, three-day or week view, filtered by bot), or open **Bot settings → Routines** for that bot's own. When you ask a bot to set up a routine, its active chat receives your instructions. Check the setup model before you send. If the chat is on a temporary backup, you’ll also see which model it will use after the limit resets. If the routine uses a different model, you’ll see both.
+
+A routine uses the model saved in Bot settings when the run starts. Changing the model in a chat affects only that chat, even in the routine’s conversation. A Cloud run uses the Box runner’s default model. A backup model can take over at a plan limit if you enabled it for routines.
 
 <ProductScreenshot name="docs-automations" alt="An empty Murage routines calendar ready for its first schedule" caption="Review work across a day, three-day, or week view and filter by bot." />
 
 Run receipts distinguish queued, active, waiting on you, completed, missed, failed, and cancelled work. Murage must be running when a local routine becomes due.
+
+If Fuigo cannot connect to the model before work starts, it tries again automatically. If the run still fails, check the reason and any steps already taken before you press **Retry**. A manual retry starts a new run.
 
 ## One conversation per routine
 
@@ -24,7 +28,7 @@ To keep results out of chat, open the routine editor and set **Advanced → Send
 
 ## Routine approval level
 
-Each routine runs at its own approval level: Ask first, Automatic, Auto or No limits. Set it in the routine editor under **Advanced → Approvals for this routine**, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.
+Each routine runs at its own approval level: Ask first, Full access, Auto or No limits. Set it in the routine editor under **Advanced → Approvals for this routine**, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.
 
 A routine you have not set shows "Same as (bot name)" and follows its bot's level at the moment each run starts. So a bot on No limits no longer stops its own routines to ask. The routine's conversation, its editor and its approval cards all show the level that actually applies. At Ask first and Auto, reading your keys always asks.
 

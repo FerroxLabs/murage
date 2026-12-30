@@ -11,6 +11,7 @@ import { expect, it } from 'vitest';
 import { BROWSER_CHECKING_REASON, BROWSER_UNAVAILABLE_PREFIX, browserUnavailableActivityName } from '../shared/browser-unavailable.ts';
 import { replyHiddenFromBots } from './memory/revoke-commit.ts';
 import { proofWorld } from './session-proof-world.ts';
+import { toolsLoadingRow } from './testing/tools-loading-row.ts';
 import { TURN_INTERRUPTED_NOTE } from './turn-outcome.ts';
 import { engineLimitLine } from '../shared/web-read-routing.ts';
 import { imagesLeftOutCount } from '../shared/images-left-out.ts';
@@ -102,7 +103,7 @@ it.each(['before', 'after', 'queued', 'batch', 'prebind'])('a server killed whil
     if (timing === 'before') expect(recovered()).toBe(false);
     if (timing === 'queued') {
       await expect.poll(async () => {
-        const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=10`);
+        const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=200`);
         const index = page.messages.findIndex((m: { text?: string }) => m.text === next);
         return index >= 0 && page.messages.slice(index + 1).some((m: { role: string; kind: string }) => m.role === 'bot' && m.kind === 'text');
       }, { timeout: 45_000 }).toBe(true);
@@ -113,7 +114,9 @@ it.each(['before', 'after', 'queued', 'batch', 'prebind'])('a server killed whil
     expect(after.filter(prompt => inputs.some(text => prompt.includes(text)))).toEqual([]);
     // An isolated queued send can reset its native session at boot and replay the transcript.
     if (timing !== 'queued') expect(w.session(bot.threadId)).toBe(old);
-    const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=10`);
+    // The whole chat: every engine start adds its own row, so a short newest page can end after the first typed line.
+    const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=200`);
+    expect(page.hasMore).toBeFalsy();
     for (const text of inputs) {
       const original = page.messages.find((m: { text?: string }) => m.text === text);
       expect(original).toBeTruthy();
@@ -209,7 +212,7 @@ it.each(['note', 'checking'])('a server killed after a browser note of a turn no
     // no answer yet: the end of the thread is the browser note written after the input
     const before = await page(bot.threadId), input = before.find(row => row.text === killed)!;
     expect(browserNote(before.find(row => row.parentId === input.id))).toBe(true);
-    expect(before.slice(before.indexOf(input) + 1).every(browserNote)).toBe(true);
+    expect(before.slice(before.indexOf(input) + 1).filter(row => !toolsLoadingRow(row)).every(browserNote)).toBe(true);
     if (mode === 'checking') expect(prompts().filter(prompt => prompt.includes(killed))).toEqual([]);
     w.fixture.child.kill('SIGKILL');
     await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');

@@ -119,6 +119,7 @@ describe("team library", () => {
       "https://raw.githubusercontent.com/acme/team/main/team.emberteam.json",
     ]);
     expect(() => githubManifestUrls("http://example.com/team.json")).toThrow("public HTTPS GitHub");
+    expect(() => githubManifestUrls("https://github.com/acme/team%zz")).toThrow("Enter a valid GitHub URL");
     expect(() => githubManifestUrls("https://github.com/acme/team/blob/main/run.sh")).toThrow("Markdown playbook");
   });
 

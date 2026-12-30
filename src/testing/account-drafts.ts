@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Profiler, act, createElement as h } from "react";
 import { vi } from "vitest";
-import type { Action, Bot, Group } from "../state/store";
+import type { Action, AppState, Bot, Group } from "../state/store";
+import { TERMS_VERSION } from "../../shared/terms";
 import { mount } from "./dom-harness";
 
 export const A = crypto.randomUUID(), B = crypto.randomUUID();
@@ -23,6 +24,7 @@ export async function flush(ms = 0) {
 class Stream {
   static latest: Stream;
   onopen?: () => void;
+  onerror?: () => void;
   onmessage?: (event: { data: string; lastEventId: string }) => void;
   seq = 0;
   constructor() { Stream.latest = this; }
@@ -85,7 +87,8 @@ export function browser() {
     if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
     if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
     if (path.includes("/api/bots?view=sidebar")) return Response.json({ bots: [bot], groups: [group], pendingSends: device.pendingSends });
-    if (path.endsWith("/session")) return Response.json({ device: { name: "Fixture" } });
+    if (path.endsWith("/session")) return device.revoked ? new Response(null, { status: 401 }) : Response.json({ device: { name: "Fixture" } });
+    if (path.endsWith("/api/terms")) return Response.json({ accepted: true, version: TERMS_VERSION });
     if (path.endsWith("/session/device") && init?.method === "DELETE") {
       device.deletes++;
       return new Response(null, { status: 204 });
@@ -103,6 +106,10 @@ export function browser() {
 
   const device = {
     pendingSends: undefined as Record<string, object[]> | undefined,
+    /** Another window signed this device out: the door answers 401 from now on. */
+    revoked: false,
+    /** The page behind the terms gate, as the app mounts it. */
+    gated: false,
     posts, retries, intake, lookups, deletes: 0, signedOut, surface: "remote", email: "",
     /** The value GET /api/forget-stamp answers; a test sets a new one to stand for a Forget. */
     forgetStamp: "fixture-forget-stamp-1" as string | null,
@@ -123,9 +130,10 @@ export function browser() {
     async open(subject?: string, kind: "bot" | "group" = "bot", layout: "compact" | "full" | "starter" = "compact") {
       const start = registrations.mock.calls.length;
       vi.resetModules();
-      const [{ StoreProvider, useStore }, { Composer }, { RemoteSignOut }, drafts, native, { StarterProfiles }] = await Promise.all([
+      const [{ StoreProvider, useStore, useStreaming }, { Composer }, { RemoteSignOut }, drafts, native, { StarterProfiles }, { TermsGate }] = await Promise.all([
         import("../state/store"), import("../components/Composer"), import("../components/RemoteSignOut"),
         import("../lib/drafts"), import("../lib/native-shell"), layout === "starter" ? import("../components/StarterProfiles") : { StarterProfiles: () => null },
+        device.gated ? import("../components/TermsGate") : { TermsGate: undefined },
       ]);
       await native.nativeHello();
       const pending = deferred<ReturnType<typeof config>>();
@@ -155,7 +163,10 @@ export function browser() {
           h("output", null, reply.replyTo?.text),
           h(Composer, { ...conversation, compact: layout === "full" ? undefined : { placeholder: "Message", sendLabel: "Send" } }));
       }
-      const view = mount(h(Profiler, { id: "draft", onRender: record }, h(StoreProvider, null, h(Page))));
+      // Beside the gate, as the app has it too: what the store itself still holds.
+      let held: { state: AppState; stream: unknown };
+      const Held = () => { held = { state: useStore().state, stream: useStreaming() }; return null; };
+      const view = mount(h(Profiler, { id: "draft", onRender: record }, h(StoreProvider, null, TermsGate ? h(TermsGate, null, h(Page)) : h(Page), h(Held))));
       await act(async () => {
         // The bot composer always mounts this lazy card, including in the compact layout.
         if (kind === "bot") await import("../components/SpendPauseCard");
@@ -242,6 +253,19 @@ export function browser() {
         },
         text: () => field().value,
         messages: () => messages,
+        /** The store's own copy, whether or not the page is still mounted. */
+        held: () => held,
+        async say(text: string, threadId = "main") {
+          await act(async () => {
+            events.send({ kind: "message", threadId, message: { id: "said-" + events.seq, at: 2, kind: "text", role: "bot", text } });
+            events.send({ kind: "runtime", event: { type: "content.delta", threadId, turnId: "t", streamKind: "assistant_text", delta: text + " live" } });
+          });
+          await flush(100);
+        },
+        /** Any frame of the server's event stream. */
+        async frame(payload: object) { await act(async () => { events.send(payload); }); await flush(100); },
+        /** Another window signed this device out, and this one's connection ends. */
+        async revoke() { device.revoked = true; await act(async () => { events.onerror?.(); }); await flush(100); },
         rows: () => [...view.container.querySelectorAll("[data-queued-row]")].map(row => row.textContent),
         async storageChanges(before: Record<string, string>) {
           await act(async () => {

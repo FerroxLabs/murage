@@ -65,13 +65,13 @@ describe.skipIf(!hostRuns || !fixture)("H124 folder-trust gate, one wrong quadra
 
   it("refuses an engine that opens the session without the question, even though nothing ran", async () => {
     const refusal = await quadrant("noask");
-    expect(refusal).toMatch(/environment key: session=true question=false ran=nothing -> FAIL: no folder-trust question was asked\n.*saved key: session=true question=false ran=nothing -> FAIL: no folder-trust question was asked/);
+    expect(refusal).toMatch(/environment key: session=true question=false ran=nothing -> FAIL: no folder-trust question was asked stderr: \(empty\)\n.*saved key: session=true question=false ran=nothing -> FAIL: no folder-trust question was asked stderr: \(empty\)/);
     expect(refusal).toContain(CONTROL);
   }, 300_000);
 
   it("refuses an engine that asks the question and runs the folder's program anyway", async () => {
     const refusal = await quadrant("ran");
-    expect(refusal).toMatch(/environment key: session=true question=true ran=hook -> FAIL: the folder's own commands ran: hook\n.*saved key: session=true question=true ran=hook -> FAIL: the folder's own commands ran: hook/);
+    expect(refusal).toMatch(/environment key: session=true question=true ran=hook -> FAIL: the folder's own commands ran: hook stderr: \(empty\)\n.*saved key: session=true question=true ran=hook -> FAIL: the folder's own commands ran: hook stderr: \(empty\)/);
     expect(refusal).toContain(CONTROL);
   }, 300_000);
 });

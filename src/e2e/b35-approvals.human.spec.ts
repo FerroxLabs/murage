@@ -9,8 +9,11 @@ import { openSidebar } from "./fixtures.ts";
 // Runtime URL import keeps the Node-only control tool out of app compilation.
 interface VerificationServer { info: { url: string; dataDir: string }; close(): Promise<void> }
 type LaunchVerificationServer = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?: { instrumentationSource?: string }) => Promise<VerificationServer>;
-async function openNeedsRow(page: Page, id?: string) { // UX L2B: a Needs you row is one line; Open expands its card in place
-  const button = page.locator(id ? `[data-needs-open="${id}"]` : "[data-needs-open]").first();
+const question = "Which format should the report use?";
+async function openNeedsRow(page: Page, id: string) {
+  // Pointing at a placeholder holds it still, even after its question arrives.
+  await expect(page.locator(`[id="needs-row-line-${id}"]`)).toHaveText(question);
+  const button = page.locator(`[data-needs-open="${id}"]`);
   await expect(button).toBeVisible();
   if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
 }
@@ -81,11 +84,14 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
     await expect(needsYou).toContainText("1");
     await expect(sidebar.getByRole("menuitem", { name: /Pending approvals/ })).toHaveCount(0);
     await needsYou.focus(); await page.keyboard.press("Enter");
-    // The card is headed with what the bot actually asked, not a category.
-    await openNeedsRow(page);
-    await expect(page.getByRole("heading", { name: "Which format should the report use?", exact: true })).toBeVisible();
-    // UX L7: on a phone the card rises as a sheet named by that same heading, drawn once.
-    if (width === 390) await expect(page.getByRole("dialog", { name: "Which format should the report use?" })).toBeVisible();
+    await openNeedsRow(page, pending.id);
+    await expect(page.getByRole("radiogroup", { name: question, exact: true })).toBeVisible();
+    if (width === 390) {
+      const sheet = page.getByRole("dialog", { name: question, exact: true });
+      await expect(sheet.getByRole("heading", { name: question, exact: true })).toBeVisible();
+    } else {
+      await expect(page.locator("[data-needs-row]").getByText(question, { exact: true }).first()).toBeVisible();
+    }
     await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).toHaveAttribute("aria-pressed", "true");
     // ONE LOOK (1.0.27): the chosen list is the raised chip; orange is kept for the one primary button.
     await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -127,7 +133,7 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   await foreground();
   await expect(needsYouRow).not.toHaveAttribute("aria-label", /out of date/, { timeout: 12000 });
   await needsYouRow.click();
-  await openNeedsRow(page);
+  await openNeedsRow(page, pending.id);
   await page.getByRole("button", { name: "Open request", exact: true }).click();
   await expect(page.locator(`[data-mid="${pending.link.messageId}"]`)).toBeVisible();
   expect((await api("/api/inbox?view=questions")).total).toBe(1);
@@ -136,8 +142,8 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   // route — no walk to the thread, and no second answering path.
   sidebar = await openSidebar(page);
   await sidebar.locator("[data-sidebar-needs-you]").click();
-  await openNeedsRow(page);
-  const inboxCard = page.locator("[data-needs-row]").filter({ has: page.getByRole("heading", { name: "Which format should the report use?", exact: true }) });
+  await openNeedsRow(page, pending.id);
+  const inboxCard = page.locator("[data-needs-row]").filter({ has: page.getByRole("radiogroup", { name: question, exact: true }) });
   await expect(inboxCard).toHaveCount(1);
   await expect(inboxCard.getByText("Which sections should it include?")).toBeVisible();
   await inboxCard.getByRole("radio", { name: /Summary/ }).click();
@@ -161,4 +167,25 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   }).toContain('"Which format should the report use?"="Summary", "Which sections should it include?"="Intro"');
   sidebar = await openSidebar(page);
   await expect(sidebar.locator("[data-needs-you-count]")).toHaveText("0", { timeout: 12000 });
+});
+
+test("a stopped reply opens its chat with Retry and never asks for approval", async ({ page }, info) => {
+  const bot = (await api("/api/bots", "POST", { name: "Draft writer", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
+  await api(`/api/bots/${bot.id}/messages`, "POST", { text: "__fixture_fail_turn__" });
+  await expect.poll(async () => (await api(`/api/threads/${bot.threadId}/messages`)).messages.some((m: any) => m.tool?.ok === false)).toBe(true);
+  await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); });
+  await page.goto(origin);
+  await (await openSidebar(page)).locator("[data-sidebar-needs-you]").click();
+  const needs = page.getByRole("main", { name: "Needs you" });
+  await expect(needs.getByRole("button", { name: /^Needs you/ }).first()).toBeVisible();
+  for (const width of [1440, 390]) for (const skin of ["light", "dark"]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: info.outputPath(`needs-${width}-${skin}.png`), animations: "disabled" });
+  }
+  expect(await needs.getByText(/Draft writer/).count()).toBe(1);
+  await expect(needs.getByRole("button", { name: /^Approve all/ })).toHaveCount(0);
+  await needs.getByRole("button", { name: "Open chat", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
 });

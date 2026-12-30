@@ -1,6 +1,6 @@
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { basename, dirname, join, sep } from "node:path";
@@ -21,7 +21,7 @@ import { inspectArchiveEntries, portableArchivePath, validateArchiveFileList, va
 import { inventoryFidelity, openFidelitySource } from "./installation-fidelity-snapshot.ts";
 import { decryptBackupFile, encryptBackupStream, resolveWindowsBackupRuntime } from "./installation-backup-encryption.ts";
 import { runWindowsBackupTransport } from "./installation-windows-backup-transport.ts";
-import { restoreInstallation } from "./installation-restore.ts";
+import { moveRestoreDirectory, restoreInstallation } from "./installation-restore.ts";
 import { safeBackupProgress, type BackupProgressReport } from "../shared/backup-progress.mjs";
 
 function fail(code:string):never{throw new InstallationSnapshotError(code);}
@@ -285,7 +285,6 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
         writer=new ZipFile();
         const manifestBytes=Buffer.from(JSON.stringify(manifest)+"\n");
         if(manifestBytes.length>32*1024**2)fail("ARCHIVE_LIMIT_EXCEEDED");
-        const archiveBytes=files.reduce((total,file)=>total+file.bytes,manifestBytes.length);
         writer.addBuffer(manifestBytes,"manifest.json",{compress:false,mode:0o100600});
         for(const file of fidelity.sources)writer.addReadStreamLazy(`state/raw/${file.path}`,{size:file.bytes,compress:false,mode:0o100600},callback=>{
           try{const stream=openFidelitySource(file);streams.add(stream);stream.once("close",()=>streams.delete(stream));callback(null,stream);}catch(error){callback(error,Readable.from([]));}
@@ -296,10 +295,13 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
           try{const stream=stage.openFile(file.path);streams.add(stream);stream.once("close",()=>streams.delete(stream));callback(null,stream);}catch(error){callback(error,Readable.from([]));}
         });
         writer.once("error",error=>(writer!.outputStream as Readable).destroy(error));
-        writer.end();
+        // Count the ZIP bytes entering age, including headers on both sides of the fraction.
+        let archiveBytes:number|undefined, sent=0;
+        writer.end(undefined,(size?:number)=>{archiveBytes=size;});
         step="encrypt";
         report("encrypt",0,archiveBytes);
-        await encryptBackupStream(options.ageExecutable,options.recipient,writer.outputStream as Readable,ciphertext,{maxBytes:limits.maxBytes+64*1024**2,signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs,onBytes:bytes=>report("encrypt",bytes,archiveBytes)});
+        writer.outputStream.pause().on("data",(chunk:Buffer)=>report("encrypt",sent+=chunk.length,archiveBytes));
+        await encryptBackupStream(options.ageExecutable,options.recipient,writer.outputStream as Readable,ciphertext,{maxBytes:limits.maxBytes+64*1024**2,signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs});
         fidelity.assertUnchanged();
         stage.assertSourceUnchanged();
         return manifest;
@@ -365,7 +367,9 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
     const tool=(error as {toolDiagnostic?:{tool?:string;toolStep?:string}}|undefined)?.toolDiagnostic;
     if(error instanceof InstallationSnapshotError&&error.code==="AGE_PROCESS_FAILED"&&(error as {captureStep?:string}).captureStep==="private-stage"&&tool?.tool==="murage-backup-age"&&(tool.toolStep==="request"||tool.toolStep==="prepare")){
       const {toolDiagnostic,retainedDirectory,helperClosed}=error as unknown as {toolDiagnostic:object;retainedDirectory?:string;helperClosed?:boolean};
-      error=withCaptureStep(Object.assign(new InstallationSnapshotError("BACKUP_FOLDER_UNUSABLE",{cause:error}),{toolDiagnostic,...(retainedDirectory?{retainedDirectory}:{}),...(helperClosed===undefined?{}:{helperClosed})}),"private-stage");
+      // CreateDirectoryW gets the ordinary path including the helper's private leaf. Only diagnose length on refusal.
+      const code=retainedDirectory && retainedDirectory.length>=248 ? "BACKUP_FOLDER_TOO_LONG" : "BACKUP_FOLDER_UNUSABLE";
+      error=withCaptureStep(Object.assign(new InstallationSnapshotError(code,{cause:error}),{toolDiagnostic,...(retainedDirectory?{retainedDirectory}:{}),...(helperClosed===undefined?{}:{helperClosed})}),"private-stage");
     }
     // The private stage and its age writers have closed unless their exit is unconfirmed.
     if(scratch&&error&&typeof error==="object"){
@@ -395,7 +399,7 @@ export async function restoreEncryptedInstallationNew(dataDir:string,archive:str
     // more free space than necessary.
     rmSync(join(inspected.stateDirectory,"raw"),{recursive:true,force:true});
     const stage=mkdtempSync(join(inspected.directory,".recovery-"));
-    if(recovery.files.length)renameSync(join(inspected.stateDirectory,"recovery"),join(stage,"state"));
+    if(recovery.files.length)moveRestoreDirectory(join(inspected.stateDirectory,"recovery"),join(stage,"state"));
     else mkdirSync(join(stage,"state"),{mode:0o700});
     const recoveryArchive=await writeInstallationStageArchive({directory:stage,manifest:{...recovery,format:"murage.installation-stage"} as StateSnapshotManifest},join(inspected.directory,"recovery.zip"),options);
     const restored=await restoreInstallation(target,recoveryArchive.path,recoveryArchive.sha256,{requireNew:true,...(process.platform==="win32"?{preparationParent:inspected.directory}:{})});

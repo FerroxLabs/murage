@@ -67,9 +67,11 @@ describe("engine setup questions in the owner's words", () => {
     const words = (id: string) => CAPABILITY_ENTRIES.find((entry) => entry.id === id)!;
     expect(words(CLAUDE).answer).toMatch(/^Let's set up Claude Code and log you in\./);
     expect(words(CLAUDE).answer).toContain("Install Claude Code");
-    expect(words(CLAUDE).answer).toContain("Open sign-in");
+    expect(words(CLAUDE).answer).toContain("Open the page again");
+    expect(words(CLAUDE).answer).not.toContain("Use Terminal");
     expect(words(CLAUDE).answer).not.toContain("Open install in Terminal");
-    expect(words(ENGINE).answer).toContain("Open install in Terminal");
+    expect(words(CLAUDE).answer).not.toContain("Open setup window");
+    expect(words(ENGINE).answer).toContain("Open setup window");
     expect(words(ENGINE).answer).toContain("Terminal is a window for typed commands.");
     // q1026-gapengine 5c14de1a65 (FIXR :31977, FABLE AGREE :31979): the Get Node.js card replaced the nodejs.org link
     expect(words(ENGINE).limits).toContain("If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again.");

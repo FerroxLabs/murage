@@ -83,8 +83,10 @@ async function setup(page:Page,withRemote=false,optional=false){
    w.muragebox.backupSchedule.runNow=async(revision:number,...rest:unknown[])=>{w.calls.push({action:"run-now",revision,rest:rest.length});const codes:Record<string,string>={consent:"BACKUP_SCHEDULE_CONSENT_REQUIRED",active:"BACKUP_WORK_ACTIVE",busy:"BACKUP_BUSY",unknown:"PRIVATE_RUN_CANARY"};if(w.runMode==="active")w.state={...w.state,phase:"skipped"};if(codes[w.runMode])throw Error(codes[w.runMode]);w.state={...w.state,phase:"due"};return structuredClone(w.state);};
   }
  },{withRemote,optional});
- await page.goto(origin+"/__schedule");await page.waitForLoadState("networkidle");await expect(page.getByText("Daily backups are off.",{exact:false})).toBeVisible();
+ await page.goto(origin+"/__schedule");await page.waitForLoadState("networkidle");await expect(page.getByText(/^Daily backups are off\. (?!Nothing new)/)).toBeVisible();await offOnce(page);
 }
+/** One sign says that backups are off: the first card's own heading, once on the page. */
+async function offOnce(page:Page){await expect(page.getByRole("heading",{name:/^(Daily backups are off\. Nothing new is being backed up|Murage is not backing up your work)\.$/})).toHaveCount(1);}
 async function fill(page:Page){
  await page.getByLabel("Time each day",{exact:true}).fill("22:15");await page.getByLabel("Time zone",{exact:true}).fill("Asia/Bangkok");
  await openPanel(page,"Advanced");
@@ -136,7 +138,7 @@ async function keyboardAudit(page:Page,info:TestInfo){
 }
 test("B21 bounded native time focus observation",async({page},info)=>{
  test.skip(process.env.MURAGE_B21_FOCUS_OBSERVATION!=="1","Only explicitly admitted diagnostic observation");
- await page.setViewportSize({width:1440,height:900});await setup(page);await page.getByRole("button",{name:"Choose backup folder and recovery key",exact:true}).click();await fill(page);await page.getByRole("checkbox",{name:CONSENT,exact:true}).check();await page.locator("body").click({position:{x:1,y:1}});
+ await page.setViewportSize({width:1440,height:900});await setup(page);await page.getByRole("button",{name:"Choose backup folder and recovery key",exact:true}).click();await fill(page);await expect(page.getByRole("checkbox",{name:CONSENT,exact:true})).toHaveCount(0);await page.locator("body").click({position:{x:1,y:1}});
  const capture=()=>page.evaluate(()=>{
   const el=document.activeElement as HTMLElement,label=el.closest("label");
   const style=(node:Element)=>{const s=getComputedStyle(node);return{focus:node.matches(":focus"),focusVisible:node.matches(":focus-visible"),focusWithin:node.matches(":focus-within"),outline:s.outline,boxShadow:s.boxShadow};};
@@ -160,29 +162,29 @@ test("explicit setup, keyboard enable/disable and safe reference replacement at 
  await page.evaluate(()=>{(window as any).mode="cancel";});await choose.click();await expect(page.getByText("Selection cancelled. Schedule unchanged.")).toBeVisible();await expect(enable).toHaveCount(0);
  // Was: "References selected. Scheduling has not been enabled."
  await page.evaluate(()=>{(window as any).mode="ok";});await choose.focus();await page.keyboard.press("Enter");await expect(page.getByText("Backup folder and recovery key chosen. Daily backups are not on yet.")).toBeVisible();
- await fill(page);await expect(enable).toBeDisabled();await consent.focus();await page.keyboard.press("Space");await expect(enable).toBeEnabled();
+ await fill(page);await expect(consent).toHaveCount(0);await expect(enable).toBeEnabled();
  await keyboardAudit(page,info);for(const width of [360,390,820,1440])await inspect(page,info,"ready",width);
  // Turning on collapses setup into the Schedule card: the choose button and
  // time input leave the page, and the limits under Advanced lock.
  await enable.focus();await page.keyboard.press("Enter");const disable=page.getByRole("button",{name:"Turn off",exact:true});await expect(disable).toBeEnabled();await expect(choose).toHaveCount(0);await expect(page.getByLabel("Time each day",{exact:true})).toHaveCount(0);await expect(page.getByLabel("Late start allowed (hours)",{exact:true})).toBeDisabled();
- await expect(page.getByRole("region",{name:"Schedule",exact:true})).toContainText("Daily at 22:15 (Asia/Bangkok)");await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Every day at 22:15, on this computer.");await expect(page.getByRole("region",{name:"Backups on",exact:true})).toContainText("To be sure a restore works, try one from Restore.");
+ await expect(page.getByRole("region",{name:"Schedule",exact:true})).toContainText("Daily at 22:15 (Asia/Bangkok)");await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Every day at 22:15, on this computer.");await expect(page.getByRole("region",{name:"Backups on",exact:true})).toContainText("Backups are on. Murage has no checked backup on record.");
  const first=await page.evaluate(()=>(window as any).calls.find((c:any)=>c.action==="configure"));expect(first).toEqual({action:"configure",revision:1,choices:{enabled:true,preUpgrade:false,installationRef:"fixture_install",destinationRef:"fixture_dest",recoveryRef:"fixture_key",time:"22:15",timezone:"Asia/Bangkok",catchupMs:7200000,maxBytes:1073741824,maxDurationMs:600000,selection:{scope:"application-data",credentialPolicy:"preserve-in-encrypted-fidelity"},allowIdleRestart:true}});
  for(const width of [360,390,820,1440])await inspect(page,info,"enabled",width);
  await disable.focus();await page.keyboard.press("Enter");// With a folder and key kept, setup offers to change them, not to choose from scratch.
  await expect(page.getByRole("button",{name:"Choose a different folder",exact:true})).toBeEnabled();await expect(page.getByText("An existing transfer is not cancelled.",{exact:false})).toBeVisible();
  const second=await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="configure")[1]);const{allowIdleRestart,...prior}=first.choices;expect(second).toEqual({action:"configure",revision:2,choices:{...prior,enabled:false}});
- await expect(consent).not.toBeChecked();
+ await expect(consent).toHaveCount(0);
  // Backup mode is the always-open Restore card's "Restore from an existing backup" button (no "Restore…" disclosure).
  await page.getByRole("button",{name:"Restore from an existing backup",exact:true}).click();expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="manual").length)).toBe(1);
  expect(errors).toEqual([]);
 });
-test("pre-upgrade opt-in is capability gated, preserves schedule choices and renews consent",async({page},info)=>{
+test("pre-upgrade opt-in is capability gated, preserves schedule choices and needs only one press",async({page},info)=>{
  const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));await setup(page);
  const preUpgrade=page.getByRole("switch",{name:"Back up before installing an in-app update.",exact:true}),consent=page.getByRole("checkbox",{name:CONSENT,exact:true}),enable=page.getByRole("button",{name:"Turn on daily backups",exact:true});
  await expect(preUpgrade).toHaveCount(0);await page.evaluate(()=>{(window as any).state.preUpgradeSupported=false;});await refreshSchedule(page);await expect(preUpgrade).toHaveCount(0);
  await page.evaluate(()=>{(window as any).state.preUpgradeSupported=true;});await refreshSchedule(page);await expect(preUpgrade).not.toBeChecked();expect(await page.evaluate(()=>(window as any).calls.filter((call:any)=>call.action==="configure"))).toEqual([]);
- await page.getByRole("button",{name:"Choose backup folder and recovery key",exact:true}).click();await fill(page);await consent.check();await expect(enable).toBeEnabled();
- await preUpgrade.focus();await page.keyboard.press("Space");await expect(preUpgrade).toBeChecked();await expect(consent).not.toBeChecked();await expect(enable).toBeDisabled();await consent.focus();await page.keyboard.press("Space");await expect(enable).toBeEnabled();
+ await page.getByRole("button",{name:"Choose backup folder and recovery key",exact:true}).click();await fill(page);await expect(enable).toBeEnabled();
+ await preUpgrade.focus();await page.keyboard.press("Space");await expect(preUpgrade).toBeChecked();await expect(consent).toHaveCount(0);await expect(enable).toBeEnabled();
  await keyboardAudit(page,info);for(const width of [390,820,1440])await inspect(page,info,"pre-upgrade-opt-in",width);
  await enable.focus();await page.keyboard.press("Enter");const disable=page.getByRole("button",{name:"Turn off",exact:true});await expect(disable).toBeEnabled();await expect(preUpgrade).toBeChecked();await expect(preUpgrade).toBeDisabled();
  const first=await page.evaluate(()=>(window as any).calls.find((call:any)=>call.action==="configure"));expect(first).toEqual({action:"configure",revision:1,choices:{enabled:true,preUpgrade:true,installationRef:"fixture_install",destinationRef:"fixture_dest",recoveryRef:"fixture_key",time:"22:15",timezone:"Asia/Bangkok",catchupMs:7200000,maxBytes:1073741824,maxDurationMs:600000,selection:{scope:"application-data",credentialPolicy:"preserve-in-encrypted-fidelity"},allowIdleRestart:true}});
@@ -192,7 +194,7 @@ test("pre-upgrade opt-in is capability gated, preserves schedule choices and ren
  await page.evaluate(()=>{(window as any).state.preUpgradeSupported=true;});await refreshSchedule(page);await expect(preUpgrade).toBeChecked();await expect(page.getByLabel("Time each day",{exact:true})).toHaveValue("22:15");await expect(page.getByLabel("Minimum time allowed (minutes)",{exact:true})).toHaveValue("10");
  const setupCard=page.getByRole("region",{name:"Set up backups"});
  for(const[phase,label,locked]of [["install-requested","Update installation requested",true],["upgrade-complete","Update completed after backup",false],["upgrade-cancelled","Update cancelled",false]]as const){await page.evaluate(phase=>{(window as any).state.phase=phase;},phase);await refreshSchedule(page);await expect(setupCard.getByText(label,{exact:false})).toBeVisible();if(locked)await expect(preUpgrade).toBeDisabled();else await expect(preUpgrade).toBeEnabled();}
- await consent.check();await preUpgrade.uncheck();await expect(consent).not.toBeChecked();await expect(enable).toBeDisabled();await consent.check();await enable.click();const last=await page.evaluate(()=>(window as any).calls.filter((call:any)=>call.action==="configure").at(-1));expect(last.choices).toEqual({...first.choices,preUpgrade:false});expect(errors).toEqual([]);
+ await preUpgrade.uncheck();await expect(consent).toHaveCount(0);await expect(enable).toBeEnabled();await enable.click();const last=await page.evaluate(()=>(window as any).calls.filter((call:any)=>call.action==="configure").at(-1));expect(last.choices).toEqual({...first.choices,preUpgrade:false});expect(errors).toEqual([]);
 });
 test("pending, conflicts, stale state, review and verified receipt remain truthful",async({page},info)=>{
  await setup(page);const choose=page.getByRole("button",{name:"Choose backup folder and recovery key",exact:true});await openPanel(page,"Advanced");const refresh=page.getByRole("button",{name:"Refresh schedule status",exact:true});
@@ -200,7 +202,7 @@ test("pending, conflicts, stale state, review and verified receipt remain truthf
  const change=page.getByRole("button",{name:"Choose a different folder",exact:true});
  await page.evaluate(()=>{(window as any).mode="hold";});await choose.click();await expect(choose).toBeDisabled();await expect(refresh).toBeDisabled();await page.evaluate(()=>(window as any).release());await expect(change).toBeEnabled();
  // A settings error is said once, in the Backups summary "Needs attention" list, not repeated on the card (3df44775).
- await fill(page);await page.getByRole("checkbox",{name:CONSENT,exact:true}).check();await page.evaluate(()=>{(window as any).mode="conflict";});await page.getByRole("button",{name:"Turn on daily backups",exact:true}).click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Settings changed");await expect(page.getByRole("alert").filter({hasText:"Settings changed"})).toHaveCount(0);await expect(page.getByLabel("Time each day",{exact:true})).toHaveValue("22:15");expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="configure").length)).toBe(1);
+ await fill(page);await expect(page.getByRole("checkbox",{name:CONSENT,exact:true})).toHaveCount(0);await page.evaluate(()=>{(window as any).mode="conflict";});await page.getByRole("button",{name:"Turn on daily backups",exact:true}).click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Settings changed");await expect(page.getByRole("alert").filter({hasText:"Settings changed"})).toHaveCount(0);await expect(page.getByLabel("Time each day",{exact:true})).toHaveValue("22:15");expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="configure").length)).toBe(1);
  await page.evaluate(()=>{(window as any).mode="error";});await page.getByRole("button",{name:"Turn on daily backups",exact:true}).click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Your data is preserved");await expect(page.getByText("PRIVATE_KEY_CANARY",{exact:false})).toHaveCount(0);
  await page.evaluate(()=>{const w=window as any;w.state.pending=true;w.state.phase="capturing";});await refresh.click();await expect(change).toBeDisabled();await expect(page.getByText("Backup work is pending.",{exact:false})).toBeVisible();
  await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("A backup is running. Settings are locked until it finishes.");
@@ -213,7 +215,7 @@ test("pending, conflicts, stale state, review and verified receipt remain truthf
  for(const width of [390,820,1440])await inspect(page,info,"review",width);
  await page.getByRole("button",{name:"Turn off",exact:true}).click();await expect(page.getByRole("button",{name:"Choose a different folder",exact:true})).toBeDisabled();await expect(page.getByRole("button",{name:"Turn on daily backups",exact:true})).toBeDisabled();
  // Was: "Last locally verified backup: … 2,048 bytes. This is not a restore-drill result."
- await page.evaluate(()=>{const w=window as any;w.state.phase="returned";w.state.lastVerified={verifiedAt:1700000000000,bytes:2048};});await refresh.click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("checked and complete");await expect(page.getByRole("region",{name:"Restore",exact:true})).toContainText("checked");await expect(page.getByText("restore-drill",{exact:false})).toHaveCount(0);
+ await page.evaluate(()=>{const w=window as any;w.state.phase="returned";w.state.lastVerified={verifiedAt:1700000000000,bytes:2048};});await refresh.click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Last checked on");await expect(page.getByRole("region",{name:"Restore",exact:true})).toContainText("checked");await expect(page.getByText("restore-drill",{exact:false})).toHaveCount(0);
  // Pending status changes arrive through polling; unmount ends the timer.
  await page.evaluate(()=>{(window as any).state.pending=true;});await refresh.click();await page.evaluate(()=>{(window as any).state.pending=false;});await expect(page.getByText("Backup work is pending.",{exact:false})).toHaveCount(0);
  await page.evaluate(()=>{(window as any).state.pending=true;});await refresh.click();await page.evaluate(()=>(window as any).unmountFixture());const count=await page.evaluate(()=>(window as any).calls.length);await page.waitForTimeout(2200);expect(await page.evaluate(()=>(window as any).calls.length)).toBe(count);
@@ -274,9 +276,9 @@ test("closed-app checkbox sets up the job, keeps consent, stale status and disab
  expect(await closedCalls()).toEqual(["closed-stage","closed-install","closed-install"]);
  await page.evaluate(()=>{(window as any).closedMode="ok";});await permission.focus();await page.keyboard.press("Space");await expect(page.getByText("Job registration confirmed",{exact:true})).toBeVisible();await expect(permission).toBeChecked();
  expect(await closedCalls()).toEqual(["closed-stage","closed-install","closed-install","closed-install"]);
- await fill(page);await consent.check();
- // Changing the closed-app choice renews idle-restart consent; re-ticking a registered job makes no calls.
- await permission.focus();await page.keyboard.press("Space");await expect(permission).not.toBeChecked();await expect(consent).not.toBeChecked();await consent.check();await permission.focus();await page.keyboard.press("Space");await expect(permission).toBeChecked();await expect(consent).not.toBeChecked();await expect(enable).toBeDisabled();await consent.check();
+ await fill(page);
+ // Re-enabling a registered job makes no further registration calls.
+ await permission.focus();await page.keyboard.press("Space");await expect(permission).not.toBeChecked();await expect(consent).toHaveCount(0);await permission.focus();await page.keyboard.press("Space");await expect(permission).toBeChecked();await expect(consent).toHaveCount(0);await expect(enable).toBeEnabled();
  expect((await closedCalls()).length).toBe(4);
  await page.evaluate(()=>{(window as any).closedMode="stale";});await refreshSchedule(page);await expect(enable).toBeDisabled();await expect(page.getByText("Job status could not be refreshed.",{exact:false})).toBeVisible();
  await page.evaluate(()=>{(window as any).closedMode="ok";});await refreshSchedule(page);await expect(enable).toBeEnabled();
@@ -284,7 +286,7 @@ test("closed-app checkbox sets up the job, keeps consent, stale status and disab
  await enable.focus();await page.keyboard.press("Enter");await expect(page.getByRole("button",{name:"Turn off",exact:true})).toBeEnabled();
  const call=await page.evaluate(()=>(window as any).calls.find((c:any)=>c.action==="configure"));expect(call.choices).toMatchObject({closedApp:true,allowClosedApp:true,allowIdleRestart:true});
  await page.evaluate(()=>{(window as any).state.lastClosedResult={status:"verified",at:1700000000000,revision:2};});await refreshSchedule(page);await expect(page.getByText("Last closed-app result:",{exact:false})).toContainText("Backup verified");
- await page.getByRole("button",{name:"Disable all scheduled backups and remove job",exact:true}).click();await expect(page.getByText("Daily backups are off.",{exact:false})).toBeVisible();await expect(page.getByText("All scheduled backups are disabled. Job removal is pending; any running backup is not cancelled.")).toBeVisible();await expect(permission).toBeChecked();await expect(enable).toBeDisabled();
+ await page.getByRole("button",{name:"Disable all scheduled backups and remove job",exact:true}).click();await expect(page.getByText(/^Daily backups are off\. (?!Nothing new)/)).toBeVisible();await offOnce(page);await expect(page.getByText("All scheduled backups are disabled. Job removal is pending; any running backup is not cancelled.")).toBeVisible();await expect(permission).toBeChecked();await expect(enable).toBeDisabled();
  await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Removing the background job still needs attention.");
  for(const width of [390,820,1440])await inspect(page,info,"closed-removal-pending",width);
  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action.startsWith("closed-")).every((c:any)=>c.args.length===0))).toBe(true);expect(errors).toEqual([]);
@@ -396,10 +398,10 @@ test("remote backup explicit save connect upload and uncertainty",async({page},i
  await page.evaluate(()=>{const w=window as any;w.remoteMode="uncertain";w.remoteRelease();});await expect(panel.getByText("Upload needs review.",{exact:false})).toBeVisible();await expect(consent).not.toBeChecked();await expect(upload).toBeDisabled();
  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="remote-upload"))).toEqual([{action:"remote-upload",ref:"remote-one",revision:2,jobId:"a".repeat(64)}]);
  // Was: "Recorded remote result for the latest backup:". A configured off-site copy opens expanded.
- await page.reload();await page.waitForLoadState("networkidle");await openPanel(page,"Advanced");await expect(panel.getByText("Recorded off-site result for the latest backup:",{exact:false})).toContainText("needs review; no automatic retry");await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("The last off-site upload needs review.");expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="remote-upload").length)).toBe(0);
+ await page.reload();await page.waitForLoadState("networkidle");await openPanel(page,"Advanced");await expect(panel.getByText("Recorded off-site result for the latest backup:",{exact:false})).toContainText("Needs review. No automatic retry.");await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("The last off-site upload needs review.");expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="remote-upload").length)).toBe(0);
  for(const width of [390,820,1440])await inspect(page,info,"remote-review",width);
  // Was: "Check existing remote copy" / "Existing remote copy verified. Nothing was uploaded again."
- const reconcile=panel.getByRole("button",{name:"Check existing off-site copy",exact:true});await expect(reconcile).toBeEnabled();await reconcile.focus();await page.keyboard.press("Enter");await expect(panel.getByText("Existing off-site copy verified. Nothing was uploaded again.")).toBeVisible();await expect(panel.getByText("Recorded off-site result for the latest backup:",{exact:false})).toContainText("copy verified by readback");expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="remote-upload").length)).toBe(0);
+ const reconcile=panel.getByRole("button",{name:"Check existing off-site copy",exact:true});await expect(reconcile).toBeEnabled();await reconcile.focus();await page.keyboard.press("Enter");await expect(panel.getByText("Existing off-site copy verified. Nothing was uploaded again.")).toBeVisible();await expect(panel.getByText("Recorded off-site result for the latest backup:",{exact:false})).toContainText("Copy verified by readback.");expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action==="remote-upload").length)).toBe(0);
  // Was: "A supported desktop build with its verified Restic tool is required."
  await page.evaluate(()=>{(window as any).remoteState.supported=false;});await refresh();await expect(password).toHaveCount(0);await expect(panel.getByText("Off-site copies work in the Murage desktop app.",{exact:false})).toBeVisible();expect(errors).toEqual([]);
 });

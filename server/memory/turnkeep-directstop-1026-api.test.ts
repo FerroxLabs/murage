@@ -906,17 +906,27 @@ it('R8-5: an owner line re-typed after a second Forget took it stays after a boo
 it('R8-10 (b): a by-id Forget in a kept owner turn whose read after the door fails once; the server dies before the turn ends and the native line is gone after the boot', async () => {
   // DESIGN-TURNKEEP-R8 R8-10 (b) [rev5, arbiter]: the failed narrowing read leaves every row of the Forget, so the start (T4) sweeps
   const word = 'NETTLEBOOT', gone = 'legacy:tkd-r810b-gone:1', goneText = `The fixture record keeps ${word} ribbons.`;
-  const { files } = await keptTurn('R8-10 boot fixture', word, goneText, 'Hold for the owner save.', async () => {
+  const elsewhere = 'The blue shelf holds three pottery cups.', note = 'The oak table seats four.';
+  const { files } = await keptTurn('R8-10 boot fixture', word, goneText, 'Hold for the owner save.', async made => {
     const core = new DatabaseSync(join(fixture.info.dataDir, 'memcore.db'));
-    try { core.exec('PRAGMA busy_timeout=30000'); core.prepare("INSERT INTO entries(id,version,scope_id,text,at) VALUES(?,1,'workspace',?,0)").run(gone, goneText); } finally { core.close(); }
+    try {
+      core.exec('PRAGMA busy_timeout=30000');
+      const add = core.prepare('INSERT INTO entries(id,version,scope_id,text,at) VALUES(?,1,?,?,0)');
+      add.run(gone, 'workspace', goneText);
+      add.run('other-shelf', 'other-place', elsewhere);
+      core.prepare("INSERT INTO notes(id,bot,place,text,at) VALUES('other-table',?,'other-place',?,0)").run(made.id, note);
+    } finally { core.close(); }
+    appendFileSync(join(fixture.info.dataDir, 'workspaces', made.id, 'MEMORY.md'), elsewhere + '\n' + note + '\n');
     const plan = JSON.parse(readFileSync(file('save-plan'), 'utf8'));
-    writeFileSync(file('save-plan'), JSON.stringify({ ...plan, request: { recordIds: [gone] } }));
+    writeFileSync(file('save-plan'), JSON.stringify({ ...plan, request: { recordIds: [gone, 'other-shelf'], noteIds: ['other-table'] } }));
     writeFileSync(file('narrow-fail-once'), '');
   }, null);
   expect(existsSync(file('narrow-fail-once')), 'setup: the narrowing read fault fired').toBe(false);
   expect(files.map(target => readFileSync(target, 'utf8').includes(goneText)), 'setup: the native write is in every file').toEqual([true, true, true]);
+  expect(readFileSync(files[0], 'utf8')).toContain(elsewhere + '\n' + note);
   await killAndStart();
   expect(files.map(target => readFileSync(target, 'utf8').includes(goneText)), '(b) the native write of the forgotten record is gone from every file after the boot').toEqual([false, false, false]);
+  expect(readFileSync(files[0], 'utf8'), 'the unrelated owner lines survive restart').toContain(elsewhere + '\n' + note);
 }, 300000);
 
 it('R8-7m (b): a by-id Forget that forgets one record and is refused another; the server dies before the turn ends and the owner\'s line equal to the refused record stays after the boot', async () => {
@@ -1130,7 +1140,9 @@ it('W17 Stop: an owner Stop the engine acknowledges before it ends releases a ke
   try {
     await expect.poll(() => existsSync(file('stop-ready')), { timeout: 30000 }).toBe(true);
     expect(JSON.parse(readFileSync(file('stop-ready'), 'utf8')), 'setup: the Forget went through and the owner turn still answers').toEqual({ forgot: 200, answering: true });
-    expect((await api('POST', `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status, 'the owner presses Stop').toBe(200);
+    const stop = await api('POST', `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    expect(stop.status, 'the owner presses Stop').toBe(200);
+    expect.soft(stop.body).toMatchObject({ unconfirmed: true });
     expect(existsSync(file('terminal-gate.asked')), 'setup: the Stop reached the engine, its terminal event is still held').toBe(true);
     writeFileSync(file('stopped'), '');
     await expect.poll(() => existsSync(file('stop-native')), { timeout: 30000 }).toBe(true);

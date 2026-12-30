@@ -50,8 +50,8 @@ describe("new-bot setup conversation", () => {
     card?: IntakeCard;
   }
 
-  const makeBot = async (name: string): Promise<{ id: string; name: string; threadId: string }> =>
-    (await desktopApi("POST", "/api/bots", { name, title: "Test", description: "t", color: "purple" })).body.bot;
+  const makeBot = async (name: string, description = ""): Promise<{ id: string; name: string; threadId: string }> =>
+    (await desktopApi("POST", "/api/bots", { name, title: "Test", description, color: "purple" })).body.bot;
 
   const transcript = async (threadId: string): Promise<TranscriptMessage[]> =>
     (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages;
@@ -117,6 +117,13 @@ describe("new-bot setup conversation", () => {
     // No chips on the opening question: the composer is the answer.
     expect(card.options).toEqual([]);
     expect(intakeCards(await transcript(bot.threadId))).toHaveLength(1);
+  });
+
+  it("greets a bot hired with a job without asking for it again", async () => {
+    const bot = await makeBot("Planner", "Plan meals for the week");
+    const messages = await transcript(bot.threadId);
+    expect(messages).toContainEqual(expect.objectContaining({ role: "bot", kind: "text" }));
+    expect(intakeCards(messages)).toEqual([]);
   });
 
   it("proposes a speciality on ONE question when the answer is firm", async () => {

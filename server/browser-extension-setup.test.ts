@@ -60,10 +60,10 @@ describe("review follow-up L7: the remembered card",()=>{
 });
 
 import { extensionBrowserSystemPrompt } from "./browser-extension-prompt.ts";
-it("Fable M8: bots on the extension are told the real controls, not Take control", () => {
+it("Fable M8: bots on the extension are told the real controls, not Take over", () => {
   const text = extensionBrowserSystemPrompt();
   expect(text).toMatch(/side panel/); expect(text).toMatch(/Pause/); expect(text).toMatch(/Resume/); expect(text).toMatch(/card/);
-  expect(text).toMatch(/There is no Take control button/); expect(text).not.toMatch(/ask the owner in chat to use Take control/i);
+  expect(text).toMatch(/There is no Take over button/); expect(text).not.toMatch(/ask the owner in chat to use Take over/i);
   expect(text).not.toMatch(/—|\bsafe\b|safely|safety|unsafe|Composio|price/i);
 });
 

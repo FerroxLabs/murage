@@ -31,7 +31,9 @@ test.beforeAll(async () => {
           createRoot(document.getElementById('root')).render(React.createElement(React.Fragment,null,...[undefined,'allow','deny'].map(answered=>
             React.createElement('section',{'data-fixture-state':answered||'pending',style:{marginBottom:16}},React.createElement(ApprovalCard,{message:{id:answered||'pending',role:'bot',kind:'options',at:1,card:{title:'Approval',subtitle:'Synthetic web search',tool:'WebSearch',options:['Allow','Deny'],answered,held}}})))));`;
         if (id === "\0browser-display-store") return `
-          export function useStoreIfAny(){return useStore();} export const useStore=()=>({state:{config:{browserProfiles:[]}},dispatch:()=>{}});
+          export function useStoreIfAny(){return useStore();} export const useStore=()=>({state:{config:{browserProfiles:[]},bots:[],groups:[]},dispatch:()=>{}});
+          export const useStoreSnapshot=()=>()=>useStore().state;
+          export const viewedTaskBot=bot=>bot;
           export async function api(url,options){
             const f=window.browserFixture;
             if(options?.method==='POST'){if(f.actionError)throw Error(f.actionError);return f.status;}
@@ -43,7 +45,7 @@ test.beforeAll(async () => {
           import React from 'react';import {createRoot}from'react-dom/client';
           import {UnifiedBrowserPanel}from'/src/components/UnifiedBrowserPanel.tsx';import'/src/styles.css';
           window.browserFixture={failed:true,actionError:'',polls:0,status:{generation:1,held:false,connected:true,protectedDocument:false,url:'about:blank'}};
-          createRoot(document.getElementById('root')).render(React.createElement(UnifiedBrowserPanel,{bot:{id:'fixture',name:'Test bot',busy:false}}));`;
+          createRoot(document.getElementById('root')).render(React.createElement(UnifiedBrowserPanel,{bot:{id:'fixture',name:'Test bot',busy:false,threadId:'fixture-chat',tasks:[]}}));`;
       },
       configureServer(server) { server.middlewares.use((req, res, next) => {
         if (req.url !== "/__browser" && req.url !== "/__approvals") return next();
@@ -89,7 +91,7 @@ test("connection failure is truthful and recovery clears only the connection err
   await expect(page.getByText("Waiting for the page…", { exact: true })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.evaluate(() => { (window as unknown as { browserFixture: { actionError: string } }).browserFixture.actionError = "Control permission refused"; });
-  const button = page.getByRole("button", { name: "Take control", exact: true });
+  const button = page.getByRole("button", { name: "Take over", exact: true });
   await button.focus(); await expect(button).toBeFocused(); await page.keyboard.press("Enter");
   await expect(page.getByRole("alert")).toHaveText("Control permission refused");
   const before = await page.evaluate(() => (window as unknown as { browserFixture: { polls: number } }).browserFixture.polls);

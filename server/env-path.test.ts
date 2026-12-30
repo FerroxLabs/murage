@@ -761,6 +761,16 @@ describe("resolveFuigoCli", () => {
     expect(resolveFuigoCli()).toEqual({ command: binary, source: "bundled" });
   });
 
+  posixIt("passes the desktop account to both Fuigo version probes", () => {
+    vi.stubEnv("USER", "Ü fixture");
+    vi.stubEnv("LOGNAME", "session");
+    const binary = bundle(), own = pathBinary("1.0.22");
+    process.env.MURAGE_FUIGO_DIR = bundleDirectory;
+    for (const file of [binary, own]) writeFileSync(file, '#!/bin/sh\ntest "$USER" = "Ü fixture" && test "$LOGNAME" = session && echo yes > "$0.owner"\necho fuigo 1.0.22\n');
+    resolveFuigoCli();
+    expect([own, binary].map(file => realExistsSync(file + ".owner"))).toEqual([true, true]);
+  });
+
   posixIt("lets a fuigo the user installed themselves win over the bundled copy", () => {
     bundle();
     process.env.MURAGE_FUIGO_DIR = bundleDirectory;
