@@ -23,6 +23,8 @@ vi.mock("@/state/store", async (importOriginal) => {
 import type { Bot, Message } from "@/state/store";
 import type { CardClass } from "../../shared/fold-scopes";
 import { cardFoldRows } from "@/lib/fold-words";
+import { setLocale } from "@/lib/i18n";
+import { plainError } from "@/lib/plain-error";
 import { loadPlainApproval } from "@/lib/plain-approval";
 import { ApprovalCard } from "./ApprovalCard";
 import { ApprovalDetailsSheet, PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingOf, type Pending } from "./PendingApproval";
@@ -410,4 +412,22 @@ describe("(7) Astra r1: the named request, the sheet's keyboard, the sheet's rea
       expect(html.replace(fold![0], ""), card.tool).not.toContain(card.subtitle);
     }
   });
+});
+
+it("a failed routine save shows the retry message and a usable Confirm in all eight languages", async () => {
+  const held = "This routine isn't set up yet. Try again.";
+  const lines = new Set<string>();
+  try {
+    for (const language of ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {
+      await setLocale(language);
+      const p = pending({ tool: "schedule_routine", held, routineRequest: { operation: { action: "create" } }, routineProposalDigest: "a".repeat(64) });
+      const line = plainError(held).line;
+      expect(line).toBeTruthy();
+      if (language === "en") expect(line).toBe(held);
+      expect(panel(p)).toContain(line.replaceAll("'", "&#x27;"));
+      expect(actions(p)).toMatch(/<button(?![^>]*disabled=)[^>]*>[^<]*Confirm/);
+      expect(lines.has(line), language).toBe(false);
+      lines.add(line);
+    }
+  } finally { await setLocale("en"); }
 });

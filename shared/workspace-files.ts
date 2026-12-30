@@ -76,6 +76,9 @@ export type FileRevision = string & { readonly [fileRevisionBrand]: "FileRevisio
 export type WorkspaceRootState = "ready" | "no-dedicated-workspace" | "remote" | "unavailable";
 
 export interface WorkspaceRootInfo {
+  /** Chat references open the original message. They never authorize a file operation. */
+  sentFiles?: { name: string; messageId: string }[];
+  moreSent?: boolean;
   folderId?: string;
   scope: WorkspaceScopeRef;
   state: WorkspaceRootState;

@@ -230,6 +230,20 @@ describe("internal capability authority", () => {
     return { bot, cards, turn, receipts, workspace };
   };
 
+  it("opens a file written by the file tool in the chat folder", async () => {
+    const f = await outputFixture("File tool");
+    try {
+      await f.turn("__fixture_finish_turn__ __fixture_file_tool__ __fixture_write_output__:shopping-list.txt");
+      const content = readFileSync(join(f.workspace, "shopping-list.txt"), "utf8");
+      await expect.poll(async () => (await f.cards()).map((card: { text: string }) => card.text)).toContain("Saved file: shopping-list.txt");
+      const [card] = await f.cards();
+      const preview = await desktopApi("GET", `/api/artifacts/${card.artifactIds[0]}/preview`);
+      expect(preview.body).toMatchObject({ content, artifact: { name: "shopping-list.txt", threadId: f.bot.threadId } });
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
+
   it("publishes a shell-written outputs/ report without register_artifact as one saved file and one persisted card", async () => {
     const f = await outputFixture("Output publication fixture");
     try {

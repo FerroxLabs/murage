@@ -16,7 +16,7 @@
 //
 // The store is inert until `configureLocalServerStore(dataDir)` runs at boot,
 // so tests and library imports never read a real ~/.murage.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -59,10 +59,46 @@ export function configureLocalServerStore(dataDir: string | null): void {
   storeDir = dataDir ? join(dataDir, "local-models") : null;
   serversCache = null;
   testsCache = null;
+  transientEntries.clear();
 }
 
 export function localServerStoreConfigured(): boolean {
   return storeDir !== null;
+}
+
+// A generated id can outlive our entry. Bind it to the whole last successful write, including the key.
+const transientEntries = new Map<string, string>();
+
+export function localEntries(path: string) {
+  const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const file = storeDir && join(storeDir, SERVERS_FILE);
+  const original = file ? fileKey(file) : null;
+  const saved = file && original ? readJson(file) as { servers?: unknown; entries?: Record<string, string> } | undefined : undefined;
+  const entries = file ? new Map(Object.entries(saved?.entries ?? {})) : transientEntries;
+  const slot = (id: string) => digest([path, id]);
+  function save() {
+    // Keep proofs in the existing protected file. Never replace unreadable or concurrently changed settings.
+    if (!file || !storeDir || (original && !Array.isArray(saved?.servers)) || fileKey(file) !== original) return;
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+    const data = { version: 1, servers: [], ...saved, entries: Object.fromEntries(entries) };
+    writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+    serversCache = null;
+  }
+  return {
+    owns(host: string, id: string, row: unknown) {
+      return entries.get(slot(id)) === digest([host, row]);
+    },
+    record(host: string, id: string, row: unknown) {
+      const key = slot(id), value = digest([host, row]);
+      if (entries.get(key) === value) return;
+      entries.set(key, value);
+      save();
+    },
+    forget(ids: string[]) {
+      for (const id of ids) entries.delete(slot(id));
+      save();
+    },
+  };
 }
 
 function fileKey(path: string): string | null {
@@ -180,7 +216,8 @@ export function writeLocalServers(servers: readonly StoredLocalServer[]): void {
   if (!storeDir) throw Object.assign(new Error("Local model settings are not available"), { code: "store-unavailable" });
   mkdirSync(storeDir, { recursive: true, mode: 0o700 });
   const path = join(storeDir, SERVERS_FILE);
-  writeFileAtomic(path, `${JSON.stringify({ version: 1, servers }, null, 2)}\n`, { mode: 0o600 });
+  const entries = (readJson(path) as { entries?: unknown } | undefined)?.entries;
+  writeFileAtomic(path, `${JSON.stringify({ version: 1, servers, entries }, null, 2)}\n`, { mode: 0o600 });
   serversCache = null;
   readLocalServers();
 }

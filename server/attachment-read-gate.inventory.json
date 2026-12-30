@@ -239,34 +239,6 @@
  },
  {
   "file": "server/backup-restic.ts",
-  "function": "restoredArchiveDigest",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/backup-restic.ts",
-  "function": "restoredArchiveDigest",
-  "callee": "readSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/backup-restic.ts",
-  "function": "settledUploads",
-  "callee": "readFileSync",
-  "root": "data-dir",
-  "count": 1
- },
- {
-  "file": "server/backup-restic.ts",
-  "function": "store",
-  "callee": "openSync",
-  "root": "data-dir",
-  "count": 2
- },
- {
-  "file": "server/backup-restic.ts",
   "function": "store",
   "callee": "readFileSync",
   "root": "data-dir",
@@ -274,8 +246,8 @@
  },
  {
   "file": "server/backup-restic.ts",
-  "function": "store",
-  "callee": "readSync",
+  "function": "uploadJournals",
+  "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
@@ -302,6 +274,13 @@
  },
  {
   "file": "server/backup-run-child.ts",
+  "function": "edgeHash",
+  "callee": "FileHandle.read",
+  "root": "artifact-files",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
   "function": "isDatabase",
   "callee": "openSync",
   "root": "data-dir",
@@ -323,7 +302,28 @@
  },
  {
   "file": "server/backup-run-child.ts",
+  "function": "matchesProof",
+  "callee": "FileHandle.createReadStream",
+  "root": "artifact-files",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "matchesProof",
+  "callee": "open",
+  "root": "artifact-files",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
   "function": "moveOff",
+  "callee": "open",
+  "root": "artifact-files",
+  "count": 1
+ },
+ {
+  "file": "server/backup-run-child.ts",
+  "function": "proveFile",
   "callee": "open",
   "root": "artifact-files",
   "count": 1
@@ -372,7 +372,7 @@
  },
  {
   "file": "server/backup-run-child.ts",
-  "function": "runBackupPrune",
+  "function": "status",
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
@@ -716,6 +716,13 @@
  {
   "file": "server/browser-native-relay.ts",
   "function": "sessionPid",
+  "callee": "readFileSync",
+  "root": "browser",
+  "count": 1
+ },
+ {
+  "file": "server/browser-native-relay.ts",
+  "function": "startupPinned",
   "callee": "readFileSync",
   "root": "browser",
   "count": 1
@@ -1066,6 +1073,27 @@
  {
   "file": "server/channels/slack/service.ts",
   "function": "read",
+  "callee": "readFileSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/whatsapp/aside.ts",
+  "function": "keepAside",
+  "callee": "openSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/whatsapp/aside.ts",
+  "function": "keepAside",
+  "callee": "readSync",
+  "root": "channel-state",
+  "count": 1
+ },
+ {
+  "file": "server/channels/whatsapp/aside.ts",
+  "function": "keepWaiting",
   "callee": "readFileSync",
   "root": "channel-state",
   "count": 1
@@ -1751,6 +1779,14 @@
  },
  {
   "file": "server/drivers/acp/fuigo.ts",
+  "function": "policyNamesModel",
+  "callee": "readFileSync",
+  "root": "config",
+  "reason": "Engine home and system-wide model policy files.",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/fuigo.ts",
   "function": "writeFuigoConfig",
   "callee": "readFileSync",
   "root": "engine-home",
@@ -1782,6 +1818,13 @@
   "function": "turn",
   "callee": "readFileSync",
   "root": "windows-grok-rollback-fixture",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/grok.ts",
+  "function": "isAuthenticated",
+  "callee": "readFileSync",
+  "root": "engine-home",
   "count": 1
  },
  {
@@ -2255,6 +2298,13 @@
  },
  {
   "file": "server/drivers/murage-exec.ts",
+  "function": "installWipeGuardShim",
+  "callee": "readFileSync",
+  "root": "app-bundle",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/murage-exec.ts",
   "function": "newestShellSnapshot",
   "callee": "readSync",
   "root": "engine-home",
@@ -2493,6 +2543,13 @@
   "count": 1
  },
  {
+  "file": "server/engine-env.ts",
+  "function": "fuigoMcpOutputBytes",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
   "file": "server/engine-exclusion.ts",
   "function": "loadHandedIoMeter",
   "callee": "openSync",
@@ -2605,6 +2662,27 @@
   "count": 1
  },
  {
+  "file": "server/engine-install-store.ts",
+  "function": "clearOldNative",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/engine-install-store.ts",
+  "function": "selection",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/engine-install-store.ts",
+  "function": "syncPackage",
+  "callee": "open",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/engine-management.ts",
   "function": "fileSha256",
   "callee": "readFile",
@@ -2658,6 +2736,22 @@
   "function": "savedAcl",
   "callee": "readFileSync",
   "root": "system-tool-output",
+  "count": 1
+ },
+ {
+  "file": "server/engine-writers.ts",
+  "function": "alive",
+  "callee": "readFileSync",
+  "root": "system-tool-output",
+  "reason": "Temporary writer probe process ID.",
+  "count": 1
+ },
+ {
+  "file": "server/engine-writers.ts",
+  "function": "writersInChild",
+  "callee": "readFileSync",
+  "root": "system-tool-output",
+  "reason": "Temporary writer probe result.",
   "count": 1
  },
  {
@@ -2742,6 +2836,13 @@
   "function": "configFilesReach",
   "callee": "readFileSync",
   "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/flux-memory-account.ts",
+  "function": "startFluxMemoryAccount",
+  "callee": "readFileSync",
+  "root": "data-dir",
   "count": 1
  },
  {
@@ -3590,6 +3691,13 @@
   "callee": "openSync",
   "root": "data-dir",
   "count": 2
+ },
+ {
+  "file": "server/installation-state-snapshot.ts",
+  "function": "rebuildableFolder",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
  },
  {
   "file": "server/installation-windows-backup-transport.ts",
@@ -4675,6 +4783,13 @@
   "count": 1
  },
  {
+  "file": "server/phones/shared-mark.ts",
+  "function": "folderMarked",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/pi-root-inventory.ts",
   "function": "revokeInventory",
   "callee": "openSync",
@@ -4711,10 +4826,17 @@
  },
  {
   "file": "server/project-drops.ts",
+  "function": "pin",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
+  "file": "server/project-drops.ts",
   "function": "put",
   "callee": "openSync",
   "root": "workspace",
-  "count": 2
+  "count": 1
  },
  {
   "file": "server/project-export-folder.ts",
@@ -5065,6 +5187,27 @@
   "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
+ },
+ {
+  "file": "server/screen-lock.ts",
+  "function": "holder",
+  "callee": "readFileSync",
+  "root": "screen-control",
+  "count": 1
+ },
+ {
+  "file": "server/screen-lock.ts",
+  "function": "local",
+  "callee": "readFileSync",
+  "root": "procfs",
+  "count": 1
+ },
+ {
+  "file": "server/screen-lock.ts",
+  "function": "takeScreenLock",
+  "callee": "openSync",
+  "root": "screen-control",
+  "count": 2
  },
  {
   "file": "server/section-context.ts",

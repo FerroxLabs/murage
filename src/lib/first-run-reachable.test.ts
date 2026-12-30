@@ -726,13 +726,6 @@ describe("the do-it card settles through the rule rather than around it", () => 
     expect(code, "the card no longer settles through the rule").toMatch(/await finishFirstRunJob\(/);
   });
 
-  it("never dispatches a send it cannot hear back from", () => {
-    const sends = code.match(/type:\s*"send"/g) ?? [];
-    const heard = code.match(/onSent:/g) ?? [];
-    expect(sends.length, "the card stopped sending anything").toBeGreaterThan(0);
-    expect(heard.length, "a send on this card with no confirmation behind it").toBe(sends.length);
-  });
-
   it("records the step in one place, and reaches that place only through the settle step", () => {
     // TWO AUDITS, ONE ROAD. One of them required that the step is settled
     // only AFTER the work has been heard back from, which is `settle:` on

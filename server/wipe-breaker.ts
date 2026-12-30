@@ -28,19 +28,29 @@ const nativePaths=(effects:WipeEffect[],ctx:WipeContext)=>{const home=ctx.home??
 class ProtectedGlobOverflow extends Error {}
 const breakerClassifier=(ctx:WipeContext,lexicalHomes=false)=>{
  const registry:ConstructorParameters<typeof RootClassifier>[1]=ctx.registry??registeredWipeProjects;
- return new RootClassifier(ctx,{
+ const classifier=new RootClassifier(ctx,{
   contains:path=>registry.contains(path),
   ...(registry.containsIdentity?{containsIdentity:(stat:Parameters<NonNullable<typeof registry.containsIdentity>>[0])=>registry.containsIdentity!(stat)}:{}),
   protectedSubtreeChildren:dir=>{
    const complete=registry.protectedSubtreeChildren;
    const children=complete?.call(registry,dir)??registry.protectedChildren?.(dir)??[];
-   if(children.length>256||(!complete&&children.length===256))throw new ProtectedGlobOverflow('wipe-protected-glob-overflow');
+   if(children!=='unknown'&&(children.length>256||(!complete&&children.length===256)))throw new ProtectedGlobOverflow('wipe-protected-glob-overflow');
    return children;
   },
  },lexicalHomes);
+ if(ctx.sure){
+  const classify=classifier.classify.bind(classifier);
+  classifier.classify=(value,follow)=>{const root=classify(value,follow);
+   return root==='project-root'&&value.k==='known'&&value.candidates?.some(s=>classify({...value,s,candidates:undefined},follow)===undefined)?undefined:root;};
+ }
+ return classifier;
 };
 const evaluate=(records:EffectRecord[],ctx:WipeContext):WipeScan=>{
- try{return {hit:hit(decide(records.map(record=>record.effect),breakerClassifier(ctx,true))),records};}
+ // Only a directly typed format can add a disk card here. Other disk effects must not outrank a project wipe.
+ const applicable=ctx.sure&&ctx.platform==='win32'&&ctx.dialect==='sh'
+  ?records.filter(({effect,origin})=>effect.k==='disk-tool'?effect.tool==='format'&&origin.dialect!=='cmd':effect.k!=='device-write')
+  :records;
+ try{return {hit:hit(decide(applicable.map(record=>record.effect),breakerClassifier(ctx,true))),records};}
  catch(error){if(error instanceof ProtectedGlobOverflow)return {hit:wipeCheckFault(),records};throw error;}
 };
 const emptyScan=(hit:AlwaysAskHit|null):WipeScan=>({hit,records:[]});
@@ -53,9 +63,9 @@ const unreadVariable=(text:string)=>{for(const m of text.matchAll(/\$\{?([A-Za-z
  * Past the candidate-folder overflow the session-written bodies of that name are read with an unknown folder: a readable wipe still cards. */
 function scriptBodyScan(scan:WipeScan,text:string,ctx:WipeContext,home:string):WipeScan {
  const depth=ctx.scriptDepth??0;
+ if(depth>=SCRIPT_DEPTH_MAX)return scan;
  const runs=writtenScriptRuns(text,ctx,home);
  if(!runs.length)return scan;
- if(depth>=SCRIPT_DEPTH_MAX)return scan;
  for(const run of runs){
   // bundlereview H1: a heredoc this text writes is read; a session-written file under the same name is read from disk too (Astra d31362c8a9)
   for(const body of [...(run.body!==undefined?[{text:run.body}]:[]),...(run.body===undefined||run.disk?[(ctx.sessionFile??readScriptBody)(run.path)]:[])]){
@@ -66,7 +76,7 @@ function scriptBodyScan(scan:WipeScan,text:string,ctx:WipeContext,home:string):W
  }
  return scan;
 }
-function readAs(text:string,ctx:WipeContext,guessed=false):WipeScan {
+function readAs(text:string,ctx:WipeContext,guessed=false,pwshArgs?:Set<string>):WipeScan {
  let state:import('./wipe/types.ts').ShellState|undefined;
  try{
   // MAIN RULING 23:15Z(c): retain the existing fork-bomb card.
@@ -82,7 +92,7 @@ function readAs(text:string,ctx:WipeContext,guessed=false):WipeScan {
   // Product retention asks the classifier itself (static roots, registered projects, lexical homes; no IO).
   let lexical:RootClassifier|undefined;const protect=(path:string)=>{try{return !!(lexical??=new RootClassifier(ctx,ctx.registry??registeredWipeProjects,true)).classifyLexical(path);}catch{return true;}};
   const dialect:Dialect=ctx.dialect??(ctx.shell==='pwsh'||ctx.lang==='pwsh'?'pwsh':/^\s*(?:[&.]\s+)?(?:Remove-Item|Move-Item|ri|mi|Set-Location|Push-Location|Pop-Location|sl|Get-ChildItem|gci|Format-Volume|Clear-Disk|Initialize-Disk|Rename-Item|Get-Item)\b/i.test(text)?'pwsh':/^\s*(?:rd|rmdir|del|erase|move|robocopy|format)\s+\//i.test(text)?'cmd':'sh');
-  state={env,home,platform:ctx.platform,proc:{},exported:new Set(env.keys()),exportedFns:new Set(),noEnv:ctx.env===undefined,vars:new Map(),arrays:new Map(),functions:new Map(),links:new Map(),dirStack:[],drive:/^([a-z]:)/i.exec(cwd??'')?.[1],startCwd:cwd,lexicalProtected:protect,cwd:!ctx.cwdOpaque&&cwd?known(cwd):opaque('cwd'),dialect,depth:0,guessed};
+  state={env,home,platform:ctx.platform,proc:{},exported:new Set(env.keys()),exportedFns:new Set(),noEnv:ctx.env===undefined,vars:new Map(),arrays:new Map(),functions:new Map(),links:new Map(),dirStack:[],drive:/^([a-z]:)/i.exec(cwd??'')?.[1],startCwd:cwd,lexicalProtected:protect,cwd:!ctx.cwdOpaque&&cwd?known(cwd):opaque('cwd'),dialect,depth:0,guessed,pwshArgs};
   if(ctx.lang==='py'||ctx.lang==='js'){const scan=interpreterEffects(text,env.get('HOME')??env.get('USERPROFILE')??home),nested=[...scan.shells.flatMap(body=>peel([known('sh'),known('-c'),known(body)],state!)),...scan.argv.flatMap(argv=>peel(argv,state!))];const origin:Invocation={program:ctx.lang,argv:[],rawArgv:[],redirects:[],...state};const snapshot=invocationSnapshot(origin);return evaluate([...scan.effects.map(effect=>effectRecord(effect,snapshot)),...nested.flatMap(effectRecordsOf)],ctx);}
   const invocations=walk(parse(cleanText(text),dialect),{...state,env:new Map(state.env)});
   const scan=evaluate(invocations.flatMap(effectRecordsOf),ctx);
@@ -103,11 +113,12 @@ const cmdSwitch=/(?:^|\s)\/[a-z?](?=\s|$)/i;
 const hostEscapedQuote=/(?:^|[\s&|(])(?:pwsh|powershell)(?:\.exe)?\s[^\n]*\\"/i;
 export function inspectWipe(text:string,ctx:WipeContext={}):WipeScan {
  if(typeof text!=='string')return faultScan(wipeCheckFault());
- const first=readAs(text,ctx);
+ const pwshArgs=text.includes('\\"')?new Set<string>():undefined;
+ const first=readAs(text,ctx,false,pwshArgs);
  if(first.hit||ctx.dialect||ctx.shell||ctx.lang||text.length>65536)return first;
  for(const dialect of [pwshMarker.test(text)&&!cmdSwitch.test(text)?'pwsh':undefined,cmdMarker.test(text)||hostEscapedQuote.test(text)?'cmd':undefined] as (Dialect|undefined)[]){
   if(!dialect)continue;
-  const other=readAs(text,{...ctx,dialect},true);if(other.hit)return other;
+  const other=readAs(text,{...ctx,dialect},true,pwshArgs);if(other.hit)return other;
  }
  return first;
 }

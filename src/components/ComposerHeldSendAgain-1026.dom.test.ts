@@ -72,7 +72,7 @@ function startServer(port: number, term: boolean, kill?: string, tree = process.
   writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: { [INSTANCE]: {
     driver: "fuigoAgent",
     environment: {
-      FAKE_ACP_RPC_LOG: join(home, "rpc.log"), FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_PROMPT_DUMP: join(home, "prompt.txt"), FAKE_ACP_MCP_READY: "1",
+      FAKE_ACP_RPC_LOG: join(home, "rpc.log"), FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_PROMPT_DUMP: join(home, "prompt.txt"), FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready",
       ...(kill === "after-steer-requeue" ? { FAKE_ACP_INTERJECT: "fallback" } : {}),
       // the Stop's close is held until the test gives it: Murage restarts while the stopped turn is still closing
       ...(term ? { FAKE_ACP_TERM: "gate", FAKE_ACP_TERM_MARK: join(home, "term"), FAKE_ACP_EXIT_GATE: join(home, "gate") } : {}),

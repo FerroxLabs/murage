@@ -4,7 +4,7 @@ import { createInstallationRecoveryController } from "./installation-recovery-co
 import { readBackupIdentity } from "./backup-mode.mjs";
 
 const CHANNEL = "installation-recovery:action";
-export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog, baseDir, context, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, verifyEncrypted, retainedDestination, noteBackup, run, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics, onClosed }) {
+export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog, baseDir, context, restoreProfile, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, verifyEncrypted, retainedDestination, noteBackup, run, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics, onClosed }) {
   const page = path.join(baseDir, "recovery", "index.html");
   const pageUrl = pathToFileURL(page).href;
   const win = new BrowserWindow({
@@ -29,6 +29,7 @@ export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog,
     return result;
   });
   const controller = createInstallationRecoveryController({
+    ...restoreProfile?.(), dataDirectory: context.dataDirectory, verifyEncrypted,
     isTrustedSender: trusted, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, retainedDestination, noteBackup, run: runAndFollow, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics,
     confirmUpdate: async () => {
       const words=context.updateMessages;

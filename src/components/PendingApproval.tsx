@@ -35,6 +35,7 @@ import { useDecisionFeedback, type DecisionHooks } from "@/lib/approval-feedback
 import { ApprovalBusyLabel, ApprovalConfirmLine, PRESSED, approvalButton } from "@/components/ApprovalFeedback";
 import { type QueueStatus } from "@/lib/approval-queue";
 import { GrantRequestRows, RoutineGrantChoice } from "@/components/RoutineGrantParts";
+import { ROUTINE_UNSAVED } from "../../shared/routine-request";
 import { noteRoutineSaved } from "@/lib/routine-grant-saved";
 import { routineChoiceElsewhereWords } from "@/lib/routine-grant-words";
 import { BellOff, ChevronDown } from "lucide-react";
@@ -501,7 +502,7 @@ export function PendingApprovalActions({
       )}
       {computerOnly && <ComputerOnlyNotice className="w-full text-right text-[13px] text-ink-secondary" />}
       <ApprovalConfirmLine prompting={feedback.prompting} className="w-full text-right text-[13px] text-ink-secondary" />
-      {failed && <div role="alert" className="w-full text-right text-[13px] text-danger">{failed}</div>}
+      {failed && (failed !== ROUTINE_UNSAVED || card?.held !== failed) && <div role="alert" className="w-full text-right text-[13px] text-danger">{failed === ROUTINE_UNSAVED ? t("automations.routineUnsaved") : failed}</div>}
       {denyButton()}
       {!allowHidden && (
         <span className="inline-flex items-stretch" data-approval-primary>

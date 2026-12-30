@@ -39,7 +39,10 @@ const BASE_KILL_PHRASE_AT = 'stopFirst(reach, () => work());', BASE_KILL_PHRASE_
 // "  const answer = work();"; the first one the file holds is used
 const KILL_PHRASE_ATS = ["  if (phrase === undefined) return answer;\n", "  const answer = work();\n"], SNAP_AT = '  const owed = [...pass.copies || pass.files ? ["notebook"] : [], ...scrubbed ? [] : ["disk-log"]];\n';
 /** The whole note the tool door gives the engine after a forget by id (MAIN-RULING :32378): fixed text, never the record's words. */
-const TOOL_FORGET_NOTE = "This forgot one saved memory, now. Do not repeat what it said. Tell the owner they can choose Forget in Settings > Memory.";
+const toolAnswers = (id: string) => [["engine-sessions"], ["engine-sessions", "derived-cleanup"]].map(pending => ({
+  forgotten: false, stored: true, done: false, pending, record: { id, version: 1 },
+  note: "This saved record was removed. It is not fully forgotten yet. Do not repeat what it said. Tell the owner they can choose Forget in Settings > Memory.",
+}));
 const FINISH_WORD = "Rookhallow", FINISH_KEPT: [string, string, string] = ["glimmerton", "harrowdene", "ivelbrook"];
 const PHRASE_WORD = "Quillmarsh", PHRASE_KEPT: [string, string, string] = ["dunmarrow", "eskerholt", "faywick"];
 /** Words only an owner's edit of a notebook chunk holds (never in a stored revision): D3 and D4 forget them too (ASTRA r20 pass 2). */
@@ -220,7 +223,7 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
       // MAIN-RULING :32378 (MAIN 19:22Z item 4 for this rehearsal: it wins over :32251 for direct chat): the owner's direct turn continues after
       // the Forget, so the tool door answers 200 with the fixed note only, as D2 (before: 409 LEDGER_REFUSAL_LINE under :32251).
       expect(tool.status, JSON.stringify(tool.result).slice(0, 300)).toBe(200);
-      expect(tool.result, "the tool answer is exactly the forgotten record and the fixed note").toEqual({ forgotten: true, record: { id: saved.result.candidateId, version: 1 }, note: TOOL_FORGET_NOTE });
+      expect(toolAnswers(saved.result.candidateId), "exact record, status and fixed note only").toContainEqual(tool.result);
       expect(JSON.stringify(tool.result), "the tool answer carries the forgotten words").not.toMatch(/garden gate/);
       const deleted = peek(db => db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND reason='owner-forget'").get(saved.result.candidateId));
       expect(deleted).toBeDefined();
@@ -265,7 +268,7 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
       const tool = await answer(first, "Please forget the selected memory.", "/api/internal/memory/forget", { id, version: 1 });
       // MAIN-RULING :32378 (wins over :32251 for direct chat): the asking turn continues, 200 with the fixed note only (before: 409)
       expect(tool.status, JSON.stringify(tool.result).slice(0, 300)).toBe(200);
-      expect(tool.result, "the tool answer is exactly the forgotten record and the fixed note").toEqual({ forgotten: true, record: { id, version: 1 }, note: TOOL_FORGET_NOTE });
+      expect(toolAnswers(id), "exact record, status and fixed note only").toContainEqual(tool.result);
       expect(JSON.stringify(tool.result), "the tool answer carries the forgotten words").not.toMatch(/shed key/);
       expect(readFileSync(notebookFile(first), "utf8")).not.toContain(line);
     };
@@ -304,9 +307,9 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
     // MAIN-RULING :32378 (SEAN RULING, revokekeep; q1026-turnkeep d676cc78f3 consuming-turn-response.ts:129): the owner's direct turn CONTINUES
     // after a Forget, so the tool door answers 200 (before: 409 LEDGER_REFUSAL_LINE, MAIN r9 item 5). The answer the engine reads carries
     // none of the forgotten words; the witness is the copies below.
-    expect({ status: forgot.status, forgotten: forgot.result?.forgotten }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: true });
+    expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: false, stored: true });
     expect(JSON.stringify(forgot.result), "the tool answer carries the forgotten words").not.toMatch(/Tarnwick|orchard gate|4827/);
-    expect(forgot.result, "the tool answer is exactly the forgotten record and the fixed note (no other field)").toEqual({ forgotten: true, record: { id: saved.result.candidateId, version: 1 }, note: TOOL_FORGET_NOTE });
+    expect(toolAnswers(saved.result.candidateId), "exact record, status and fixed note only").toContainEqual(forgot.result);
     // WITNESS: no notebook copy (chunk or stored revision) and no notebook file line holds the words; the kept lines stay
     expect(holds(b, word), "D2 TOOL-ONE the words are left in a heading or fence").toEqual({ chunks: 0, revisions: 0, file: false });
     expect(kept(b, n), "D2 TOOL-ONE a kept line was lost").toEqual(n.map(w => `${w}:chunk:file`));
@@ -322,9 +325,9 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
     expect({ varnholt: holds(b, "Varnholt"), kestle: holds(b, "Kestle") }, "setup: the heading and the fence hold the lines in a chunk, a revision and the file").toEqual({ varnholt: { chunks: 1, revisions: 1, file: true }, kestle: { chunks: 1, revisions: 1, file: true } });
     const forgot = await answer(b, "Please forget those two.", "/api/internal/memory/forget", { id: saved.result.candidateId, version: 1 });
     // MAIN-RULING :32378: as D2, the asking turn continues (200) and its tool answer carries neither forgotten line.
-    expect({ status: forgot.status, forgotten: forgot.result?.forgotten }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: true });
+    expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: false, stored: true });
     expect(JSON.stringify(forgot.result), "the tool answer carries the forgotten words").not.toMatch(/Varnholt|Kestle/);
-    expect(forgot.result, "the tool answer is exactly the forgotten record and the fixed note (no other field)").toEqual({ forgotten: true, record: { id: saved.result.candidateId, version: 1 }, note: TOOL_FORGET_NOTE });
+    expect(toolAnswers(saved.result.candidateId), "exact record, status and fixed note only").toContainEqual(forgot.result);
     // WITNESS: the notebook file keeps neither short line in its heading or fence
     expect({ varnholt: holds(b, "Varnholt").file, kestle: holds(b, "Kestle").file }, "D2b TOOL-ONE LINES a short line is left in the notebook file").toEqual({ varnholt: false, kestle: false });
     expect({ varnholt: holds(b, "Varnholt"), kestle: holds(b, "Kestle"), kept: kept(b, n) }, "D2b TOOL-ONE LINES copies or kept lines").toEqual({ varnholt: { chunks: 0, revisions: 0, file: false }, kestle: { chunks: 0, revisions: 0, file: false }, kept: n.map(w => `${w}:chunk:file`) });

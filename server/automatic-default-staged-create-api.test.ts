@@ -39,6 +39,10 @@ it("W-F33-STAGED: on a fresh install a bot made inside an open turn activates at
     };
     const bots = () => JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8")) as any[];
     await api("POST", "/api/memory/action", { action: "configure", mode: "off" });
+    // The restart replaced the seeded chief's engine. Birth can copy that chief when the creator has no listed models.
+    const engine = (await api("GET", "/api/instances")).body.instances.find((item: any) => item.instanceId === "verification");
+    const modelSelection = { instanceId: engine.instanceId, model: engine.models.options[0].id };
+    expect((await api("PATCH", `/api/bots/${bots()[0].id}`, { modelSelection })).status).toBe(200);
     const made = await api("POST", "/api/bots", { name: "Staged Lead", section: "Studio", modelSelection: { instanceId: "creator", model: "fake-model" } });
     if (made.status !== 201) throw new Error(`setup: POST /api/bots answered ${made.status} ${JSON.stringify(made.body)}`);
     const lead = made.body.bot;
@@ -47,11 +51,19 @@ it("W-F33-STAGED: on a fresh install a bot made inside an open turn activates at
     const patched = await api("PATCH", `/api/bots/${lead.id}`, { chiefOfStaff: true, chiefScope: "section", computer: "off", browser: false, composio: false });
     if (patched.status !== 200) throw new Error(`setup: PATCH lead answered ${patched.status} ${JSON.stringify(patched.body)}`);
     expect((await api("POST", `/api/bots/${lead.id}/messages`, { text: "Create Staged Made." })).status).toBe(202);
-    // the create landed inside the open turn: a staged seat, not yet active
-    await expect.poll(() => bots().find(bot => bot.name === "Staged Made")?.staged?.reason, { timeout: 30_000, interval: 250 }).toBe("turn-open");
+    // create-peer delegates once before waiting at the gate. That write changes the staged revision.
+    const seat = () => bots().find(bot => bot.name === "Staged Made");
+    await expect.poll(() => {
+      const staged = seat()?.staged;
+      return [staged?.reason, staged?.heldWork.length];
+    }, { timeout: 30_000, interval: 250 }).toEqual(["turn-open", 1]);
+    const id = seat().id;
     writeFileSync(gate, "1");
     let settled: any;
-    await expect.poll(() => { settled = bots().find(bot => bot.name === "Staged Made"); return settled !== undefined && !settled.staged; }, { timeout: 30_000, interval: 250 }).toBe(true);
+    await expect.poll(() => {
+      settled = seat();
+      return settled?.id === id && !settled.staged;
+    }, { timeout: 30_000, interval: 250 }).toBe(true);
     // THE ASSERTION: the activated seat is at Ask
     expect(level(settled), "a bot made by a bot, staged then activated, starts at Ask").toBe("ask");
   } finally { await fixture.close(); }

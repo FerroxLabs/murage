@@ -48,13 +48,15 @@ export function createProxyTurnRelease(instanceId: string, ports: ProxyReleasePo
     throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" });
   };
   return Object.freeze({
-    release(id: string | number | null, frame: Omit<ProxyFrame, "instanceId" | "sequence">): Promise<void> {
+    /** `cancel`: the client's own cancel of this request. A frame still waiting its turn here is then dropped; one already at the door goes on. */
+    release(id: string | number | null, frame: Omit<ProxyFrame, "instanceId" | "sequence">, cancel?: AbortSignal): Promise<void> {
       try {
         if (sealed || !frame || !Array.isArray(frame.refs) || typeof frame.frame !== "string") refuse(id, sealed ? "sealed" : "frame-shape");
         frame = Object.freeze({ ...frame, refs: Object.freeze([...frame.refs]) });
       } catch { try { refuse(id); } catch (error) { return Promise.reject(error); } }
       const task = queue.then(async () => {
         if (sealed) refuse(id, "sealed");
+        if (cancel?.aborted) return;
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -209,14 +211,14 @@ export function processProxyRelease(role: string) {
 export function noteRefusalKind(role: string, response: { status: number; headers: { get(name: string): string | null } }): void {
   if (response.status === 409 && response.headers.get(REFUSAL_KIND_HEADER) === "retained-budget") processProxyRelease(role).budgetStop();
 }
-export function releaseProxyFrame(role: string, value: unknown): Promise<void> {
+export function releaseProxyFrame(role: string, value: unknown, cancel?: AbortSignal): Promise<void> {
   const release = processProxyRelease(role);
   try {
     const frame = typeof value === "string" ? value : JSON.stringify(value);
     if (typeof frame !== "string" || /[\r\n]/.test(frame)) release.transportLost();
     const rpc = JSON.parse(frame);
     const id = rpc?.id ?? null;
-    return release.release(id, { frame, refs: [], descriptor: { id: `proxy:${role}:frame`, mode: "body" } });
+    return release.release(id, { frame, refs: [], descriptor: { id: `proxy:${role}:frame`, mode: "body" } }, cancel);
   } catch { try { release.transportLost(); } catch { /* sealed */ } return Promise.reject(new Error("MEMORY_CONTEXT_REVOKED")); }
 }
 /** Fire-and-forget senders still seal synchronously on failure; their callers may

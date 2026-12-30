@@ -8,6 +8,8 @@
  * app restart without asking the model to interpret the request again.
  */
 
+export const ROUTINE_UNSAVED = "This routine isn't set up yet. Try again.";
+
 export type RoutineRequestRunOn = "ember" | "cloud";
 
 export type RoutineRequestSchedule =
@@ -61,6 +63,8 @@ export interface RoutineRequestCardData {
   /** Server-owned filing mark. Marked requests always need an explicit owner answer. */
   outsideRead?: boolean;
   outsideSource?: string;
+  /** A folder mark names the verified file, or null when no file can be named. */
+  outsideFolderFile?: string | null;
   operation: RoutineRequestOperation;
   /** Written after a successful confirmation. Useful for support/debugging. */
   appliedAt?: number;

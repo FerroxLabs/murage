@@ -91,7 +91,7 @@ describe("build-time advisory pins (q1026-deps)", () => {
   // Every pnpm lockfile in the repository (SITES.md). scripts/dbus-next/package-lock.json is NOT-APPLICABLE there:
   // its tar sits under the optional usocket add-on, which the bundle keeps external and npm ci --ignore-scripts never runs.
   const BUILD = ["tar", "cross-spawn", "minimatch"];
-  const LOCKS = [["pnpm-lock.yaml", [...BUILD, "dompurify", "ws", "domutils", "parse5", "vite", "es-toolkit", "http-cache-semantics", "semver"]], ["apps/mobile/pnpm-lock.yaml", [...BUILD, "vite", "semver"]], ["cloudflare/push-relay/pnpm-lock.yaml", ["ws", "semver"]]];
+  const LOCKS = [["pnpm-lock.yaml", [...BUILD, "dompurify", "ws", "domutils", "parse5", "vite", "es-toolkit", "http-cache-semantics", "semver"]], ["apps/mobile/pnpm-lock.yaml", [...BUILD, "vite", "semver"]], ["cloudflare/push-relay/pnpm-lock.yaml", ["ws", "semver"]], ["tools/typecheck7/pnpm-lock.yaml", []]];
   // The npm lockfiles carry none of these (cloud-portal, remote-relay) or are NOT-APPLICABLE (dbus-next, above); SITES.md has their rows.
   const NPM_LOCKS = ["cloud-portal/package-lock.json", "cloudflare/remote-relay/package-lock.json", "scripts/dbus-next/package-lock.json"];
   it("every lockfile in the repository has a row here", () => {

@@ -355,7 +355,7 @@ it("P3 a start a phrase Forget crossed whose words do not hold the phrase is sen
 
 // P3's other side: a start holding the phrase where only one side of the phrase forget finds it is still refused. In another case, the chat
 // side's folded whole-word row finds it (forgotten-phrases.ts noteForgottenPhrases); inside a longer word, only the door's instr does.
-for (const [arm, line] of [["folded", "keep SAFFRON Lanterns close"], ["door", "ask the saffron lanternsmith"]] as const) {
+for (const [arm, line] of [["folded", "keep SAFFRON Lanterns close"], ["folded pasted", "keep\\nSAFFRON Lanterns close"], ["door", "ask the saffron lanternsmith"]] as const) {
   it(`P4 ${arm}: a start holding the phrase a crossing phrase Forget forgot is refused, never sent`, async () => {
     const bot = await fluxBot(`Holding window fixture ${arm}`);
     const before = turns().length;

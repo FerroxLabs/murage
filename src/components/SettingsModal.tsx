@@ -797,11 +797,12 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               return (
                 <button key={id} type="button" data-settings-section={id} aria-current={here ? "page" : undefined} tabIndex={id === stop ? 0 : -1} onClick={() => openPage(id)} title={label}
                   className={cn(
-                    "flex h-[33px] w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
+                    id === "webSearch" ? "min-h-[33px]" : "h-[33px]",
+                    "flex w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
                     here && !q ? "border-hairline bg-raised text-ink" : "border-transparent text-ink-secondary hover:bg-raised/60 hover:text-ink",
                   )}>
                   <Icon aria-hidden="true" className="size-4 shrink-0" />
-                  <span className="min-w-0 truncate">{label}</span>
+                  <span className={id === "webSearch" ? "min-w-0 leading-4 md:whitespace-normal" : "min-w-0 truncate"}>{label}</span>
                 </button>
               );
             })}
@@ -809,10 +810,10 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
         ))}
         listFoot={mode === "simple"
           ? <div className="px-1"><SetInAdvancedLine count={SECTION_PAGES.length - visiblePages.length} /></div>
-          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")}. ${sw("settings.mode.footerChange")}`}
+          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")} ${sw("settings.mode.footerChange")}`}
               onClick={() => { setQuery(""); dispatch({ type: "toggleAppSettings", open: true, section: "general", anchor: ADVANCED_MODE_ANCHOR }); }}
               className="flex min-h-8 w-full items-center justify-between gap-2 rounded-lg px-2 text-start text-ink-secondary [font:var(--lk-t-meta)] hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-              <span>{sw("settings.mode.footer")}</span><span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
+              <span>{sw("settings.mode.footer")}</span>{" "}<span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
             </button>}
         pageSelect={<>{pageSelect("h-11 w-full appearance-none truncate rounded-[10px] border border-hairline/60 bg-transparent ps-3 pe-8 text-ink [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus")}<PageSelectArrow /></>}
         title={title}
@@ -962,14 +963,15 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                     aria-current={!bot && navPage === id ? "page" : undefined}
                     title={settingsPageLabel(id)}
                     className={cn(
-                      "flex h-7 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px]",
+                      id === "webSearch" ? "min-h-7" : "h-7",
+                      "flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px]",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                       "max-md:h-11 max-md:whitespace-nowrap max-md:rounded-full max-md:px-3.5",
                       !bot && !q && navPage === id ? "bg-control font-medium text-ink" : "text-ink-secondary hover:bg-control/50 hover:text-ink",
                     )}
                   >
                     <Icon size={15} className="shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{settingsPageLabel(id)}</span>
+                    <span className={id === "webSearch" ? "min-w-0 leading-4 md:whitespace-normal" : "min-w-0 truncate"}>{settingsPageLabel(id)}</span>
                   </button>
                 ))}
                 {group === BOT_ROWS_GROUP && botRows.total === 0 && state.hydrated && <p data-settings-no-bots className="px-2.5 py-1 text-[12.5px] leading-snug text-ink-secondary max-md:hidden">{sw("settings.browse.noBots")}</p>}

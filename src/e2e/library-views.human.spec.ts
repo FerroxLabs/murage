@@ -19,7 +19,7 @@ test.beforeAll(async () => {
       name: "library-fixture",
       resolveId(id) { if (id === "/__library.js") return "\0library-ui"; if (id === "/library-fixture-store") return "\0library-store"; },
       load(id) {
-        if (id === "\0library-store") return "export async function api(path,init){const r=await fetch(path,init);if(!r.ok)throw new Error('Fixture request failed');return r.json()}export function useStoreActions(){return {dispatch(){},flushBotPatches:async()=>{}};}export function useStoreActionsIfAny(){return useStoreActions();}export function useStoreIfAny(){return useStore();} export function useStore(){return {state:{bots:[]},dispatch:()=>{}}}";
+        if (id === "\0library-store") return "export {roomAnswer} from '/src/state/store.tsx';export async function api(path,init){const r=await fetch(path,init);if(!r.ok)throw new Error('Fixture request failed');return r.json()}export function useStoreActions(){return {dispatch(){},flushBotPatches:async()=>{}};}export function useStoreActionsIfAny(){return useStoreActions();}export function useStoreIfAny(){return useStore();} export function useStore(){return {state:{bots:[]},dispatch:()=>{}}}";
         if (id !== "\0library-ui") return;
         return "import React from 'react';import {createRoot} from 'react-dom/client';import {TeamLibraryPanel} from '/src/components/TeamLibraryPanel.tsx';import {SkillPicker} from '/src/components/skills/SkillPicker.tsx';import '/src/styles.css';document.documentElement.dataset.skin=new URLSearchParams(location.search).get('skin')||'dark';createRoot(document.getElementById('root')).render(React.createElement(new URLSearchParams(location.search).has('picker')?SkillPicker:TeamLibraryPanel,{botId:'fixture-bot',botName:'Sable',onDone:()=>{},onClose:()=>{},onImported:()=>{},returnFocusRef:{current:null}}));";
       },
@@ -63,20 +63,20 @@ for (const skin of ["light", "dark"]) test(`separate views and informative previ
   });
   await page.goto(`${origin}/__library?skin=${skin}`);
   const tabs = page.getByRole("tablist", { name: "Library view" });
-  await expect(tabs.getByRole("tab", { name: "Teams", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab", { name: "Teams 1", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { name: "Research crew", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Solo researcher" })).toHaveCount(0);
   await expect(page.getByText("Browse skills by topic")).toHaveCount(0);
   await page.getByRole("textbox", { name: "Search teams", exact: true }).fill("research");
   await expect(page.getByText("1 teams", { exact: true })).toBeVisible();
-  await tabs.getByRole("tab", { name: "Bots", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Bots 1", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Solo researcher" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Research crew", exact: true })).toHaveCount(0);
-  await tabs.getByRole("tab", { name: "Skills", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Skills 1", exact: true }).click();
   await expect(page.getByRole("list", { name: "Skill results" }).getByRole("button", { name: /^Notes skill/ })).toHaveAttribute("aria-current", "true");
   await expect(page.getByRole("heading", { name: "Notes skill" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
-  await tabs.getByRole("tab", { name: "Teams", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Teams 1", exact: true }).click();
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Purpose", exact: true })).toBeVisible();
   await expect(page.getByText("A brief with evidence from your interviews", { exact: true })).toBeVisible();
@@ -132,7 +132,7 @@ for (const picker of [false, true]) for (const skin of ["light", "dark"]) test("
   const counter = page.getByRole("navigation", { name: "Skill pages" }).getByRole("status");
   if (!picker) {
     // The reviewed Skills browser (28d8a6e757e, integrated by MAIN at 74e59d22a06) appends pages and searches all topics.
-    await page.getByRole("tablist", { name: "Library view" }).getByRole("tab", { name: "Skills", exact: true }).click();
+    await page.getByRole("tablist", { name: "Library view" }).getByRole("tab", { name: "Skills 2247", exact: true }).click();
     await page.getByRole("button", { name: /Topic.*Change/ }).click();
     const topicsPanel = page.getByRole("dialog", { name: "Topics", exact: true });
     await expect(topicsPanel.getByRole("heading", { name: "All 141 topics, A to Z" })).toBeVisible();

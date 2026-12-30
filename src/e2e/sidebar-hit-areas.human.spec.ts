@@ -77,7 +77,7 @@ test("team leader scoped accessibility review", async ({ page }, info) => {
   { env: { ...process.env, CHROME_PATH: chromium.executablePath() }, timeout: 50000 });
 });
 
-// 1.0.28: a role is an icon with its words in the tooltip; the open row has one neutral fill, the same for every role.
+// The open lead has its own tint. The member keeps a neutral highlight.
 for (const skin of ["dark", "light"] as const) test(`a team lead's icon and the open row read apart (${skin})`, async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const density of ["comfortable", "compact", "icons"]) {
@@ -95,16 +95,22 @@ for (const skin of ["dark", "light"] as const) test(`a team lead's icon and the 
       // Pictures only has its loose bots in the strip and the teams behind Groups; the phone's drawer lists them all.
       if (density === "icons" && width >= 768) { await expect(lead).toHaveCount(0); await expect(page.locator("[data-sidebar-groups]")).toBeVisible(); continue; }
       await select(page, "writer");
-      const rest = await lead.evaluate(element => getComputedStyle(element).backgroundColor);
+      const fill = (row: Locator) => row.evaluate(async element => {
+        await Promise.all(element.getAnimations().map(animation => animation.finished));
+        return getComputedStyle(element).backgroundColor;
+      });
+      const rest = await fill(lead);
       await lead.locator("[data-sidebar-select]").focus();
       await page.keyboard.press("Enter");
       expect(await selectedId(page)).toBe("lead");
       await expect(lead.locator("[data-sidebar-select]")).toBeFocused();
       await page.mouse.move(width - 1, 899);
-      await expect.poll(() => lead.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(rest);
-      const fill = await lead.evaluate(element => getComputedStyle(element).backgroundColor);
+      const blue = await fill(lead);
+      expect(blue).not.toBe(rest);
       await select(page, "analyst");
-      await expect.poll(() => member.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(fill);
+      const neutral = await fill(member);
+      expect(neutral).not.toBe(rest);
+      expect(neutral).not.toBe(blue);
       await select(page, "lead");
       await expect(role).toBeVisible();
       // On the open row, and at rest: what is drawn, with every see-through layer behind it.
@@ -240,7 +246,9 @@ test("an archivable bot keeps its inline Archive shortcut and the existing undo 
   const point = await formerArchivePoint(row);
   expect(await ownerAt(page, point)).toEqual({ button: "Archive Report Writer", input: false });
   await page.mouse.click(point.x, point.y);
-  await expect(page.getByText("Report Writer archived", { exact: true })).toBeVisible();
+  const toast = page.getByRole("status").filter({ hasText: /^Report Writer archived · / });
+  await expect(toast).toBeVisible();
+  await expect(toast.getByRole("button", { name: "Restore", exact: true })).toBeEnabled();
   expect(patches).toEqual([{ hidden: true }]);
   expect(await selectedId(page)).toBe("chief");
 });
@@ -264,8 +272,11 @@ test("renaming keeps input clicks in the field while the avatar, body and right 
     expect(await selectedId(page)).toBe("writer");
     const row = rowOf(page, input);
     const box = (await row.boundingBox())!;
+    // Save and Cancel now occupy the middle of the row. Its padding still selects the bot.
+    await expect(row.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    await expect(row.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
     const point = target === "avatar" ? { x: box.x + 12 + 28, y: box.y + box.height / 2 }
-      : target === "body" ? { x: box.x + box.width / 2, y: box.y + box.height * 0.75 }
+      : target === "body" ? { x: box.x + box.width / 2, y: box.y + box.height - 4 }
         : await formerArchivePoint(row);
     if (target === "avatar") await page.screenshot({ path: info.outputPath("sidebar-renaming.png") });
     expect(await ownerAt(page, point)).toEqual({ button: null, input: false });

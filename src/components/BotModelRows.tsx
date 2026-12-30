@@ -3,6 +3,7 @@
 //
 // A bot's Model page only: the chats with a model of their own, and the engine and model that take over at a limit. Their own file,
 // so they load with that page and not with every chat's first screen (1.0.28).
+import { defaultSelectionId } from "../../shared/model-selection.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, freshAnswer, useStore, type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -70,8 +71,8 @@ type BackupSelection = NonNullable<Bot["limitBackup"]>["selection"];
 
 /** The models a backup engine offers. A saved model it no longer lists stays
  *  shown (and selected) first, so opening the row never changes the backup. */
-export function backupModelOptions(instance: { models: { options: ReadonlyArray<FillableModelRow & { id: string }> } } | undefined, saved: string | undefined): Array<FillableModelRow & { id: string; older?: boolean }> {
-  const offered = orderedModelMetadata(instance?.models.options ?? []);
+export function backupModelOptions(instance: { models: { options: ReadonlyArray<FillableModelRow & { id: string; selectionId?: string }> } } | undefined, saved: string | undefined): Array<FillableModelRow & { id: string; older?: boolean }> {
+  const offered = orderedModelMetadata(instance?.models.options ?? []).map(row => row.selectionId ? { ...row, id: row.selectionId } : row);
   return saved && !offered.some((model) => model.id === saved) ? [{ id: saved, label: isRetiredFluxModel(saved) ? unavailableSelectionLabel(saved) : saved }, ...offered] : offered;
 }
 
@@ -131,7 +132,7 @@ export function LimitBackupRow({ bot }: { bot: Bot }) {
     const through = payer === "through" ? accountOf(selection, instanceOf(selection.instanceId), connections).slice(THROUGH_ACCOUNT.length) : "";
     return payer !== "through" ? `${name} · ${sw(`picker.pays.${payer}`)}` : through ? `${name} · ${sw("picker.status.through", { name: through })}` : name;
   };
-  const defaultOf = (instance: (typeof choices)[number]) => ({ instanceId: instance.instanceId, model: instance.models.default || instance.models.options[0]?.id || "" });
+  const defaultOf = (instance: (typeof choices)[number]) => ({ instanceId: instance.instanceId, model: defaultSelectionId(instance.models) });
   const looked = looking ? instanceOf(looking) : undefined;
   const instance = current ? instanceOf(current.selection.instanceId) : undefined;
   const account = connections.find(connection => connection.id === current?.selection.connectionId);

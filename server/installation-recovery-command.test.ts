@@ -250,7 +250,7 @@ it("the refusal is three plain sentences, and the Help menu's step stays --to 10
   expect(main).toContain('operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to]');
   expect(main).toContain('runDesktopRecovery("memory-downgrade", { to })');
   // the one table of releases and their steps (electron/previous-release.mjs); 1.0.27 adds the 1.0.26 step back (--to 16), 1.0.28 the 1.0.27 one (the same format)
-  expect(["1.0.2", "1.0.18", "1.0.24", "1.0.25", "1.0.26", "1.0.27"].map(stepBackTarget)).toEqual(["10", "13", "14", "15", "16", "16"]);
+  expect(["1.0.2", "1.0.18", "1.0.24", "1.0.25", "1.0.26", "1.0.27", "1.0.28"].map(stepBackTarget)).toEqual(["10", "13", "14", "15", "16", "16", "16"]);
 });
 
 it("only test files take the tests' route to a target of 6 or below", async () => {

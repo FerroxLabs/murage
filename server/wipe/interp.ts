@@ -30,8 +30,9 @@ export function interpreterEffects(source:string,home:string,language=''):Interp
  const literal=(value:string):string|undefined=>{const m=/^@(\d+)@$/.exec(value.trim());return m?literals[Number(m[1])-1]:undefined;};
  const path=(value:string):string|undefined=>{
   value=value.trim().replace(/^(?:path|src|name)\s*=\s*/,'');const direct=literal(value)??bindings.get(value);if(direct!==undefined)return direct;
-  const accessor=/^(?:os\.path\.expanduser\((@\d+@)\)|(?:os\.)?homedir\(\)|(?:Path|pathlib\.Path)\.home\(\)|os\.environ\[(@\d+@)\]|process\.env\.HOME|ENV\[(@\d+@)\]|Dir\.home)$/;
-  const match=accessor.exec(value);if(match&&match.slice(1).every(token=>token===undefined||['~','HOME'].includes(literal(token)??'')))return home;
+  const accessor=/^(?:os\.path\.expanduser\((@\d+@)\)|(?:os\.)?homedir\(\)|(?:Path|pathlib\.Path)\.home\(\)|os\.environ\[(@\d+@)\]|process\.env\.(HOME|USERPROFILE)|ENV\[(@\d+@)\]|Dir\.home)$/;
+  const match=accessor.exec(value);// USERPROFILE is the home folder on Windows only; elsewhere nothing sets it
+  if(match&&match.slice(1).every(token=>token===undefined||['~','HOME',...(/^[a-z]:[\\/]/i.test(home)?['USERPROFILE']:[])].includes(literal(token)??token)))return home;
  };
  // Pair delimiters and collect argument boundaries once, independently of nesting depth.
  const stack:{at:number;commas:number[]}[]=[],bounds=new Map<number,{end:number;commas:number[]}>();

@@ -80,6 +80,12 @@ for (const [kind, offFirst] of [["source", false], ["record", false], ["source",
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "remember: the garden gate is green" })).status).toBeLessThan(300);
     await expect.poll(async () => (await botReplies(bot.threadId)).length, { timeout: 20000 }).toBe(1);
     await expect.poll(pendingJobs, { timeout: 30000 }).toBe(0);
+    // an empty job list does not say that recall can find X: its record is written and indexed after that, and a room turn that asks
+    // before then cites nothing of X
+    const findable = () => query<{ n: number }>(`SELECT count(*) AS n FROM memory_sources s JOIN memory_evidence e ON e.source_id=s.id
+      JOIN memory_projection_receipts p ON p.record_id=e.record_id AND p.record_version=e.record_version
+      WHERE s.thread_id=? AND s.kind='text' AND s.speaker='owner' AND p.lexical_status='indexed'`, bot.threadId)[0]!.n;
+    await expect.poll(findable, { timeout: 30000 }).toBeGreaterThan(0);
 
     // X': the member's room reply, made with X while memory is active; its delivered receipt cites X
     expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "what colour is the garden gate?" })).status).toBe(202);
@@ -112,6 +118,10 @@ for (const [kind, offFirst] of [["source", false], ["record", false], ["source",
       await expect.poll(() => query<{ n: number }>("SELECT count(*) AS n FROM memory_disclosures WHERE thread_id=? AND state='revoked' AND output_message_ids LIKE ?", room.threadId, `%${xPrime.id}%`)[0]!.n, { timeout: 10000 }).toBeGreaterThan(0);
     }
     for (const id of given) expect((await api("POST", "/api/memory/action", { action: "forget", kind, id })).status).toBe(200);
+    const ownerReplies = await botReplies(room.threadId);
+    expect.soft(ownerReplies.map(row => [row.text, row.withheldFromBots]), "owner sees the notice only under the citing reply").toEqual([
+      [unrelated.text, undefined], [xPrime.text, "forgotten"],
+    ]);
     // QUEUED AT FORGET: X' was queued when the Forget committed (see OFF-QUEUED above)
     if (offFirst === "queued") expect(queuedAtForget(), "QUEUED AT FORGET").toEqual({ forgetCommitted: true, xPrimeQueuedAtForget: true });
     if (offFirst !== true) expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);

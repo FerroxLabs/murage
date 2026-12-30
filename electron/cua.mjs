@@ -129,7 +129,7 @@ function ensureLinuxRuntime() {
         getUserData: () => app.getPath("userData"),
         connectionStore,
         bundledDriverPath,
-        port: { postMessage: (message) => harnessPort?.postMessage(message) },
+        getPort: () => harnessPort,
         onChange: (connection) => stateListener(connection),
       });
     } catch (error) {
@@ -153,7 +153,7 @@ function ensureWindowsRuntime() {
       resourcesPath: process.resourcesPath,
       runtimeDir: path.join(userData, "cua-runtime"),
       preferenceStore,
-      port: { postMessage: (message) => harnessPort?.postMessage(message) },
+      getPort: () => harnessPort,
       native: windowsNative() ?? {},
       arm64: async () => app.runningUnderARM64Translation === true,
       pins: { driver: WINDOWS_DRIVER_SHA256 },
@@ -265,6 +265,7 @@ async function confirmMacDaemonExit(pid, start) {
 
 /** The harness process ended (D20): a stop of a live or starting generation, cause restart. */
 export function onCuaHarnessExit(proc) {
+  if (proc === harnessPort) harnessPort = null;
   if (process.platform === "win32" && windowsRuntime) windowsRuntime.onHarnessExit(proc);
 }
 
@@ -673,7 +674,11 @@ export async function stopCua(cause = "quit") {
     // Retry must preserve the attached driver's recovery state until the app exits.
     if (cause === "restart" && !embeddedHost && current?.reasonCode === "driver-stuck") return;
     const generation = current?.generation;
-    if (generation && embeddedHost) postToHarness(hostMessages.withdrawnMessage(generation, cause === "update" ? "update" : cause === "restart" ? "restart" : "quit"));
+    if (generation && embeddedHost && cause === "restart") {
+      restartAnnounced = true;
+      postToHarness(hostMessages.restartMessage(generation));
+    }
+    if (generation && embeddedHost) await hostMessages.withdrawDriver(harnessPort, generation, cause === "update" ? "update" : cause === "restart" ? "restart" : "quit");
     if (embeddedHost) {
       // The daemon's pid is read before the stop (the SDK reports no connection once stopped).
       const pid = daemonPid ?? embeddedHost.connection?.()?.pid;
@@ -710,6 +715,8 @@ export async function stopCua(cause = "quit") {
 
 // The owner's one click (Retry, or turning computer use on): the only path
 // that restarts the host with grant:true, so the macOS prompts appear here.
+// The server waits for a driver only while such a restart runs, ready or not at its end.
+let restartAnnounced = false;
 async function macEnable({ restart, grant = true }) {
   // A no-grant re-read in flight must not swallow the owner's grant click.
   if (macRetry && grant && !macRetryGrant) await macRetry.catch(() => {});
@@ -741,7 +748,11 @@ async function macEnable({ restart, grant = true }) {
       message: error instanceof Error ? error.message : String(error),
     };
   }
-  })().finally(() => { macRetry = null; });
+  })().finally(() => {
+    macRetry = null;
+    if (restartAnnounced) postToHarness(hostMessages.restartMessage(null));
+    restartAnnounced = false;
+  });
   return macRetry;
 }
 

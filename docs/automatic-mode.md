@@ -44,3 +44,13 @@ If a bot is waiting for activation, open **Needs you** on your computer. Choose 
 ## Upgrading
 
 If you used Murage before this version, nothing changed: every bot keeps the level it had, and you will not see the first-run notice above the message box.
+
+## Open chats
+
+After choosing Auto for a bot, check the number of open chats shown in its level settings.
+**Apply to my open chats** moves those eligible Ask chats to Auto in one click.
+Chats already at a higher level keep it. Busy chats can be reviewed again after they finish.
+If the list changes before you click, check it again. Full access and No limits still have a confirmation step.
+
+When reporting a problem, open **About & help** and choose **Copy version**.
+The short code after the installed version identifies the build when its revision is available.

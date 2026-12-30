@@ -1,3 +1,5 @@
+import { isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { isSkillSwitchAction } from "../../shared/skill-request";
 // Call mode — the bot on the line.
 //
@@ -636,7 +638,7 @@ export function Call({
     }
   }, []);
 
-  const stopForBudget = useCallback((reason: "budget" | typeof CALL_ADMISSION_UNKNOWN = "budget") => {
+  const stopForBudget = useCallback((reason: "budget" | FluxCheckReason | typeof CALL_ADMISSION_UNKNOWN = "budget") => {
     if (budgetStopped.current || !alive.current || currentCall() !== bot.id) return;
     budgetStopped.current = true;
     // The native microphone owns the audio session: closing it also retires
@@ -649,7 +651,7 @@ export function Call({
       nativePlayer.current = null;
     }
     micRef.current?.close();
-    dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current });
+    dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current, queueIds: [] });
     ackGate.current?.cancel();
     heldLine.current?.drop("stop");
     hostAbort.current?.abort();
@@ -662,6 +664,11 @@ export function Call({
     owed.current = [];
     setLookingUp(false);
     move("speaking");
+    if (isFluxCheckReason(reason)) {
+      endCall(bot.id);
+      dispatch({ type: "error", message: fluxCheckLine(reason) });
+      return;
+    }
     if (reason === CALL_ADMISSION_UNKNOWN) {
       endCall(bot.id);
       dispatch({ type: "error", message: t("providerError.unavailable.title", { provider: "Flux" }) });
@@ -760,7 +767,7 @@ export function Call({
             { text: "", replyId: identity.replyId, threadId: identity.threadId, history: [], handDowns: handDowns.current, brief: true },
             event => {
               if (!alive.current || currentCall() !== bot.id || sayGeneration.current !== mine) return;
-              if (event.type === "error" && event.reason === "budget") { stopForBudget(); return; }
+              if (event.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) { stopForBudget(event.reason); return; }
               if (event.type === "sentence") sentences.push(event.text);
               if (event.type === "audio" && !playback && !controller.signal.aborted && sayGeneration.current === mine && event.callSessionId === identity.callSessionId && event.threadId === identity.threadId) {
                 playback = speaker.playCallReply(event, { botId: bot.id, voiceId: voiceRef.current, call: true, onBudget: stopForBudget, onPlaying }, controller.signal, told);
@@ -1130,7 +1137,7 @@ export function Call({
           (event) => {
             if (!alive.current || currentCall() !== bot.id || turn.superseded) return;
             if (budgetStopped.current) return;
-            if (event.type === "error" && event.reason === "budget") { gate.cancel(); stopForBudget(); return; }
+            if (event.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) { gate.cancel(); stopForBudget(event.reason); return; }
             if (event.type === "lookup") {
               lookedUp = true;
               setLookingUp(true);
@@ -1162,7 +1169,7 @@ export function Call({
               turn.acted = true;
               cancelledAt.current = Date.now();
               for (const h of handDowns.current) if (h.state === "sending" || h.state === "accepted") h.state = "cancelled";
-              dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current });
+              dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current, queueIds: [] });
             } else if (event.type === "error") {
               failed = true;
               if (HOST_OFF_FOR_CALL.has(event.reason)) {
@@ -1872,7 +1879,7 @@ export function Call({
       }
     });
     offEnd = mic.onEnd(({ code, reason }) => {
-      if (reason === "budget" || reason === CALL_ADMISSION_UNKNOWN) { stopForBudget(reason); return; }
+      if (reason === "budget" || reason === CALL_ADMISSION_UNKNOWN || isFluxCheckReason(reason)) { stopForBudget(reason); return; }
       micLive.current = false;
       // a failed transcription ends its utterance with no line
       if (code !== 0) utteranceBegan.current = 0;

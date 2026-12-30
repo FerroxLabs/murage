@@ -82,7 +82,12 @@ export function MenuList({ id, label, title, face, text, align, anchor, children
   }));
   const closeAll = parent?.close ?? (() => close(true));
   // Into the top layer before the placement measures it: a popover that is not shown has no size.
-  const attach = useCallback((node: HTMLDivElement | null) => { ref.current = node; if (node?.showPopover && !node.matches(":popover-open")) node.showPopover(); }, [ref]);
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    ref.current = node;
+    if (!node?.showPopover || node.matches(":popover-open")) return;
+    node.popover = "manual";
+    node.showPopover();
+  }, [ref]);
   // A second button beside a row (its own menu) is not a stop of its own.
   const rows = () => [...(ref.current?.querySelectorAll<HTMLElement>("[role^=menuitem]:not([data-beside])") ?? [])];
   useLayoutEffect(() => {
@@ -126,7 +131,7 @@ export function MenuList({ id, label, title, face, text, align, anchor, children
   };
   return (
     // Focusable itself: a press on the title or between the rows keeps the keyboard here, not on what lies under the menu.
-    <div ref={attach} popover="manual" tabIndex={-1} className="lk-menu" data-inplace={nested && narrow ? "" : undefined} style={style} onKeyDown={onKey}>
+    <div ref={attach} tabIndex={-1} className="lk-menu" data-inplace={nested && narrow ? "" : undefined} style={style} onKeyDown={onKey}>
       {title && <div id={`${id}-head`} className="lk-menu-head">{face}<b dir="auto">{title}</b>{text && <span dir="auto">{text}</span>}</div>}
       <div id={id} role="menu" aria-label={label} aria-describedby={title ? `${id}-head` : undefined}>
         {nested && narrow && <button type="button" className="lk-menu-row" role="menuitem" tabIndex={-1} onClick={() => close(true)}>

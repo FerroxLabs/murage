@@ -15,12 +15,13 @@
 // (MC63). The window work both hand to chat-windows.ts (hideChatLinesOffline, forgetNoteSourcesOffline: offline, no host read, as that
 // design places it; a window holding a hidden line is cut again from its other lines, not only dropped) = cl-desktoprestore-src1 (MC63).
 // Offline: no runtime configuration, server database or Store imports (door.ts opens the live server's files and is not imported here).
+import { forgetInOwnerSends } from "../send-store.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { InstallationSnapshotError } from "../installation-snapshot-error.ts";
 import { openSqlite, type DatabaseSync } from "../sqlite-open.ts";
-import { CORE_ID_TOMBSTONE, CORE_ID_TOMBSTONE_SQL, FORGET_CORE_IDS, FORGET_MARKS, FORGET_OWED, forgetRows, holdsDigest, putCoreId, putMark, putOwed, putPhrase } from "../memory/forgotten-phrases.ts";
+import { CORE_ID_TOMBSTONE, CORE_ID_TOMBSTONE_SQL, FORGET_CORE_IDS, FORGET_MARKS, FORGET_OWED, forgetRows, holdsDigest, maskDigests, putCoreId, putMark, putOwed, putPhrase } from "../memory/forgotten-phrases.ts";
 import { RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL } from "../memory/revocation.ts";
 import { withSecureDelete } from "../secure-delete.ts";
 import { MemoryIndex } from "./index.ts";
@@ -465,6 +466,14 @@ function carryCoreOwnForgets(from: string, to: string, claimTarget?: () => void)
         for (const row of carried) { putPhrase(db, row.bot, row.digest, row.units, cutOf(row), Math.max(0, (kept.get(`${row.bot}\n${row.digest}`) ?? Number.MAX_SAFE_INTEGER) - 1)); putOwed(db, row.bot, row.digest, row.units); }
         for (const row of source.owed) putOwed(db, row.bot, row.digest, row.units);
         for (const [bot, keys] of notebookLines) for (const key of keys) putOwed(db, bot, key, 0);
+        // A held send can be sent again. Apply the same rewrite as a live Forget before saving its mark.
+        if (has(db, "owner_sends")) {
+          for (const bot of new Set(carried.map(row => row.bot))) {
+            const phrases = carried.filter(row => row.bot === bot);
+            const threads = db.prepare("SELECT DISTINCT thread_id FROM owner_sends WHERE kind='bot' AND owner_id=?").all(bot);
+            if (threads.length) forgetInOwnerSends(db, (text, left) => maskDigests(text, phrases, left), threads.map(row => String(row.thread_id)));
+          }
+        }
         for (const row of carried) if (row.mark !== null) putMark(db, row.bot, row.digest, row.mark);
         // the forgotten ids, kept in messages.db too: with no core file here they live only in this table until the bring-over of its next
         // core copies them (legacy-v14.ts bringOverLegacyV14), and they outlast a core file that is rebuilt or stepped back (MC63 n1)

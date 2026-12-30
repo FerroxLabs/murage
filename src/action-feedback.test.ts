@@ -102,7 +102,7 @@ export const ALLOWED: Allowed[] = [
   // MAIN RULING INT-CONFLICT-DEFAULT d99d2625800 / 2542ea3407: lower the allowance to the remaining background catch.
   { file: "EnginesSettings.tsx", swallowed: 1, reason: "Refresh after a save that already reported its result; a failed refresh keeps the last list." },
   { file: "FirstRunFluxCard.tsx", voidOnClick: 1, reason: "Audit Medium (FirstRunFluxCard.tsx:357): opening the browser to get a key has no 'could not open, copy the link' line yet." },
-  { file: "FirstRunJobsCard.tsx", swallowed: 2, reason: "Audit Medium (FirstRunJobsCard.tsx:941,1074): browser open and job start follow-ups; the 'could not open' line is the open Medium row." },
+  { file: "FirstRunJobsCard.tsx", swallowed: 1, reason: "Audit Medium (FirstRunJobsCard.tsx:941,1074): browser open and job start follow-ups; the 'could not open' line is the open Medium row." },
   { file: "FirstRunPhoneCard.tsx", voidOnClick: 1, reason: "Audit Medium (FirstRunPhoneCard.tsx:239): Download Tailscale opens the browser with no failure line yet." },
   { file: "GroupCallView.tsx", swallowed: 1, reason: BACKGROUND },
   { file: "ImageMedia.tsx", swallowed: 1, reason: "Audit Medium (ImageMedia.tsx:565): full-size image fetch has no Loading full size line or failure note yet." },

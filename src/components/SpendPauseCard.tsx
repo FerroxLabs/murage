@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useMonthReading } from "./today/MonthCard";
-import { useEffect, useState } from "react";
+import { activeWorkThread } from "@/lib/shared-teams";
+import { useMonthReading, type NoticeMonth } from "./today/MonthCard";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { opensPurchasePages } from "@/lib/native-shell";
@@ -14,30 +15,64 @@ const primary = "min-h-11 rounded-lg bg-accent px-3 py-2 text-[13px] font-medium
 const noticeKey = "murage.fluxNoticeMonth";
 let shownMonth = "";
 
-function MonthlyNotice({ month }: { month?: string }) {
-  const [visible, setVisible] = useState("");
+function MonthlyNotice({ month, resetsAt }: NoticeMonth) {
+  const marker = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
   useEffect(() => {
-    if (!month || month <= shownMonth) return;
-    try {
-      if (month <= (localStorage.getItem(noticeKey) ?? "")) return;
-      localStorage.setItem(noticeKey, month);
-    } catch { /* Keep one notice per window if storage is blocked. */ }
-    shownMonth = month;
-    setVisible(month);
-  }, [month]);
-  if (!month || visible !== month) return null;
+    if (visible) {
+      let timer: ReturnType<typeof setTimeout>;
+      const expire = () => {
+        const left = resetsAt - Date.now();
+        if (left <= 0) setVisible(false);
+        else timer = setTimeout(expire, Math.min(left, 2_147_483_647));
+      };
+      expire();
+      return () => clearTimeout(timer);
+    }
+    const node = marker.current;
+    if (!node || month <= shownMonth) return;
+    let inView = false;
+    const show = () => {
+      if (!inView || !node.isConnected || node.closest("[inert]") || document.hidden || !document.hasFocus() || Date.now() >= resetsAt || month <= shownMonth) return;
+      try {
+        if (month <= (localStorage.getItem(noticeKey) ?? "")) return;
+        localStorage.setItem(noticeKey, month);
+      } catch { /* Keep one notice per window if storage is blocked. */ }
+      shownMonth = month;
+      setVisible(true);
+    };
+    const observer = new IntersectionObserver(entries => {
+      inView = entries[entries.length - 1]!.isIntersecting;
+      show();
+    });
+    observer.observe(node);
+    // Cloud keeps the desktop laid out, so uncovering it need not change intersection.
+    const desktop = node.closest("[data-app-under-cloud]");
+    const cover = new MutationObserver(show);
+    if (desktop) cover.observe(desktop, { attributeFilter: ["inert"] });
+    window.addEventListener("focus", show);
+    document.addEventListener("visibilitychange", show);
+    return () => {
+      inView = false;
+      observer.disconnect();
+      cover.disconnect();
+      window.removeEventListener("focus", show);
+      document.removeEventListener("visibilitychange", show);
+    };
+  }, [month, resetsAt, visible]);
+  if (!visible) return <div ref={marker} />;
   return <div role="status" className="flex items-center justify-between gap-2 text-[13px] text-ink">
     {t("spend.monthlyNotice")}
-    <button type="button" className={secondary} onClick={() => setVisible("")}>{t("ux.l2c.pause.capabilityOff.ok")}</button>
+    <button type="button" className={secondary} onClick={() => setVisible(false)}>{t("ux.l2c.pause.capabilityOff.ok")}</button>
   </div>;
 }
 
 /** One obvious next action; a check always keeps the card until the server
  * actually clears its holds. All links use our fixed owner destination. */
-export function SpendPauseCard({ status, onOpenUsage, onRefresh, noticeMonth }: { noticeMonth?: string; status: SpendPauseStatus | null; onOpenUsage: () => void; onRefresh: () => void }) {
+export function SpendPauseCard({ status, onOpenUsage, onRefresh, noticeMonth }: { noticeMonth?: NoticeMonth; status: SpendPauseStatus | null; onOpenUsage: () => void; onRefresh: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  if (!status || (!status.held.length && !status.headsUpOnlyNotice)) return noticeMonth ? <MonthlyNotice month={noticeMonth} /> : null;
+  if (!status || (!status.held.length && !status.headsUpOnlyNotice)) return noticeMonth ? <MonthlyNotice key={noticeMonth.month} {...noticeMonth} /> : null;
   const act = async (path: string) => {
     if (pending) return;
     setPending(true); setError("");
@@ -71,9 +106,9 @@ export function SpendPauseCard({ status, onOpenUsage, onRefresh, noticeMonth }: 
 }
 
 /** The composer shows only holds on its current billing credential. */
-export function ComposerSpendPause({ model, connectionId, onOpenUsage }: { model: string; connectionId?: string; onOpenUsage(): void }) {
+export function ComposerSpendPause({ bot, model, connectionId, onOpenUsage }: { bot?: Parameters<typeof activeWorkThread>[0]; model: string; connectionId?: string; onOpenUsage(): void }) {
   const { pause, refresh, noticeMonth } = useMonthReading();
   const credentialId = connectionId && connectionId !== "legacy-flux" ? `bank:${connectionId}` : /^flux(?:-|::)/.test(model) || connectionId === "legacy-flux" ? "account" : null;
   const held = credentialId ? pause?.held.filter(row => row.credentialId === credentialId) ?? [] : [];
-  return <SpendPauseCard noticeMonth={noticeMonth} status={pause && held.length ? { ...pause, held, headsUpOnlyNotice: false } : null} onOpenUsage={onOpenUsage} onRefresh={refresh} />;
+  return <SpendPauseCard noticeMonth={bot && activeWorkThread(bot) ? undefined : noticeMonth} status={pause && held.length ? { ...pause, held, headsUpOnlyNotice: false } : null} onOpenUsage={onOpenUsage} onRefresh={refresh} />;
 }

@@ -88,6 +88,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
   // (this later port wins over the generic empty Set of index-ports.ts, as skillSetupFlights does)
   const owedRoutineDeliveries = new Set<string>();
   return[
+    port("followUpIo", () => callbacks(context, "followUpIo", {})),
     port("skillOwnerSettlement", createOwnerSettlementRegistry),
     port("skillSetupFlights", () => new Set<string>()),
     port("executeSkillSwitch", () => createSkillSwitchExecutor(
@@ -119,6 +120,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("approvalAttention",()=>cardAttention(callbacks<Parameters<typeof cardAttention>[0]>(context,"approvalAttention",{}))),
     // 1.0.20 stop-chip: the module-level owner Stop terminal is the real createOwnerStopTerminals with the production callbacks from index.ts.
     port("stopWithoutEngineTurn",()=>createOwnerStopTerminals(callbacks<Parameters<typeof createOwnerStopTerminals>[0]>(context,"stopWithoutEngineTurn",{}))),
+    port("followUpIo", () => callbacks(context, "followUpIo", {})),
     port("skillOwnerSettlement", () => skillOwnerSettlement),
     port("executeSkillSwitch", () => createSkillSwitchExecutor(skillOwnerSettlement, {
       automatic: context.production("skillAutomaticPolicy"),

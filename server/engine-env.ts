@@ -24,7 +24,7 @@ import { ABSENT_PINS, ENV_PINS, isPowerShellProgram, resolvePins, valuePins, typ
 import type { PromptFacts } from "../shared/prompt-capable.ts";
 import { CHECK_BYTES, CHECK_MS, CHECK_RETRY_MS, CHECK_WINDOWS_MS, CHECK_WINDOWS_RETRY_MS } from "../shared/scan-limits.ts";
 import type { EnvCapture, ExecEnv } from "../shared/mount-identity.ts";
-import { captureOwnerEnv, environmentProbeProgram, envGeneration, installPathTail, invalidateEnvCapture, onEnvInvalidate, type OwnerEnv } from "./env-path.ts";
+import { captureOwnerEnv, environmentProbeProgram, envGeneration, installPathTail, invalidateEnvCapture, onEnvInvalidate, ownerEnvOnce, ownerEnvUnread, type OwnerEnv } from "./env-path.ts";
 import { ownerTimeZone } from "./owner-time-zone.ts";
 import { execCli } from "./procs.ts";
 import { gitBashPath } from "./tool-discovery.ts";
@@ -71,24 +71,22 @@ export function envValueOf(env: Readonly<NodeJS.ProcessEnv>, name: string, platf
 /** Read the owner's settings before a private turn home replaces them. A routed model has no native pick. */
 export function fuigoMcpOutputBytes(
   { model, contextWindow, cwd }: { model?: string | null; contextWindow?: number; cwd?: string },
-  ...sources: NodeJS.ProcessEnv[]
+  shell: NodeJS.ProcessEnv = {},
+  instance: NodeJS.ProcessEnv = {},
 ): string {
-  const owner = (name: string) => {
-    for (let i = sources.length - 1; i >= 0; i--) {
-      const value = envValueOf(sources[i]!, name);
-      if (value !== undefined) return value;
+  const owner = (name: string) => envValueOf(instance, name) ?? envValueOf(shell, name) ?? envValueOf(process.env, name);
+  // Only compare inherited copies when this engine has no valid limit of its own.
+  for (const sources of [[instance], [process.env, shell]]) {
+    for (const name of ["FUIGO_MAX_MCP_OUTPUT_BYTES", "MAX_MCP_OUTPUT_BYTES"]) {
+      let bytes = 0n;
+      for (const env of sources) {
+        const raw = envValueOf(env, name)?.trim();
+        if (!raw || !/^\+?\d+$/.test(raw)) continue;
+        const value = BigInt(raw);
+        if (value > bytes && value <= 0xffffffffffffffffn) bytes = value;
+      }
+      if (bytes) return String(bytes);
     }
-    return envValueOf(process.env, name);
-  };
-  for (const name of ["FUIGO_MAX_MCP_OUTPUT_BYTES", "MAX_MCP_OUTPUT_BYTES"]) {
-    let bytes = 0n;
-    for (const env of [process.env, ...sources]) {
-      const raw = envValueOf(env, name)?.trim();
-      if (!raw || !/^\+?\d+$/.test(raw)) continue;
-      const value = BigInt(raw);
-      if (value > bytes && value <= 0xffffffffffffffffn) bytes = value;
-    }
-    if (bytes) return String(bytes);
   }
   if (process.env.MURAGE_CLOUD_ROLE !== "home") {
     const home = owner("HOME") || owner("USERPROFILE") || homedir();
@@ -227,6 +225,27 @@ export async function handedEngineEnv(options: Parameters<typeof handEnv>[1] = {
     return handEnv({ env, capture: "session" }, { ...options, run: options.run ?? cloudNoRun, keepPath: true });
   }
   return handEnv(await captureOwnerEnv(), withOwnerTimeZone(options));
+}
+
+/** Where a chat's account lives: the driver's own environment merged with the login shell exactly as a turn's launch merges it
+ * (`strip` and `extra` are the ones that launch passes to handedEngineEnv). `root` is the folder the driver
+ * settles before that merge, because it builds the turn's private home from it. One the owner or the instance named is handed
+ * on as it is. One nobody named is named here when the engine itself would look elsewhere: another HOME after the merge, or
+ * on Windows a HOME, which chat reads and the engines' own sign-in does not. Status, the model list and sign-in read this and nothing else, so
+ * none of them can speak for an account that chat does not use. Windows and a Cloud home merge no shell. */
+export interface AccountRoot { name: string; of(env: Record<string, string | undefined>): string | undefined }
+export interface ChatAccount { env: Record<string, string | undefined>; unread: boolean }
+export async function chatAccountEnv(env: Record<string, string | undefined>, hand: Pick<NonNullable<Parameters<typeof handEnv>[1]>, "strip" | "extra">, root?: AccountRoot): Promise<ChatAccount> {
+  const owner = process.env.MURAGE_CLOUD_ROLE === "home" || process.platform === "win32" ? undefined : await ownerEnvOnce();
+  const account: Record<string, string | undefined> = { ...(owner ? { ...hand.strip?.({ ...owner.env }), ...hand.extra, PATH: env.PATH } : env) };
+  if (root) {
+    const folder = root.of(env);
+    delete account[root.name];
+    if (folder === env[root.name] || folder !== root.of(process.platform === "win32" ? { ...account, HOME: undefined } : account)) account[root.name] = folder;
+  }
+  for (const [name, value] of Object.entries(account)) if (value === undefined) delete account[name];
+  if (owner) pinEngineAccount(account);
+  return { env: account, unread: !!owner && ownerEnvUnread(owner) };
 }
 
 /** 1.0.8 owner zone: the owner's zone (owner-time-zone.ts, the zone this server's own clock follows) is handed to

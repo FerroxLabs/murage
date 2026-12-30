@@ -1,5 +1,8 @@
 export const updateRecoveryCopy = Object.freeze({
   "retry-backup": "Try again",
+  "remoteUnconfirmed": "Off-site copy not confirmed",
+  "remoteWaiting": "Murage could not confirm the off-site copy. It will try again while open.",
+  "autoPaused": "Automatic uploads paused for review.",
   "update-without-backup": "Update without a backup",
   "backup-confirm": "Update without a new backup?",
   "backup-cancel": "Cancel",
@@ -26,6 +29,9 @@ export const updateRecoveryCopy = Object.freeze({
 const translations = {
   "de": {
     "retry-backup": "Erneut versuchen",
+    "remoteUnconfirmed": "Externe Kopie nicht bestätigt",
+    "remoteWaiting": "Murage konnte die externe Kopie nicht bestätigen. Solange Murage geöffnet ist, versucht es das erneut.",
+    "autoPaused": "Automatische Uploads pausieren bis zur Prüfung.",
     "update-without-backup": "Ohne Sicherung aktualisieren",
     "backup-confirm": "Ohne neue Sicherung aktualisieren?",
     "backup-cancel": "Abbrechen",
@@ -51,6 +57,9 @@ const translations = {
   },
   "es": {
     "retry-backup": "Reintentar",
+    "remoteUnconfirmed": "Copia externa sin confirmar",
+    "remoteWaiting": "Murage no pudo confirmar la copia externa. Volverá a intentarlo mientras siga abierto.",
+    "autoPaused": "Subidas automáticas en pausa hasta que las revises.",
     "update-without-backup": "Actualizar sin copia de seguridad",
     "backup-confirm": "¿Actualizar sin una copia nueva?",
     "backup-cancel": "Cancelar",
@@ -76,6 +85,9 @@ const translations = {
   },
   "fr": {
     "retry-backup": "Réessayer",
+    "remoteUnconfirmed": "Copie distante non confirmée",
+    "remoteWaiting": "Murage n’a pas pu confirmer la copie distante. Il réessaiera tant qu’il reste ouvert.",
+    "autoPaused": "Envois automatiques suspendus pour vérification.",
     "update-without-backup": "Mettre à jour sans sauvegarde",
     "backup-confirm": "Installer la mise à jour sans nouvelle sauvegarde ?",
     "backup-cancel": "Annuler",
@@ -101,6 +113,9 @@ const translations = {
   },
   "pt-br": {
     "retry-backup": "Tentar novamente",
+    "remoteUnconfirmed": "Cópia externa não confirmada",
+    "remoteWaiting": "O Murage não conseguiu confirmar a cópia externa. Ele tentará de novo enquanto estiver aberto.",
+    "autoPaused": "Envios automáticos pausados para revisão.",
     "update-without-backup": "Atualizar sem backup",
     "backup-confirm": "Atualizar sem um novo backup?",
     "backup-cancel": "Cancelar",
@@ -126,6 +141,9 @@ const translations = {
   },
   "ja": {
     "retry-backup": "再試行",
+    "remoteUnconfirmed": "外部コピーを確認できません",
+    "remoteWaiting": "Murage は外部コピーを確認できませんでした。開いている間に再試行します。",
+    "autoPaused": "確認のため自動アップロードを一時停止しています。",
     "update-without-backup": "バックアップせずに更新",
     "backup-confirm": "新しいバックアップなしで更新しますか？",
     "backup-cancel": "キャンセル",
@@ -151,6 +169,9 @@ const translations = {
   },
   "zh": {
     "retry-backup": "重试",
+    "remoteUnconfirmed": "未确认异地副本",
+    "remoteWaiting": "Murage 无法确认异地副本。保持应用打开，Murage 会重试。",
+    "autoPaused": "自动上传已暂停，等待检查。",
     "update-without-backup": "不备份直接更新",
     "backup-confirm": "要在没有新备份的情况下更新吗？",
     "backup-cancel": "取消",
@@ -176,6 +197,9 @@ const translations = {
   },
   "hi": {
     "retry-backup": "फिर से कोशिश करें",
+    "remoteUnconfirmed": "बाहरी कॉपी की पुष्टि नहीं हुई",
+    "remoteWaiting": "Murage बाहरी कॉपी की पुष्टि नहीं कर सका। खुले रहने पर यह फिर कोशिश करेगा।",
+    "autoPaused": "जाँच के लिए अपने आप अपलोड रुका हुआ है।",
     "update-without-backup": "बिना बैकअप अपडेट करें",
     "backup-confirm": "नए बैकअप के बिना अपडेट करें?",
     "backup-cancel": "रद्द करें",
@@ -224,4 +248,26 @@ export function backupSentenceWords(locale="en") { return backupSentenceMirror[r
 export function updateRecoveryWords(locale="en") {
   const lang=String(locale ?? "en").toLowerCase().replace("_","-");
   return Object.freeze({ ...(translations[lang] ?? translations[lang.split("-")[0]] ?? updateRecoveryCopy), ...backupSentenceWords(locale) });
+}
+
+const restoreStopped = {
+  en: ["The restore was interrupted. Check that your previous data folder is connected before trying again.",
+    "The restore was interrupted. Your previous data is still in place. To try again, open Backup mode."],
+  de: ["Die Wiederherstellung wurde unterbrochen. Prüfe vor einem neuen Versuch, ob dein bisheriger Datenordner erreichbar ist.",
+    "Die Wiederherstellung wurde unterbrochen. Deine bisherigen Daten sind noch da. Öffne den Sicherungsmodus, um es erneut zu versuchen."],
+  es: ["La restauración se interrumpió. Antes de volver a intentarlo, comprueba que la carpeta de datos anterior esté disponible.",
+    "La restauración se interrumpió. Tus datos anteriores siguen en su sitio. Para volver a intentarlo, abre el modo de copia de seguridad."],
+  fr: ["La restauration a été interrompue. Vérifiez que votre ancien dossier de données est accessible avant de réessayer.",
+    "La restauration a été interrompue. Vos données précédentes sont toujours en place. Pour réessayer, ouvrez le mode sauvegarde."],
+  hi: ["डेटा बहाल करने की प्रक्रिया बीच में रुक गई। फिर से कोशिश करने से पहले जाँचें कि पुराने डेटा का फ़ोल्डर उपलब्ध है।",
+    "डेटा बहाल करने की प्रक्रिया बीच में रुक गई। आपका पुराना डेटा अपनी जगह पर है। फिर से कोशिश करने के लिए बैकअप मोड खोलें।"],
+  ja: ["復元が中断されました。再試行する前に、元のデータフォルダにアクセスできるか確認してください。",
+    "復元が中断されました。元のデータはそのまま残っています。再試行するにはバックアップモードを開いてください。"],
+  "pt-br": ["A restauração foi interrompida. Antes de tentar de novo, verifique se a pasta de dados anterior está acessível.",
+    "A restauração foi interrompida. Seus dados anteriores continuam no lugar. Para tentar de novo, abra o modo de backup."],
+  zh: ["恢复已中断。请先确认原来的数据文件夹可以访问，再重试。",
+    "恢复已中断。原来的数据仍在原处。如需重试，请打开备份模式。"],
+};
+export function interruptedRestoreWords(locale, kept) {
+  return restoreStopped[recoveryLocale(locale)][kept ? 1 : 0];
 }

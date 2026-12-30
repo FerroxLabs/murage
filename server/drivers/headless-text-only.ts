@@ -1,4 +1,5 @@
 import { pinEngineAccount } from "../engine-account-env.ts";
+import { FLUX_CLAUDE_DEFAULTS } from "../flux-routing.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite } from "../../shared/flux-route.ts";
 import { plainMentions } from "./outsider-turn.ts";
 import { classifyBedrockName } from "../bedrock-env.ts";
@@ -29,6 +30,7 @@ import { awaitCliTreeStopped, cliJobRefused, spawnCli } from "../procs.ts";
 import { cloudTurnBot } from "../cloud-home/turn-process.ts";
 import { registerChild } from "../memory/pip-reaper.ts";
 import { MemorySendCommitFailed, type LearningGate } from "../memory/learning-send.ts";
+import { reportLearningInterruption } from "../memory/learning-pause.ts";
 import { MemorySendFenced } from "../memory/learning-send-fence.ts";
 import {
   FIRST_BYTE_MS, MAX_OUTPUT_BYTES, RUN_BOUND_MS, assertSupportedSchema, bindReflectionRoute, buildIsolationReport, buildReflectionEnv, createTempRoot, pinReflectionFuigoConfig,
@@ -282,6 +284,7 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
     const observation = { parsed, homeNewFiles, cwdNewFiles, rootNewFiles, exited, outputSchema: o.outputSchema, history: o.history, overBytes, allowedRootNew: o.allowedRootNew, engine: o.engine, structuredTool: o.engine === "claude", ...(o.schemaInPrompt ? { schemaInPrompt: true } : {}) };
     const isolation = buildIsolationReport(observation);
     // A first byte that never arrived is a start-up delay, not a bad answer.
+    if (o.gate && bytes === 0) reportLearningInterruption(o.gate);
     let verdict: Verdict = timedOut && bytes === 0 && exited
       ? { state: "refused", reason: "transient", detail: "no-first-byte", counted: false }
       : gateRun(observation);
@@ -459,7 +462,7 @@ async function headlessAttempt(input: TextOnlyTurnInput, cfg: HeadlessEngineConf
     // Flux Memory: a reflection is background work, so a Flux-routed child carries off/off
     // (PROPOSAL-v2 5.4, same overlay the engine's turns use).
     if (reflectionRoutesToFlux(input, cfg)) {
-      const overlay = fuigoConfigOverlay(fluxCallHeaders("pip-reflection", { overlay: true, usage: { botId: input.context.botId } }));
+      const overlay = fuigoConfigOverlay(fluxCallHeaders("pip-reflection", { model, overlay: true, usage: { botId: input.context.botId } }));
       if (cfg.engine === "fuigo") env.FUIGO_CONFIG = overlay; else env.GROK_CONFIG = overlay;
     }
   } catch (error) { removeTempRoot(cfg.tmpBase, temp.root); throw error; }
@@ -487,7 +490,8 @@ export function claudeAllowlistEnv(full: NodeJS.ProcessEnv, temp: TempRoot, maxO
     PATH: full.PATH ?? augmentedPath(), HOME: temp.root, CLAUDE_CONFIG_DIR: temp.home,
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOutputTokens), DISABLE_TELEMETRY: "1", DISABLE_AUTOUPDATER: "1",
   };
-  for (const key of CLAUDE_ENV_KEEP) if (typeof full[key] === "string" && full[key]) env[key] = full[key] as string;
+  const keep = fluxRouteFor(full.ANTHROPIC_BASE_URL).routed ? [...CLAUDE_ENV_KEEP, ...FLUX_CLAUDE_DEFAULTS, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"] : CLAUDE_ENV_KEEP;
+  for (const key of keep) if (typeof full[key] === "string" && full[key]) env[key] = full[key] as string;
   if (loginNamespace !== null) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = loginNamespace;
   // M9: a text-only run on a Bedrock engine keeps the Bedrock Set (the bound profile and its two AWS files) and the proxy, CA and model names, and so
   // never runs first-party. Its temp HOME hides the SSO token cache, so an SSO profile fails closed here as an expired sign-in, never on another account.

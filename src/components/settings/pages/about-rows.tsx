@@ -8,7 +8,7 @@ import { cloudCardHidden } from "@/lib/cloud-settings";
 import { copyText } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 import { UpdateActionButton, updatesStatusLine } from "../../SettingsModal";
-import { sourceCodeLink, sourceVersionLabel } from "@/lib/source-code";
+import { BUILD_COMMIT, sourceCodeLink, sourceVersionLabel } from "@/lib/source-code";
 import { useUpdaterState } from "@/lib/updater";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { APP_VERSION, changelogUrl } from "@/lib/whats-new";
@@ -107,7 +107,8 @@ export function useVersionCopy() {
   const s = useUpdaterState();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const version = s?.currentVersion || APP_VERSION;
+  const installed = s?.currentVersion || APP_VERSION;
+  const version = BUILD_COMMIT ? `${installed} (${BUILD_COMMIT.slice(0, 7)})` : installed;
   const copy = () => {
     const line = copyVersionText(version, window.muragebox?.platform, window.muragebox?.arch);
     void copyText(line).then((ok) => {

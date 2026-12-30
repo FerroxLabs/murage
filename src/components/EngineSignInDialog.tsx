@@ -88,6 +88,7 @@ export function signInName(driverKind: string | undefined, name: string) {
 
 export function EngineSignInBody({ state, name, command, actions, notice, plan = false }: { plan?: boolean; state: LocalLoginState; name: string; command?: string; actions: Actions; notice?: string }) {
   const label = signInName(state.driverKind, state.label || name);
+  command = state.accountCommand ?? command;
   if (state.result === "stopped") return null;
   if (state.phase === "loading" || state.terminal === "opening") return <>
     <p role="status">{t("engineSignIn.gettingReady", { label })}</p>
@@ -147,7 +148,17 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
   const dialog = useRef<HTMLDialogElement>(null);
   const native = useNativeDialogLayer(dialog, { name: "engine-sign-in", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   const session = useRef<LocalLoginSession | null>(null);
-  const close = () => { session.current?.stop(); native.dismiss(requestedClose); };
+  const closing = useRef(false);
+  const close = async () => {
+    if (closing.current) return;
+    closing.current = true;
+    if (await session.current?.stop() === false) {
+      closing.current = false;
+      setState(previous => ({ ...previous, phase: "closed", terminal: "idle", message: t("signInWindow.negative", { label: signInName(previous.driverKind, previous.label || name) }) }));
+      return;
+    }
+    native.dismiss(requestedClose);
+  };
   const store = useStoreIfAny();
   const refresh = store?.refreshInstances;
   const snapshot = store?.state.instances.find(row => row.instanceId === instanceId)?.snapshot;
@@ -155,7 +166,7 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
   const [notice, setNotice] = useState("");
   const [state, setState] = useState<LocalLoginState>(LOCAL_LOGIN_START);
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => { native.show(); }, []);
+  useLayoutEffect(() => { native.show(); }, []);
   useLayoutEffect(() => {
     const current = openLocalLogin({ bridge, instanceId, autoStart, scoped: !!onSignedIn, onState: async (next, signal) => {
       if (next.result === "stopped") { close(); return; }
@@ -188,7 +199,7 @@ export function EngineSignInDialog({ layerLifecycle, bridge, instanceId, name, c
     close,
   };
   return <dialog ref={dialog} aria-label={t("engineSignIn.title", { label: state.label || name })} data-engine-signin-dialog
-    onCancel={close} onClose={() => { if (!dialog.current?.open) close(); }}
+    onCancel={event => { event.preventDefault(); void close(); }} onClose={() => { if (!dialog.current?.open) close(); }}
     className={`${BOX_DIALOG} m-auto w-[min(480px,calc(100vw-24px))] max-w-none rounded-[18px] border border-hairline/50 bg-card p-7 pb-[22px] text-left text-ink shadow-(--pop-shadow) [overflow-wrap:anywhere] backdrop:bg-black/50 [[data-skin=light]_&]:backdrop:bg-black/20 max-[520px]:p-5 max-[520px]:pb-3.5`}>
     <EngineSignInBody plan={plan} state={state} name={name} command={command} actions={actions} notice={notice} />
   </dialog>;

@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "MAIN",
+    "account": "MurageMain"
+  },
+  "author": "cl-1029-train",
+  "date": "2026-12-30",
+  "base": "013b3dfe3eb893dfb53195753fc4816de774590c",
+  "scope": "Approved app count",
+  "strings": {
+    "en:jobConnect.fxL2": {
+      "text": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "en:jobConnect.appB": {
+      "text": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxL2": {
+      "text": "2.600+ Apps verbinden, etwa Gmail, Slack und Notion",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "de:jobConnect.appB": {
+      "text": "Flux Router verbindet Murage damit und mit 2.600+ Apps. Dein {a} bleibt die KI, die die Arbeit macht.",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxL2": {
+      "text": "Conectar 2600+ aplicaciones, como Gmail, Slack y Notion",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "es:jobConnect.appB": {
+      "text": "Flux Router conecta Murage a tu calendario y a 2600+ aplicaciones. Tu IA, {a}, sigue haciendo el trabajo.",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxL2": {
+      "text": "Connecter 2 600+ applis, dont Gmail, Slack et Notion",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.appB": {
+      "text": "Flux Router relie Murage à ton agenda et à 2 600+ applis. C’est toujours {a} qui fait le travail.",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxL2": {
+      "text": "Gmail, Slack और Notion जैसे 2,600+ ऐप जोड़ना",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.appB": {
+      "text": "Flux Router, Murage को तुम्हारे कैलेंडर और 2,600+ ऐप से जोड़ता है। काम अब भी तुम्हारा {a} ही करेगा।",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxL2": {
+      "text": "Gmail、Slack、Notionなど2,600+のアプリを接続する",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.appB": {
+      "text": "Flux RouterでMurageをカレンダーや2,600+のアプリに接続できるよ。作業は引き続き{a}が担当するよ。",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxL2": {
+      "text": "Conectar 2.600+ apps, como Gmail, Slack e Notion",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.appB": {
+      "text": "O Flux Router conecta o Murage à sua agenda e a 2.600+ apps. A IA que faz o trabalho continua sendo {a}.",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxL2": {
+      "text": "连接 Gmail、Slack、Notion 等 2,600+ 个应用",
+      "en": "Connect 2,600+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.appB": {
+      "text": "Flux Router 将 Murage 连接到你的日历和 2,600+ 个应用。任务仍由你的 {a} 完成。",
+      "en": "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

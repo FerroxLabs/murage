@@ -22,6 +22,7 @@ import {
   type RoutineSchedule,
 } from "./routines.ts";
 import {
+  ROUTINE_UNSAVED,
   AUTOMATION_UNDO_WINDOW_MS,
   automationActionUndoable,
   type AutomationRequestCardData,
@@ -40,7 +41,11 @@ import type { RoutineWatchSource } from "../shared/routine-watch.ts";
 import { routineFileWatchProposalSchema, routineWatchInput, routineWatchInputSchema } from "./routine-watch-integration.ts";
 import { murageToolOnThisServer } from "./murage-tool-surface.ts";
 import type { AutoApprover, AutoContext } from "./auto-approve.ts";
-import { turnOutsideRead } from "./email/external-marks.ts";
+import { realpathSync } from "node:fs";
+import { basename, relative, sep } from "node:path";
+import { verifiedArtifactSource } from "./artifacts.ts";
+import { wipeContextFor } from "./wipe/context.ts";
+import { downloadRegistry, turnOutsideMark, turnOutsideRead } from "./email/external-marks.ts";
 import { outsideContentNote } from "./bot-calls-card.ts";
 
 const WEEKDAY_NUMBER = {
@@ -173,6 +178,7 @@ const routineRequestCardDataSchema = z.object({
   createdAt: z.number().int().nonnegative(),
   outsideRead: z.boolean().optional(),
   outsideSource: z.string().max(40).optional(),
+  outsideFolderFile: z.string().min(1).max(1024).nullable().optional(),
   operation: storedOperationSchema,
   appliedAt: z.number().int().nonnegative().optional(),
   resultId: z.string().min(1).max(128).optional(),
@@ -237,6 +243,7 @@ const webhookRequestCardDataSchema = z.object({
   createdAt: z.number().int().nonnegative(),
   outsideRead: z.boolean().optional(),
   outsideSource: z.string().max(40).optional(),
+  outsideFolderFile: z.string().min(1).max(1024).nullable().optional(),
   operation: storedWebhookOperationSchema,
   appliedAt: z.number().int().nonnegative().optional(),
   resultId: z.string().min(1).max(128).optional(),
@@ -329,18 +336,40 @@ export interface RoutineRequestStore {
   ): RoutineRequestMessage | null;
 }
 
-export function stampRoutineReceipt(store: RoutineRequestStore, receipt: RoutineRequestReceipt, message: RoutineRequestMessage): void {
+export function stampRoutineReceipt(store: RoutineRequestStore, receipt: RoutineRequestReceipt, message: RoutineRequestMessage, confirmed = false): void {
   const card = message.card;
-  if (!card || typeof card.answered !== 'string' || typeof receipt.appliedAt !== 'number'
+  if (!card || (!confirmed && typeof card.answered !== 'string') || typeof receipt.appliedAt !== 'number'
     || receipt.undoneAt !== undefined || card.answeredAt === receipt.appliedAt) return;
   try {
-    if (!store.patchMessage(receipt.threadId, receipt.messageId, { card: { ...card, answeredAt: receipt.appliedAt } }, undefined, message)) {
+    if (!store.patchMessage(receipt.threadId, receipt.messageId, { card: { ...card, ...(confirmed ? { answered: "allow", held: undefined } : {}), answeredAt: receipt.appliedAt } }, undefined, message)) {
       throw new Error('routine-stamp-unavailable');
     }
   } catch {
     // Retain the committed receipt until startup reconciliation can stamp it.
     console.warn('routine-stamp-failed');
   }
+}
+
+function outsideFolderFile(threadId: string, botId: string, outsideSource: string) {
+  const mark = turnOutsideMark(threadId);
+  if (mark?.site !== "turn-start:cwd" || mark.source !== outsideSource) return;
+  // A folder or time window can be marked even when there is no specific file to name.
+  const { cwd } = wipeContextFor(threadId, botId);
+  if (cwd) {
+    for (const entry of downloadRegistry().entriesUnder(cwd)) {
+      if (entry.kind !== "file") continue;
+      try {
+        const { path } = verifiedArtifactSource(cwd, relative(cwd, entry.path).split(sep).join("/"));
+        return redactSecretsInText(basename(realpathSync.native(path))).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}“”]/gu, "?");
+      } catch { /* The file may have moved since the turn began. */ }
+    }
+  }
+  return null;
+}
+
+function proposalOutsideNote({ outsideFolderFile: file, outsideSource }: AutomationRequestCardData) {
+  if (file === undefined) return outsideContentNote(outsideSource ?? "");
+  return file ? `The working folder contains “${file}”, marked as outside content.` : "Murage marked the working folder for possible outside content.";
 }
 
 export interface RoutineRequestServiceOptions {
@@ -867,13 +896,14 @@ export function routineRequestFingerprint(
  * on a mismatch, so an operation cannot be swapped underneath copy the user
  * already read. Found by an external audit, 2026-09-05. */
 export function routineProposalDigest(
-  payload: Pick<AutomationRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation" | "kind" | "outsideRead" | "outsideSource">,
+  payload: Pick<AutomationRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation" | "kind" | "outsideRead" | "outsideSource" | "outsideFolderFile">,
   display: { title: string; subtitle: string },
 ): string {
   const document = parseJson(JSON.stringify({
     digestVersion: 1,
     ...(payload.outsideRead === undefined ? {} : { outsideRead: payload.outsideRead }),
     ...(payload.outsideSource === undefined ? {} : { outsideSource: payload.outsideSource }),
+    outsideFolderFile: payload.outsideFolderFile,
     ...(payload.kind ? { kind: payload.kind } : {}),
     cardVersion: payload.version,
     requestId: payload.requestId,
@@ -1187,7 +1217,11 @@ export class RoutineRequestService {
       if(record&&message?.card?.held)message=this.store.patchMessage(record.threadId,message.id,{card:{...message.card,held:undefined}})??message;
       this.applyApproval(item,message);
     } catch (error) {
-      if(record&&message?.card)this.store.patchMessage(record.threadId,message.id,{card:{...message.card,held:error instanceof Error?error.message:String(error)}});
+      if (record && message?.card) {
+        const held = message.card.routineRequest?.kind !== "webhook" && !(error instanceof RoutineRequestError)
+          ? ROUTINE_UNSAVED : error instanceof Error ? error.message : String(error);
+        this.store.patchMessage(record.threadId, message.id, { card: { ...message.card, held } });
+      }
       throw error;
     }
   }
@@ -1281,7 +1315,7 @@ export class RoutineRequestService {
     // retain its receipt if either the card lookup or display stamp fails.
     try {
       const message = current ?? this.cardRow(threadId, messageId, requestId);
-      if (message?.id === messageId) stampRoutineReceipt(this.store, receipt, message);
+      if (message?.id === messageId) stampRoutineReceipt(this.store, receipt, message, !!current);
     } catch {
       console.warn('routine-stamp-failed');
     }
@@ -1450,12 +1484,14 @@ export class RoutineRequestService {
     return target;
   }
 
-  private outsideFields(threadId: string, botId: string, generation: string, filingSource = this.readOutside(threadId)): Pick<RoutineRequestCardData, "outsideRead" | "outsideSource"> {
+  private outsideFields(threadId: string, botId: string, generation: string, filingSource = this.readOutside(threadId)): Pick<RoutineRequestCardData, "outsideRead" | "outsideSource" | "outsideFolderFile"> {
     // Retain an entry mark across an asynchronous readiness probe, and also
     // catch a read that completed while it was in flight. Missing state fails closed.
     if (serviceNoLimits(generation, threadId, botId)) return {};
     const source = filingSource ?? this.readOutside(threadId);
-    return source === null ? {} : { outsideRead: true, outsideSource: source };
+    if (source === null) return {};
+    const file = outsideFolderFile(threadId, botId, source);
+    return { outsideRead: true, outsideSource: source, ...(file === undefined ? {} : { outsideFolderFile: file }) };
   }
 
   async propose(args: ProposeRoutineRequestArgs): Promise<RoutineProposalResult> {
@@ -1502,7 +1538,7 @@ export class RoutineRequestService {
     };
     const timeZone = this.timeZone();
     const copy = cardCopy(operation, this.routines, timeZone, cardAt, payload.outsideRead === true);
-    if (payload.outsideRead) copy.detail = `${outsideContentNote(payload.outsideSource ?? "")}\n${copy.detail}`;
+    if (payload.outsideRead) copy.detail = `${proposalOutsideNote(payload)}\n${copy.detail}`;
     const messageInput: Parameters<RoutineRequestStore["appendMessage"]>[1] = {
       role: "bot",
       kind: "options",
@@ -1572,7 +1608,7 @@ export class RoutineRequestService {
     const cardAt = this.now();
     const payload: WebhookRequestCardData = { version: 1, kind: "webhook", requestId, botId, threadId, createdAt: cardAt, ...this.outsideFields(threadId, botId, typeof args.authority === "object" ? args.authority.identity?.generation ?? "" : ""), operation };
     const copy = webhookCardCopy(operation, webhooks);
-    if (payload.outsideRead) copy.detail = `${outsideContentNote(payload.outsideSource ?? "")}\n${copy.detail}`;
+    if (payload.outsideRead) copy.detail = `${proposalOutsideNote(payload)}\n${copy.detail}`;
     const messageInput: Parameters<RoutineRequestStore["appendMessage"]>[1] = {
       role: "bot",
       kind: "options",
@@ -1686,6 +1722,10 @@ export class RoutineRequestService {
           catch (error) { return refuse(error instanceof Error ? error.message : String(error), statusOf(error)); }
         }
       }
+    }
+    if (args.behavior === "allow" && args.ownerConfirmed && !committed && original.kind !== "webhook") {
+      try { this.routines.recoverPersistence("automatic"); }
+      catch { return refuse(ROUTINE_UNSAVED); }
     }
     if(args.behavior==='allow' && this.makeRoom(this.byId.has(args.requestId) ? 0 : 1) !== 'room')return refuse(ROUTINE_RECEIPTS_BUSY);
     // Cancel after a committed mutation reports the existing result. It never

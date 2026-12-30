@@ -21,6 +21,7 @@ import { BOX_FRAME, BoxBody, BoxHead } from "@/components/ui/BoxShell";
 export interface PhoneSheetProps {
   title: string;
   onClose: () => void;
+  onEscape?: () => void;
   children: ReactNode;
   /** extra data attributes for the whole sheet, Close included (a page that reads its own markers inside, e.g. data-needs-row) */
   bodyData?: Record<`data-${string}`, string>;
@@ -32,11 +33,11 @@ export interface PhoneSheetProps {
   namedByBodyHeading?: boolean;
 }
 
-export function PhoneSheet({ title, onClose, children, bodyData, bodyId, footer, namedByBodyHeading }: PhoneSheetProps) {
+export function PhoneSheet({ title, onClose, onEscape = onClose, children, bodyData, bodyId, footer, namedByBodyHeading }: PhoneSheetProps) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [namedBy, setNamedBy] = useState<string | null>(null);
-  const layer = useFocusTrap(ref, true, { name: "phone-sheet", kind: "dialog", onEscape: onClose });
+  const layer = useFocusTrap(ref, true, { name: "phone-sheet", kind: "dialog", onEscape });
   useLayoutEffect(() => {
     const body = namedByBodyHeading ? ref.current?.querySelector("[data-box-body]") : null;
     if (!body) { setNamedBy(null); return; }

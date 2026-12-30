@@ -174,6 +174,50 @@ posixOnly("R22-1: once a Forget of a word has finished, nothing learned from the
     await expect.poll(() => indexHolds(oldRecords, [lessonWord, noteWord]), { timeout: 60_000, message: "R23-OPEN-1: memory-index.db still holds an ended old-store record or a forgotten word" }).toEqual({ entries: 0, lexical: [0, 0] });
   }, 180_000);
 
+  it("ESC-TOOL keeps lessons linked to a tool path and purges them for the decoded word", async () => {
+    if (existsSync(join(fixture.info.dataDir, "memory-core-off"))) await switchCoreOn();
+    const word = "Meadowcrest";
+    const bot = await newBot("Tool path correction");
+    const summary = String.raw`{"file":"notes\\randy","label":"Visit\n\u0042ramble"}`;
+    writeFileSync(join(askDir(), "hold"), "");
+    writeFileSync(join(askDir(), "tool-event.json"), JSON.stringify({ title: word, summary }));
+    writeFileSync(join(askDir(), "reply.txt"), "Here is the list.");
+    expect((await say(bot, "Get the list.", "learning-tool-path-ask")).status).toBe(202);
+    await expect.poll(() => existsSync(join(askDir(), "live")), { timeout: 20_000 }).toBe(true);
+    writeFileSync(join(askDir(), "release"), "");
+    await expect.poll(() => busy(bot.id), { timeout: 20_000 }).toBe(false);
+    const rows = await messages(bot.threadId);
+    const tool = rows.find(message => message.kind === "activity" && message.tool?.summary === summary);
+    const answer = [...rows].reverse().find(message => message.role === "bot" && message.kind === "text");
+    expect(tool?.turnId).toBeTruthy();
+    expect(tool.turnId).toBe(answer.turnId);
+    rules([{ when: "result was wrong", answer: { isFeedback: true, target: `action:${tool.tool.name}`, polarity: "-", strength: 2, correction: null, confidence: 0.95 } }]);
+    await turn(bot, "That result was wrong.", "learning-tool-path-first", answer.id);
+    await turn(bot, "The result was wrong again.", "learning-tool-path-second", answer.id);
+    const learned = expect.arrayContaining(["memory_feedback", "memory_lessons"]);
+    await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(learned);
+    expect((await forget("Andy")).status).toBe(200);
+    await forgetFinished();
+    const kept = placesWith(word);
+    expect((await forget("Bramble")).status).toBe(200);
+    await forgetFinished();
+    expect({ kept, after: placesWith(word) }).toEqual({ kept: learned, after: expect.not.arrayContaining(["memory_lessons"]) });
+  }, 120_000);
+
+  it("ESC-LESSON keeps feedback learned from a path when a suffix is forgotten", async () => {
+    if (existsSync(join(fixture.info.dataDir, "memory-core-off"))) await switchCoreOn();
+    const word = "willowform";
+    rules([{ when: word, answer: correction(word) }]);
+    const bot = await newBot("Folder correction");
+    await turn(bot, "Where should the form go?", "learning-folder-ask");
+    await turn(bot, `No, use the ${word} form instead. Save it in C:\\Users\\randy.`, "learning-folder-said");
+    const learned = expect.arrayContaining(["memory_feedback", "memory_lessons"]);
+    await expect.poll(() => placesWith(word), { timeout: 20_000 }).toEqual(learned);
+    expect((await forget("Andy")).status).toBe(200);
+    await forgetFinished();
+    expect(placesWith(word)).toEqual(learned);
+  }, 120_000);
+
   it("(a) a correction the owner said holding the word: the feedback correction and the suggested lesson lose it", async () => {
     const word = "bluefern";
     rules([{ when: word, answer: correction(word) }]);

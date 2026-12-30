@@ -109,3 +109,20 @@ describe("the limit backup's model", () => {
     });
   });
 });
+
+it("offers the same native alias for a backup as for a direct turn", () => {
+  const options = [{ id: "sonnet", label: "Sonnet", selectionId: "claude@sonnet" }];
+  expect(backupModelOptions({ models: { options } }, "sonnet").map(row => row.id)).toEqual(["sonnet", "claude@sonnet"]);
+});
+
+it("saves the advertised native default when choosing a backup engine", () => {
+  fixture.instances.push({ ...engine("other", "Other", []), driverKind: "claudeAgent",
+    models: { default: "opus", options: [{ id: "opus", selectionId: "claude@opus", label: "Opus" }] } });
+  find(LimitBackupRow({ bot: bot() }), "When this engine is at its limit")!.props.onChange({ target: { value: "other" } });
+  expect(fixture.api).not.toHaveBeenCalled();
+  Object.assign((fixture.instances.at(-1) as InstanceInfo).snapshot, { billing: "subscription" });
+  find(LimitBackupRow({ bot: bot() }), "When this engine is at its limit")!.props.onChange({ target: { value: "other" } });
+  expect(fixture.api).toHaveBeenCalledExactlyOnceWith("/api/bots/bot-1/limit-backup", {
+    method: "PUT", body: JSON.stringify({ selection: { instanceId: "other", model: "claude@opus" }, routines: false }),
+  });
+});

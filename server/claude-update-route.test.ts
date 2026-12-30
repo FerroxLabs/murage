@@ -55,14 +55,16 @@ describe("Update Claude for me", () => {
     expect(readFileSync(log, "utf8")).not.toMatch(/^update$/m);
   });
 
-  it("runs the engine's own updater, then reports the installed version", async () => {
+  it("shows how to update an owner wrapper without executing its updater", async () => {
     writeFileSync(log, "");
     const { status, body } = await call("/api/instances/updatable/claude-update");
-    expect(status).toBe(200);
-    expect(body).toEqual({ ok: true, version: "2.1.280 (Claude Code)" });
+    expect(status).toBe(500);
+    expect(body.error).toContain("original installer");
+    expect(body.error).toContain(process.execPath);
     // A sign-in probe can land in the log at any moment; only the updater's calls count.
-    const calls = readFileSync(log, "utf8").trim().split("\n").filter((line) => !line.startsWith("auth "));
-    expect(calls).toEqual(["update", "--version"]);
+    const calls = readFileSync(log, "utf8").trim().split("\n").filter((line) => line && !line.startsWith("auth "));
+    expect(calls).toEqual([]);
+    expect(readFileSync(log, "utf8")).not.toMatch(/^update$/m);
   });
 
   // SWEEP-1210 SE19: when Murage cannot start Claude Code at all, the same

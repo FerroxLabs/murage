@@ -40,7 +40,10 @@ test("09 menu fits all four levels and both actions without scrolling", async ({
     await shot(page, `menu-${skin}`);
   }
   expect(await menu.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
-  expect(await menu.getByRole("menuitemradio").evaluateAll(rows => rows.map(row => row.clientHeight))).toEqual([48, 48, 48, 48]);
+  const levels = menu.getByRole("menuitemradio");
+  await expect(levels).toHaveCount(4);
+  expect(await levels.evaluateAll(rows => rows.map(row => row.clientHeight))).toEqual([62, 62, 62, 48]);
+  expect(await levels.evaluateAll(rows => rows.every(row => row.scrollHeight === row.clientHeight && row.scrollWidth === row.clientWidth))).toBe(true);
 });
 
 test("09 Compare opens both tables and returns to the choices", async ({ page }) => {
@@ -282,6 +285,6 @@ test("09 complete OpenClaw warning beside the choices", async ({ page }) => {
   await chat(page, 1440, "dark", false, "en", {}, true);
   await open(page);
   const warning = page.getByRole("menu").locator("[data-phone-level-engine]");
-  expect(await warning.innerText()).toBe("OpenClaw uses its own tools. At Ask, it only reads and answers. At other levels, your OpenClaw settings still apply. At No limits, Murage asks only about a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
+  expect(await warning.innerText()).toBe("OpenClaw uses its own tools and works only with No limits. Your OpenClaw settings still apply. At No limits, Murage asks only about a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
   await expect(warning).toBeInViewport({ ratio: 1 });
 });

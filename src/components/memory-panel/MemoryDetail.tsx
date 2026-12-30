@@ -10,7 +10,7 @@ import { Archive, ArrowLeft, Bot, ChevronDown, ChevronRight, Clock, Copy, Folder
 import { cn } from "@/lib/cn";
 import { managedInContinuity } from "@/lib/continuity";
 import { t } from "@/lib/i18n";
-import { rescueNotice } from "@/lib/memory-notes";
+import { clearingHere, forgetLeft } from "@/lib/memory-notes";
 import { errorSentence } from "@/lib/memory-review";
 import { isPast, keptAt, panelState, quoteWhen, whenWords } from "@/lib/memory-panel";
 import { managedEditor, recordForget, candidateApproval, memoryDropOrigin, memoryRecordText, type CorrectionPinChoice, type MemoryAudience, type MemoryInspection } from "../MemoryReview";
@@ -20,7 +20,7 @@ import { refusedBy, askMemory, errorText, inspectMemory, isForgotten, markForget
 import { movedToCore } from "./use-saved-notes";
 import { groupHeading, keptLabel, lineButton, Menu, MenuItem, MenuLine, MenuTitle, NoteCard, PinChoice, quietButton, strongButton } from "./parts";
 
-export interface Notice { text: string; alert?: boolean; stay?: boolean; clearing?: boolean }
+export interface Notice { text: string; alert?: boolean; stay?: boolean; clearing?: boolean; /** the memory a clean-up still running is about */ about?: { id: string; version: number } }
 export interface MemoryDetailProps {
   copies: DraftCopies; draft: string; conflict?: boolean; version: number; type: (text?: string, conflict?: boolean) => void;
   botId: string; inspection: MemoryInspection; name: string; audiences: MemoryAudience[]; focusTitle?: boolean;
@@ -80,10 +80,11 @@ export function MemoryDetail({ listedBot, copies, draft, conflict, version, type
   const run = async (work: () => Promise<void>) => { if (busy) return; setBusy(true); setError(null); setRoom(false); try { await work(); } finally { if (live.current) setBusy(false); } };
 
   // ── Forget (2.4) ──
-  const forgottenNotice = (answer: { derivedCleanup?: string; pending?: string[]; stored?: boolean } | null): Notice => {
-    const copies = rescueNotice(answer);
-    if (copies && answer && "rescueCopies" in answer && answer.rescueCopies) return { text: copies, stay: true };
-    return answer?.derivedCleanup === "pending" || answer?.pending?.length || answer?.stored === false ? { text: t("memoryPanel.forget.pending", { name }), clearing: true } : { text: t("memoryPanel.forget.done") };
+  const forgottenNotice = (answer: { derivedCleanup?: string; pending?: string[]; stored?: boolean; fluxOpen?: boolean } | null): Notice => {
+    const left = forgetLeft(answer, t("memoryPanel.forget.pending", { name }));
+    if (!left) return { text: t("memoryPanel.forget.done") };
+    const clearing = clearingHere(answer) && !(answer as { rescueCopies?: unknown } | null)?.rescueCopies;
+    return { text: left, stay: !clearing, clearing, about: { id: record.id, version: record.version } };
   };
   const finishForget = (notice?: Notice, notebook = false) => {
     markForget(botId, record, false);
@@ -154,7 +155,7 @@ export function MemoryDetail({ listedBot, copies, draft, conflict, version, type
         onChanged();
         if (!live.current) return;
         if (!now) setError(t("memoryPanel.waiting.unsure"));
-        else if (isForgotten(now)) finishForget({ text: t("memoryPanel.forget.done") });
+        else if (isForgotten(now)) finishForget(forgottenNotice(now as { fluxOpen?: boolean }));
         else if (now.record.state === "candidate" && refusedBy(cause)) setError(errorSentence(cause));
         else onShow(now, { text: now.record.state === "active" ? t("memoryReview.kept") : panelState(now.record.state), stay: true });
         return;

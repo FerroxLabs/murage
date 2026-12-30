@@ -1,4 +1,4 @@
-import { classifyFluxRefusal, fluxRefusalCode } from "../../shared/flux-refusal.ts";
+import { classifyFluxRefusal, fluxRefusalCode, isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal.ts";
 // Where each part of a call goes: Flux by default, the owner's own keys
 // otherwise.
 //
@@ -106,14 +106,15 @@ export class VoiceUnavailable extends Error {}
 export const voiceRefusalCode = fluxRefusalCode;
 
 /** Only structured error fields count; ordinary model text is never a refusal. */
-export function isVoiceBudgetFrame(body: unknown): boolean {
+export function voiceFrameRefusal(body: unknown): FluxCheckReason | "budget" | undefined {
   const code = voiceRefusalCode(body);
-  if (code === "premium_locked") return false;
-  if (classifyFluxRefusal(0, body) === "budget") return true;
-  if (!body || typeof body !== "object") return false;
+  if (code === "premium_locked") return;
+  const refusal = classifyFluxRefusal(0, body);
+  if (isFluxCheckReason(refusal) || refusal === "budget") return refusal;
+  if (!body || typeof body !== "object") return;
   const value = body as Record<string, unknown>;
   const error = value.error && typeof value.error === "object" ? value.error as Record<string, unknown> : value;
-  return Boolean(value.error) && [error.status, error.status_code, value.status, value.status_code].includes(402);
+  if (value.error && [error.status, error.status_code, value.status, value.status_code].includes(402)) return "budget";
 }
 
 /** A 403 that says the key is fine but may not use this feature (Flux,
@@ -148,6 +149,17 @@ const keyId = (e: VoiceEndpoint) => {
   if (e.via === "flux") { try { base = new URL(base.replace(/^ws/, "http")).origin; } catch { /* keep the configured identity */ } }
   return `${e.via} ${base} ${e.key}`;
 };
+/** A refused name does not disable other voices on the same key. */
+const refusedVoices = new Map<string, Map<string, number>>();
+export function markVoiceRefused(endpoint: VoiceEndpoint, voice: string): void {
+  const key = keyId(endpoint);
+  const held = refusedVoices.get(key) ?? new Map<string, number>();
+  held.set(`${endpoint.model} ${voice}`, Date.now() + UNAVAILABLE_MS);
+  refusedVoices.set(key, held);
+}
+export function isVoiceRefused(endpoint: VoiceEndpoint, voice: string): boolean {
+  return (refusedVoices.get(keyId(endpoint))?.get(`${endpoint.model} ${voice}`) ?? 0) > Date.now();
+}
 export function markBudgetReached(endpoint: VoiceEndpoint, now = Date.now()): void {
   budgetReached.set(keyId(endpoint), now + UNAVAILABLE_MS);
 }
@@ -159,11 +171,13 @@ export function isBudgetReached(endpoint: VoiceEndpoint, now = Date.now()): bool
 export function clearUnavailable(endpoint: VoiceEndpoint): void {
   unavailable.delete(sourceId(endpoint));
   budgetReached.delete(keyId(endpoint));
+  refusedVoices.delete(keyId(endpoint));
 }
 /** Forget every refusal (routes re-wired, and the test seam). */
 export function resetUnavailable(): void {
   unavailable.clear();
   budgetReached.clear();
+  refusedVoices.clear();
 }
 
 /** What the app may know: which provider serves each part, nothing more. */

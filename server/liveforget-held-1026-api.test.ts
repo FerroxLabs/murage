@@ -186,7 +186,7 @@ posixOnly("M15 owner_sends: the live word Forget and a held chip (SENDS-1, SENDS
     await expect.poll(() => existsSync(join(home, "term")), { timeout: 15_000 }).toBe(true);
     await expect.poll(() => alive(pidIn(join(home, "holder"))), { timeout: 5_000 }).toBe(true);
     await sleep(1_000);
-    await waitForExit(server.child, { signal: "SIGTERM" });
+    await waitForExit(server.child, { signal: "SIGKILL" }); // a quit waits for the close, and then there is nothing left to hold
     writeFileSync(join(home, "gate"), "");
     server = await bootServer(port, false);
     const b = api(server);

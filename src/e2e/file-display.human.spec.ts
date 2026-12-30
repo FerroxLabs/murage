@@ -42,7 +42,7 @@ let first: Thread, second: Thread, history: Thread, live: Thread, routineHost: T
 let examples: Thread, discussion: Thread;
 let guide: Artifact, plain: Artifact, fence: Artifact, opening: Artifact;
 const guideLines = ["# Title", "## 0. Read this first", "Build a **generator**", "- ![Chart](chart.png) [Listen](/clip.wav)", "- " + "x".repeat(150)];
-const reply = Array.from({ length: 85 }, (_, i) => `Step ${i + 1}. Review the figures for this section before moving on to the next part of the report.`).join("\n\n");
+const reply = Array.from({ length: 85 }, (_, i) => `Step ${i + 1}. Review the figures for this section before moving on to the next part of the report.`).join("\n\n") + " Want me to review the plan?";
 let long: Artifact, short: Artifact, html: Artifact, huge: Artifact, otherMaker: Artifact;
 let changed: Artifact, missing: Artifact, image: Artifact, retry: Artifact, routineReport: Artifact, batch: Artifact[];
 
@@ -654,7 +654,7 @@ test("W21: changing all bots from Full to Summary persists across restart", asyn
   await expect(markdown(direct(page, long))).toContainText("Filing 1");
   await page.evaluate(() => { delete document.documentElement.dataset.configFrame; });
   const settings = await chooseSummaryInSettings(page);
-  await settings.getByRole("button", { name: /^Back to .*chat with Filing fixture$/ }).click();
+  await settings.getByRole("button", { name: /^Back to chat · .+ · Filing fixture$/ }).click();
   await paint(page);
   const changed = await settled(page, long);
   assert.equal(await summary(changed).locator("h1").count(), 5);
@@ -828,7 +828,7 @@ test("D4: both Settings controls write the displayed choices", async ({ page }) 
     await page.getByRole("button", { name: "More actions", exact: true }).click();
     await page.getByRole("menuitem", { name: /^Bot settings/ }).click();
   }
-  const botSettings = page.getByRole("region", { name: "Settings", exact: true });
+  const botSettings = page.getByRole("dialog", { name: `${first.name}'s settings`, exact: true });
   await expect(botSettings.getByRole("tab", { name: first.name, selected: true })).toBeVisible();
   const botSearch = botSettings.getByPlaceholder(`Search ${first.name}'s settings`, { exact: true });
   await expect(botSearch).toHaveRole("searchbox");

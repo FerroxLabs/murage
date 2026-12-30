@@ -26,7 +26,7 @@ import { clearFreedPages, forgetVacuumOwed, forgetVacuumRefused, forgetVacuumSet
 import { serverQuitting } from "../quit-latch.ts";
 import { sealedForShutdown } from "../shutdown-seal.ts";
 import { holdWritersForIndexBuild, isDatabaseBusy, OWNER_SEND_QUEUE_MS } from "../db-busy.ts";
-import { foldedView, holdsWords } from "./forget-match.ts";
+import { foldedView, foundForForget, holdsWords, wordSpans } from "./forget-match.ts";
 import { deleteKept, deleteOwed, ensureForgetTables, FORGET_OWED, forgetRows, hasForgetRows, holdsDigest, holdsPhraseDigest, keptRows, nextKeptSeq, noteForgottenPhrases, phraseDigest, putKept, putOwed, type KeptRow, type PhraseDigest } from "./forgotten-phrases.ts";
 import { forgetWordsInput } from "./forget-words.ts";
 import { copyLineKeysHolding, forgetCopyLinesHolding } from "./restore.ts";
@@ -209,13 +209,28 @@ function forgetInCore(index: MemoryIndex, bots: readonly string[] | null, holds:
 }
 
 /** Step 5's two passes (MAIN-RULING :21366 (b)+(c), :21381): the stored notebook copies lose every line `holds` matches (restore.ts
- *  forgetCopyLinesHolding; `copyBots` null = every copy, the owner's reach), then `files` (workspace.ts forgetNotebookLines over the bots in
+ *  forgetCopyLinesHolding; `copyBots` null = every copy, the owner's reach), then `fileBots` (workspace.ts forgetNotebookLines over the bots in
  *  reach; none: no file pass). `exact` false: a true by-id Forget's copy keys drop list numbers (MAIN-RULING :44050). Answers which pass
  *  failed or did not finish; never throws. */
-export function notebookPass(copyBots: readonly string[] | null, holds: (line: string) => boolean, files?: () => { complete: boolean; failed?: string }, exact = true): { copies: boolean; files: boolean } {
+export function notebookPass(copyBots: readonly string[] | null, holds: (line: string) => boolean, fileBots: readonly string[] = [], exact = true): { copies: boolean; files: boolean } {
   let copies = false, filesLeft = false;
   try { forgetCopyLinesHolding(database(), holds, copyBots, () => exact); } catch { copies = true; }
-  if (files) try { const notebook = files(); filesLeft = notebook.failed !== undefined || !notebook.complete; } catch { filesLeft = true; }
+  let core: MemoryIndex | undefined;
+  for (const bot of new Set(fileBots)) try {
+    let marked = false;
+    const notebook = forgetNotebookLines([bot], [], { match: line => {
+      if (!holds(line)) return false;
+      // The prompt can hold this notebook even when the bot lost no core note. Invalidate it before rewriting the file.
+      if (!marked) {
+        core ??= openMemcore(DATA_DIR);
+        core.database.prepare(BUMP_EPOCH_SQL).run(bot);
+        marked = true;
+      }
+      return true;
+    } });
+    if (notebook.failed !== undefined || !notebook.complete) filesLeft = true;
+  } catch { filesLeft = true; }
+  if (core) memcoreEpochsReload(core);
   return { copies, files: filesLeft };
 }
 
@@ -300,9 +315,9 @@ export async function forgetOne(rawWords: readonly string[], reach: ForgetReach)
     // and memcore/step-back.ts cut there). An unreadable core: the largest cut (fail closed: every note holding the words is forgotten)
     let cut = Number.MAX_SAFE_INTEGER;
     try { cut = Number((openMemcore(DATA_DIR).database.prepare("SELECT max(seq) AS seq FROM notes").get() as { seq: number | null }).seq ?? 0); } catch { /* fail closed */ }
-    let already = false, messages = 0;
+    let already = false, messages = 0, messagesLeft = false;
     try {
-      ({ already, messages } = transaction(db => {
+      ({ already, messages, messagesLeft } = transaction(db => {
         // DESIGN-TURNKEEP-R8 T1 (words): the kept turns' pass rows are this transaction's first statements, so they exist exactly when the
         // Forget's messages.db part went through (a COMMIT that landed and then threw too); a row that cannot be written rolls the step back
         putKeptPasses(db, plan, kept);
@@ -314,8 +329,8 @@ export async function forgetOne(rawWords: readonly string[], reach: ForgetReach)
         const known = db.prepare(`SELECT count(*) AS n FROM ${forgetRows(db, "forgotten_phrases")} WHERE bot_id IN (SELECT value FROM json_each(?)) AND digest IN (SELECT value FROM json_each(?))`).get(JSON.stringify(bots), JSON.stringify(owed.map(row => row.digest))) as { n: number };
         for (const bot of rowBots) for (const row of owed) putOwed(db, bot, row.digest, row.units);
         for (const bot of bots) noteForgottenPhrases(db, bot, words, cut);
-        const chats = store ? store.forgetWordsInChats(words, reach === "owner" ? null : reach.botId) : { messages: 0 };
-        return { already: Number(known.n) >= owed.length * bots.length && owed.length > 0, messages: chats.messages };
+        const chats = store ? store.forgetWordsInChats(words, reach === "owner" ? null : reach.botId) : { messages: 0, messagesLeft: false };
+        return { already: Number(known.n) >= owed.length * bots.length && owed.length > 0, messages: chats.messages, messagesLeft: chats.messagesLeft };
       }, { committed: removeCopyForForget }));
     } catch (error) {
       throw Object.assign(new Error(`MEMORY_FORGET_NOT_STARTED: ${error instanceof Error ? error.message : String(error)}. Nothing was forgotten.`), { status: 500 });
@@ -360,11 +375,11 @@ export async function forgetOne(rawWords: readonly string[], reach: ForgetReach)
     // (Astra fencebuild7 item 3) only the captures of the chats in reach count, as for the chat lines: another bot's copy says nothing of this one
     const reachStore = executionStore();
     if (capturedCopyHolds(words, reach === "owner" || !reachStore ? null : reachStore.threadIdsForBot(reach.botId))) left.push("legacy-copy");
-    const unfinished = left.filter(item => ["notes", "notebook", "disk-log", "chat-windows", "legacy-copy"].includes(item))
-      .map(item => item === "legacy-copy" ? "legacy copy" : item);
+    if (messagesLeft) left.push("messages");
+    const unfinished = left.map(item => item === "legacy-copy" ? "legacy copy" : item);
     left.push("routine-cards", "engine-sessions", "cards");
     return { ...rescue, forgotten: notes + messages, notes, messages, stopped, left, already,
-      note: rescue ? "Not finished: rescue-copy." : `Forgotten.${unfinished.length ? ` Not finished: ${unfinished.join(", ")}.` : ""}` };
+      note: messagesLeft ? `Not finished: ${unfinished.join(", ")}.` : rescue ? "Not finished: rescue-copy." : `Forgotten.${unfinished.length ? ` Not finished: ${unfinished.join(", ")}.` : ""}` };
   }, true);
 }
 
@@ -387,7 +402,7 @@ export function capturedCopyHolds(words: readonly string[], threads: readonly st
 }
 /** Whether any string in a decoded JSON value holds one of `words`. */
 function decodedHolds(value: unknown, words: readonly string[]): boolean {
-  if (typeof value === "string") return holdsWords(value, words);
+  if (typeof value === "string") return foundForForget(value, text => wordSpans(text, words));
   if (Array.isArray(value)) return value.some(entry => decodedHolds(entry, words));
   return value !== null && typeof value === "object" && Object.values(value).some(entry => decodedHolds(entry, words));
 }
@@ -595,17 +610,24 @@ async function stopFirst<T>(reach: ForgetReach, words: readonly string[], holds:
  *  cleans only the asking bot's copies and files. Settings cleans every bot's copies and files (MAIN-RULING :32584).
  *  The texts are read before the door deletes them, from `db` (the core file), for the
  *  ids `ids` names (bot: that bot's own notes only). A failed pass is said: stored false and "notebook" pending. */
-export function forgetIdsWithNotebook<T>(door: () => T, db: DatabaseSync, ids: { noteIds?: readonly string[]; recordIds?: readonly string[] }, bot: string | null): T | Promise<T> {
+export function forgetIdsWithNotebook<T>(door: () => T, db: DatabaseSync, ids: { noteIds?: readonly string[]; recordIds?: readonly string[] }, tool: { bot: string; places: readonly string[] } | null): T | Promise<T> {
   // synchronous up to the passes: the door's refusal throws as it did without this wrapper (memcore-door-1025 PIN-FORGET-UNTYPED); only the
   // log scrub after a pass is awaited
   // (self-review M2) only what the door actually deleted counts: the texts of the named ids read now, kept after the door for the ids gone;
   // the tool reads as the door does (door.ts byId): the bot's own notes and the workspace notes an owner-alone turn may forget (ASTRA r22 pass 2)
-  const read = (table: "notes" | "entries", list: unknown, own: boolean) => Array.isArray(list) && list.length
-    ? db.prepare(`SELECT id,text FROM ${table} WHERE id IN (SELECT value FROM json_each(?))${own ? ` AND (bot=? OR (bot='' AND place='${WORKSPACE_PLACE}'))` : ""}`).all(...(own ? [JSON.stringify(list), bot] : [JSON.stringify(list)])) as Array<{ id: unknown; text: unknown }> : [];
+  // A crash before narrowing replays this selection, so it must already respect the door's places.
+  const bot = tool?.bot ?? null;
+  const read = (table: "notes" | "entries", list: unknown) => {
+    if (!Array.isArray(list) || !list.length) return [];
+    const scope = table === "notes" ? `(bot=? OR (bot='' AND place='${WORKSPACE_PLACE}')) AND place` : "scope_id";
+    const filter = tool ? ` AND ${scope} IN (SELECT value FROM json_each(?))` : "";
+    const args = tool ? [...(table === "notes" ? [tool.bot] : []), JSON.stringify(tool.places)] : [];
+    return db.prepare(`SELECT id,text FROM ${table} WHERE id IN (SELECT value FROM json_each(?))${filter}`).all(JSON.stringify(list), ...args);
+  };
   let before: Array<{ table: "notes" | "entries"; id: string; text: string }> = [], unread = false;
   try {
-    before = [...read("notes", ids.noteIds, bot !== null).map(row => ({ table: "notes" as const, id: String(row.id), text: String(row.text) })),
-      ...read("entries", ids.recordIds, false).map(row => ({ table: "entries" as const, id: String(row.id), text: String(row.text) }))];
+    before = [...read("notes", ids.noteIds).map(row => ({ table: "notes" as const, id: String(row.id), text: String(row.text) })),
+      ...read("entries", ids.recordIds).map(row => ({ table: "entries" as const, id: String(row.id), text: String(row.text) }))];
   } catch { unread = true; }
   // DESIGN-TURNKEEP-R8 T1 (by id): the kept turns' rows (the line keys of the asked texts) commit before the door; with no `before` there is
   // nothing to protect with, so a kept generation refuses the forget (nothing deleted)
@@ -639,7 +661,7 @@ export function forgetIdsWithNotebook<T>(door: () => T, db: DatabaseSync, ids: {
   // answered with the core's stored (ASTRA f83e9cc276 High: the same key sent again while the disk is short)
   if (!keys.size && !unread) { if (written) { releaseLog(); return answer; } return saidAfterPasses(answer, { copies: false, files: false }, false); }
   const fileBots = bot === null ? executionStore()?.bots.map(entry => entry.id) ?? [] : [bot];
-  const pass = unread ? { copies: true, files: true } : notebookPass(bot === null ? null : [bot], holds, () => forgetNotebookLines(fileBots, [], { match: holds }), false);
+  const pass = unread ? { copies: true, files: true } : notebookPass(bot === null ? null : [bot], holds, fileBots, false);
   return saidAfterPasses(answer, pass, written);
 }
 
@@ -670,7 +692,7 @@ export const forgetPhraseStopped = <T>(work: () => T, reach: ForgetReach = "owne
   // stays for the start's pass, never taken back on a throw (fail closed; Astra cdefa115d8 High)
   work = keysGoWhenRefused(work, fresh);
   const answer = work();
-  const pass = notebookPass(reach === "owner" ? null : bots, holds, () => forgetNotebookLines(fileBots, [], { match: holds }));
+  const pass = notebookPass(reach === "owner" ? null : bots, holds, fileBots);
   if (!pass.copies && !pass.files) releaseKeys(fresh);
   return saidAfterPasses(answer, pass, written);
 });
@@ -774,10 +796,9 @@ export function finishOwedForgets(): void {
   // already committed (Astra 032b154686 H2); a re-purge that cannot finish keeps every call row (table a)
   let windows = true;
   if (core) try { openMemcore(DATA_DIR); windows = chatWindowsRepurged(undefined, true); } catch { windows = false; }
-  // the log of each file (the start's own TRUNCATE, as the migrating start runs it, database.ts): busy leaves the log row, which holds nobody
-  // one second for each file is all this pass may ever wait (sqlite-checkpoint.ts foldLogWithin)
+  // Never wait on a reader here. The idle scrub takes over a busy log after listen or Try again.
   let log = false, step = "pages";
-  try { log = handBackFreePages(db) && (step = "messages log", foldLogWithin(db, 1000)) && (step = "core log", !core || foldLogWithin(openMemcore(DATA_DIR).database, 1000)); } catch { log = false; }
+  try { log = handBackFreePages(db) && (step = "messages log", foldLogWithin(db, 0)) && (step = "core log", !core || foldLogWithin(openMemcore(DATA_DIR).database, 0)); } catch { log = false; }
   if (!log) console.info(`[forget] the owed log pass stopped at the ${step} (transaction open ${db.isTransaction}, readers ${walReaderHolders().join(",") || "none"}); its row stays`);
   settle(groups, windows, log, keep || aside, true);
   vacuumOwed = !log && !keep && !aside;
@@ -804,13 +825,18 @@ export function finishOwedForgetVacuum(): void {
   if (!vacuumOwed || owedPass) return;
   try {
     const db = database();
-    if (!forgetVacuumOwed(db)) return;
-    if (forgetVacuumRefused(db)) { askOwedRewrite(); return; }
+    // (nothing to rewrite: this start's pass found a log busy, held by the start's own work say, and the log alone is asked for until it is free)
+    if (!forgetVacuumOwed(db) || forgetVacuumRefused(db)) { askOwedRewrite(); return; }
   } catch { return; }
   // a forget running when it reports: the pass runs once that forget has ended (its settle keeps the log row), never dropped (N-13). Its
   // log is first scrubbed off the serving thread as a live forget's is (wal-maintenance copies the VACUUM's log, which the pass's one TRUNCATE
   // found busy with no transaction open and no reader, q1026-forgetkill r14 ev/diagA, diagB), so that TRUNCATE has nothing left to wait on
-  const scrubbed = clearFreedPages(database(), { hold: holdWritersForIndexBuild }).then(async done => { if (done) await scrubWalAfterDelete(OWNER_SEND_QUEUE_MS).catch(() => false); return done; }, () => false);
+  const scrubbed = clearFreedPages(database(), { hold: holdWritersForIndexBuild }).then(async done => {
+    if (!done) return false;
+    if (await scrubWalAfterDelete(OWNER_SEND_QUEUE_MS).catch(() => false)) return true;
+    askOwedRewrite();
+    return false;
+  }, () => false);
   // the scrub has the owner write line's budget, not a live forget's 5 s: this log is the whole file's new copy, and a forget waiting on it
   // met the ceiling when 5 s did not copy it (r15 ev/n14diag: 503 at 9.4 s, the log still 1.09 GB)
   owedFinish = scrubbed.then(() => undefined);
@@ -822,6 +848,7 @@ export function finishOwedForgetVacuum(): void {
     await new Promise(resolve => setImmediate(resolve));
     while (running) await ended;
     finishOwedForgetsAtStart();
+    if (vacuumOwed) askOwedRewrite();
   }).finally(() => {
     owedPass = undefined;
     stops?.ended();
@@ -870,5 +897,5 @@ function runOwedRewrite(): void {
 }
 /** The core file's log too, as the start's pass does before the log row goes. One short try: a reader is met again at the next ask. */
 function coreLogFolded(): boolean {
-  try { return !memcoreOn() || !existsSync(memcoreFile(DATA_DIR)) || foldLogWithin(openMemcore(DATA_DIR).database, 25); } catch { return false; }
+  try { return !memcoreOn() || !existsSync(memcoreFile(DATA_DIR)) || foldLogWithin(openMemcore(DATA_DIR).database, 0); } catch { return false; }
 }

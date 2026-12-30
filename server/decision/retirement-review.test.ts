@@ -64,7 +64,7 @@ for (const path of ['direct', 'room'] as const) for (const end of ['success', 'f
           if (end === 'stop') runs.cancel(run);
           const releaseDirect = select(n => ts.isVariableDeclaration(n) && n.name.getText(ast) === 'releaseDirect');
           const release = calls('directRuns.release', releaseDirect);
-          const releaseBlock = select(n => ts.isIfStatement(n) && n.expression.getText(ast) === 'directRun', releaseDirect);
+          const releaseBlock = select(n => ts.isIfStatement(n) && n.expression.getText(ast) === 'directRun' && n.thenStatement.pos <= release.pos && release.end <= n.thenStatement.end, releaseDirect);
           expect(releaseBlock.getText(ast)).toContain(release.getText(ast));
           evaluate(releaseBlock.getText(ast), { directRuns: runs, directRun: run, event, turnSucceeded, turnWorkWhole, stoppedTurn: end === 'stop', successfulDecisionGenerations, replySpeakerTurns: { ended: noop }, finishDirectAttemptEffects: noop });
         }

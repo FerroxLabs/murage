@@ -133,6 +133,7 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/api/desktop/attention/held/ack", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
   ["/api/desktop/attention/card", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
   ["/api/phone-calls", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "table"],
+  ["/api/setup/help", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/setup/card", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/move-in/found", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
   ["/api/move-in/grok", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
@@ -166,7 +167,8 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   // "desktop" (requestSurface) and the route table refuses a route with no rule (route-policy.ts rememberedOwnerDecision).
   ["}", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
   [")=>desktopSurfaceSecret()===credential&&", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
-  ["functionhiddenReplyGate", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["/^\\/api\\/bots\\/([\\w-]+)$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
+  ["/api/setup", "requestSurface(req.headers,url.searchParams)", 1, "scoping"],
   ["functionownerSurfaceReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["ntsAsPresenceInput(method,req.url)&&(", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/cloud/backup-runs", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],

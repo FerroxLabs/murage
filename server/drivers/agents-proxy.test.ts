@@ -25,6 +25,7 @@ const TOKEN = "test-comms-token";
 // scripted harness stub
 let stub: Server;
 let stubPort = 0;
+const siteCalls: string[] = [];
 let lastAuth: string | undefined;
 let disconnectAgents = false;
 let lastAskBody: any = null;
@@ -123,6 +124,11 @@ beforeAll(async () => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: "unauthorized" }));
+    }
+    if (req.url === "/api/internal/publish-site" || req.url === "/api/internal/take-down-site") {
+      siteCalls.push(req.url);
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end("{}");
     }
     if (req.url === "/api/internal/web-search") {
       let data = ""; req.on("data", chunk => { data += chunk; });
@@ -388,6 +394,24 @@ afterAll(async () => {
 });
 
 describe("agents-proxy MCP surface", () => {
+  it.each([
+    ["publish_site", null],
+    ["publish_site", "broken"],
+    ["take_down_site", { site_id: null }],
+    ["take_down_site", {}],
+  ] as const)("broken call to %s with %j stays out of the harness", async (name, args) => {
+    await rpc("tools/list");
+    siteCalls.length = 0;
+    const reply = await callTool(name, args);
+    expect(siteCalls).toEqual([]);
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.content[0].text).toMatch(/object|site_id/);
+  });
+  it("empty call to list routines still works", async () => {
+    const reply = await rpc("tools/call", { name: "list_routines" });
+    expect(reply.result.content[0].text).toContain("routine-1");
+  });
+
   it("answers the MCP handshake and lists the agents tools", async () => {
     const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
     expect(init.result.serverInfo.name).toBe("murage-agents");

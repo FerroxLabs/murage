@@ -18,7 +18,7 @@ import { closeMemcore, memcoreFile } from "./door.ts";
 import { classifyLegacyKeys, legacyPurgeOwed, markLegacyPurgeOwed, purgeLegacyV14, reconcileForgottenSources, UNPLACED_BOT, withSecureDelete } from "./legacy-v14.ts";
 import { forgetRowsInTransaction } from "./index.ts";
 import { removeCoveredLegacyNotes } from "./legacy-removal.ts";
-import { FORGET_OWED, hasForgetRows, holdsForgottenPhrase, keepCoreIdsAsTombstones } from "../memory/forgotten-phrases.ts";
+import { FORGET_OWED, hasForgetRows, forgottenPhraseSpans, keepCoreIdsAsTombstones } from "../memory/forgotten-phrases.ts";
 
 import { savedOwnerTimeZone } from "../owner-time-zone.ts";
 import { recordStepBackLines, STEP_BACK_BEGUN_SCHEMA, STEP_BACK_EXPORT_SQL, STEP_BACK_FILE, STEP_BACK_HEADER, STEP_BACK_POINTER, stepBackLine } from "./re-upgrade.ts";
@@ -216,7 +216,8 @@ export function stepBackMemcoreTo1024(dataDir:string):StepBack {
     for(const row of rows){
       const bot=String(row.bot);
       if(bot===UNPLACED_BOT)continue;
-      if(phrases&&holdsForgottenPhrase(phrases,bot,String(row.text),Number(row.seq)))continue;
+      // Match the words pass on the saved note itself. Only chat messages interpret pasted breaks.
+      if(phrases&&forgottenPhraseSpans(phrases,bot,String(row.text),Number(row.seq)).length)continue;
       byBot.set(bot,[...byBot.get(bot)??[],{place:String(row.place),text:String(row.text),at:Number(row.at),pinned:Number(row.pinned)===1}]);
     }
     } finally { phrases?.close(); }

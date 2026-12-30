@@ -10,7 +10,7 @@
 //
 // Source assertions, because the panel is a 900-line component with no render
 // harness and the thing worth pinning is the copy itself.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -122,23 +122,8 @@ describe("pending OAuth recovery", () => {
     expect(confirmedConnectLabel("x".repeat(65))).toBeNull();
   });
 
-  it("makes a confirmed label only from the label form", () => {
-    // The one producer of a ConfirmedConnectLabel in the app is the form; a
-    // button that minted one, or a cast, would be a sign-in nobody confirmed.
-    const offenders: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const file = join(dir, entry.name);
-        if (entry.isDirectory()) { walk(file); continue; }
-        if (!/\.(ts|tsx)$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name)) continue;
-        const text = source(file);
-        const mints = /\bconfirmedConnectLabel\(/.test(text) || /as ConfirmedConnectLabel\b/.test(text);
-        if (mints && !/[\\/](components[\\/]ConnectLabelForm\.tsx|lib[\\/]connect-app\.ts)$/.test(file)) offenders.push(file);
-      }
-    };
-    walk(join(here, ".."));
-    expect(offenders).toEqual([]);
-  });
+  // Who may make that label is pressed, not read: Connect here in PluginsPanel.catalog.dom.test.ts, on a job and in the
+  // first-run chat in FirstRunFluxSignin.dom.test.ts ("Connect on a job") and FirstRunComposer.dom.test.ts ("requires a Flux calendar").
 
   it("the shared label form confirms only a non-empty label, and Escape closes only the form", () => {
     const confirmed: string[] = [];
@@ -565,6 +550,8 @@ describe("the connected-apps lock", () => {
     expect(Object.entries(en).filter(([, value]) => /\d+\+ (?:more |)apps|and \d+\+ more/.test(value))).toEqual([
       ["connectedApps.lock.body", en["connectedApps.lock.body"]],
       ["connectedApps.flux.ctaBody", en["connectedApps.lock.body"]],
+      ["jobConnect.fxL2", "Connect 2,600+ apps, like Gmail, Slack and Notion"],
+      ["jobConnect.appB", "Flux Router is what connects Murage to it, and to 2,600+ apps. Your {a} stays the AI that does the work."],
     ]);
     expect(en["connectedApps.lock.body"]).not.toMatch(/daily allowance/i);
     expect(en["connectedApps.lock.button"]).toBe("Add Flux Router key");

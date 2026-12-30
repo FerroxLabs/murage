@@ -1,5 +1,6 @@
 // Cause-specific Flux copy from refusal-contract-A2 §2.4.
 import en from '../src/locales/en.json' with { type: 'json' };
+import type { FluxCheckReason } from "./flux-refusal.ts";
 import type { ProviderErrorInfo } from './provider-error.ts';
 import type { Decision, Reason } from './flux-busyloop.ts';
 /** H145 (MAIN ruling 2026-12-13): Flux refused a model the plan does not include (402 premium_locked, or Fuigo's set_model -32602).
@@ -111,4 +112,16 @@ export function fluxTurnRefusal(event: { message: string; gatewayCode?: string; 
     ? { provider: info.provider, kind: info.kind, httpStatus: info.httpStatus, fluxBudget: info.fluxBudget, fluxDecision: event.fluxDecision }
     : undefined;
   return { line, planLocked, providerError };
+}
+
+export function fluxCheckLine(reason: FluxCheckReason): string {
+  return fluxRefusalLine(reason, false)!.replace(` ${KEPT}`, "");
+}
+
+export class FluxCreditCheck extends Error {
+  readonly reason: FluxCheckReason;
+  constructor(reason: FluxCheckReason) {
+    super(fluxCheckLine(reason));
+    this.reason = reason;
+  }
 }

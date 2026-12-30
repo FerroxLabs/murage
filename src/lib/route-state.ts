@@ -48,7 +48,7 @@ export interface RouteState {
 }
 
 export function unverifiedSignInLine(driverKind: string, engine: string, localHint?: boolean): string {
-  if (localHint) return t("noLimits.v1.source.notChecked");
+  if (localHint || driverKind === "fuigoAgent") return t("noLimits.v1.source.notChecked");
   if (driverKind === "copilotAgent" || driverKind === "museCode") return t("connectorHealth.unverified", { app: engine });
   return sw("settings.route.checkingSignIn", { engine });
 }
@@ -90,6 +90,9 @@ export function routeState(
   }
   if (snap.state === "unavailable" && snap.authUnverified) {
     return { state: "checking", selectable: false, tone: "muted", line: t("connectorHealth.unverified", { app: engine }), fix: null };
+  }
+  if (instance.driverKind === "minimax" && snap.state === "unavailable" && snap.setupAction !== "repair") {
+    return { state: "noKey", selectable: false, tone: "blocked", line: t("setup.miniMaxHelp"), fix: null };
   }
   if (snap.state === "unavailable" && snap.setupAction !== "repair" && isNetworkOnly(instance)) {
     // A Models connection that serves this engine is its key: the route is ready on it (`connection` kind "key").

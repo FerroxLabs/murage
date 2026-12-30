@@ -9,7 +9,7 @@ import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { forgotten, recordTarget, useMemoryRevision } from "@/lib/memory-rows";
-import { rescueNotice } from "@/lib/memory-notes";
+import { forgetLeft } from "@/lib/memory-notes";
 import type { LocaleKey } from "@/locales";
 import { LAM_MAX_CHARS, LAM_MAX_LINE, LAM_MAX_LINES, LAM_PROVIDERS, parseExport, type LamFlag, type LamLine, type LamProvider, type LamSection } from "../../shared/learn-about-me/parse";
 import { LAM_EXPORT_PROMPT } from "../../shared/learn-about-me/prompt";
@@ -125,7 +125,7 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
       const target = line.version ? recordTarget({ id: line.recordId, version: line.version }) : { kind: "record", id: line.recordId };
       const answer = await request({ action: "forget", ...target });
       forgotten(line.recordId);
-      patch(line.actionId, { busy: false, status: "forgotten", forgetNotice: rescueNotice(answer) });
+      patch(line.actionId, { busy: false, status: "forgotten", forgetNotice: forgetLeft(answer) });
     }
     catch (error) {
       if (error instanceof Error && error.message === "MEMORY_NOTEBOOK_NOT_CLEANED") {

@@ -257,7 +257,7 @@ export function readSetupView(force = false): Promise<SetupView | null> {
   const now = Date.now();
   if (!force && cached && now - cached.at < FRESH_MS) return Promise.resolve(cached.view);
   if (!force && inFlight) return inFlight;
-  const request = api("/api/setup")
+  const request = api("/api/setup", { headers: { "x-murage-start": "jobs" } })
     .then((view: SetupView) => {
       if (inFlight !== request) return cached?.view ?? null;
       if (view && Array.isArray(view.steps)) {
@@ -468,6 +468,8 @@ export async function createSetupRoutine(body: {
   time?: string;
   weekdaysOnly?: boolean;
   subject?: string;
+  /** Who the card said pays: the server makes the routine only while that is true. */
+  payer?: string;
 }): Promise<SetupRoutineResult> {
   const result = await api("/api/setup/routine", { method: "POST", body: JSON.stringify(body) });
   forgetSetupView();

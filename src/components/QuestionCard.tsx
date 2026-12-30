@@ -9,9 +9,11 @@
 // A question never silently disappears. Answered and skipped cards stay as a
 // read-only record; an expired one (the bot stopped waiting) keeps its
 // inputs and offers "Send as a message", so a late answer still arrives.
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { Check, Clock, CornerDownLeft, X } from "lucide-react";
+import { useEffect, useLayoutEffect, type ReactNode, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Check, CircleCheck, ChevronDown, ChevronUp, SkipForward, TriangleAlert, Clock, CornerDownLeft, X } from "lucide-react";
 
+import { requestCardNow } from "@/lib/request-card";
+import "./question-record.css";
 import { cn } from "@/lib/cn";
 import { imeComposing } from "@/lib/composer-enter";
 import { sentCardAnswer } from "@/lib/card-answer-line";
@@ -74,6 +76,8 @@ export type QuestionCardState = "open" | "answered" | "skipped" | "expired" | "s
 /** Where a question card stands, from the persisted card alone. */
 export function questionCardState(card: OptionCardData): QuestionCardState {
   if (card.sentAsMessage) return "sent";
+  const outcome = card.settledOutcome;
+  if (outcome === "expired" || outcome === "skipped" || outcome === "closed" || outcome === "answered") return outcome;
   if (card.expired || card.answered === "expired") return "expired";
   if (!card.answered) return "open";
   if (card.answered === "skipped" || card.answered === "deny") return "skipped";
@@ -133,17 +137,26 @@ export function draftsComplete(questions: readonly CardQuestion[], drafts: Draft
 }
 
 /** What an answered card shows: the answer that won, never what this copy of the card still had in its fields (another device may have
- * answered). The picks are the card's; typed words are only in the answer's line, so a single question without a pick was typed, and an
- * answer the picks do not say in full is also shown as it was sent. Null while the card itself says nothing yet. */
+ * answered).
+ * Older cards can have only the answer line. Infer a pick only when the label identifies one option. */
 export function settledDrafts(questions: readonly CardQuestion[], card: OptionCardData, state: QuestionCardState, answerText?: string): { drafts: Drafts; words?: string } | null {
   if (state !== "answered" || (!card.answers?.length && !answerText)) return null;
   const drafts = initialDrafts(questions, card.answers);
   if (!answerText) return { drafts };
-  if (questions.length === 1 && !card.answers?.length && questions[0]!.allowOther) {
-    return { drafts: { [questionKey(questions[0]!)]: { selected: [], other: answerText } } };
+  if (questions.length === 1 && !card.answers?.[0]?.selected.length) {
+    const question = questions[0]!;
+    const matches = card.answers?.length ? [] : question.options.filter(option => option.label === answerText);
+    if (matches.length === 1) return { drafts: { [questionKey(question)]: { selected: [optionKey(matches[0]!)], other: "" } } };
+    if (question.allowOther) return { drafts: { [questionKey(question)]: { selected: [], other: answerText } } };
   }
   const picked = questions.map((question) => ({ id: question.id, selected: question.options.filter((option) => drafts[questionKey(question)]?.selected.includes(optionKey(option))).map((option) => option.label) }));
-  return answersAsMessage(questions, picked) === answerText ? { drafts } : { drafts, words: answerText };
+  const labels = answersAsMessage(questions, picked);
+  const one = questions[0];
+  if (questions.length === 1 && one?.multiSelect && one.allowOther && labels && answerText.startsWith(labels + "; ")) {
+    drafts[questionKey(one)]!.other = answerText.slice(labels.length + 2);
+    return { drafts };
+  }
+  return labels === answerText ? { drafts } : { drafts, words: answerText };
 }
 
 export type QuestionKeyAction = { type: "toggle"; index: number } | { type: "submit" } | { type: "skip" } | null;
@@ -169,9 +182,11 @@ export interface QuestionCardViewProps {
   /** who is asking, for the "Name asks" line */
   botName?: string;
   busy?: boolean;
+  accepted?: boolean;
+  held?: boolean;
+  retry?: ReactNode;
   error?: string | null;
-  /** when the answer was confirmed, for the "Answered · 6:33 PM" footer;
-   * the persisted card carries no clock, so a reloaded card shows none */
+  /** Time of the answer or the observed close, when known. */
   settledAt?: number | null;
   /** an answered card: the whole answer in words (its line in the chat), which also has what was typed */
   answerText?: string;
@@ -191,10 +206,48 @@ const secondaryButton =
   "inline-flex min-h-9 items-center rounded-full border border-hairline/50 px-4 py-1.5 text-[13.5px] text-ink hover:bg-control";
 const footerRow = "mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-hairline/30 pt-3";
 
+// The transcript anchors other rows. During this card's own fold, hold its bottom in the viewport.
+function useCardFold(mode: string) {
+  const ref = useRef<HTMLElement>(null);
+  const height = useRef(0);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || !globalThis.ResizeObserver) return;
+    const scroller = node.closest<HTMLElement>('[data-testid="chat-scroll"]');
+    const before = height.current;
+    const after = node.getBoundingClientRect().height;
+    const visible = scroller && node.getBoundingClientRect().top < scroller.getBoundingClientRect().bottom
+      && node.getBoundingClientRect().top + before > scroller.getBoundingClientRect().top;
+    const change = before > 0 && before !== after;
+    const animation = change && typeof node.animate === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? node.animate([{ height: before + "px", overflow: "clip" }, { height: after + "px", overflow: "clip" }], { duration: 150, easing: "ease-out" })
+      : null;
+    let adjusting = change;
+    const measure = () => {
+      const next = node.getBoundingClientRect().height;
+      if (adjusting && visible && height.current !== next) {
+        const delta = next - height.current;
+        const room = node.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        scroller.scrollTop += delta > 0 ? Math.min(delta, Math.max(0, room)) : delta;
+      }
+      height.current = next;
+      if (next === after) adjusting = false;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => { observer.disconnect(); animation?.cancel(); };
+  }, [mode]);
+  return ref;
+}
+
 export function QuestionCardView({
   card,
   botName,
   busy = false,
+  accepted = false,
+  held = false,
+  retry,
   error,
   settledAt,
   answerText,
@@ -216,6 +269,10 @@ export function QuestionCardView({
   const editable = (state === "open" || (state === "expired" && !trust)) && !busy;
   const complete = draftsComplete(questions, drafts);
   const secret = questions.some((question) => question.secret);
+  const [expanded, setExpanded] = useState(false);
+  const folded = !trust && !secret && (state === "answered" || state === "skipped" || state === "expired");
+  const section = useCardFold(folded ? state + expanded : "form");
+  const line = useRef<HTMLButtonElement>(null);
   const name = botName ?? t("questions.yourBot");
   const settledLabel = (label: string) => (settledAt ? t("questions.settledAt", { label, time: formatTime(settledAt) }) : label);
 
@@ -260,9 +317,10 @@ export function QuestionCardView({
     pick(question, optionKey(question.options[action.index]!));
   };
 
-  return (
+  const form = () => (
     <section
-      aria-label={t("questions.cardLabel", { name })}
+      ref={folded ? undefined : section}
+      aria-label={folded ? t("questions.sendAsMessage") : t("questions.cardLabel", { name })}
       data-question-state={state}
       className={cn(
         "w-full max-w-[840px] rounded-2xl border bg-card p-4",
@@ -470,6 +528,89 @@ export function QuestionCardView({
       )}
     </section>
   );
+  if (folded) {
+    const skipped = state === "skipped", timedOut = state === "expired";
+    const failed = held || !!retry;
+    const status = failed ? t("questions.failed") : skipped ? t("learnAboutMe.skipped") : timedOut ? t("questions.timeout")
+      : accepted ? t("questions.accepted") : t("questions.answered");
+    const Icon = failed ? TriangleAlert : skipped ? SkipForward : timedOut ? Clock : accepted ? CircleCheck : Check;
+    const choices = questions.map(question => {
+      const draft = settled?.drafts[questionKey(question)] ?? emptyDraft;
+      // Keep explicitly typed words quoted, but let the shared label resolver identify a matching tile.
+      const display = draft.other
+        ? settledDrafts([question], { ...card, answers: undefined }, state, draft.other)?.drafts[questionKey(question)] ?? draft
+        : draft;
+      const picked = question.options.filter(option => draft.selected.includes(optionKey(option)));
+      return { question, picked, other: display.other, typed: draft.other, match: display.selected[0] };
+    });
+    const answer = skipped || timedOut ? t("questions.none") : choices.flatMap(({ picked, typed }) =>
+      [...picked.map(option => option.label), ...(typed ? ["“" + typed + "”"] : [])]).join(", ") || settled?.words || "";
+    const label = t("questions.cardLabel", { name });
+    const mine = t("questions.mine");
+    const time = settledAt ? formatTime(settledAt) : "";
+    const title = [label + ", " + status.toLocaleLowerCase(), answer, time].filter(Boolean).join(". ") + ".";
+    return (
+      <section ref={section} aria-label={label} data-question-state={state} className="question-record"
+        onKeyDown={event => {
+          if (expanded && event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.stopPropagation();
+            setExpanded(false);
+            line.current?.focus({ preventScroll: true });
+          }
+        }}>
+        <div className="question-top">
+          <button type="button" ref={line} aria-expanded={expanded} aria-label={title} className="question-line"
+            onClick={() => setExpanded(!expanded)}>
+            <Icon size={16} aria-hidden className={failed ? "text-warning" : accepted ? "text-success" : undefined} />
+            <span className="truncate">{questions[0]?.question}</span>
+            {answer && <><i /><strong className="truncate">{answer}</strong></>}
+            <span className="question-status">{settledLabel(status)}</span>
+            {!retry && (expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />)}
+          </button>
+          {retry}
+        </div>
+        <span className="sr-only" role="status">{status}</span>
+        <div hidden={!expanded} className="question-details">
+          {choices.map(({ question, picked, other, typed, match }) => (
+            <div key={questionKey(question)} role={question.multiSelect ? "group" : "radiogroup"} aria-label={question.question}>
+              <h3>{question.question}</h3>
+              {question.options.map(option => {
+                const chosen = picked.includes(option) || optionKey(option) === match;
+                return (
+                  <div className="question-choice" key={optionKey(option)}>
+                    <button type="button" role={question.multiSelect ? "checkbox" : "radio"} aria-checked={chosen}
+                      aria-label={chosen ? option.label + ", " + mine.toLocaleLowerCase() : undefined} disabled>
+                      <span>{chosen && <Check size={17} />}</span>
+                      <span>{option.label}{option.description && <small>{option.description}</small>}</span>
+                    </button>
+                    {chosen && <b>{mine}</b>}
+                  </div>
+                );
+              })}
+              {typed && !other && <p>{t("questions.typed")} “<input readOnly disabled value={typed} />”</p>}
+              {question.allowOther && (
+                <div className="question-choice">
+                  <div role={question.multiSelect ? "checkbox" : "radio"} aria-checked={!!other} aria-disabled="true"
+                    aria-label={other ? other + ", " + mine.toLocaleLowerCase() : t("questions.other")}>
+                    <span>{other && <Check size={17} />}</span>
+                    <span>{t("questions.other")}{other && <> “{other.length > 24 || other.includes("\n") ? <span className="whitespace-pre-wrap">{other}</span> : <input readOnly disabled value={other} />}”</>}
+                      <small>{other ? t("questions.typed") : t("questions.empty")}</small>
+                    </span>
+                  </div>
+                  {other && <b>{mine}</b>}
+                </div>
+              )}
+            </div>
+          ))}
+          {settled?.words && !choices.some(choice => choice.typed) && <p className="whitespace-pre-wrap">{settled.words}</p>}
+          {!failed && <p>{t(skipped ? "questions.skipNote" : timedOut ? "questions.timeoutNote" : "questions.final", { name })}</p>}
+          {timedOut && <details><summary>{t("questions.sendAsMessage")}</summary>{form()}</details>}
+        </div>
+        {error && <p role="alert" className={expanded ? "px-3 pb-2 text-danger" : "sr-only"}>{error}</p>}
+      </section>
+    );
+  }
+  return form();
 }
 
 /** The store-connected card, rendered in ChatView and GroupView wherever a
@@ -483,12 +624,16 @@ export function QuestionCard({
   botName,
   answerText,
   lost = false,
+  running,
+  answerAt,
 }: {
   message: Message;
   /** the words of the answer given on this card (lib/card-answer-line.ts) */
   answerText?: string;
   /** no bot read that answer before Murage closed */
   lost?: boolean;
+  running?: boolean;
+  answerAt?: number;
   threadId: string;
   /** 1:1 chats: the bot whose composer route carries a late answer */
   botId?: string;
@@ -497,61 +642,93 @@ export function QuestionCard({
   botName?: string;
 }) {
   const { dispatch } = useStore();
+  const card = message.card;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // the clock on the "Answered" footer: the moment this session's own
-  // answer was confirmed. The persisted card carries no such time, so a
-  // reloaded card shows the label alone rather than a made-up hour.
-  const [settledAt, setSettledAt] = useState<number | null>(null);
-  const waiting = useRef(false);
-  waiting.current = busy;
-  const card = message.card;
-  const settledKey = `${card?.answered ?? ""}:${card?.expired ? 1 : 0}:${card?.sentAsMessage ? 1 : 0}`;
-  // the server's message.patch is the confirmation; a changed card ends the wait
-  useEffect(() => {
-    if (waiting.current) setSettledAt(Date.now());
+  const [pending, setPending] = useState<QuestionAnswer[]>();
+  const [confirmed, setConfirmed] = useState<QuestionAnswer[]>();
+  const [settledAt, setSettledAt] = useState<number>();
+  const [receipt, setReceipt] = useState<string>();
+  const receiptKey = JSON.stringify([threadId, message.id, answerAt]);
+  const read = receipt === receiptKey;
+  const [held, setHeld] = useState<string>();
+  const state = card && questionCardState(card);
+  const previous = useRef(state);
+  const attempt = useRef(0);
+  useLayoutEffect(() => {
+    if (previous.current === state) return;
+    previous.current = state;
+    attempt.current++;
     setBusy(false);
-  }, [settledKey]);
+    setError(null);
+    setPending(undefined);
+    setSettledAt(Date.now());
+  }, [state]);
+
+  // A queued line or a successful POST is not a read receipt. Recheck on landing and turn completion.
+  const check = state === "answered" && card?.answerAsSend && !lost;
+  useEffect(() => {
+    if (!check) { setReceipt(undefined); return; }
+    if (read || running) return;
+    const controller = new AbortController();
+    void requestCardNow({ threadId, messageId: message.id }, controller.signal).then(result => {
+      if (controller.signal.aborted || result?.answered !== "answer") return;
+      if (result.answerState === "read") setReceipt(receiptKey);
+      if (result.answerState === "refused") setHeld(receiptKey);
+    }).catch(() => { /* Keep Answered until the server can confirm. */ });
+    return () => controller.abort();
+  }, [threadId, message.id, check, running, receiptKey, read]);
+
   if (!card || (!card.requestId && !card.requestHandle)) return null;
   const requestId = card.requestHandle ?? `q.${message.id}`;
-  const failed = (text: string) => {
-    setBusy(false);
-    setError(text);
+  function begin() {
+    const id = ++attempt.current;
+    setBusy(true);
+    setError(null);
+    return (text: string) => {
+      if (id !== attempt.current) return;
+      setBusy(false);
+      setError(text);
+    };
+  }
+  const submit = (answers: QuestionAnswer[]) => {
+    const visible = !card.folderTrust && !cardQuestions(card).some(q => q.secret);
+    if (visible) {
+      setPending(answers);
+      setSettledAt(Date.now());
+    }
+    dispatch({ type: "answerQuestion", threadId, requestId, behavior: "answer", displayAction: questionDisplayAction(card, message.id, answers), answers,
+      // A held send is already claimed. Only its composer chip can retry it.
+      onHeld: visible && card.answerAsSend ? () => setHeld(receiptKey) : undefined,
+      onAnswered: visible && !card.answerAsSend ? () => setConfirmed(answers) : undefined, onError: begin() });
   };
-  const view = (
+  const sending = state === "open" && pending;
+  const local = sending || (state === "answered" && !card.answers?.length && !answerText && confirmed);
+  return (
     <QuestionCardView
-      card={card}
+      card={local ? { ...card, answered: "answer", answers: local } : card}
       botName={botName}
       busy={busy}
       error={error}
-      settledAt={settledAt}
-      answerText={answerText ?? sentCardAnswer(message.id)}
-      onSubmit={(answers) => {
-        setBusy(true);
-        setError(null);
-        dispatch({ type: "answerQuestion", threadId, requestId, behavior: "answer", displayAction: questionDisplayAction(card, message.id, answers), answers, onError: failed });
-      }}
-      onSkip={() => {
-        setBusy(true);
-        setError(null);
-        dispatch({ type: "answerQuestion", threadId, requestId, behavior: "skip", displayAction: { requestHandle: requestId, action: "skip" }, onError: failed });
-      }}
-      onSendAsMessage={(answers, text) => {
-        setBusy(true);
-        setError(null);
-        dispatch({ type: "sendQuestionAsMessage", botId, groupId, threadId, requestId, displayAction: questionDisplayAction(card, message.id, answers, true), text, answers, onError: failed });
-      }}
+      settledAt={answerAt ?? card.answeredAt ?? settledAt}
+      accepted={!!check && read}
+      held={!!(sending || check) && held === receiptKey && !read}
+      answerText={sending ? undefined : answerText ?? sentCardAnswer(message.id)}
+      retry={lost ? <LostAnswerLine threadId={threadId} cardId={message.id} name={botName ?? t("questions.yourBot")} />
+        : sending && error ? <button type="button" className={secondaryButton} onClick={() => submit(sending)}>{t("sendNotice.sendAgain")}</button> : null}
+      onSubmit={submit}
+      onSkip={() => dispatch({ type: "answerQuestion", threadId, requestId, behavior: "skip", displayAction: { requestHandle: requestId, action: "skip" }, onError: begin() })}
+      onSendAsMessage={(answers, text) => dispatch({ type: "sendQuestionAsMessage", botId, groupId, threadId, requestId, displayAction: questionDisplayAction(card, message.id, answers, true), text, answers, onError: begin() })}
     />
   );
-  return lost ? <div className="flex w-full max-w-[840px] flex-col gap-2">{view}<LostAnswerLine threadId={threadId} cardId={message.id} name={botName ?? t("questions.yourBot")} /></div> : view;
 }
 
 /** Under the answered card: the answer did not arrive, and the one press that sends it. */
 function LostAnswerLine({ threadId, cardId, name }: { threadId: string; cardId: string; name: string }) {
   const again = useSendAnswerAgain(threadId, cardId);
   return (
-    <div data-testid="answer-lost" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-warning/40 bg-card px-4 py-3 text-[13px]">
-      <p role="status" className="min-w-0 flex-1 text-ink-secondary"><strong className="font-semibold text-ink">{t("answerCard.lost")}.</strong> {t("answerCard.lostText", { name })}</p>
+    <div data-testid="answer-lost" className="shrink-0">
+      <p role="status" className="sr-only"><strong className="font-semibold text-ink">{t("answerCard.lost")}.</strong> {t("answerCard.lostText", { name })}</p>
       <Button action={again}>{t("sendNotice.sendAgain")}</Button>
       <ActionLine action={again} />
     </div>

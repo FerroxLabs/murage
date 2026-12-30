@@ -3,6 +3,7 @@ import { checkpointFamily } from './checkpoints.ts';
 import { randomUUID } from "node:crypto";
 import { holdForgottenSources } from "../turn-source-holds.ts";
 import { database, transaction } from "../database.ts";
+import { cancelForgottenLearning } from "./learning-pause.ts";
 import { afterCommit } from "../tx-scope.ts";
 import { redactForgottenSourceInOwnerTurn } from "./lineage-write.ts";
 import { requireMemoryOwner } from "./authority.ts";
@@ -37,6 +38,7 @@ export function forgetMemory(ticket: object, target: ForgetTarget, notebookFiles
   requireMemoryOwner(ticket);
   checkUpgradeCopies(DATA_DIR);
   const {result,pending,family}=forgetInTransaction(ticket,target,false,true,notebookFiles,inCommit);
+  afterCommit(cancelForgottenLearning);
   // the family's wordless membership leaves the place only now that its tombstones are durable: a crash before this leaves it for the retry (set-aside.ts)
   if(family)try{dropSetAsideFamilyMembers(family);}catch{/* ids only, no words: the next family Forget or restore of this place takes them */}
   // What the forget left to do is a durable job committed with it (memory-revocation.ts): the runner takes it from here, in short

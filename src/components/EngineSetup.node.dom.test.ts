@@ -48,7 +48,7 @@ it.each([
   expect({
     command: text().includes(npm),
     copy: Boolean(document.querySelector('[aria-label="Copy command"]')),
-    terminal: text().includes("Open install in Terminal"),
+    terminal: text().includes("Open install in Terminal") || text().includes("Open setup window"),
     line: text().includes(missingLine),
     link: document.querySelector<HTMLAnchorElement>('a[href="https://nodejs.org/"]')?.textContent?.trim(),
   }).toEqual({ command: false, copy: false, terminal: false, line: true, link: "Get Node.js" });
@@ -99,4 +99,72 @@ it("keeps the Copilot preview and names the npm fallback without gating GitHub's
   expect(text()).toContain("winget install GitHub.Copilot");
   expect(text()).toContain("The npm fallback in GitHub's setup guide needs Node.js 22 or newer.");
   expect(text()).toContain("GitHub Copilot runs through your own Copilot CLI");
+});
+
+it("installs through desktop management and shows the install failure without a generic recheck", async () => {
+  const openEngineSetupTerminal = vi.fn();
+  vi.stubGlobal("muragebox", { openEngineSetupTerminal });
+  harness.api.mockRejectedValueOnce(new Error("The disk is full. Free up some space, then try again."));
+  mount(createElement(EngineSetup, { instance: { ...fixture, install: { ...install, nodeRuntime: ready } } }));
+  const button = Array.from(document.querySelectorAll("button")).find(item => item.textContent === "Install Fixture Engine");
+  expect(button).toBeDefined();
+  await act(async () => { button!.click(); });
+  expect(harness.api).toHaveBeenCalledWith("/api/engine-management/fixture", { method: "POST", body: JSON.stringify({ action: "install-npm" }) });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Free up some space");
+  expect(openEngineSetupTerminal).not.toHaveBeenCalled();
+  harness.api.mockResolvedValueOnce({}).mockResolvedValueOnce({ instances: [fixture] });
+  await act(async () => { button!.click(); });
+  expect(harness.api).toHaveBeenLastCalledWith("/api/instances?fresh=1");
+});
+
+it("distinguishes an installed MiniMax CLI from a missing account key", async () => {
+  vi.stubGlobal("muragebox", { openEngineSetupTerminal: vi.fn() });
+  const mini = { ...fixture, driverKind: "minimax", snapshot: { state: "unavailable", reason: "Add a MiniMax API key." } as const,
+    install: { ...install, nodeRuntime: ready } };
+  harness.api.mockResolvedValueOnce({ npmUpdate: true }).mockResolvedValueOnce({ instances: [mini] });
+  mount(createElement(EngineSetup, { instance: mini }));
+  await act(async () => { Array.from(document.querySelectorAll("button")).find(item => item.textContent === "Install Fixture Engine")?.click(); });
+  expect(document.querySelector('[role="status"]')?.textContent ?? "").toMatch(/installed.*API key/i);
+  expect(text()).not.toContain("not detected");
+});
+
+it("offers the Windows ARM64 Codex installer and sends only the engine action", async () => {
+  const { CodexDriver } = await import("../../server/drivers/codex.ts");
+  const original = process;
+  const recipe = () => {
+    vi.stubGlobal("process", Object.create(original, { platform: { value: "win32" }, arch: { value: "arm64" } }));
+    try { return CodexDriver.install; } finally { vi.unstubAllGlobals(); }
+  };
+  const instance = { ...fixture, driverKind: "codex", instanceId: "codex", displayName: "Codex",
+    install: { ...recipe(), platform: "win32" as const, nodeRuntime: ready } };
+  vi.stubGlobal("muragebox", { openEngineSetupTerminal: vi.fn() });
+  harness.api.mockResolvedValue({});
+  mount(createElement(EngineSetup, { instance }));
+  const installButton = [...document.querySelectorAll("button")].find(button => button.textContent === "Install Codex");
+  expect(installButton).toBeDefined();
+  await act(async () => { installButton!.click(); });
+  expect(harness.api).toHaveBeenCalledWith("/api/engine-management/codex", { method: "POST", body: JSON.stringify({ action: "install-npm" }) });
+});
+
+it("explains quit and offers Stop during a silent desktop install", async () => {
+  vi.stubGlobal("muragebox", { openEngineSetupTerminal: vi.fn() });
+  const url = "/api/engine-management/fixture";
+  let finish: (value: object) => void = () => {};
+  harness.api.mockImplementation(async (_path: string, init?: RequestInit) => {
+    const action = init && JSON.parse(String(init.body)).action;
+    if (action === "install-npm") return new Promise(resolve => { finish = resolve; });
+    if (action === "stop") finish({});
+    return { instances: [fixture], busy: true, installing: true };
+  });
+  mount(createElement(EngineSetup, { instance: { ...fixture, install: { ...install, nodeRuntime: ready } } }));
+  const button = (label: string) => [...document.querySelectorAll("button")].find(node => node.textContent === label);
+  await act(async () => { button("Install Fixture Engine")!.click(); });
+  try {
+    expect(text()).toMatch(/still working/i);
+    expect(text()).toMatch(/quit.*stop/i);
+    expect(button("Stop")?.disabled).toBe(false);
+    await act(async () => { button("Stop")!.click(); });
+    expect(harness.api).toHaveBeenCalledWith(url, { method: "POST", body: JSON.stringify({ action: "stop" }) });
+    expect(button("Stop")).toBeUndefined();
+  } finally { await act(async () => finish({})); }
 });

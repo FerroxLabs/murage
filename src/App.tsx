@@ -1,3 +1,4 @@
+import { calendarApproval, draftKey } from "@/lib/drafts";
 import { BandOutlet, BandProvider } from "@/components/ui/Band";
 import { useLostAnswers } from "@/lib/lost-answer";
 import { ChatListDockSlot } from "@/lib/chat-list-mode";
@@ -41,7 +42,7 @@ import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { pictureHeld } from "@/lib/first-run-welcome";
 import { roomThreadWorking } from "@/lib/room-thread-work";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
-import { firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
+import { firstRunAllSet, firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
 import { focusTarget } from "@/lib/return-focus";
 import { useNoticeTurn } from "@/lib/notice-lane";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
@@ -65,6 +66,7 @@ import { NoLimitsFollowers } from "@/components/NoLimitsFollowers";
 import { NoLimitsTermsPrompt } from "@/components/NoLimitsTermsPrompt";
 import { HelpHost } from "@/components/help/HelpHost";
 import { CoachMarks } from "@/components/ui/CoachMarks";
+import { StartupNotice } from "@/components/StartupSettings";
 import { UndoToastHost } from "@/components/ui/UndoToast";
 import { feedbackSurface } from "@/lib/feedback-surface";
 import { OfflineBand } from "@/components/shell/OfflineBand";
@@ -342,10 +344,11 @@ function Shell() {
   // UX 1.0.13: the launch's Today landing waits for the setup view. While first run owns the main view it gives way
   // to the Chief's chat (a saved conversation can exist before the setup flow is done); until the view answers, the
   // chat shows, so a first run never flashes Today.
-  const todayLandingOnHold = state.activeView === "today" && state.todayLanding === true && (setupView === null || setupOwnsView);
+  const resumeFirstJob = setupOwnsView || !!(state.todayLanding && bot && calendarApproval(draftKey(`bot:${bot.id}:${bot.threadId}`)));
+  const todayLandingOnHold = state.activeView === "today" && state.todayLanding === true && (setupView === null || resumeFirstJob);
   useEffect(() => {
-    if (state.activeView === "today" && state.todayLanding && setupOwnsView) dispatch({ type: "cancelTodayLanding" });
-  }, [dispatch, setupOwnsView, state.activeView, state.todayLanding]);
+    if (state.activeView === "today" && state.todayLanding && resumeFirstJob) dispatch({ type: "cancelTodayLanding" });
+  }, [dispatch, resumeFirstJob, state.activeView, state.todayLanding]);
   // murage-releases#17 (MAIN-RULING 2026-12-02T12:16:16Z): an OpenAI-compatible engine whose key is a Models connection
   // is an engine here, by the same rule the picker uses to list that connection's models under it.
   const modelsKeys = useModelsKeyConnections(state.instances);
@@ -575,7 +578,8 @@ function Shell() {
           dead server is indistinguishable from a dozen broken features from
           in here, and that cost the owner an hour on 2026-09-22. */}
       <BandOutlet />
-      <ServerLifecycleBanner />
+      <ServerLifecycleBanner tempUnavailable={desktop === true && state.config?.tempUnavailable} />
+      {desktop === true && <StartupNotice />}
       {/* After an update, later memory work runs while chat is open: say so, calmly, with the progress. */}
       {desktop === true && <LazyMemoryIntegrityStrip />}
       <CloudUnreachableBanner />
@@ -641,6 +645,7 @@ function Shell() {
         homeSlot={setSidebarTop}
         onManagePlan={planPage}
         needs={needs}
+        setupReady={desktop === false || firstRunAllSet(setupView)}
         health={health}
         open={drawerOpen}
         // Focus goes back to the bot-list button once the view the pick

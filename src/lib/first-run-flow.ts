@@ -18,6 +18,7 @@
 // sentences it assembles are run past the house rules in its own test,
 // because the walk in first-run-copy.test.ts can only see the pieces.
 
+import { sortLanguage } from "./first-run-sort.ts";
 import {
   FIRST_RUN_BRIEF_TIME,
   FIRST_RUN_COPY,
@@ -81,16 +82,10 @@ export function firstRunInputScreen(
  * A time on it, a date or day against it, or a person waiting for it. Those
  * three are the whole model, and the result screens say so out loud, because
  * the alternative is a screen that appears to know more about the person's
- * week than a regular expression over twelve lines can possibly know.
+ * week than a regular expression over their lines can possibly know.
  */
 const TIME_RE = /\b((?:[01]?\d|2[0-3])[:.][0-5]\d\s*(?:am|pm)?|(?:1[0-2]|0?[1-9])\s*(?:am|pm))\b/i;
-const DUE_RE = /\b(mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?|sun)(?:day)?\b|\b(due|deadline|eod|end of (?:day|week)|this week|next week|tomorrow)\b/i;
-const OWED_RE = /\b(call|ring|email|reply|respond|get back|chase|follow[- ]?up|send|owe)\b/i;
-
-/** Twelve is enough to be useful and few enough that the result stays one
- *  screen. A person who pasted forty lines gets the first twelve read, and
- *  the count on the screen is the count that was read. */
-export const FIRST_RUN_ITEM_CAP = 12;
+const DATE_RE = /\b\d{1,4}[-./]\d{1,2}(?:[-./]\d{1,4})?\b|\d+[月日]/;
 
 export interface FirstRunItem {
   text: string;
@@ -99,17 +94,16 @@ export interface FirstRunItem {
   owed: boolean;
 }
 
-export function parseLines(text: string): readonly FirstRunItem[] {
+export function parseLines(text: string, language = "en"): readonly FirstRunItem[] {
+  const words = sortLanguage(language);
   return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .slice(0, FIRST_RUN_ITEM_CAP)
+    .split(/\r\n?|\n/)
+    .filter((line) => line.trim())
     .map((line) => ({
       text: line,
       timed: TIME_RE.test(line),
-      due: DUE_RE.test(line),
-      owed: OWED_RE.test(line),
+      due: DATE_RE.test(line) || !!words.due?.test(line),
+      owed: !!words.owed?.test(line),
     }));
 }
 
@@ -186,6 +180,7 @@ export interface FirstRunDayResult {
   calm: { body: string; second: string } | null;
   fixed: FirstRunColumn;
   waiting: FirstRunColumn;
+  unsorted: FirstRunColumn;
   /** The morning offer, on the brief job and on nothing else. */
   morning: FirstRunMorningOffer | null;
   again: string;
@@ -263,6 +258,7 @@ export function dayResult(
       items: items.filter((item) => !item.timed && (item.owed || item.due)).map((item) => item.text),
       empty: words.waitingEmpty,
     },
+    unsorted: { heading: sortLanguage("en").labels[3], items: items.filter(item => !item.timed && !item.due && !item.owed).map(item => item.text), empty: "" },
     morning: job.id === "brief" ? morningOffer(briefTaken) : null,
     again: FIRST_RUN_COPY.flow["do-it"].again,
   };
@@ -386,6 +382,8 @@ export interface FirstRunCrewReading {
     weekdays: readonly number[];
     durationMinutes: number;
     enabledAfterInstall: boolean;
+    /** Another schedule than a time on Mondays, in words, and what its button says then. */
+    other?: { when: string; label: string };
   } | null;
 }
 
@@ -423,14 +421,14 @@ export function businessResult(crew: FirstRunCrewReading): FirstRunBusinessResul
     bots: crew.agents.map((agent) => ({ name: agent.name, role: roles[agent.key] ?? null })),
     reviewEyebrow: routine ? words.reviewEyebrow : null,
     reviewLine: routine
-      ? `${routine.name}, ${days.join(" and ")} at ${clockLabel(routine.time)}, ${routine.durationMinutes} ${words.minutesTail}`
+      ? `${routine.name}, ${routine.other?.when ?? `${days.join(" and ")} at ${clockLabel(routine.time)}`}, ${routine.durationMinutes} ${words.minutesTail}`
         + (routine.enabledAfterInstall ? "" : ` ${words.reviewTail}`)
       : null,
     // Offered only when it really did install switched off. A button that
     // said "switch it on" about something already running would be the
     // second thing the person pressed and the first thing that lied to them.
     offer: routine && !routine.enabledAfterInstall
-      ? { label: words.offer, why: words.offerWhy, taken: words.offerTaken }
+      ? { label: routine.other?.label ?? words.offer, why: words.offerWhy, taken: routine.other?.when ?? words.offerTaken }
       : null,
     again: FIRST_RUN_COPY.flow["do-it"].again,
   };
@@ -521,32 +519,7 @@ export function firstRunStage(
  */
 // ── settling step five, AFTER the work rather than in front of it ──────
 
-/**
- * WHAT THE LAST STEP OF THE FIRST RUN HAS TO DO BEFORE IT IS RECORDED DONE.
- *
- * THE DEFECT THIS EXISTS TO STOP. The research job's question was handed to
- * `dispatch` and forgotten. A dispatch returns nothing, so the card could not
- * tell a delivered question from one the route refused, and the very next
- * statement recorded `flow` complete. A rejected send, an authentication
- * failure, an unanswered approval card and a dead provider all ended the same
- * way: "Ready." on screen and the first run marked finished over a question
- * nobody had received. Worse, the whole thing ran from the timer that had
- * ALREADY played the three working lines, so the theatre came first and the
- * work, such as it was, ran into the void behind it.
- *
- * Settlement now follows the work. `send` resolves only when the server has
- * accepted the message and rejects when it has not, and `settle` is on the
- * resolving path alone. Anything that throws in here leaves the step open,
- * which is the honest state: it did not happen. The caller says so where it
- * happened, which is what the card's failure line is for.
- *
- * INJECTED RATHER THAN IMPORTED, so the rule is decidable without a server,
- * a clock or a DOM, exactly like every other rule in this module.
- */
 export interface FirstRunJobWork {
-  /** The person's question, as a promise that settles on the server's own
-   *  answer. Called for `research` and for nothing else. */
-  send: () => Promise<void>;
   /** The business package. Called for `business` and for nothing else. */
   install: () => Promise<void>;
   /** Records `flow` answered. Reached only once the work above has. */
@@ -559,7 +532,6 @@ export interface FirstRunJobWork {
 
 export async function finishFirstRunJob(job: FirstRunJobShape, work: FirstRunJobWork): Promise<void> {
   if (job.id === "business") await work.install();
-  if (job.id === "research") await work.send();
   if (work.gone?.()) return;
   await work.settle();
 }

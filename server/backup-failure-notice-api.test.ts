@@ -9,7 +9,7 @@
 // HEADLESS ONLY: a throwaway temp HOME and a probed port, clear of 8799.
 import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtures.ts";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { renameSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ describe("a backup that stopped is announced in the Inbox (W-D7)", () => {
     child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
-      env: { ...fixturePlatformEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1" },
+      env: { ...fixturePlatformEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_BACKUP_CONTROL_DIR: join(home, "control"), MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1" },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     child.stderr!.on("data", (c) => (stderr += c));
@@ -112,6 +112,30 @@ describe("a backup that stopped is announced in the Inbox (W-D7)", () => {
     const now = await request("GET", "/api/backup-waiting");
     expect(now.status).toBe(200);
     expect(now.body).toEqual({ bots: [] });
+  });
+
+  it("QUITBOUND a recovered tool clears its warning without a newer backup", async () => {
+    const path = "/api/backup-failure-notice";
+    await request("POST", path, {action:"report",stage:"precondition",code:"BACKUP_TOOL_UNCHECKED"});
+    expect((await request("GET", "/api/inbox?view=decisions")).body.backupFailed?.code).toBe("BACKUP_TOOL_UNCHECKED");
+    await request("POST", path, {action:"clear",verifiedAt:0});
+    expect((await request("GET", "/api/inbox?view=decisions")).body.backupFailed).toBeUndefined();
+  });
+
+  it("QUITBOUND an unwritable status still warns the desktop Inbox", async () => {
+    const control = join(home, "control"), path = "/api/backup-failure-notice";
+    mkdirSync(control, {recursive:true});
+    renameSync(control, control + "-held");
+    writeFileSync(control, "blocked");
+    try {
+      const report = await request("POST", path, {action:"report",stage:"capture",code:"BACKUP_DISK_FULL"});
+      const shown = (await request("GET", "/api/inbox?view=decisions")).body.backupFailed;
+      expect([shown?.code, report.body?.reported, report.body?.persisted]).toEqual(["BACKUP_DISK_FULL",true,false]);
+    } finally {
+      renameSync(control, control + "-block");
+      renameSync(control + "-held", control);
+      await request("POST", path, {action:"clear"});
+    }
   });
 
   it("the Inbox says what failed and what to do until it is cleared", async () => {

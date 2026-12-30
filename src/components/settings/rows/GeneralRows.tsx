@@ -1,3 +1,4 @@
+import { changeHelpers, useHelpersRecord } from "@/lib/helpers-record";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { t } from "@/lib/i18n";
 import { SEND_KEYS, chooseSendKey, currentSendKey, isMacPlatform, sendKeyName, subscribeSendKey } from "@/lib/send-key";
@@ -20,6 +21,8 @@ import {
 import { FONT_IDS, FONT_LABELS, applyFont, isFontId, readFont, type FontId } from "@/lib/fonts";
 // Settings' own words, on this chunk rather than the first paint (1.0.19, SettingsCopy.lazy.test.ts).
 import "@/lib/settings-copy";
+import { kinds } from "@/lib/ember-starters";
+import { readKind, saveKind, word } from "@/lib/ember-start";
 
 
 
@@ -79,6 +82,17 @@ export function ProfileFields() {
         placeholder="you@example.com"
         className={inputClass}
       />
+      {desktop === true && state.config?.profile?.subject && <label className="flex items-center justify-between gap-2">
+        {word("kind")}
+        <select className={inputClass} defaultValue={readKind(state.config.profile.subject)?.id ?? ""}
+          onChange={event => {
+            try { saveKind(state.config!.profile!.subject!, kinds.find(item => item.id === event.target.value)?.id ?? ""); }
+            catch { setError(word("failed")); }
+          }}>
+          <option value="">{word("none")}</option>
+          {kinds.map(item => <option key={item.id} value={item.id}>{word(item.id)}</option>)}
+        </select>
+      </label>}
       {desktop !== true && <p className="text-[12px] text-ink-secondary">Change your profile in the desktop app.</p>}
       {(status === "saving" || status === "saved") && <p role="status" className="text-[12px] text-ink-secondary">{status === "saving" ? "Saving…" : "Saved"}</p>}
       {status === "error" && <div role="alert" className="text-[12px] text-danger">{error} <button type="button" onClick={() => void save()} className="rounded px-1 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">Retry save</button></div>}
@@ -281,3 +295,20 @@ export function SendKeyRow() {
   );
 }
 
+
+export function TipsRow() {
+  const record = useHelpersRecord();
+  const on = record.level === "on";
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-[13px]">
+      <span className="font-medium">{t("ux.helpers.tips")}</span>
+      <button type="button" className="text-accent-text underline underline-offset-2 disabled:text-ink-secondary disabled:no-underline"
+        disabled={!record.closed.length} onClick={() => changeHelpers(r => ({ ...r, closed: [] }))}>
+        {t("ux.helpers.reset")}
+      </button>
+      <span className="ml-auto">{t(on ? "ux.helpers.on" : "ux.helpers.off")}</span>
+      <Switch data-setting-control="tips-heading" aria-label={t("ux.helpers.tips")} checked={on}
+        onClick={() => changeHelpers(r => ({ ...r, level: on ? "off" : "on" }))} />
+    </div>
+  );
+}

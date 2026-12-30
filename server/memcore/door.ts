@@ -205,7 +205,7 @@ const PHRASE_PENDING=["engine-sessions","messages"];
 /** FORGET IN THE CHAT ITSELF (DESIGN-MEMRAW-1025 section 6 step 2, D2, MAIN-RULING 2026-11-30T10:29Z): rewrites the phrase to "[forgotten]"
  * in the chats in reach (botId: that bot's own chats; null: every chat) and answers how many messages changed and which bots' kept engine
  * sessions may hold the words. Owner of the port: the store (server/store.ts forgetPhraseInChats); owner of this side: q1025-memraw-forget. */
-export type ChatPhraseForget=(phrase:string,botId:string|null,committed?:()=>void)=>{messages:number;bots:string[]};
+export type ChatPhraseForget=(phrase:string,botId:string|null,committed?:()=>void)=>{messages:number;bots:string[];messagesLeft?:boolean};
 /** Runs the chat side of a phrase forget, then counts a note change for every bot whose chats it changed (note_epoch, the same count a
  * forgotten note moves), so each of their kept engine sessions is ended at its next dispatch and starts again from the redacted chat
  * (section 6 step 4a, done at the dispatch: memcoreSessionStale). Returns the changed message count; the caller reloads the counts. */
@@ -215,9 +215,9 @@ function forgetInChats(index:MemoryIndex,chats:ChatPhraseForget,phrase:string,bo
 // a sweep that fails rolls its own transaction back and is reported as not done (pending keeps "messages"); the same key sweeps again
 const sweepChats=(chats:ChatPhraseForget,phrase:string,botId:string|null,committed?:()=>void)=>{try{return chats(phrase,botId,committed);}catch{return undefined;}};
 /** The engine-session count of every bot whose chats a sweep changed, outside the core forget's transaction; answers the changed count. */
-function chatsSwept_(index:MemoryIndex,done:{messages:number;bots:string[]}|undefined):number|undefined {
+function chatsSwept_(index:MemoryIndex,done:ReturnType<ChatPhraseForget>|undefined):number|undefined {
   if(done?.bots.length)index.atomic(()=>{for(const bot of done.bots)index.database.prepare(BUMP_EPOCH_SQL).run(bot);});
-  return done?.messages;
+  return done?.messagesLeft?undefined:done?.messages;
 }
 /** A phrase forget is stored only once its chat side ran to the end: the forgotten lists written and the chats swept (forgetInChats answered
  * a count). One that threw answers not stored, and the same key sweeps again (Astra a58a16da2c High, W-C4F). */

@@ -21,6 +21,7 @@ function bridgeFor({ paired = [] as typeof HOME[], status = IDLE, signedIn = fal
   const raw = {
     state: vi.fn(async () => ({ enabled: true, cpSignedIn: signedIn, paired })),
     open: vi.fn(async () => ({ opened: true })),
+    joinWaitlist: vi.fn(async () => "joined"),
     connectStatus: vi.fn(async () => status),
     listHomes: vi.fn(async () => []),
     connectCancel: vi.fn(async () => ({ pending: false })),
@@ -45,23 +46,35 @@ afterAll(() => restore());
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("G2: whenever Cloud is offered the strip has a Murage Cloud entry", () => {
-  it("not connected, signed out, nothing under way: the entry shows and offers Connect my Cloud and Get Murage Cloud", async () => {
+  it("not connected, signed out, nothing under way: the entry shows and offers Connect my Cloud and Join the waiting list", async () => {
     const w = bridgeFor();
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
     expect(buttons()).toContain("Murage Cloud");
     press("Murage Cloud");
     await flush();
-    expect(buttons().filter((label) => label === "Connect my Cloud" || label === "Get Murage Cloud")).toEqual(["Connect my Cloud", "Get Murage Cloud"]);
+    expect(buttons().filter((label) => label === "Connect my Cloud" || label === "Join the waiting list")).toEqual(["Connect my Cloud", "Join the waiting list"]);
   });
 
-  it("step 1: Get Murage Cloud starts the buy Connect, Connect my Cloud the one for a Cloud bought on the site", async () => {
+  it("step 1: joining never starts a purchase, Connect my Cloud the one for a Cloud bought on the site", async () => {
     const w = bridgeFor();
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
     press("Murage Cloud"); await flush();
-    press("Get Murage Cloud"); await flush();
-    expect(w.raw.connectStart).toHaveBeenLastCalledWith("buy");
+    const input = document.querySelector<HTMLInputElement>("input[type=email]");
+    expect(input).not.toBeNull();
+    input!.value = "reader@example.com";
+    press("Join the waiting list"); await flush();
+    expect(w.raw.joinWaitlist).toHaveBeenCalledWith("reader@example.com");
+    expect(w.raw.connectStart).not.toHaveBeenCalled();
+    // A previous purchase can still be continued with its original route.
+    cleanup();
+    const previous = bridgeFor({ status: { ...IDLE, pending: true, via: "buy", startedAt: Date.now() - 3 * 3600_000 } });
+    mount(createElement(WorkspaceSwitch, { bridge: previous.bridge }));
+    await flush();
+    press("Murage Cloud"); await flush();
+    press(cloudCopy.connectAgain); await flush();
+    expect(previous.raw.connectStart).toHaveBeenLastCalledWith("buy");
     cleanup();
     const v = bridgeFor();
     mount(createElement(WorkspaceSwitch, { bridge: v.bridge }));

@@ -367,6 +367,11 @@ describe("relay", () => {
     expect(relay.wire.map((line) => JSON.parse(line))).toEqual([frame]);
   });
 
+  it("Flux credit stream close keeps a check separate from budget", async () => {
+    const relay = await relayProviderFailure(null, 4402, JSON.stringify({ code: "credit_unresolved", detail: "private" }));
+    expect(relay).toEqual({ code: 4402, reason: "credit_unresolved", wire: [] });
+  });
+
   it("translates a bare structured 4402 close into a safe premium reason", async () => {
     const base = JSON.stringify({ code: "premium_locked", detail: providerDetail });
     const reason = base.slice(0, -2) + "x".repeat(123 - Buffer.byteLength(base)) + base.slice(-2);

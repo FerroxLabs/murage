@@ -38,6 +38,16 @@ it("reports missing versus non-chat model metadata on actual sends without chang
   const made=await api("POST","/api/bots",{name:"Refusal only",modelSelection:selection});expect(made.status,JSON.stringify(made.body)).toBe(201);
   const bot=made.body.bot;
   writeFileSync(catalogPath,JSON.stringify({data:rows}));
+  // A genuinely missing record needs a new revision. A short list on the same revision keeps the saved route.
+  if (!rows.length) {
+   let revision=connection.revision;
+   for (const enabled of [false,true]) {
+    const changed=await api("POST","/api/provider-connections/mutate",{action:"update",id:connection.id,revision,enabled});
+    expect(changed.status).toBe(200);
+    revision=changed.body.connections.find((row:any)=>row.id===connection.id).revision;
+   }
+   expect(revision).not.toBe(connection.revision);
+  }
   expect((await api("POST",`/api/provider-connections/${connection.id}/refresh`,{})).status).toBe(200);
   const sent=await api("POST",`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:"Do not dispatch this fixture"});
   expect(sent.status).toBe(409);expect(sent.body.error).toContain(reason);expect(sent.body.error).not.toContain("FAKE_HTTP_KEY");

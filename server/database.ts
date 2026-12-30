@@ -1,3 +1,4 @@
+import { closedAlarmStore } from "./phones/alarm-consent.ts";
 import { ensureExternalRecallEpoch, ensureRecallViewSchema, finishRecallPurge, recallErasureUnfinished, forgetFromLeftoverViews, recallPendingDropped, recallPurgeOwed } from './memory/recall-view-schema.ts';
 import { prepareReclaimSchema } from "./memory/root-set-reclaim.ts";
 import { markForgetVacuumDone } from "./memory/root-set-compaction.ts";
@@ -294,6 +295,8 @@ let handlePath: string | null = null;
 let handleInMemory = false;
 let releaseIoBudget: (() => void) | null = null;
 let savepointId = 0;
+// Memory can open the store during import, before the server entry point runs.
+export let alarmStoreBeforeOpen: string | undefined;
 let startupMarked = false; // cold-start marks fire for the first open only
 let generation = 0;
 
@@ -334,6 +337,7 @@ export function database(): DatabaseSync {
   closeDatabase();
   const firstOpen = !startupMarked; startupMarked = true;
   if (firstOpen) startupMark("database.begin");
+  alarmStoreBeforeOpen = firstOpen ? closedAlarmStore(file) : undefined;
   const freshInstallation = !existsSync(file), openedReadOnly = isReadOnly();
   const readOnlyEmpty = freshInstallation && isReadOnly();
   if (!isReadOnly()) {
@@ -676,8 +680,8 @@ export function database(): DatabaseSync {
     } if (firstOpen) startupMark("database.noteDone");
     if (firstOpen) setBootStep("database.initializers");
     if (isReadOnly() && !readOnlyEmpty) {
-      // an older build's file: the tables it did not have yet read as empty (each start step below reads them)
-      if (owesMigration) schemaStep(db, NEWER_TABLES, initializeTables);
+      // A stopped first start can have current memory but lack the last group of tables. Supply missing shapes in RAM.
+      schemaStep(db, owesMigration ? NEWER_TABLES : "room_shares", initializeTables);
       initializeOwnerSends(db); initializeOwnWriteHolds(db);
     } else {
       initializeTables(db); if (firstOpen) startupMark("database.tablesAll");

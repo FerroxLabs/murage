@@ -73,6 +73,7 @@ const ALLOWLIST: Record<string, string> = {
   "drivers/acp/opencode-go.ts": "git of OpenCode's own one-shot scratch folder (U12/U13): GIT_* variables, system and global config cut off, 10 s timeout, hidden window; not an engine",
   "drivers/headless-text-only.ts": "macOS `security find-generic-password` attributes-only lookup (no -w, no -g: it prints no secret and opens no prompt, stdout discarded, 2 s timeout), asking whether the owner's default Keychain item exists; not an engine",
   "drivers/pi-mcp-extension.ts": "runs inside the Pi process and inherits its session",
+  "host-button.ts": "a Windows desktop input observer running only the packaged helper",
   "drivers/headless-browser-proxy.ts": "the browser automation engine child the harness drives for its browser tool, not an engine",
   "drivers/phone-proxy.ts": "adb for the phone tool, not an engine",
   "browser-engine.ts": "the browser binary Murage starts for its browser tool, not an engine",

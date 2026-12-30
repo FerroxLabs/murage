@@ -12,7 +12,9 @@ When a bot wants to do something that needs your permission, Murage shows an app
 
 The same choices appear on the desktop, in the Inbox and on Telegram (where the first button reads Approve once). The Always allow buttons are offered in the desktop app only.
 
-A card waits for you on every engine, until you answer or the turn stops. A card that closes without your answer reads Not answered.
+Approved means the bot received your permission. Check the tool result to see what ran. Even when private details are hidden, the card shows the decision. A request can also expire or close without an answer.
+
+A card waits for you on every engine, until you answer or the turn stops. A card that closes without your answer reads Not answered. If Murage only has a hidden answer and no record of the decision, the card says **Answer hidden**, even after you press **Send again**.
 
 <ProductScreenshot name="approval-card" alt="A Murage approval card shown inside a conversation" caption="Approvals stay in context with the request and the agent's explanation." />
 
@@ -20,9 +22,11 @@ A card waits for you on every engine, until you answer or the turn stops. A card
 
 To be asked more often, click the arrow next to the level under the message box and choose Ask first. At **Auto** or **No limits**, click the level itself to open the menu. In a routine’s chat, clicking the level opens the menu for that routine.
 
+When you lower access or choose another level while a change is saving, your next message waits up to ten minutes for confirmation. If the change fails, time runs out or you reload while waiting, your words stay in the box. Check the level and press Send again. This also applies in a routine’s chat. A single increase lets you send straight away. On desktop, an open setup question receives your answer right away even if the chat message waits.
+
 - **Full access** (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. Murage normally asks before a wipe it recognizes, such as deleting your home folder, but it can miss some. It can also ask before payments and public posts. A payment that a web page, email or file may have steered is refused. An email you ask for yourself has its own rule, under Email you ask for below.
 - **Ask first**: asks before ordinary commands. Saving notes in the bot’s own folder can go ahead.
-- **Auto** (Auto mode): keep going automatically, but ask about more than Full access does.
+- **Auto** (Auto mode): keep going automatically, but ask about more than Full access does. On Windows, a bot can list ordinary folders and read matching text files in its own workspace without a card when Murage can check the whole command and its working folder. Key files still need approval.
 - **No limits**: runs commands and tools without asking, including reading and sending your keys. Murage normally asks before a wipe it recognizes, but it can miss some. Publishing, browser payments and email can go ahead without a card. See No limits below for what still stops and who it covers.
 
 If you used Murage before 1.0.24, nothing changed: every bot keeps the level it had, and you will not see the first-run notice.

@@ -30,7 +30,7 @@ import { DATA_DIR } from "./config.ts";
 import { Store } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-import { pickDefaultEngine, type EngineReading } from "./default-engine.ts";
+import { nativeTurnModel, pickDefaultEngine, type EngineReading } from "./default-engine.ts";
 
 const engine = (over: Partial<EngineReading> & { instanceId: string }): EngineReading => ({
   snapshot: { state: "available" },
@@ -81,6 +81,18 @@ describe("which engine a brand new bot lands on", () => {
     expect(pickDefaultEngine([fuigoKeyed, CLAUDE_SIGNED_IN]).instanceId).toBe("claude");
     expect(pickDefaultEngine([CLAUDE_SIGNED_IN, fuigoKeyed]).instanceId).toBe("claude");
     expect(pickDefaultEngine([fuigoKeyed]).instanceId).toBe("fuigo");
+  });
+
+  it("a bot does not start on an engine whose sign-in could not be verified while a verified or ready one is there", () => {
+    const unverified = engine({ instanceId: "claude", driverKind: "claudeAgent", snapshot: { state: "available", authUnverified: true } });
+    const unverifiedFuigo = engine({ instanceId: "fuigo", driverKind: "fuigoAgent", snapshot: { state: "available", authUnverified: true } });
+    const ready = engine({ instanceId: "hermes", driverKind: "hermesAgent" });
+    const verified = engine({ instanceId: "grok", driverKind: "grokAgent", snapshot: { state: "available", authenticated: true } });
+    const out = engine({ instanceId: "codex", driverKind: "codex", snapshot: { state: "available", authenticated: false } });
+    expect(pickDefaultEngine([unverified, ready]).instanceId).toBe("hermes");
+    expect(pickDefaultEngine([unverifiedFuigo, ready]).instanceId).toBe("hermes");
+    expect(pickDefaultEngine([unverified, unverifiedFuigo, verified]).instanceId).toBe("grok");
+    expect(pickDefaultEngine([out, unverified]).instanceId).toBe("claude");
   });
 
   it("picks the one we ship on the machine this product is actually for", () => {
@@ -194,4 +206,14 @@ describe("the marker for an engine Murage picked itself", () => {
     expect(store.bot(ember.id)?.engineAutoPicked).toBeUndefined();
     removeTempDirSync(DATA_DIR);
   });
+});
+
+it.each(["sonnet", ""])("selects the advertised native default %s for a new engine pick", name => {
+  const models = { default: name, options: [{ id: "sonnet", selectionId: "claude@sonnet" }] };
+  expect(pickDefaultEngine([{ ...CLAUDE_SIGNED_IN, models }]).model).toBe("claude@sonnet");
+});
+
+it("keeps an existing blank turn on its configured gateway alias after discovery", () => {
+  const models = { default: "sonnet", options: [{ id: "sonnet", selectionId: "claude@sonnet" }] };
+  expect(nativeTurnModel({ driverKind: "claudeAgent", models }, "")).toBe("sonnet");
 });

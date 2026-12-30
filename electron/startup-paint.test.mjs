@@ -85,3 +85,59 @@ for (const initiallyVisible of [true, false]) test(`replacement waits for first 
   assert.equal(old.destroyed, true);
   assert.equal(ctx.pendingSwap, null);
 });
+
+for (const state of ['visible', 'hidden', 'hung up']) test(`window swap explains the ended call when shown (${state})`, async () => {
+  const hidden = state === 'hidden';
+  const { startCall, endCall } = await import('../src/lib/call');
+  const { vi } = await import('vitest');
+  const ipcMain = new EventEmitter();
+  const old = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, isVisible: () => !hidden, isFocused: () => false, isMaximized: () => false,
+    webContents: {}, destroy: vi.fn(),
+  });
+  const fresh = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, showInactive() { this.emit('show'); },
+  });
+  const dialog = { showMessageBox: vi.fn(async () => ({})) };
+  const ctx = vm.createContext({
+    mainWindow: old, pendingSwap: null, replacingMainWindow: false, desktopShutdownStarted: false,
+    quitRequested: false, pendingRevealWindows: new Set(), maximizeOnShow: new Set(), slog() {},
+    createWindow: () => fresh, dialog, ipcMain,
+  });
+  vm.runInContext(source.slice(source.indexOf('ipcMain.on("desktop:open-chat"'), source.indexOf('ipcMain.on("desktop:unread-count"')) + replaceBody, ctx);
+  const origin = 'http://127.0.0.1:8799';
+  const page = {};
+  vm.runInNewContext(readFileSync(new URL('./preload.cjs', import.meta.url), 'utf8'), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (key, value) => { page[key] = value; } },
+      ipcRenderer: { on() {}, sendSync: () => '', invoke: async () => {}, send: (name, value) => ipcMain.emit(name, { sender: old.webContents }, value) },
+    }),
+    process: { argv: ['--murage-renderer-origin=' + origin] }, location: { origin }, URL, queueMicrotask,
+  });
+  vi.stubGlobal('window', page);
+  try {
+    startCall('room');
+    if (state === 'hung up') endCall();
+    assert.equal(ctx.replaceMainWindow('gpu-lost'), true);
+    fresh.emit('ready-to-show');
+    assert.equal(old.destroy.mock.calls.length, 1);
+    if (state === 'hung up') {
+      assert.equal(dialog.showMessageBox.mock.calls.length, 0);
+      return;
+    }
+    if (hidden) {
+      assert.equal(dialog.showMessageBox.mock.calls.length, 0);
+      fresh.emit('show');
+    }
+    assert.equal(dialog.showMessageBox.mock.calls.length, 1);
+    const [parent, options] = dialog.showMessageBox.mock.calls[0];
+    assert.equal(parent, fresh);
+    assert.match(options.message, /call ended/i);
+    assert.match(options.message, /window/i);
+    fresh.emit('show');
+    assert.equal(dialog.showMessageBox.mock.calls.length, 1);
+  } finally {
+    endCall();
+    vi.unstubAllGlobals();
+  }
+});

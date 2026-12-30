@@ -155,7 +155,7 @@ export function answerWords(answer: QuestionAnswer | undefined): string {
 }
 
 export function maskQuestionAnswer(answer: QuestionAnswer, mask: (text: string) => string): QuestionAnswer {
-  const fields = { ...answer, selected: answer.selected.map(mask), ...(answer.other === undefined ? {} : { other: mask(answer.other) }) };
+  const fields = { ...answer, selected: answer.selected.map(label => mask(label)), ...(answer.other === undefined ? {} : { other: mask(answer.other) }) };
   // Only a phrase spanning fields can still match. A mention in a different choice must keep its exact label.
   const words = answerWords(fields);
   if (!fields.selected.length || mask(words) === words) return fields;

@@ -1,3 +1,4 @@
+import { ROUTINE_UNSAVED } from "../../shared/routine-request";
 import { PHONE_COPY } from "../../shared/phone-copy";
 import { isSkillSwitchAction, skillSwitchAllowLabel } from "../../shared/skill-request";
 // Copyright 2026 Ferrox Labs
@@ -84,7 +85,7 @@ export function pendingOf(m: Message): Pending {
     allowKey: m.card!.allowKey,
     exactAllowKey: m.card!.exactAllowKey,
     detail: m.card!.subtitle,
-    held: m.card!.held,
+    held: m.card!.held === ROUTINE_UNSAVED ? t("automations.routineUnsaved") : m.card!.held,
   };
 }
 
@@ -319,7 +320,10 @@ export function approvalReason(pending: Pending): { why?: string; held?: string 
   if (request?.outsideRead) {
     const source = request.outsideSource;
     const key = source && Object.hasOwn(OUTSIDE_SOURCE_KEYS, source) ? OUTSIDE_SOURCE_KEYS[source] : undefined;
-    const note = key ? t("noLimits.v1.callOutside", { source: t(key) }) : t("noLimits.v1.callOutsideUnnamed");
+    const file = request.outsideFolderFile;
+    const note = file !== undefined
+      ? file ? t("approval.folderFile", { name: file }) : t("approval.folderMarked")
+      : key ? t("noLimits.v1.callOutside", { source: t(key) }) : t("noLimits.v1.callOutsideUnnamed");
     return { held: [note, pending.held].filter(Boolean).join("\n") };
   }
   const why = isSpecialApproval(pending) ? undefined : whyLine(pending.message.card);

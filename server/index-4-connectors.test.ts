@@ -265,6 +265,45 @@ describe("internal capability authority", () => {
     }
   });
 
+  it("reports explicit Outlook approval for both sign-in routes and the confirmed account only", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const reason = "Admin consent required";
+    const sentence = "Your work account needs administrator approval to connect Outlook.";
+    setConnectorAliasFixture({ accounts: [{ ...HELD_GMAIL, toolkit: { slug: "outlook" } }], links: [], calls: 0, authorizeError: reason });
+    try {
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { composio: true })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      const token = turn.dump.mcpConfig.mcpServers.murage_connectors?.env.MURAGE_CONNECTORS_TOKEN;
+      const threadId = turn.env.MURAGE_THREAD_ID;
+      const asked = await fetch(`${BASE}/api/internal/connectors/request`, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ botId: bot.id, threadId, resumeKey: "approval", items: [{ slug: "outlook", alias: "Work" }] }),
+      });
+      const id = z.object({ messageIds: z.array(z.string()).length(1) }).parse(await asked.json()).messageIds[0];
+      const route = `/api/bots/${bot.id}/connector-cards/${id}`;
+      for (const path of ["/api/connectors/outlook/authorize", `${route}/authorize`]) {
+        const failure = await desktopApi("POST", path, { threadId, alias: "Work" });
+        expect(failure.status).toBe(403);
+        expect.soft(failure.body.error).toBe(sentence);
+      }
+      connectorAliasFixture!.authorizeError = "Need admin approval";
+      connectorAliasFixture!.authorizeStatus = 400;
+      expect((await desktopApi("POST", "/api/connectors/outlook/authorize", { alias: "Work" })).body.error).toBe(sentence);
+      delete connectorAliasFixture!.authorizeError;
+      expect((await desktopApi("POST", `${route}/authorize`, { threadId, alias: "Work" })).status).toBe(200);
+      const work = { id: "one", alias: "Work", status: "FAILED", statusReason: "access_denied", toolkit: { slug: "outlook" } };
+      connectorAliasFixture!.accounts = [work, { ...work, id: "two", alias: "Other", statusReason: reason }];
+      const poll = async () => (await desktopApi("GET", `${route}/status?threadId=${threadId}`)).body;
+      expect(await poll()).toMatchObject({ failed: true, failure: "denied" });
+      work.statusReason = "AADSTS90094: Admin approval required for this app";
+      expect(await poll()).toMatchObject({ failed: true, error: sentence });
+    } finally {
+      setConnectorAliasFixture(undefined);
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
   it("signs a chat card in only under the label the person confirmed, never the bot's suggestion (#758)", async () => {
     const bot = (await desktopApi("POST", "/api/bots")).body.bot;
     try {

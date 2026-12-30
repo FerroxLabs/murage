@@ -293,7 +293,7 @@ export async function checkFluxKey(key: string, options: { fetchImpl?: typeof fe
         redirect: "error",
         signal: AbortSignal.any([AbortSignal.timeout(10_000), dropped.signal]),
       });
-      const blocked = await blockedFluxKey(response);
+      const blocked = await blockedFluxKey(response, FLUX_KEY_INFO_URL);
       if (response.status === 401 && !blocked) {
         void response.body?.cancel().catch(() => {});
         const check: FluxKeyCheck = { state: "invalid" };

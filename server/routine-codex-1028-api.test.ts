@@ -39,6 +39,17 @@ beforeAll(async () => {
       FAKE_CODEX_MCP_SERVER: 'computer', FAKE_CODEX_MCP_TOOL: 'health_report',
       FAKE_CODEX_TOOLS: JSON.stringify([{ kind: 'shell', id: 'check', command: 'python --version' }]),
     }};
+    config.instances.collect = { ...config.instances.local, environment: {
+      FAKE_CODEX_VERSION: 'codex-cli 0.163.0', FAKE_CODEX_MODE: 'mounted-tool', FAKE_CODEX_TOOLS: '[]',
+      FAKE_CODEX_MCP_SERVER: 'agents', FAKE_CODEX_MCP_TOOL: 'ask_bot',
+      FAKE_CODEX_MCP_PARAMS: JSON.stringify({ bot_id: 'Reporter', message: 'Send the summary' }),
+      FAKE_CODEX_AFTER_TOOL_LIMIT: 'exceeded retry limit, last status: 429 Too Many Requests',
+      FAKE_CODEX_DUMP: join(data, 'collect.json'), FAKE_CODEX_NO_WEB_SEARCH: '1',
+    }};
+    config.instances.repeat = { ...config.instances.collect, environment: { ...config.instances.collect.environment,
+      FAKE_CODEX_REPEAT_LIMIT: '1', FAKE_CODEX_DUMP: join(data, 'repeat.json'),
+      FAKE_CODEX_MCP_PARAMS: JSON.stringify({ bot_id: 'Second reporter', message: 'Send the summary' }),
+    }};
     fs.writeFileSync(configPath, JSON.stringify(config));
   ` });
   secret = (await api("GET", "/api/desktop-secret")).body.secret;
@@ -178,3 +189,40 @@ it.each([false, true])("a run waiting for a usage reset keeps Ask after a raise 
   await finish(id, waiting.threadId, retried.card, "deny");
   checkHook("deny");
 }, 90_000);
+
+it("a Codex 429 after a teammate reply waits and continues without sending the ask again", async () => {
+  const { bot: peer } = await ok("POST", "/api/bots", { name: "Reporter" });
+  const { bot } = await ok("POST", "/api/bots", { name: "Collector", modelSelection: { instanceId: "collect", model: "fake-model" } });
+  for (const id of [peer.id, bot.id]) await ok("PATCH", "/api/bots/" + id, { section: "Reports", computer: "off", browser: false, composio: false, approvePeerComms: false, autoApprove: true, acknowledgeLocalAuto: true });
+  const { routine } = await ok("POST", "/api/routines", { botId: bot.id, name: "Notes", prompt: "Collect the summary", permissionMode: "auto",
+    enabled: false, schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() } });
+  const result = await run(routine.id);
+  const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "collect.json"), "utf8"));
+  expect(JSON.stringify(dump.mountedAnswers), [result.status, result.card?.tool, (await runs(routine.id))[0]?.error, dump.calls.map((c:any) => c.method).slice(-3)].join(" ")).toContain("Reporter replied");
+  const { messages } = await ok("GET", "/api/threads/" + result.threadId + "/messages");
+  expect({ status: result.status, answers: dump.mountedAnswers.length, notices: messages.map((m: any) => m.tool?.name) })
+    .toMatchObject({ status: "completed", answers: 1, notices: expect.arrayContaining([expect.stringMatching(/too many requests.*try/i)]) });
+  expect(messages.some((m: any) => m.text === "done from fake codex")).toBe(true);
+  const starts = dump.calls.filter((c: any) => c.method === "turn/start");
+  expect(starts).toHaveLength(2);
+  expect(starts[1].params.threadId).toBe(starts[0].params.threadId);
+  expect(JSON.stringify(starts[1].params.input)).not.toContain("Collect the summary");
+}, 60_000);
+
+it("a persistent upstream 429 gives up after two continuations and says so", async () => {
+  const { bot: peer } = await ok("POST", "/api/bots", { name: "Second reporter" });
+  const { bot } = await ok("POST", "/api/bots", { name: "Second collector", modelSelection: { instanceId: "repeat", model: "fake-model" } });
+  for (const id of [peer.id, bot.id]) await ok("PATCH", "/api/bots/" + id, { section: "Retry", computer: "off", browser: false, composio: false, approvePeerComms: false, autoApprove: true, acknowledgeLocalAuto: true });
+  const { routine } = await ok("POST", "/api/routines", { botId: bot.id, name: "Summary", prompt: "Collect the summary", permissionMode: "auto",
+    enabled: false, schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() } });
+  const result = await run(routine.id);
+  const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "repeat.json"), "utf8"));
+  expect(JSON.stringify(dump.mountedAnswers)).toContain("Second reporter replied");
+  expect(dump.calls.filter((c: any) => c.method === "turn/start")).toHaveLength(3);
+  expect(dump.mountedAnswers).toHaveLength(1);
+  expect(result.status).toBe("failed");
+  const { messages } = await ok("GET", "/api/threads/" + result.threadId + "/messages");
+  const last = messages.find((m: any) => /too many requests.*stopped/i.test(m.tool?.name ?? ""));
+  expect(last, JSON.stringify(messages.map((m: any) => m.tool?.name ?? m.text))).toBeTruthy();
+  expect(JSON.stringify(last)).toContain("429 Too Many Requests"); // the engine's own words stay readable behind the line
+}, 60_000);

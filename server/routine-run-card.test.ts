@@ -12,6 +12,7 @@ import { deliverRoutineRun, routineResultId, type DeliveryBot, type RoutineDeliv
 import { writeRoutineRunCard, type RoutineCardDeps, type RoutineCardSource } from "./routine-run-card.ts";
 import type { RoutineRun } from "./routines.ts";
 import { Store } from "./store.ts";
+import { cardDeps } from "./testing/boot-settle-109-world.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const root = typeof process.getuid === "function" && process.getuid() === 0;
@@ -40,6 +41,26 @@ function world(kind: "group" | "task") {
   const cards = () => { const found: string[] = []; store.scanSince(threadId, 0, m => { if (m.kind === "routine.run") found.push(m.id); return false; }); return found; };
   return { store, bot, group, threadId, run, unread, cards };
 }
+
+it.each(["new", "replayed", "legacy"])("keeps a %s source card with its report owner", mode => {
+  const w = world("task");
+  const source = { threadId: w.threadId, bot: w.bot };
+  const run: RoutineRun = { ...w.run, watch: undefined, delivery: undefined, readyMade: "morning-brief",
+    triggerSource: mode === "legacy" ? undefined : "schedule" };
+  const deps = { ...cardDeps(w.store, []), profileSubject: "owner" };
+  w.store.appendMessage(w.threadId, { role: "user", kind: "text", text: "Earlier", senderSubject: "" });
+  if (mode === "replayed") {
+    writeRoutineRunCard({ ...run, status: "running", output: undefined }, source, cardDeps(w.store, []));
+  }
+  writeRoutineRunCard(run, source, deps);
+  expect(w.cards().map(id => w.store.messageById(w.threadId, id))).toMatchObject([
+    { senderSubject: "owner", routineRun: { summary: run.output } },
+  ]);
+  w.store.appendMessage(w.threadId, { role: "user", kind: "text", text: "Later", senderSubject: "" });
+  writeRoutineRunCard({ ...w.run, id: "watch" }, source, deps);
+  const watch = w.cards().map(id => w.store.messageById(w.threadId, id)).find(row => row?.routineRun?.runId === "watch");
+  expect(watch?.senderSubject).toBe("");
+});
 
 describe.skipIf(root)("E2 a failure between the unread mark and the card loses nothing", () => {
   for (const kind of ["group", "task"] as const) {

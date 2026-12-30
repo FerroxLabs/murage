@@ -41,6 +41,9 @@ describe("the setup question's alongside answer, by door", () => {
     const request = accepted();
     expect(await replyAlongside("bot1", openIntakeCard(transcript), "I want help with invoices", request, on("desktop"))).toBe("recorded");
     expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]![0]).toBe(intakePath("bot1"));
+    expect(request.mock.calls[0]![1]?.method).toBe("POST");
+    expect(JSON.parse(String(request.mock.calls[0]![1]?.body))).toEqual({ messageId: "q1", text: "I want help with invoices", alongside: true });
   });
 
   it("on the desktop a refused answer is reported, so the notice still shows there", async () => {

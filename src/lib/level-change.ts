@@ -227,13 +227,16 @@ const onLevel = (bot: string, level: PermissionMode) => t("ux.l1.levelLine.on", 
 
 export const noteLine = (text: string, now: number): LevelLine => ({ kind: "note", text, at: now, undo: null });
 
+export function appliedLevelText(bot: string, level: PermissionMode, count: number) {
+  const follow = count === 1 ? t("ux.l1.levelLine.followOne") : count > 1 ? t("ux.l1.levelLine.followMany", { n: count }) : "";
+  return [bot ? onLevel(bot, level) : levelName(level), follow].filter(Boolean).join(" ");
+}
+
 /** "Nova is on Full access. 3 conversations follow it. [Undo]" */
 export function raisedLine(bot: string, saved: Extract<RaiseOutcome, { kind: "saved" }>, drivesComputer: boolean, now: number): LevelLine {
-  const count = saved.changed.length;
-  const follow = count === 1 ? t("ux.l1.levelLine.followOne") : count > 1 ? t("ux.l1.levelLine.followMany", { n: count }) : "";
   return {
     kind: "saved",
-    text: [onLevel(bot, saved.level), follow].filter(Boolean).join(" "),
+    text: appliedLevelText(bot, saved.level, saved.changed.length),
     at: now,
     undo: { bot: { previous: saved.previous, rev: saved.rev, from: saved.level, drivesComputer }, conversations: saved.changed },
   };

@@ -1,7 +1,8 @@
 import "@/lib/face-g6a-words";
-import { disconnectFailureSentence } from "../../shared/connected-app-errors";
+import { OutlookApproval } from "./OutlookApproval";
+import { disconnectFailureSentence, needsOutlookApproval, OUTLOOK_APPROVAL } from "../../shared/connected-app-errors";
 import { CONNECTOR_SAFE_READS } from "../../shared/connector-safe-reads";
-import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
+import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorInventory, type ConnectorStatus } from "@/lib/connected-apps-preload";
 export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, type ConnectorStatus, type ConnectorInventory } from "@/lib/connected-apps-preload";
 // Connected apps marketplace, backed by Composio Sessions. The catalog is
 // 2,000+ apps (server/app-catalog.ts): first paint is the featured apps
@@ -700,13 +701,13 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     () => initialInventoryPhase(cachedConnectorStatus, readCachedInventory()),
   );
   /** the server answered from what it last knew and is refreshing it */
-  const [inventoryFailure, setInventoryFailure] = useState<string>();
+  const [inventoryFailure, setInventoryFailure] = useState<ConnectorInventory["failure"]>();
   const [revalidating, setRevalidating] = useState(false);
   const revalidateTimer = useRef<{ tries: number; timer?: ReturnType<typeof setTimeout> }>({ tries: 0 });
   useEffect(() => () => clearTimeout(revalidateTimer.current.timer), []);
   const statusRef = useRef(status);
   statusRef.current = status;
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | { outlookApproval: true } | null>(null);
   const [search, setSearch] = useState(state.pluginReconnect?.slug ?? "");
   const [tab, setTab] = useState<"marketplace" | "connected">(readOnly ? "connected" : "marketplace");
 
@@ -876,7 +877,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         .then((result) => {
           if (result.outcome === "held" || result.outcome === "deferred" || !result.reconnected) {
             if (result.outcome) rememberConnectedAppsAdmission({ ...result, outcome: result.outcome, reason: result.reason ?? "upstream_unavailable" });
-            if (result.outcome !== "completed" || !recoveryMessage) {
+            if (result.outcome !== "completed" || (!recoveryMessage && result.reason !== "cleanup_completed")) {
               if (!result.retryAt && !recoveryMessage) setError("Murage couldn't reconnect. Check your Flux Router sign-in in Settings and try again.");
               void loadCatalogRef.current?.();
               return;
@@ -1195,7 +1196,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         setError("This app already has an account. Add a label such as work or personal to connect another.");
         void refreshStatus([slug]);
       } else {
-        setError(message);
+        setError(slug === "outlook" && message === OUTLOOK_APPROVAL ? { outlookApproval: true } : message);
       }
     } finally {
       setBusySlug(null);
@@ -1259,6 +1260,10 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     const pending = serviceStatus?.pending;
     const failed = /^(expired|failed)$/i.test(serviceStatus?.status ?? "");
     const accounts = serviceStatus?.accounts ?? [];
+    const approval = !pending && !error && (
+      (/^failed$/i.test(serviceStatus?.status ?? "") && needsOutlookApproval(card.slug, serviceStatus?.statusReason)) ||
+      accounts.some(account => /^failed$/i.test(account.status) && needsOutlookApproval(card.slug, account.statusReason))
+    );
     const included = card.noAuth === true || (serviceStatus?.connected === true && !accounts.length && !pending && !failed);
     const addingAccount = labelForm.slug === card.slug && !pending;
     const busy = busySlug === card.slug;
@@ -1298,12 +1303,13 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
       title={<span data-connector-slug={card.slug}>{card.label}</span>}
       meta={<span title={pending || (failed && !accounts.length) ? undefined : card.blurbFull ?? card.blurb}>
         {pending ? pendingUrls[card.slug] ? "Finish setup in your browser" : "Finish setup in your browser, or disconnect the pending account below to start again"
-          : failed && !accounts.length ? (/^failed$/i.test(serviceStatus?.status ?? "") ? "Authorization failed. Try again." : "Authorization expired. Try again.")
+          : approval ? card.blurb : failed && !accounts.length ? (/^failed$/i.test(serviceStatus?.status ?? "") ? "Authorization failed. Try again." : "Authorization expired. Try again.")
           : needsSignIn ? t("ux.face-g6a.apps.state.signIn") : card.blurb}
       </span>}
       trail={connected ? <><Badge tone={unchecked ? undefined : "ok"}>{t(unchecked ? "ux.face-g6a.apps.unchecked" : "ux.face-g6a.apps.state.connected")}</Badge><ChevronRight className="lk-ico" /></> : included ? <Badge>{t("ux.face-g6a.apps.included")}</Badge> : undefined}
       onOpen={accounts.length > 0 && tab !== "connected" && !embedded && !pending ? () => setOpened(opened === card.slug ? null : card.slug) : undefined}
       actions={reconnect && !expanded ? reconnectButton(reconnect, accounts.indexOf(reconnect)) : !connected && !included && (inventoryPhase !== "loading" || pending) ? primary : undefined}>
+      {approval ? <OutlookApproval /> : card.slug === "outlook" && !connected && <p className="lk-meta">{t("botEmail.outlookAdmin")}</p>}
       {card.signIn === "own" && !accounts.length && !pending && <p className="lk-meta" title="Connecting opens a page where you enter them.">{NEEDS_OWN_SIGN_IN_SHORT}</p>}
       {expanded && accounts.length > 0 && <div className="space-y-2 py-2">
         {!CONNECTOR_SAFE_READS[card.slug] && <p className="lk-meta">{t("ux.face-g6a.apps.check")}</p>}
@@ -1411,8 +1417,11 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         </div>
         {stale && <p className="lk-meta">
           Showing the previous account inventory.{" "}
-          {inventoryFailure ?? (revalidating ? "Murage is still checking your connections. Refresh in a moment."
+          {inventoryFailure?.message ?? (revalidating ? "Murage is still checking your connections. Refresh in a moment."
             : "Refresh connection status before adding another account.")}
+          {inventoryFailure?.status === 401 && panelFields.broker === "flux" && !panelFields.migration.tokenError && (
+            <button disabled={readOnly || admissionHeld} className="ml-1 underline disabled:opacity-50" onClick={() => runNoticeAction("reconnect")}>{t("connectedApps.flux.reconnect")}</button>
+          )}
           {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
         </p>}
         {notices.map((item, index) => {
@@ -1429,7 +1438,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
             action={action && <Button disabled={readOnly || (admissionHeld && (action.id === "claim" || action.id === "reconnect"))}
               onClick={() => runNoticeAction(action.id)}>{action.label}</Button>} />;
         })}
-        {error && <div role="alert"><Notice tone="bad" title={error === CACHED_CATALOG_ERROR ? t(CACHED_CATALOG_ERROR) : error} /></div>}
+        {error && typeof error !== "string" ? <OutlookApproval /> : error && <div role="alert"><Notice tone="bad" title={error === CACHED_CATALOG_ERROR ? t(CACHED_CATALOG_ERROR) : error} /></div>}
         {notice && <Notice tone={notice.tone === "warning" ? "warn" : undefined} title={notice.title} text={notice.text}
           action={notice.retry && <Button onClick={retry}>{t("connectedApps.flux.retry")}</Button>} />}
         {embedded && <div hidden role="tabpanel" id={`${tabsId}-panel-${tab === "marketplace" ? "connected" : "marketplace"}`} />}

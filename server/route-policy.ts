@@ -213,6 +213,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["POST"], path: re(`/api/bots/${ID}/warm`), class: "conversation", cloudWrite: "ordinary", why: "hold a thread's idle engine ready while its composer is focused" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/typing`), class: "conversation", cloudWrite: "ordinary", why: "the owner is typing: background work holds back a few seconds (owner-first)" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/active-branch`), class: "conversation", cloudWrite: "ordinary", why: "switch between a conversation's branches" },
+  { methods: ["GET"], path: re(`/api/bots/${ID}/start-route`), class: "conversation", why: "which way a chat runs now and an opaque mark of the account that pays, never a name or a key" },
   { methods: ["GET"], path: re(`/api/bots/${ID}/engine-commands`), class: "conversation", why: "names of the bot's own engine commands for the composer menu" },
   { methods: ["GET"], path: re(`/api/bots/${ID}/postable-venues`), class: "conversation", why: "the Post in… picker's list of projects and channels the bot may post in (VENUE-POST-1017); the route's own isOwnerOrigin check keeps venue names from door guests, and the send re-checks every pick" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/avatar/generate`), class: "conversation", cloudWrite: "ordinary", why: "draw a new avatar for a bot" },
@@ -262,6 +263,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/threads/${ID}/owner`), class: "conversation", why: "which bot or room a thread belongs to, for a link to a conversation older than the roster window" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/suggested-next`), class: "companion", why: "only the owner can pick a next step from a visible reply" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/steps/${ID}/detail`), class: "companion", why: "what one step of a turn was asked and answered; only the owner, in his own conversation" },
+  { methods: ["GET"], path: re(`/api/threads/${ID}/step-labels`), class: "companion", why: "labels of checked steps; only the owner, in his own conversation" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/open-cards`), class: "conversation", why: "the open request cards on the active branch of one thread" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/image`), class: "conversation", why: "an image in a transcript" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/original`), class: "companion", why: "the owner's own \"show original\" of a reply kept under the owner mask, only in his own private chat (index.ts ownerOnlyTranscript, q1024-maskfix)" },
@@ -417,6 +419,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: "/api/news", class: "desktop", why: "whether the owner's news sign-up was asked and how it ended (never the address)" },
   { methods: "*", path: /^\/api\/local-computer(?:\/|$)/, class: "desktop", cloudWrite: "step-up", why: "the shared host computer's status, lifecycle and capture" },
   { methods: ["POST"], path: "/api/routines", class: "desktop", cloudWrite: "body", why: "create a durable spawn schedule" },
+  { methods: ["POST"], path: re(`/api/routines/${ID}/desk`), class: "desktop", cloudWrite: "step-up", why: "save private routine choices and request drafts" },
   { methods: ["POST"], path: "/api/routines/day-watch", class: "desktop", cloudWrite: "body", why: "answer the one-time upgrade offer for the morning brief" },
   { methods: ["POST"], path: "/api/concierge-offer", class: "desktop", cloudWrite: "body", why: "answer the one-time Meet Concierge offer after the first run" },
   { methods: ["PATCH", "DELETE"], path: re(`/api/routines/${ID}`), class: "desktop", cloudWrite: "body", why: "change or delete a durable spawn schedule" },
@@ -484,7 +487,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
  * desktop gets the same answer for a hidden bot or a bot-to-bot room as for
  * one that does not exist (visibleToCompanion), whatever the route. */
 export function conversationSubject(target: string): { scope: "bot"; botId: string } | { scope: "group"; groupId: string } | null {
-  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|earlier-run|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
+  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|earlier-run|message-allow|read|warm|typing|active-branch|start-route|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
   if (bot) return { scope: "bot", botId: bot[1]! };
   const group = /^\/api\/groups\/([\w-]+)\/(?:send-actions|queue\/[\w-]+|messages|interrupt|read|tasks(?:\/[\w-]+)?|project(?:\/[\w-]+)*|board(?:\/[\w-]+)*|activity|usage|room-shares|requests(?:\/[\w-]+)*)$/.exec(target);
   if (group) return { scope: "group", groupId: group[1]! };

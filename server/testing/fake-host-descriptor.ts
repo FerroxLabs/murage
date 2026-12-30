@@ -21,9 +21,10 @@
 // server/index.ts loads. It needs `fs`, `path` and `dataDir` (the realpath of
 // the fixture's throwaway data dir) in scope, and top-level await. Everything
 // it writes stays under that data dir.
-export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = false }: {
+export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = false, previousWindows = false }: {
   /** Exercise the Windows descriptor and broker with a script on a POSIX host. */
   windows?: boolean;
+  previousWindows?: boolean;
   /** ESM source of the fake MCP driver; it reads its settings from process.env. */
   driverSource: string;
   /** Settings the driver reads. Values may be JS expressions over `dataDir`/`path`. */
@@ -70,7 +71,7 @@ export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = fa
     const { registerHooks } = await import('node:module');
     const { pathToFileURL } = await import('node:url');
     const resources = path.join(dataDir, 'fake-cua-resources');
-    const driver = path.join(resources, 'cua-win32-x64', 'cua-driver.exe');
+    const driver = path.join(resources, '${previousWindows ? "cua-previous-win32-x64" : "cua-win32-x64"}', 'cua-driver.exe');
     fs.mkdirSync(path.dirname(driver), { recursive: true });
     const script = path.join(resources, 'fake-host-driver.mjs');
     fs.writeFileSync(script, 'Object.assign(process.env, ' + JSON.stringify(driverEnv) + ');' + String.fromCharCode(10) + driverSource);
@@ -91,13 +92,13 @@ export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = fa
       if (patched === source) throw new Error('Fake screen driver anchor changed: ' + name);
       return { format: name.endsWith('.ts') ? 'module-typescript' : 'module', shortCircuit: true, source: patched };
     } });
-    const { WINDOWS_DRIVER_VERSION, WINDOWS_DRIVER_CONTRACT_VERSION } = await import(pathToFileURL(path.join(process.cwd(), 'shared', 'cua-driver-windows-pins.mjs')).href);
+    const { WINDOWS_DRIVER_VERSION, WINDOWS_DRIVER_CONTRACT_VERSION, WINDOWS_PREVIOUS } = await import(pathToFileURL(path.join(process.cwd(), 'shared', 'cua-driver-windows-pins.mjs')).href);
     const stat = fs.statSync(driver, { bigint: true });
     const pipe = ${JSON.stringify("\\\\.\\pipe\\murage-cua-")} + process.pid + '-' + randomUUID().replace(/-/g, '').slice(0, 12);
     fs.writeFileSync(path.join(dataDir, 'cua-connection.json'), JSON.stringify({
       schemaVersion: 1, mode: 'windows-supervised', platform: 'win32', status: 'ready', generation: randomUUID().replace(/-/g, '').slice(0, 12),
-      driver: { path: driver, version: WINDOWS_DRIVER_VERSION, source: 'bundled', sha256, fileIdentity: Object.fromEntries(['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].map(key => [key, String(stat[key])])) },
-      daemon: { pipe, pid: process.pid, contractVersion: WINDOWS_DRIVER_CONTRACT_VERSION, toolsListSchemaVersion: '1', capabilityVersion: '1', mcpProtocolVersion: '2025-06-18' },
+      driver: { path: driver, version: ${previousWindows} ? WINDOWS_PREVIOUS.version : WINDOWS_DRIVER_VERSION, source: 'bundled', sha256, fileIdentity: Object.fromEntries(['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].map(key => [key, String(stat[key])])) },
+      daemon: { pipe, pid: process.pid, contractVersion: ${previousWindows} ? WINDOWS_PREVIOUS.contractVersion : WINDOWS_DRIVER_CONTRACT_VERSION, toolsListSchemaVersion: '1', capabilityVersion: '1', mcpProtocolVersion: '2025-06-18' },
       mcp: { command: driver, args: ['mcp', '--embedded', '--socket', pipe], env: { CUA_DRIVER_EMBEDDED: '1', CUA_DRIVER_HOST_BUNDLE_ID: 'com.murage.app', CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false', CUA_DRIVER_RS_UPDATE_CHECK: 'false', DO_NOT_TRACK: '1' } },
     }));
   } else {

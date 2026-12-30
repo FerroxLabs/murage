@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
+import { sendUnsignedRoomMessage, transcriptReaders } from "./testing/transcript-readers.ts";
 
 let fixture: VerificationServer, gate: string, dump: string, headers: Record<string,string>;
 const api = async (method:string,path:string,body?:unknown) => {
@@ -18,18 +20,51 @@ describe("memory refusal after an unknown submission",()=>{
       const fs=await import('node:fs'); const path=await import('node:path');
       const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),"server/drivers/builtIn.ts")).href)});
       const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),"server/testing/fake-late-terminal-driver.ts")).href)});
+      const {ShellSessionRegistry}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),"server/shell-session-state.ts")).href)});
+      const {Store}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),"server/store.ts")).href)});
+      const patchGroup=Store.prototype.patchGroup;
+      Store.prototype.patchGroup=function(id,patch){
+        const fail=path.join(process.env.MURAGE_DATA_DIR,'fail-close');
+        if(patch.unread && fs.existsSync(fail) && fs.readFileSync(fail,'utf8')===this.group(id)?.threadId){
+          fs.renameSync(fail,fail+'.failed');
+          throw new Error('fixture write failed');
+        }
+        return patchGroup.call(this,id,patch);
+      };
+      const retire=ShellSessionRegistry.prototype.retire;
+      const record=(provider,thread,step)=>fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,provider+'-cleanup'),thread+' '+step+'\\n');
+      ShellSessionRegistry.prototype.retire=function(thread,provider,...rest){
+        const result=retire.call(this,thread,provider,...rest);
+        if(provider==='unknownLate'||provider==='unknownEnds')record(provider,thread,'retire');
+        return result;
+      };
       // Exercise the legacy recall receipt on both paths with the new memory store off.
       const {setMemoryMode}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(),"server/memory/repository.ts")).href)});
       setMemoryMode('active');
       const driver=makeLateTerminalDriver(), create=driver.create;
       driver.create=async input=>{
         const instance=await create(input);
+        if(input.instanceId==='unknownLate'||input.instanceId==='unknownEnds'){
+          instance.adapter.resetSession=async thread=>{
+            record(input.instanceId,thread,'reset');
+            if(input.instanceId==='unknownLate'){
+              while(!fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'reset-done')))await new Promise(resolve=>setTimeout(resolve,10));
+            }
+          };
+        }
         if(input.instanceId==='unknownStop'){
           const interrupt=instance.adapter.interruptTurn;
           instance.adapter.interruptTurn=async (...args)=>{
             const result=await interrupt(...args);
             return fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'stop-unconfirmed'))?undefined:result;
           };
+        }
+        if(input.instanceId==='unknownLate'){
+          // STOPATSTART-1027: the stop's bounded wait ends with no proof; the engine is proven closed only once the file exists
+          const proven=()=>({closeConfirmed:fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'late-proof'))});
+          const interrupt=instance.adapter.interruptTurn;
+          instance.adapter.interruptTurn=async (...args)=>{await interrupt(...args);return proven();};
+          instance.adapter.awaitTurnTeardown=async ()=>proven();
         }
         if(input.instanceId==='unknownKept'){
           const sessions=new Set();
@@ -52,6 +87,9 @@ describe("memory refusal after an unknown submission",()=>{
       const env=cfg.instances.unknown.environment, dir=process.env.MURAGE_DATA_DIR;
       cfg.instances.unknownStop={driver:'fakeLateTerminal',environment:{...env,FAKE_LATE_STOP_PROOF:'1',
         FAKE_LATE_SESSION_GATE:path.join(dir,'stop-handback'),FAKE_LATE_TERMINAL_GATE:path.join(dir,'stop-close'),FAKE_LATE_DUMP:path.join(dir,'stop-dump')}};
+      cfg.instances.unknownLate={driver:'fakeLateTerminal',environment:{...env,FAKE_LATE_SESSION_GATE:path.join(dir,'late-handback'),FAKE_LATE_DUMP:path.join(dir,'late-dump')}};
+      // no teardown receipt, and the turn's own end is sent before interruptTurn returns (as Muse does)
+      cfg.instances.unknownEnds={driver:'fakeLateTerminal',environment:{...env,FAKE_LATE_SESSION_GATE:path.join(dir,'ends-handback'),FAKE_LATE_DUMP:path.join(dir,'ends-dump')}};
       cfg.instances.unknownKept={driver:'fakeLateTerminal',environment:{...env,FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_DUMP_CONTEXT:'1',
         FAKE_LATE_SESSION_GATE:path.join(dir,'kept-handback'),FAKE_LATE_DUMP:path.join(dir,'kept-dump')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
@@ -109,7 +147,7 @@ describe("memory refusal after an unknown submission",()=>{
     const { group } = await api("POST", "/api/groups", { name: "Fixture room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
     const threadId = group.threadId;
     return {
-      threadId, move,
+      threadId, move, bot, group,
       send: (text: string) => api("POST", `/api/groups/${group.id}/messages`, { threadId, text }),
       stop: () => api("POST", `/api/groups/${group.id}/interrupt`, { threadId }),
       busyBot: async () => (await api("GET", "/api/bots?messages=0")).groups.find((entry: any) => entry.id === group.id)?.busyBotId,
@@ -154,6 +192,78 @@ describe("memory refusal after an unknown submission",()=>{
     }
   }, 30000);
 
+  const cleanup = (provider: string, thread: string) => {
+    const file = join(fixture.info.dataDir, provider + "-cleanup");
+    return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(row => row.startsWith(thread + " ")) : [];
+  };
+  it("room: a Stop during the engine's launch that could not be proven frees the member once the engine is gone, with no restart", async () => {
+    const handback = join(fixture.info.dataDir, "late-handback"), proof = join(fixture.info.dataDir, "late-proof");
+    const room = await openRoom("unknownLate");
+    const told = async () => (await room.messages()).filter(message => message.tool?.name?.includes("provider termination is unconfirmed after access changed")).length;
+    await room.send("Hold the provider return");
+    await expect.poll(() => existsSync(`${handback}.waiting`), { timeout: 15000 }).toBe(true);
+    await room.stop();
+    writeFileSync(handback, "");
+    await expect.poll(told, { timeout: 15000 }).toBe(1);
+    // nothing is proven yet: the member stays held (an unproven engine is never replaced)
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(await room.busyBot()).toBeTruthy();
+    expect(cleanup("unknownLate", room.threadId)).toEqual([]);
+    writeFileSync(proof, "");
+    try {
+      await expect.poll(async () => cleanup("unknownLate", room.threadId).length >= 2 || await room.busyBot() === null, { timeout: 15000 }).toBe(true);
+      expect(cleanup("unknownLate", room.threadId)).toEqual([`${room.threadId} retire`, `${room.threadId} reset`]);
+      expect(await room.busyBot()).toBeTruthy();
+    } finally {
+      writeFileSync(join(fixture.info.dataDir, "reset-done"), "");
+    }
+    await expect.poll(room.busyBot, { timeout: 15000 }).toBeNull();
+    await room.send("And now this");
+    await expect.poll(async () => (await room.messages()).some(message => message.text === "Hello from late"), { timeout: 15000 }).toBe(true);
+    await expect.poll(room.busyBot, { timeout: 15000 }).toBeNull();
+    expect(await told()).toBe(1);
+  }, 60000);
+
+  it("room: a Stop during the launch of an engine that sends its end before the stop returns frees the member, with no restart", async () => {
+    const handback = join(fixture.info.dataDir, "ends-handback");
+    const room = await openRoom("unknownEnds");
+    await room.send("Hold the provider return");
+    await expect.poll(() => existsSync(`${handback}.waiting`), { timeout: 15000 }).toBe(true);
+    await room.stop();
+    writeFileSync(handback, "");
+    await expect.poll(async () => (await room.messages()).filter(message => message.tool?.name?.includes("provider termination is unconfirmed after access changed")).length, { timeout: 15000 }).toBe(1);
+    await expect.poll(room.busyBot, { timeout: 15000 }).toBeNull();
+    expect(cleanup("unknownEnds", room.threadId)).toEqual([`${room.threadId} retire`, `${room.threadId} reset`]);
+    await room.send("And now this");
+    await expect.poll(async () => (await room.messages()).some(message => message.text === "Hello from late"), { timeout: 15000 }).toBe(true);
+    await expect.poll(room.busyBot, { timeout: 15000 }).toBeNull();
+  }, 60000);
+
+  it("keeps the late close with the room turn after a signed share changes the last sender", async () => {
+    const handback = join(fixture.info.dataDir, "ends-handback");
+    for (const file of [handback, `${handback}.waiting`]) rmSync(file, { force: true });
+    const room = await openRoom("unknownEnds");
+    const { bot, group } = room;
+    await api("POST", `/api/bots/${bot.id}/call-note`, { log: [{ said: "Clay workshop", outcome: "answered" }] });
+    await sendUnsignedRoomMessage(fixture.info.url, group.id, "Hold the provider return");
+    await expect.poll(() => existsSync(`${handback}.waiting`), { timeout: 15000 }).toBe(true);
+    try {
+      await room.stop();
+      const { shareId } = await api("POST", `/api/groups/${group.id}/room-shares`, { botId: bot.id, query: "workshop", from: "my-chats" });
+      const { share } = await api("GET", `/api/room-shares/${shareId}`);
+      const shared = await api("POST", `/api/room-shares/${shareId}/share`, {
+        nonce: share.nonce, digest: share.digest, keep: [share.excerpts[0].messageId],
+      });
+      expect(shared.status).toBe("shared");
+    } finally { writeFileSync(handback, ""); }
+    await expect.poll(room.busyBot, { timeout: 15000 }).toBeNull();
+    const { signed, unsigned } = await transcriptReaders(fixture.info.url, room.threadId);
+    expect(signed.some(row => row.text?.includes("Clay workshop"))).toBe(true);
+    expect(unsigned.some(row => row.text === "Hold the provider return")).toBe(true);
+    const closed = (row: typeof signed[number]) => row.tool?.name === ENGINE_CLOSED_LATE_NOTE;
+    expect({ signed: signed.some(closed), unsigned: unsigned.some(closed) }).toEqual({ signed: false, unsigned: true });
+  }, 30000);
+
   it("room: a new send starts fresh after a refused handback", async () => {
     const handback = join(fixture.info.dataDir, "kept-handback");
     const fixtureDump = join(fixture.info.dataDir, "kept-dump");
@@ -182,5 +292,24 @@ describe("memory refusal after an unknown submission",()=>{
     await expect.poll(room.busyBot).toBeNull();
     expect(invocations().map(row => row.resumed)).toEqual([false, true, false]);
     expect(invocations().at(-1)?.sessionReset).toBe(true);
+  }, 30000);
+
+  it("a failed room close write is logged and leaves the server up and the member held", async () => {
+    const handback = join(fixture.info.dataDir, "ends-handback"), fail = join(fixture.info.dataDir, "fail-close");
+    for (const file of [handback, `${handback}.waiting`]) rmSync(file, { force: true });
+    const room = await openRoom("unknownEnds");
+    await room.send("Hold the provider return");
+    await expect.poll(() => existsSync(`${handback}.waiting`), { timeout: 15000 }).toBe(true);
+    const speaker = await room.busyBot();
+    expect(speaker).toBeTruthy();
+    await room.stop();
+    writeFileSync(fail, room.threadId);
+    writeFileSync(handback, "");
+    await expect.poll(() => existsSync(fail + ".failed"), { timeout: 15000 }).toBe(true);
+    const logged = () => readFileSync(fixture.info.logPath, "utf8").includes("[room] close failed on thread=" + room.threadId);
+    await expect.poll(() => logged() || fixture.child.exitCode !== null).toBe(true);
+    expect(fixture.child.exitCode).toBeNull();
+    expect(logged()).toBe(true);
+    expect(await room.busyBot()).toBe(speaker);
   }, 30000);
 });

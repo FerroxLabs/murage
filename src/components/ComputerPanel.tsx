@@ -927,7 +927,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
   const usingThisScreen = Boolean(bot.busy) && autoMountsThisComputer({ platform: hostPlatform, computer: bot.computer });
   const takeScreen = useCallback(async () => (await transitionControl("take")).held === true, [transitionControl]);
   const stopTurn = useCallback(async () => {
-    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId }) });
+    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId, queueIds: [] }) });
   }, [bot.id, bot.threadId]);
   // A 200 from the stop is not proof the bot stopped; the bot list is.
   const confirmIdle = useCallback(async () => {

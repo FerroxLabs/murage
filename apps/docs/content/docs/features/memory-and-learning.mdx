@@ -16,13 +16,15 @@ Until you type, the editor follows the saved text. If the text changes while you
 
 In project or channel memory, press **Forget**, then **Forget this?** in the same place to confirm.
 
+You can still read a reply after you use Forget. When Murage can confirm that your bots no longer see the reply, it shows “Bots no longer see this reply: you chose to forget it.” If memory is unavailable, the chat still opens, but the notice may be missing.
+
 ## Monthly learning limit
 
-Before a learning request starts, Murage checks that the tokens it reserves fit your monthly limit. If a reply is interrupted, the reserved tokens still count toward that limit. A complete usage report received later can replace that charge once. Learning can still pause after unreadable replies. If learning is already paused, updating Murage leaves it paused until next month or until you raise the limits.
+Each request counts toward your monthly token limit. If a reply is interrupted, the reservation counts until a complete usage report replaces it once. After three connection failures or interrupted replies, learning waits 5, 15, 30 and then 60 minutes between attempts. One success ends the wait. Murage resumes unsent checks. If a request may have arrived but the reply is lost, the information stays unverified and Murage won't resend it. You can still chat, save or forget memories. Unreadable replies can slow learning separately. An update keeps a pause for your monthly limit in place until next month or until you raise the limit.
 
 ## Old project safety copies
 
-Forget can stay unfinished because of a copy on your computer, and it names the place.
+Murage resumes an interrupted project room deletion without copying your chats. Forget names older copies on your computer that can keep it from finishing.
 
 You can delete the folder `backups/projects-before-1.0.26`, also when `.partial` or `.removing` follows its name. It's the record of how your projects stood before the 1.0.26 update. Once it's deleted, that record can't be brought back. To remove it, quit Murage and permanently delete only that folder. Reopen Murage and choose **Try again** if Forget is still waiting.
 

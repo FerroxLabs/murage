@@ -16,19 +16,12 @@
 // DOM. The two stateful cards below hold nothing but where the person is and
 // what they typed.
 //
-// WHAT IS NOT PERSISTED, AND WHY. The typed text and the parsed items live in
-// this component for this session only. Restoring a half-typed day into a box
-// the person has forgotten about is worse than asking again. The CHOSEN JOB is
-// recorded, because `chat` is settled by "a job was chosen" and there is
-// nothing on the machine to re-measure that from; the note is the job's id and
-// it is what brings the two cards, which are two separate messages in the
-// transcript, to the same subject.
-
-import { FluxMark } from "./ProviderIcons";
 import FluxWordmark from "./FluxWordmark";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import {
+  confirmedConnectLabel,
   connectApp,
   connectAppStatusForLabel,
   connectLabelTaken,
@@ -38,12 +31,24 @@ import {
   type ConnectAppAccount,
 } from "@/lib/connect-app";
 import { ConnectLabelForm } from "./ConnectLabelForm";
-import { t } from "@/lib/i18n";
+import { languageCode, t } from "@/lib/i18n";
+import { sortLanguage } from "@/lib/first-run-sort";
+import { ChatComposer } from "@/lib/composer-focus";
+import type { PressedStart } from "@/state/send-delivery";
+import { heldForgetStamp } from "@/lib/forget-stamp";
+import { settingsCover } from "@/lib/settings-frame";
+import { canSignInHere, cloudChatSignedIn, fluxConfigured } from "@/lib/cloud-signin-status";
+import { fuigoTapRequest } from "./engine/UseFuigoInstead";
+import { draftKey, draftFingerprint, isDraftHeld, readComposerDraft, subscribeDraft, subscribeDraftHeld, useComposerDraft } from "@/lib/drafts";
+import { signInForJob, fluxSigninBridge, cancelFluxSignin } from "@/lib/flux-signin";
+import { RoutinePayer, pressAsShown, routinePayer, usePayerWords } from "./RoutinePayer";
+import { EngineSignInButton, secondaryButton } from "./EngineSignInButton";
+import { BrowserSignInDialog, browserSignInHere, offerShownHere, runOfferSignIn, type BrowserSignInTarget } from "./cloud/BotSignInOffer";
 import { opensPurchasePages } from "@/lib/native-shell";
 import { FIRST_RUN_COPY, firstRunAddress, setUpJobsLabel } from "@/lib/first-run-copy";
 import { inTableOrder, jobTitle, setPendingLocal, writePendingJobs } from "@/lib/first-run-pending";
 import { usePendingJobs } from "./today/use-pending-jobs";
-import { enableFirstRunReview, installFirstRunCrew } from "@/lib/first-run-crew";
+import { enableFirstRunReview, firstRunReview, installFirstRunCrew } from "@/lib/first-run-crew";
 import { localPickerModel } from "../../shared/local-models";
 import {
   briefRoutineRequest,
@@ -53,6 +58,7 @@ import {
   finishFirstRunJob,
   firstRunInputScreen,
   firstRunStage,
+  morningOffer,
   notesResult,
   parseLines,
   workingLines,
@@ -62,6 +68,7 @@ import {
   type FirstRunFlowStage,
   type FirstRunInputScreen,
   type FirstRunItem,
+  type FirstRunMorningOffer,
   type FirstRunNotesResult,
 } from "@/lib/first-run-flow";
 import {
@@ -84,9 +91,14 @@ import {
   type FirstRunJobWorld,
   type FirstRunSearchRouting,
 } from "@/lib/first-run-jobs";
-import { FLUX_KEY_NOT_A_KEY, FLUX_KEY_REJECTED, fluxBridge, readFluxStatus, saveAndProveFluxKey } from "@/lib/flux-key-paste";
+import { FLUX_KEY_NOT_A_KEY, FLUX_KEY_REJECTED, fluxAtOpen, fluxBridge, currentFluxKey, readFluxStatus, saveAndProveFluxKey } from "@/lib/flux-key-paste";
 import { afterPaint, startFirstRunTiming } from "@/lib/first-run-timing";
 import type { LocaleKey } from "@/locales";
+import { localPlace } from "@/lib/provider-model-picker";
+import { occurrenceWords, scheduleWords } from "@/lib/routine-sheet-model";
+import type { Routine } from "@/lib/routines";
+import { nextOccurrence } from "@/lib/schedule-words";
+import { routinesReply } from "@/state/hydrate-bodies";
 import { FirstRunWorking } from "./FirstRunWorking";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { isCloudHome } from "@/lib/cloud-workspace";
@@ -219,6 +231,10 @@ const unknownRows = (cloud: boolean): readonly JobRowView[] => jobsCopy.rows.map
 const UNKNOWN_ROWS = unknownRows(false);
 const UNKNOWN_CLOUD_ROWS = unknownRows(true);
 
+function checkingEngine(view: SetupView | null, selection?: Bot["modelSelection"]) {
+  return !isCloudHome() && !!selection && !selection.connectionId && !!view?.pendingAgents?.includes(selection.instanceId);
+}
+
 /**
  * THE CHIEF'S OWN SCREEN.
  *
@@ -250,8 +266,8 @@ export function FirstRunJobsCard({ settled, bot }: { settled: boolean; bot?: Bot
    * Chief working, not a pause.
    */
   const [picked, setPicked] = useState<FirstRunJobId | "">("");
-  /** The ticks. Brief, day and notes come ticked (FIRSTRUN-1019 1.12); every ticked job gets set up. */
-  const [pick, setPick] = useState<ReadonlySet<FirstRunJobId>>(() => new Set<FirstRunJobId>(["brief", "day", "notes"]));
+  /** The ticks. Only the brief comes ticked (FIRSTRUN-1019 1.12); every ticked job gets set up. */
+  const [pick, setPick] = useState<ReadonlySet<FirstRunJobId>>(() => new Set<FirstRunJobId>(["brief"]));
   const toggle = (id: FirstRunJobId) => setPick((before) => {
     const next = new Set(before);
     if (next.has(id)) next.delete(id);
@@ -347,7 +363,10 @@ export function FirstRunJobsCard({ settled, bot }: { settled: boolean; bot?: Bot
   const option = engine?.models.options.find(row => row.id === selection?.model);
   const model = option && (localPickerModel(option.id)?.model ?? option.label);
   const refused = view?.signedOutAgents.some(agent => agent.id === selection?.instanceId);
-  const statusLine = world && !(refused && world.fluxReady) ? chiefStatusLine(world, engine?.displayName, model) : "";
+  const checking = checkingEngine(view, selection);
+  const lead = world && !checking ? chiefLead(world) : jobsCopy.lead;
+  const statusLine = checking ? t("jobConnect.check")
+    : world && !(refused && world.fluxReady) ? chiefStatusLine(world, engine?.displayName, model) : "";
 
   return (
     <FirstRunBubble>
@@ -362,9 +381,9 @@ export function FirstRunJobsCard({ settled, bot }: { settled: boolean; bot?: Bot
           never typed into what every other surface reads, and would make the
           greeting say "Good to meet you, there." */}
       <div className="mt-2 text-[17px] font-semibold text-ink">{chiefQuestion(firstRunAddress(view?.ownerName))}</div>
-      <FirstRunLine>{world ? chiefLead(world) : jobsCopy.lead}</FirstRunLine>
+      <FirstRunLine>{lead}</FirstRunLine>
 
-      {world && chiefLead(world) === jobsCopy.leadNoBrain && <FirstRunLine quiet>{jobsCopy.waiting}</FirstRunLine>}
+      {lead === jobsCopy.leadNoBrain && <FirstRunLine quiet>{jobsCopy.waiting}</FirstRunLine>}
       <ul className="mt-3 grid gap-2">
         {(rows ?? (world === null && isCloudHome() ? UNKNOWN_CLOUD_ROWS : UNKNOWN_ROWS)).map((row, index) => {
           const on = pick.has(row.id);
@@ -396,13 +415,12 @@ export function FirstRunJobsCard({ settled, bot }: { settled: boolean; bot?: Bot
                     <span className="block text-[12.5px] leading-relaxed text-ink-secondary">{row.sub}</span>
                   </span>
                 </span>
-                {row.tag && (
+                {!checking && row.tag && (
                   <span
                     className={`shrink-0 text-[12.5px] ${
                       row.tag.tone === "ready" ? "text-success" : row.tag.tone === "accent" ? "text-accent" : "text-ink-secondary"
                     }`}
                   >
-                    {row.tag.text === jobsCopy.tags.flux && <FluxMark className="me-1 inline-block align-middle" />}
                     {row.tag.text}
                   </span>
                 )}
@@ -490,8 +508,9 @@ export function FirstRunConnectView({
   busy: FirstRunJobNeed | "";
   failure: string;
   desktop: boolean | undefined;
-  /** The app whose label form is open, or "". An app sign-in starts only
-   *  from that form's confirmed label (#758), never from Connect itself. */
+  /** The app whose label form is open, or "". Connect signs in at once under
+   *  the first free label; the form opens for a label that is taken, and for
+   *  Use a different account. */
   labelling?: FirstRunJobNeed | "";
   /** The label the open form fills in: the first one no account on that app
    *  holds yet. Defaults to the first free label with no accounts known. */
@@ -600,6 +619,8 @@ export function FirstRunConnectView({
  *  text in the box is the person's, always. */
 export function FirstRunInputView({
   screen,
+  allowEmpty,
+  checking,
   value,
   busy,
   onChange,
@@ -607,6 +628,8 @@ export function FirstRunInputView({
   onElsewhere,
 }: {
   screen: FirstRunInputScreen;
+  allowEmpty?: boolean;
+  checking?: boolean;
   value: string;
   busy: boolean;
   onChange: (next: string) => void;
@@ -631,8 +654,8 @@ export function FirstRunInputView({
         />
       </label>
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <button type="button" disabled={busy || !value.trim()} onClick={onGo} className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
-          {screen.go}
+        <button type="button" disabled={busy || checking || (!allowEmpty && !value.trim())} onClick={onGo} className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
+          {checking ? t("jobConnect.check") : screen.go}
         </button>
         <button type="button" disabled={busy} onClick={onElsewhere} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
           {screen.elsewhere}
@@ -669,12 +692,53 @@ function ResultColumn({ column }: { column: FirstRunDayResult["fixed"] }) {
         <p className="mt-1 text-[13px] text-ink-secondary">{column.empty}</p>
       ) : (
         <ul className="mt-1 grid gap-1">
-          {column.items.map((item) => (
-            <li key={item} className="text-[13.5px] text-ink">
+          {column.items.map((item, index) => (
+            <li key={index} className="text-[13.5px] text-ink">
               {item}
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/** The review as it is now, for the words of its card: its own schedule, never the one that came with the crew. */
+function reviewNow({ name, schedule, durationMinutes }: Routine) {
+  const daily = schedule.type === "daily" ? schedule : { time: "", weekdays: [] };
+  // The words of the offer name Monday, so they are only for a review that runs then.
+  const monday = daily.weekdays.length === 1 && daily.weekdays[0] === 1;
+  return { name, durationMinutes, time: daily.time, weekdays: daily.weekdays, other: monday ? undefined : { when: scheduleWords(schedule, Date.now()), label: t("ux.l5b.resume") } };
+}
+
+/** The brief that was already there when the offer was accepted: its own state, and Resume while it is paused. */
+interface SavedBrief { line: string; onResume?: () => void }
+
+function MorningOffer({ offer, busy, onMorning, payer, saved }: { offer: FirstRunMorningOffer; busy: boolean; onMorning: () => void; payer?: string; saved?: SavedBrief }) {
+  const [declined, setDeclined] = useState(false);
+  if (declined && !offer.taken) return null;
+  return (
+    <div className="mt-4 rounded-xl border border-hairline/50 bg-inset px-3 py-2.5">
+      <div className="text-[14px] font-semibold text-ink">{offer.heading}</div>
+      {!saved && <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{offer.body}</p>}
+      <RoutinePayer words={payer} />
+      {saved ? <>
+        <FirstRunNote>{saved.line}</FirstRunNote>
+        {saved.onResume && <button type="button" disabled={busy || !payer} onClick={saved.onResume} className={`mt-2 ${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
+          {t("ux.l5b.resume")}
+        </button>}
+      </> : offer.taken ? (
+        <FirstRunNote>{offer.taken}</FirstRunNote>
+      ) : (
+        // One primary, on the right; "Not now" folds the offer away.
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          <button type="button" disabled={busy} onClick={() => setDeclined(true)} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
+            {offer.dismiss}
+          </button>
+          <button type="button" disabled={busy || !payer} onClick={onMorning} className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
+            {busy ? offer.working : offer.button}
+          </button>
+        </div>
       )}
     </div>
   );
@@ -685,15 +749,19 @@ export function FirstRunDayResultView({
   busy,
   failure,
   onMorning,
+  payer,
+  saved,
   onAgain,
 }: {
   result: FirstRunDayResult;
   busy: boolean;
   failure: string;
   onMorning: () => void;
+  /** Whose account the morning routine runs on. */
+  payer?: string;
+  saved?: SavedBrief;
   onAgain: () => void;
 }) {
-  const [declined, setDeclined] = useState(false);
   return (
     <FirstRunBubble>
       <div className="text-[17px] font-semibold text-ink">{result.header}</div>
@@ -720,28 +788,11 @@ export function FirstRunDayResultView({
       <div className="mt-2 flex flex-wrap gap-4">
         <ResultColumn column={result.fixed} />
         <ResultColumn column={result.waiting} />
+        {result.unsorted.items.length > 0 && <ResultColumn column={result.unsorted} />}
       </div>
 
-      {result.morning && !(declined && !result.morning.taken) && (
-        <div className="mt-4 rounded-xl border border-hairline/50 bg-inset px-3 py-2.5">
-          <div className="text-[14px] font-semibold text-ink">{result.morning.heading}</div>
-          <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{result.morning.body}</p>
-          {result.morning.taken ? (
-            <FirstRunNote>{result.morning.taken}</FirstRunNote>
-          ) : (
-            // One primary, on the right; "Not now" folds the offer away.
-            <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-              <button type="button" disabled={busy} onClick={() => setDeclined(true)} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
-                {result.morning.dismiss}
-              </button>
-              <button type="button" disabled={busy} onClick={onMorning} className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
-                {busy ? result.morning.working : result.morning.button}
-              </button>
-            </div>
-          )}
-          <FirstRunFailure message={failure} />
-        </div>
-      )}
+      {result.morning && <MorningOffer offer={result.morning} busy={busy} onMorning={onMorning} payer={payer} saved={saved} />}
+      <FirstRunFailure message={failure} />
 
       <button type="button" onClick={onAgain} className={`mt-3 ${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
         {result.again}
@@ -845,10 +896,12 @@ export function FirstRunBusinessResultView({
   busy,
   taken,
   failure,
+  payer,
   onSwitchOn,
   onAgain,
 }: {
   result: FirstRunBusinessResult;
+  payer?: string;
   busy: boolean;
   taken: boolean;
   failure: string;
@@ -872,10 +925,11 @@ export function FirstRunBusinessResultView({
       {result.reviewLine && <FirstRunLine>{result.reviewLine}</FirstRunLine>}
       {result.offer && (
         <div className="mt-2">
+          <RoutinePayer words={payer} />
           {taken ? (
             <FirstRunNote>{result.offer.taken}</FirstRunNote>
           ) : (
-            <button type="button" disabled={busy} onClick={onSwitchOn} className={`${FIRST_RUN_CHIP} ${FIRST_RUN_FOCUS}`}>
+            <button type="button" disabled={busy || !payer} onClick={onSwitchOn} className={`${FIRST_RUN_CHIP} ${FIRST_RUN_FOCUS}`}>
               {result.offer.label}
             </button>
           )}
@@ -894,12 +948,6 @@ export function FirstRunBusinessResultView({
 
 const WORKING_STEP_MS = 400;
 const WORKING_TOTAL_MS = 2_300;
-/** How long the card waits for the server to acknowledge the research send
- *  before calling it not gone through. Generous enough to cover a slow write
- *  and a queued turn, short enough that nobody is left watching a spinner
- *  over a route that is never going to answer. */
-const SEND_WAIT_MS = 20_000;
-
 /**
  * THE ONE ROAD INTO THE RESULT, SO THE STEP FINISHES ON ALL OF THEM.
  *
@@ -933,7 +981,7 @@ export async function firstRunReachResult(
 
 /** Pressing Go on the box. */
 export async function firstRunGo(
-  world: FirstRunJobWorld,
+  world: FirstRunJobWorld | "local",
   id: FirstRunJobId | null,
   go: (stage: FirstRunFlowStage) => void,
   answer: (id: FirstRunJobId) => Promise<void>,
@@ -942,7 +990,7 @@ export async function firstRunGo(
   // to think with and no key the box keeps what they wrote and says so; a
   // working state there is a wait that never ends. The timer then carries it
   // to the result and `finish` comes back through the road above.
-  if (typedMayShowWorking(world)) {
+  if (world !== "local" && typedMayShowWorking(world)) {
     go("working");
     return;
   }
@@ -962,16 +1010,42 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
   // flow hides its controls once the server says the step landed; this one's
   // only control is "take something else off my plate", which is the way back
   // to the Chief and is still the right offer afterwards.
-  void settled;
   const { view } = useSetupView();
-  const { dispatch, refreshAfterKey } = useStore();
+  const { refreshAfterKey, state, dispatch } = useStore();
+  const words = usePayerWords();
   const world = useFirstRunWorld(view);
   const desktop = useDesktopSurface();
   const id = chosenJob(view);
+  const composer = useContext(ChatComposer);
+  const draftId = draftKey(`bot:${bot.id}:${bot.threadId}`);
+  const [typed, setTyped] = useComposerDraft(draftId);
+  const held = useSyncExternalStore(subscribeDraftHeld, () => isDraftHeld(draftId), () => false);
   const job = id ? FIRST_RUN_JOB_SHAPES[id] : null;
 
   const [moved, setStage] = useState<FirstRunFlowStage | null>(null);
-  const [typed, setTyped] = useState("");
+  const [sent, setSent] = useState(false);
+  const [browser, setBrowser] = useState<BrowserSignInTarget | null>(null);
+  const hasFlux = world?.fluxReady || fluxConfigured(state.config);
+  const [login, setLogin] = useState<{
+    pressed?: Promise<PressedStart>;
+    press: number;
+    stamp?: string;
+    pick?: ReturnType<typeof fuigoTapRequest>;
+    confirmed?: "flux" | "native";
+    cloudDriver?: string;
+    /** The engine's own sign-in is open on this card. */
+    signing?: boolean;
+  } | null>(null);
+  const needsAI = !!login;
+  const covered = settingsCover(state);
+  const checking = checkingEngine(view, bot.modelSelection);
+  const selectedAgent = [...(view?.signedOutAgents ?? []), ...(view?.unreadAgents ?? []), ...(view?.agents ?? [])].find(row => row.id === bot.modelSelection?.instanceId);
+  const offered = view?.signedOutAgents[0] ?? view?.unreadAgents?.[0];
+  const [unproved, setUnproved] = useState(false);
+  const [simple, setSimple] = useState(false);
+  const generation = useRef(0);
+  const language = languageCode();
+  const labels = sortLanguage(language).labels;
   const [items, setItems] = useState<readonly FirstRunItem[]>([]);
   const [shown, setShown] = useState(1);
   const [busyNeed, setBusyNeed] = useState<FirstRunJobNeed | "">("");
@@ -992,24 +1066,51 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
   /** A label the server refused as in use, on the app it was tried for. */
   const [taken, setTaken] = useState<{ need: FirstRunJobNeed; label: string } | null>(null);
   const [pasting, setPasting] = useState(false);
+  /** The connection this key field was opened on. */
+  const fluxSeen = useRef(() => readFluxStatus(api));
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [crew, setCrew] = useState<FirstRunCrewReading | null>(null);
   const [briefTaken, setBriefTaken] = useState(false);
+  /** Set when accepting the offer found the brief that was saved before. It is not run again. */
+  const [earlierBrief, setEarlierBrief] = useState("");
   const [reviewTaken, setReviewTaken] = useState(false);
+  /** The review the crew brought, whose own bot runs it. */
+  const [reviewId, setReviewId] = useState("");
   const gone = useRef(false);
-  /** The research send, in flight since they pressed go. Held here rather
-   *  than in state because it is not something a render reads: it is the one
-   *  thing `finish` has to wait for before the step may be settled. */
-  const sending = useRef<Promise<void> | null>(null);
-
-  useEffect(() => {
+  /** One job on this card. Settings over the card ends a press, not the job; "Something else" ends the job. */
+  const turn = useRef(0);
+  const leave = () => {
+    generation.current++;
+    setLogin(null);
+    setBrowser(null);
+    setBusyNeed("");
+  };
+  useLayoutEffect(() => {
     gone.current = false;
-    return () => {
-      gone.current = true;
-    };
-  }, []);
+    return () => { gone.current = true; generation.current++; turn.current++; };
+  }, [id, settled, draftId]);
+
+  useLayoutEffect(() => {
+    if (covered) leave();
+  }, [covered]);
+
+  // Signed in somewhere else while the choice was open: there is nothing left to choose, and Go sends as it always does.
+  const readyElsewhere = !!login?.pick && !login.signing && !login.confirmed && !busy && !busyNeed && !pasting && !isCloudHome()
+    && !!view?.agents.some(row => row.id === bot.modelSelection.instanceId);
+  useLayoutEffect(() => {
+    if (readyElsewhere) leave();
+  }, [readyElsewhere]);
+
+  // Even an edit undone before the login returns ends this invitation to send.
+  useLayoutEffect(() => {
+    if (!needsAI) return;
+    const shown = draftFingerprint(readComposerDraft(draftId));
+    return subscribeDraft(draftId, () => {
+      if (isDraftHeld(draftId) || draftFingerprint(readComposerDraft(draftId)) !== shown) leave();
+    });
+  }, [needsAI, draftId]);
 
   // WHERE THIS JOB STARTS, DERIVED RATHER THAN SET BY AN EFFECT.
   //
@@ -1028,11 +1129,12 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
   // hatch is the one path that skips the gate: the notes job reaches for no
   // account, and asking for a key before letting somebody type a sentence is
   // the form this release exists to delete.
-  const stage: FirstRunFlowStage | null = firstRunStage(job, world, moved, tookEscapeHatch());
+  const stage: FirstRunFlowStage | null = firstRunStage(job, world, moved, tookEscapeHatch() || (!!view?.shortStart && id !== "business"));
 
   // The apps on the connect screen, read once each time that list changes,
   // for the labels their accounts already hold.
-  const connectApps = stage === "connect" && job && world
+  const waitForFlux = !isCloudHome() && (!hasFlux || unproved);
+  const connectApps = stage === "connect" && !waitForFlux && job && world
     ? (firstRunConnectScreen(job, world)?.rows ?? []).map((row) => row.need).filter((need) => need !== "flux").join(",")
     : "";
   useEffect(() => {
@@ -1044,41 +1146,119 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     }
   }, [connectApps]);
 
-  /**
-   * The ordinary send, exactly as the composer sends, AND HEARD BACK FROM.
-   *
-   * The question is theirs, so it belongs in the transcript as their message
-   * and the Chief answers it below in its own voice. What changed is that the
-   * card now waits for the server's own answer: a bare dispatch reports
-   * nothing at all, so a refused write, a signed-out engine or a dead provider
-   * were indistinguishable from a delivered question, and the step was
-   * recorded complete over every one of them.
-   *
-   * Bounded, because the other way to be wrong here is a spinner that never
-   * ends. A send the server has not acknowledged inside the wait is reported
-   * as not gone through, which is the honest reading of it.
-   */
-  const sendResearch = (text: string): Promise<void> =>
-    new Promise<void>((resolve, reject) => {
-      const late = setTimeout(() => reject(new Error(flowCopy.failure)), SEND_WAIT_MS);
-      dispatch({
-        type: "send",
-        botId: bot.id,
-        text,
-        threadId: bot.threadId,
-        onSent: () => {
-          clearTimeout(late);
-          resolve();
-        },
-        // True: the failure is shown on this card, where it happened, so the
-        // store adds no toast over the top of it.
-        onError: (cause) => {
-          clearTimeout(late);
-          reject(cause);
-          return true;
-        },
-      });
+  const press = generation.current;
+  /** `flux`: the Flux Router connection this card just made. Without it the engine's own sign-in is asked whose it is. */
+  const afterLogin = async (flux?: string) => {
+    const way = login?.cloudDriver ?? (selectedAgent ?? offered)?.driverKind;
+    const pressed: Promise<PressedStart> = flux === undefined
+      ? api(`/api/bots/${bot.id}/start-route?threadId=${bot.threadId}`).then(route => ({ way, account: route.account }))
+      : Promise.resolve({ way: "flux", account: flux });
+    pressed.catch(() => { /* a failed answer is met where the login finishes */ });
+    if (login && login.press === generation.current) setLogin({ ...login, confirmed: flux === undefined ? "native" : "flux", pressed });
+    return undefined;
+  };
+
+  // Login reports success only. The mounted card consumes it once against the current composer.
+  useEffect(() => {
+    if (!login?.confirmed) return;
+    const current = () => login.press === generation.current;
+    const resume = async () => {
+      if (!current()) return;
+      if (login.confirmed === "flux" && login.pick) {
+        try { await api(...login.pick); }
+        catch (cause) {
+          if (current()) { leave(); setFailure(failureText(cause, flowCopy.failure)); }
+          return;
+        }
+      }
+      const pressed = await login.pressed?.catch(() => ({}) as PressedStart);
+      if (!current()) return;
+      leave();
+      // Not the way or account that was pressed: the server sent nothing, and the words are in the box with its Send.
+      if (login.stamp && login.stamp === heldForgetStamp()) composer?.send.current?.(login.stamp, pressed && { way: "", ...pressed }, () => setFailure(flowCopy.failure));
+    };
+    void resume();
+  }, [login, composer]);
+
+  // Legacy Notes can still sort locally before Send. Never settle an outbox entry as a local result.
+  // One ticket per press: other words, another AI or leaving the box ends it for good, and only the account it was
+  // pressed for may still send it. Otherwise the words stay here for a new press.
+  const [offline, wait] = useState<{ stamp?: string; pressed: Promise<PressedStart> } | null>(null);
+  useLayoutEffect(() => () => wait(null), [bot.modelSelection?.instanceId, bot.modelSelection?.model, bot.modelSelection?.connectionId, stage === "input"]);
+  useLayoutEffect(() => {
+    if (!offline || !composer) return;
+    let over = false;
+    composer.waitForNetwork(true);
+    const shown = draftFingerprint(readComposerDraft(draftId));
+    const cancel = subscribeDraft(draftId, () => {
+      if (isDraftHeld(draftId) || draftFingerprint(readComposerDraft(draftId)) !== shown) wait(null);
     });
+    const resume = async () => {
+      const pressed = await offline.pressed.catch(() => ({}) as PressedStart);
+      if (over) return;
+      flushSync(() => wait(null));
+      if (!pressed.way || !pressed.account) { setFailure(flowCopy.failure); return; }
+      if (offline.stamp && offline.stamp === heldForgetStamp()) composer.send.current?.(offline.stamp, pressed, () => setFailure(flowCopy.failure));
+    };
+    window.addEventListener("online", resume);
+    return () => {
+      over = true;
+      window.removeEventListener("online", resume);
+      cancel();
+      composer.waitForNetwork(false);
+    };
+  }, [offline, composer, draftId]);
+
+  const start = async () => {
+    if (!id || !world || busy || held || covered || offline || checking) return;
+    setFailure("");
+    if (!typed) flushSync(() => setTyped(jobTitle(id)));
+    const selected = bot.modelSelection;
+    const driver = selectedAgent?.driverKind ?? state.instances.find(row => row.instanceId === selected.instanceId)?.driverKind;
+    if (isCloudHome() && !selected.connectionId && (!driver || canSignInHere(driver))) {
+      const stamp = heldForgetStamp();
+      setLogin({ press, stamp });
+      try {
+        const { bots } = await api("/api/cloud/engine-signins");
+        if (generation.current !== press) return;
+        const own = bots?.find((row: { id: string }) => row.id === bot.id);
+        const cloudDriver = driver ?? (own?.instanceId === selected.instanceId || !own?.instanceId ? own?.engine : undefined);
+        if (!cloudDriver) { setFailure(flowCopy.failure); return; }
+        setLogin({ press, stamp, cloudDriver, confirmed: cloudDriver === "fuigoAgent" || cloudChatSignedIn(bots, bot.id, cloudDriver) ? "native" : undefined });
+      } catch {
+        if (generation.current === press) setFailure(flowCopy.failure);
+      }
+      return;
+    }
+    const signedOut = view?.signedOutAgents.some(e => e.id === selected.instanceId);
+    // A model on this computer needs no internet.
+    const place = selected.connectionId ? null : localPlace(selected.model, state.instances.find(row => row.instanceId === selected.instanceId)?.models.options.find(row => row.id === selected.model));
+    const answersHere = !!place && place.place !== "elsewhere";
+    // A missing sign-in reading never authorizes switching the chat to a saved Flux account.
+    const paysFlux = driver === "fuigoAgent";
+    if (!selected.connectionId && (world.nothingCanAnswer || signedOut && !answersHere)) {
+      setLogin({
+        press: generation.current, stamp: heldForgetStamp(),
+        pick: selected.instanceId && !paysFlux ? fuigoTapRequest(bot, true) : undefined,
+        ...(paysFlux && hasFlux && !unproved && !isCloudHome() ? { confirmed: "flux" as const, pressed: readFluxStatus(api).then(status => ({ way: "flux", account: status.revision })) } : {}),
+      });
+    } else if (navigator.onLine === false && !answersHere && parseLines(typed, language).length > 1) {
+      const pressed: Promise<PressedStart> = api(`/api/bots/${bot.id}/start-route?threadId=${bot.threadId}`);
+      pressed.catch(() => { /* met when the internet is back */ });
+      wait({ stamp: heldForgetStamp(), pressed });
+    } else {
+      composer?.send.current?.();
+    }
+  };
+
+  /** The press that lets Flux Router pay. It ends the sign-in it was offered beside. */
+  const useFlux = () => {
+    if (!login) return;
+    const pressed = readFluxStatus(api).then(status => ({ way: "flux", account: status.revision }));
+    pressed.catch(() => { /* a failed answer is met where the login finishes */ });
+    setFailure("");
+    setLogin({ ...login, press: ++generation.current, confirmed: "flux", pressed });
+  };
 
   /** The two effects the rules above are handed. A stage set after the card
    *  has gone is a React warning and a lie about where the person is. */
@@ -1086,41 +1266,32 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     if (!gone.current) setStage(next);
   };
   const answerFlow = (chosen: FirstRunJobId) => answerSetupStep("flow", chosen);
-  const reachResult = async (): Promise<void> => {
-    try {
-      await firstRunReachResult(id, goTo, answerFlow);
-    } catch (cause) {
-      if (!gone.current) setFailure(failureText(cause, flowCopy.failure));
-    }
-  };
-
+  useImperativeHandle(!settled && !sent && !simple && id && id !== "business" ? composer?.sent : null, () => () => {
+    setSent(true);
+    void firstRunReachResult(id, goTo, answerFlow).catch(cause => setFailure(failureText(cause, flowCopy.failure)));
+  });
   const finish = async () => {
     if (!job) return;
     try {
       await finishFirstRunJob(job, {
         install: async () => {
           const installed = await installFirstRunCrew(api);
-          if (!gone.current) setCrew(installed);
+          let review: Routine | undefined;
+          if (installed.routine) {
+            review = firstRunReview(routinesReply<Routine, unknown>(await api("/api/routines")).routines, installed.routine.name);
+            if (review) dispatch({ type: "routinePatched", routine: review });
+          }
+          if (gone.current) return;
+          setReviewId(review?.id ?? "");
+          // A review that is not on this computer any more has nothing to switch on.
+          setCrew(review ? installed : { ...installed, routine: null });
         },
-        // Started when they pressed go, so the three counted lines are the
-        // send's own latency rather than a cover for nothing having happened.
-        // Only dispatched here if something reached this stage another way.
-        send: () => sending.current ?? sendResearch(typed.trim()),
-        // THE ONE ROAD INTO THE RESULT, reached only once the work above has.
-        // `firstRunReachResult` is the same road the "keep what you typed"
-        // path takes, so `flow` is settled in exactly one place no matter
-        // which way the person got here, and settling still happens only
-        // after a send the server has actually acknowledged.
         settle: () => firstRunReachResult(id, goTo, answerFlow),
         gone: () => gone.current,
       });
     } catch (cause) {
       if (gone.current) return;
       setFailure(failureText(cause, flowCopy.failure));
-      // The job did not go through, and the step is still over: they are on a
-      // result screen with the reason on it and the way back underneath. A
-      // step left open here is the Chief asking the same question twice.
-      await reachResult();
     }
   };
 
@@ -1139,9 +1310,6 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage]);
 
-  /** Back to the Chief, with the job, the text and the parsed items cleared.
-   *  None of the three was ever persisted; the choice was, so it is the one
-   *  thing that has to be put back. */
   /** Leaving the connect screen (or saying Not now) ends its sign-in states:
    *  no open label form, no unfinished line, no pending account read. */
   const leaveConnectStates = () => {
@@ -1156,43 +1324,61 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
 
   const elsewhere = async () => {
     leaveConnectStates();
-    setTyped("");
+    leave();
+    turn.current++;
+    setSent(false);
+    setSimple(false);
     setItems([]);
     setStage(null);
     setFailure("");
-    // A send that belonged to the job they have just left must not be what
-    // the NEXT job waits for.
-    sending.current = null;
     forgetEscapeHatch();
     try {
+      if (settled || sent || simple) await reopenSetupStep("flow");
       await reopenSetupStep("chat");
     } catch (cause) {
       setFailure(failureText(cause, flowCopy.failure));
     }
   };
 
-  const connect = async (need: FirstRunJobNeed) => {
+  const connect = async (need: FirstRunJobNeed, target?: SetupJobApp) => {
     if (!job || !world || busyNeed) return;
     if (need === "flux") {
-      if (opensPurchasePages()) void openOutside(FLUX_SIGNUP_URL);
-      setPasting(true);
+      const bridge = fluxSigninBridge();
+      if (!bridge || isCloudHome()) { setFailure(flowCopy.failure); return; }
+      setBusyNeed("flux");
+      const outcome = await signInForJob(bridge, api, refreshAfterKey);
+      const proved = outcome.ok && outcome.proof === "proved" && await currentFluxKey(api, outcome.revision).catch(() => false);
+      if (generation.current !== press || gone.current) return;
+      setBusyNeed("");
+      setUnproved(!proved);
+      if (!proved) {
+        setFailure(failureText(outcome.ok ? null : outcome.cause, flowCopy.failure));
+        return;
+      }
+      if (needsAI) return afterLogin(outcome.revision ?? "");
+      forgetSetupView();
+      if (stage !== "connect" && !target) return;
+      const app = target ?? job.needs.find(app => !world.connected.includes(app));
+      if (app) await connectGoogle(app, outcome.revision);
       return;
     }
-    if (desktop !== true) return;
-    // An app's Connect opens its label form; the sign-in starts only from
-    // the confirmed label (confirmLabel), the same rule as Connected apps.
-    setUnfinished(null);
-    setParked(false);
-    otherAccountRead.current += 1;
-    setFailure("");
-    setTaken(null);
-    setLabelling((current) => (current === need ? "" : need));
+    if (waitForFlux) {
+      await connect("flux", need);
+      return;
+    }
+    await connectGoogle(need);
+  };
+  const connectGoogle = async (need: SetupJobApp, revision?: string) => {
+    const label = confirmedConnectLabel(firstFreeConnectLabel(knownAccounts[need]));
+    if (label) await confirmLabel(need, label, false, revision);
   };
 
-  const confirmLabel = async (need: FirstRunJobNeed, alias: ConfirmedConnectLabel, retry = false) => {
+  const confirmLabel = async (need: FirstRunJobNeed, alias: ConfirmedConnectLabel, retry = false, revision?: string) => {
     // `retry`: called from recheckUnfinished's read, whose own busy mark this
     // render's `busyNeed` may still show.
     if (!job || !world || (busyNeed && !retry) || need === "flux" || desktop !== true) return;
+    const mine = turn.current;
+    const left = () => gone.current || turn.current !== mine;
     setBusyNeed(need);
     setFailure("");
     setTaken(null);
@@ -1202,14 +1388,18 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     // The row goes back to its button, which says to finish in the browser.
     setLabelling("");
     try {
+      const flux = revision ?? (await readFluxStatus(api)).revision;
+      if (gone.current || generation.current !== press) return;
+      if (!flux) throw new Error();
       const result = await connectApp(need as SetupJobApp, {
+        flux,
         request: api,
         openExternal: openOutside,
         desktop,
         alias,
-        cancelled: () => gone.current,
+        cancelled: left,
       });
-      if (gone.current) return;
+      if (left()) return;
       // R1-34: the window was closed, Google refused, or the wait ran out.
       // The row says so and offers both ways forward; the setup read wakes
       // so a sign-in that finishes late is still seen.
@@ -1220,7 +1410,7 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
       }
       appConnected(need);
     } catch (cause) {
-      if (gone.current) return;
+      if (left()) return;
       if (connectLabelTaken(cause)) {
         // Said on the form, holding the label, rather than as the general
         // failure line.
@@ -1230,7 +1420,7 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
         setFailure(failureText(cause, appsCopy.failure));
       }
     } finally {
-      if (!gone.current) setBusyNeed("");
+      if (!left() && generation.current === press) setBusyNeed("");
     }
   };
 
@@ -1293,24 +1483,31 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     setBusy(true);
     setFailure("");
     try {
-      const status = await readFluxStatus(api);
-      // The same proof the key card does, for the same reason: this screen
-      // goes straight on to RUN the job on that key, and a key Flux Router
-      // refuses would fail there instead, one screen away from the paste
-      // that caused it.
-      const proof = await saveAndProveFluxKey(key, { status, bridge: fluxBridge(), request: api, desktop: desktop === true, refresh: refreshAfterKey });
-      setKey("");
+      const status = await fluxSeen.current();
+      if (generation.current !== press || gone.current) return;
+      let revision: string | undefined;
+      const proof = await saveAndProveFluxKey(key, {
+        status, bridge: fluxBridge(), request: api, desktop: desktop === true, refresh: refreshAfterKey,
+        onStored: saved => { revision = saved.revision; fluxSeen.current = fluxAtOpen(api); setKey(""); },
+      });
+      const proved = proof === "proved" && await currentFluxKey(api, revision);
+      if (generation.current !== press || gone.current) return;
+      setUnproved(!proved);
       if (proof === "rejected") {
-        // Stay on the paste screen. "Something else" and the cancel are both
-        // still one press away, so declining is as available as retrying.
         setFailure(FLUX_KEY_REJECTED);
         return;
       }
+      if (!proved) { setFailure(flowCopy.failure); return; }
       setPasting(false);
+      if (needsAI) return afterLogin(revision ?? "");
       setStage(afterConnect(job, { ...world, fluxReady: true }));
       forgetSetupView();
     } catch (cause) {
-      setFailure(failureText(cause, flowCopy.failure));
+      const failure = failureText(cause, flowCopy.failure);
+      // Said on the card, so the next press is about the connection as it is now.
+      // The words of this paste were for the connection before it, so it is asked for again.
+      if (failure !== FLUX_KEY_NOT_A_KEY) { setKey(""); fluxSeen.current = fluxAtOpen(api); }
+      setFailure(failure);
     } finally {
       setBusy(false);
     }
@@ -1321,7 +1518,15 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     setBusy(true);
     setFailure("");
     try {
-      await createSetupRoutine(briefRoutineRequest());
+      const made = await pressAsShown(state, dispatch, bot.id, undefined, payer => createSetupRoutine({ ...briefRoutineRequest(), payer }));
+      if (!made) { setFailure(flowCopy.failure); return; }
+      const { routineId, runId } = made;
+      if (routineId && !runId) {
+        const { routines } = routinesReply<Routine, unknown>(await api("/api/routines"));
+        const routine = routines.find(row => row.id === routineId);
+        if (routine) dispatch({ type: "routinePatched", routine });
+        setEarlierBrief(routineId);
+      }
       setBriefTaken(true);
     } catch (cause) {
       setFailure(failureText(cause, flowCopy.morning.failure));
@@ -1329,6 +1534,31 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
       setBusy(false);
     }
   };
+  const resumeBrief = async (brief: Routine) => {
+    if (busy) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const answer = await pressAsShown(state, dispatch, bot.id, brief, payer =>
+        api("/api/routines/" + encodeURIComponent(brief.id), { method: "PATCH", body: JSON.stringify({ enabled: true, shown: { payer, schedule: brief.schedule } }) }));
+      if (!answer) { setFailure(flowCopy.failure); return; }
+      dispatch({ type: "routinePatched", routine: answer.routine });
+    } catch (cause) {
+      setFailure(failureText(cause, flowCopy.morning.failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const earlier = earlierBrief ? state.routines.find(row => row.id === earlierBrief) : undefined;
+  // What is switched on again runs on its own bot, which need not be the one on this card.
+  const review = id === "business" && reviewId ? state.routines.find(row => row.id === reviewId) : undefined;
+  const payer = words && (id !== "business" || review) ? routinePayer(state, bot.id, review ?? earlier) : undefined;
+  // A saved brief that is gone again is no saved brief: the offer comes back.
+  const briefSaved = briefTaken && (!earlierBrief || !!earlier);
+  const next = earlier?.enabled ? earlier.nextRunAt ?? nextOccurrence(earlier.schedule, Date.now()) : null;
+  const saved: SavedBrief | undefined = earlier && (earlier.enabled
+    ? { line: next === null ? scheduleWords(earlier.schedule, Date.now()) : `${flowCopy.morning.savedPrefix} ${occurrenceWords(next, Date.now())}.` }
+    : { line: `${scheduleWords(earlier.schedule, Date.now())}. ${t("ux.l5b.paused.toast", { name: earlier.name })}`, onResume: () => void resumeBrief(earlier) });
 
   /**
    * THE MONDAY REVIEW, SWITCHED ON FOR REAL.
@@ -1339,13 +1569,17 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
    * paused routine was running.
    */
   const switchOnReview = async () => {
-    const name = crew?.routine?.name;
-    if (busy || !name) return;
+    if (busy || !review) return;
     setBusy(true);
     setFailure("");
     try {
-      await enableFirstRunReview(api, name);
-      if (!gone.current) setReviewTaken(true);
+      const on = await pressAsShown(state, dispatch, bot.id, review, async payer => {
+        await enableFirstRunReview(api, review.id, { payer, schedule: review.schedule });
+        return true;
+      });
+      if (gone.current) return;
+      if (on) setReviewTaken(true);
+      else setFailure(flowCopy.failure);
     } catch (cause) {
       if (!gone.current) setFailure(failureText(cause, flowCopy.failure));
     } finally {
@@ -1393,13 +1627,78 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
         }}
         onSubmit={() => void saveKey()}
         onAgain={opensPurchasePages() ? () => void openOutside(FLUX_SIGNUP_URL) : undefined}
-        onCancel={() => setPasting(false)}
+        onCancel={() => { setPasting(false); if (needsAI) leave(); }}
       />
     );
   }
 
+  if (sent || (settled && !simple && id !== "business")) return <FirstRunBubble>
+    {sent && id === "brief" && <MorningOffer offer={morningOffer(briefSaved)} busy={busy} onMorning={() => void morning()} payer={payer} saved={saved} />}
+    <FirstRunFailure message={failure} />
+    <button type="button" className={FIRST_RUN_QUIET} onClick={() => void elsewhere()}>{flowCopy.again}</button>
+  </FirstRunBubble>;
+  const byHand = waitForFlux && <button className={FIRST_RUN_QUIET} type="button" disabled={!!busyNeed} onClick={() => { fluxSeen.current = fluxAtOpen(api); setPasting(true); }}>Connect by hand</button>;
+  const sortHere = !held && !busy && parseLines(typed, language).length > 1 && <button type="button" className={FIRST_RUN_QUIET} onClick={() => {
+    if (isDraftHeld(draftId)) return;
+    wait(null);
+    leave();
+    setItems(parseLines(typed, language));
+    setSimple(true);
+    void firstRunGo("local", id, goTo, answerFlow).catch(cause => setFailure(failureText(cause, flowCopy.failure)));
+  }}>{labels[0]}</button>;
+  if (needsAI) {
+    const engine = selectedAgent ?? offered;
+    const signedOut = view?.signedOutAgents.some(row => row.id === engine?.id);
+    const driver = login.cloudDriver ?? engine?.driverKind;
+    const canUseFlux = !!login.pick && driver !== "fuigoAgent" && hasFlux && !unproved && !isCloudHome();
+    const confirmLogin = async () => {
+      try {
+        const { bots } = await api("/api/cloud/engine-signins");
+        if (browser && cloudChatSignedIn(bots, bot.id, browser.engine)) await afterLogin();
+      } catch (cause) {
+        if (generation.current === press) setFailure(failureText(cause, flowCopy.failure));
+      }
+    };
+    return <FirstRunBubble>
+      <p className="whitespace-pre-wrap">{typed}</p>
+      {canUseFlux && engine && signedOut && <FirstRunLine>{t("ux.l2a.tag.signedOut", { engine: engine.name })}</FirstRunLine>}
+      {browser && <BrowserSignInDialog target={browser} onClose={leave} onDone={confirmLogin} />}
+      {engine && isCloudHome() && driver && offerShownHere(driver) &&
+        <button type="button" className={FIRST_RUN_PRIMARY} disabled={busy} onClick={() => {
+          void runOfferSignIn(bot.id, driver, { setBusy, setError: setFailure,
+            openBrowser: () => setBrowser({ bot: { id: bot.id, name: bot.name }, engine: driver, label: engine.name }),
+          });
+        }}>{t("engineSignIn.button", { name: driver === "claudeAgent" ? "Claude" : engine.name })}</button>}
+      {driver && isCloudHome() && offerShownHere(driver) && !browserSignInHere(driver) &&
+        <FirstRunLine quiet>Your words are still in the message box. Press Send after you sign in.</FirstRunLine>}
+      {engine && !isCloudHome() && <EngineSignInButton instanceId={engine.id} name={engine.name} command={engine.signInCommand} onOpen={() => { setBusyNeed(""); setLogin({ ...login, press: ++generation.current, signing: true }); }} onSignedIn={() => afterLogin()} onDone={leave} />}
+      {canUseFlux && <>
+        <button type="button" className={`mt-2 ${secondaryButton}`} disabled={!!login.confirmed} onClick={useFlux}>{t("jobConnect.fluxInstead")}</button>
+        <FirstRunLine quiet>{t("engineChoice.credit")}</FirstRunLine>
+      </>}
+      {!isCloudHome() && !hasFlux && <button type="button" className={FIRST_RUN_PRIMARY} disabled={!!busyNeed} onClick={() => void connect("flux")}>Sign in with Flux Router</button>}
+      {busyNeed === "flux" && <button type="button" className={FIRST_RUN_QUIET} onClick={() => { leave(); void cancelFluxSignin(fluxSigninBridge()); }}>Cancel sign-in</button>}
+      {byHand}
+      {sortHere}
+      <FirstRunFailure message={failure} />
+      <button type="button" className={FIRST_RUN_QUIET} onClick={leave}>Back</button>
+      <button type="button" className={FIRST_RUN_QUIET} onClick={() => void elsewhere()}>{flowCopy.again}</button>
+    </FirstRunBubble>;
+  }
+  if (simple) {
+    const groups = [items.filter(i => i.timed || i.due), items.filter(i => !i.timed && !i.due && i.owed), items.filter(i => !i.timed && !i.due && !i.owed)];
+    return <FirstRunBubble>
+      <FirstRunLine>{labels[0]}</FirstRunLine>
+      {groups.map((group, i) => group.length ? <ResultColumn key={i} column={{ heading: labels[i+1], items: group.map(item => item.text), empty: "" }} /> : null)}
+      <button type="button" className={FIRST_RUN_QUIET} onClick={() => void elsewhere()}>{flowCopy.again}</button>
+    </FirstRunBubble>;
+  }
+
   if (stage === "connect") {
-    const screen = firstRunConnectScreen(job, world);
+    if (checking) return <FirstRunBubble><p role="status">{t("jobConnect.check")}</p></FirstRunBubble>;
+    const screen = waitForFlux
+      ? firstRunConnectScreen({ ...job, needs: [] }, { ...world, nothingCanAnswer: true, fluxReady: false })
+      : firstRunConnectScreen(job, world);
     // UNREACHABLE, AND DRAWN ANYWAY. `firstRunStage` drops a pin the moment
     // it stops being drawable, so a connect stage with nothing missing no
     // longer arrives here. It used to, and what it rendered was the generic
@@ -1409,7 +1708,7 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     // with words and a way off it rather than a body that is not there.
     if (!screen) return <FirstRunLostView onAgain={() => void elsewhere()} />;
     return (
-      <FirstRunConnectView
+      <><FirstRunConnectView
         screen={screen}
         busy={busyNeed}
         failure={failure}
@@ -1427,7 +1726,7 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
         onOtherAccount={() => recheckUnfinished("other")}
         parked={parked}
         onNotNow={desktop === true ? () => { leaveConnectStates(); setParked(true); } : undefined}
-      />
+      />{byHand}</>
     );
   }
 
@@ -1436,45 +1735,21 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
     // The same rule, and this one used to return null outright: a job with no
     // box, pinned to the input stage, drew literally nothing.
     if (!screen) return <FirstRunLostView onAgain={() => void elsewhere()} />;
-    return (
-      <FirstRunInputView
-        screen={screen}
-        value={typed}
-        busy={busy}
-        onChange={setTyped}
-        onGo={() => {
-          setItems(parseLines(typed));
-          setShown(1);
-          // THE WORK STARTS HERE, NOT AFTER THE THEATRE. The three counted
-          // lines used to play out in full and the send fired afterwards, from
-          // the same timer that then recorded the step done. Sending now means
-          // those lines cover a real wait, and `finish` has something to have
-          // heard back from by the time it settles anything. Only on the
-          // working path: the `keep` path has nothing behind it to send to.
-          if (id === "research" && typedMayShowWorking(world)) {
-            const started = sendResearch(typed.trim());
-            // The real handling is in `finish`, which awaits this. The empty
-            // catch is only so a send that fails during the counted lines is
-            // not reported as an unhandled rejection before anyone asks.
-            started.catch(() => {});
-            sending.current = started;
-          }
-          // Where this goes, and whether it ends the step, is `firstRunGo`.
-          // It used to be `setStage(typedMayShowWorking(world) ? "working" :
-          // "result")` written out here, and the second half of that ternary
-          // is a result screen nothing ever answered for. NOTHING SPINS WHEN
-          // THERE IS NOTHING BEHIND IT is still the rule; it is stated once,
-          // in `firstRunGo`, where a test can read it.
-          void firstRunGo(world, id, goTo, answerFlow).catch((cause) => {
-            if (!gone.current) setFailure(failureText(cause, flowCopy.failure));
-          });
-        }}
-        onElsewhere={() => void elsewhere()}
-      />
-    );
+    return <>
+      <FirstRunInputView screen={screen} allowEmpty={id === "brief"} checking={checking} value={typed} busy={busy || held || !!offline}
+        onChange={setTyped} onGo={start} onElsewhere={() => void elsewhere()} />
+      {id === "brief" && job.needs.some(app => !world.connected.includes(app)) &&
+        <button type="button" className={FIRST_RUN_QUIET} disabled={busy || !!busyNeed}
+          onClick={() => waitForFlux ? void connect("flux") : setStage("connect")}>
+          {waitForFlux ? t("jobConnect.calGo") : "Connect Google"}
+        </button>}
+      <FirstRunFailure message={failure} />
+      {sortHere}
+    </>;
   }
 
   if (stage === "working") {
+    if (failure) return <FirstRunCrewWaitingView failure={failure} onAgain={() => void elsewhere()} />;
     return <FirstRunWorkingView lines={workingLines(id, items, typed)} shown={shown} />;
   }
 
@@ -1495,10 +1770,12 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
   if (id === "brief" || id === "day") {
     return (
       <FirstRunDayResultView
-        result={dayResult(job, items, world, briefTaken)}
+        result={dayResult(job, items, world, briefSaved)}
         busy={busy}
         failure={failure}
         onMorning={() => void morning()}
+        payer={payer}
+        saved={saved}
         onAgain={() => void elsewhere()}
       />
     );
@@ -1511,10 +1788,11 @@ function FirstRunDoItCardInner({ bot, settled }: { bot: Bot; settled: boolean })
   if (!crew) return <FirstRunCrewWaitingView failure={failure} onAgain={() => void elsewhere()} />;
   return (
     <FirstRunBusinessResultView
-      result={businessResult(crew)}
+      result={businessResult({ ...crew, routine: crew.routine && review ? { ...crew.routine, ...reviewNow(review) } : null })}
       busy={busy}
       taken={reviewTaken}
       failure={failure}
+      payer={payer}
       onSwitchOn={() => void switchOnReview()}
       onAgain={() => void elsewhere()}
     />

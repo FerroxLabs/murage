@@ -934,3 +934,24 @@ it("DAYFIX8 Add profile saves the trimmed name before previewing the switch", as
   expect(calls.some(c => c.url.includes("browser-choice/preview?mode=builtin&profile=guest-2"))).toBe(true);
   expect(document.querySelector('[role="dialog"]')).toBeTruthy();
 });
+
+it("pages older Chrome activity without the refresh timer replacing the selected page", async () => {
+  const { BrowserActivityLog } = await import("./BrowserActivityLog");
+  vi.stubGlobal("fetch", (input: string) => {
+    const params = new URL(input, "http://x").searchParams;
+    const older = params.get("before") === "cursor";
+    return json({ activity: [{ at: 1, action: "click", decision: "free", site: older ? "older.example" : "latest.example" }],
+      nextCursor: older ? null : "cursor" });
+  });
+  const { container } = mount(h(BrowserActivityLog, { bot: base, bindingId: "log" }));
+  await settleAll();
+  expect(container.textContent).toContain("latest.example");
+  const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent === label);
+  expect(button("Next page")).toBeDefined();
+  await click(button("Next page"));
+  await settleAll(6000);
+  expect(container.textContent).toContain("older.example");
+  expect(container.textContent).not.toContain("latest.example");
+  await click(button("Previous page"));
+  expect(container.textContent).toContain("latest.example");
+});

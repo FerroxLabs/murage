@@ -40,6 +40,7 @@ import { cleanSetAside, openSetAsidePlace, SET_ASIDE_FILE, SET_ASIDE_STEP_MAX, s
 import { forgottenLineKeys } from "./memory/line-keys.ts";
 import { mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { forgetVacuumOwed } from "./memory/root-set-compaction.ts";
+import { queuedResponder, setQueuedResponder } from "./sender-subject-store.ts";
 import { insertRoomRequest, roomRequest, type RoomRequestLineage } from "./room-requests.ts";
 import { SendStore } from "./send-store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -95,6 +96,8 @@ afterEach(async () => { closeDatabase(); });
 
 it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and after 1.0.25, its backup and its restore keeps every sender context and Forget", async () => {
   const ids = seed(true);
+  setQueuedResponder(database(), "r", ids.room, { kind: "everyone" });
+  setQueuedResponder(database(), "r", ids.gone, { kind: "mentions" });
   await closed();
   // 1.0.25 opens the file: nothing it refuses is there
   as25(db => {
@@ -107,6 +110,8 @@ it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and aft
   backupAndRestore25();
   // back on 1.0.26
   const db = database();
+  expect(queuedResponder(db, "r", ids.room)).toEqual({ kind: "everyone" });
+  expect(queuedResponder(db, "r", ids.gone)).toBeUndefined();
   expect(roomRequest(db, ids.room)?.senderSubject).toBe("fixture-subject-room");
   expect(roomRequest(db, ids.unsigned)?.senderSubject).toBe("");
   expect(new SendStore(() => database()).byQueueId("bot-1", ids.send)?.senderSubject).toBe("fixture-subject-send");
@@ -120,6 +125,7 @@ it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and aft
   expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE name LIKE 'sender_subject_1026:r:%' AND name LIKE ?").get(`%${ids.gone}%`)).toEqual({ n: 0 });
   // a request deleted here takes its value at once
   db.prepare("DELETE FROM room_requests WHERE id=?").run(ids.room);
+  expect(queuedResponder(db, "r", ids.room)).toBeUndefined();
   expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE name LIKE ?").get(`sender_subject_1026:r:${ids.room}%`)).toEqual({ n: 0 });
   // this build's own backup check still accepts the file (after the 1.0.25 checks above, so a table 1.0.25 refuses fails there first)
   expect(() => inspectInstallationDatabase(db)).not.toThrow();

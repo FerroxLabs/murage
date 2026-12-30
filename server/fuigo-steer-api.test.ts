@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { SendStore } from "./send-store.ts";
 import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -45,6 +46,8 @@ const prompts = (instance: string) => {
   const dump = join(home, `${instance}-rpc.json`);
   return (existsSync(dump) ? (JSON.parse(readFileSync(dump, "utf8")) as string[]) : []).filter((method) => method === "session/prompt").length;
 };
+const allPrompts = (instance: string) => readFileSync(join(home, instance + ".log"), "utf8").trim().split("\n")
+  .filter(line => JSON.parse(line).method === "session/prompt").length;
 const userCopies = async (threadId: string, text: string) => (await messages(threadId)).filter((m) => m.role === "user" && m.text === text);
 
 async function bootServer(homeDir: string, port: number): Promise<{ child: ChildProcess; desktop: Record<string, string> }> {
@@ -63,6 +66,7 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
         FAKE_ACP_PROMPT_DUMP: join(homeDir, name + ".prompt"),
       }),
       FAKE_ACP_GATE_FILE: join(homeDir, `${name}.gate`),
+      FAKE_ACP_RPC_LOG: join(homeDir, name + ".log"),
       FAKE_ACP_RPC_DUMP: join(homeDir, `${name}-rpc.json`),
       FAKE_ACP_INTERJECT: interject,
       FAKE_ACP_LATE_ECHO_MS: "1500",
@@ -75,6 +79,11 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
     JSON.stringify({ engineDiscovery: "explicit", instances: {
       fuigo: instance("fuigo", "fallback"), fuigoSilent: instance("fuigoSilent", "silent"),
       checkpoint7: instance("checkpoint7", "fallback"), checkpoint8: instance("checkpoint8", "fallback"),
+      failed: instance("failed", "fallback", { FAKE_ACP_MODE: "gated-result:error", FAKE_ACP_PROMPT_GATE: join(homeDir, "failed.gate"), FAKE_ACP_INTERJECT_TOOL: "1" }),
+      interrupted: instance("interrupted", "silent", { FAKE_ACP_LATE_ECHO_MS: "120000" }),
+      unknown: instance("unknown", "silent", { FAKE_ACP_LATE_ECHO_MS: "120000" }),
+      previous: instance("previous", "fallback"),
+      starting: instance("starting", "fallback", { FAKE_ACP_SESSION_NEW_GATE: join(homeDir, "starting.session") }),
       fuigoTool: instance("fuigoTool", "fallback", { FAKE_ACP_INTERJECT_TOOL: "1" }),
     } }),
   );
@@ -232,6 +241,116 @@ posixOnly("Fuigo steer persists one user message (fake ACP CLI through the serve
       expect(captures().slice(1, -1)).toMatchObject(steers.map(text => ({ ...held, text })));
     } finally { db.close(); }
   }, 120000);
+
+  const cards = async (threadId: string) => (await request("GET", "/api/bots")).body.pendingSends?.[threadId] ?? [];
+
+  it("retires the original card on Send again after Stop before the first prompt", async () => {
+    const { id, threadId } = await createBot("Starting turn", "starting");
+    const route = `/api/bots/${id}/messages`;
+    const text = "Include the shipping cost", sendId = "fixture-shipping";
+    expect((await request("POST", route, { threadId, text: "Count the invoices" })).status).toBe(202);
+    await expect.poll(() => existsSync(join(home, "starting.session.waiting")), { timeout: 20000 }).toBe(true);
+    const followUp = request("POST", route, { threadId, text, sendId });
+    await expect.poll(async () => (await request("GET", `/api/sends/${threadId}/${sendId}`)).body.status).toBe("dispatched");
+    expect((await request("POST", route, { threadId, text: "stop" })).body).toMatchObject({ stopped: true });
+    expect((await followUp).body).toMatchObject({ held: true });
+    expect(await userCopies(threadId, text)).toHaveLength(0);
+    const pending = await cards(threadId);
+    expect(pending).toMatchObject([{ sendId, text, state: "refused", stopGen: expect.any(String) }]);
+    expect(allPrompts("starting")).toBe(0);
+    writeFileSync(join(home, "starting.session"), "go");
+    writeFileSync(join(home, "starting.gate"), "go");
+    const press = { threadId, text, sendId, stopGen: pending[0].stopGen, resend: true, actionId: "fixture-shipping-press" };
+    expect((await request("POST", route, press)).status).toBe(202);
+    await expect.poll(() => allPrompts("starting"), { timeout: 20000 }).toBe(1);
+    await expect.poll(() => busy(id), { timeout: 20000 }).toBe(false);
+    expect(await userCopies(threadId, text)).toHaveLength(1);
+    expect(await cards(threadId)).toEqual([]);
+  }, 60000);
+
+  it("keeps a follow-up after tool work and failure without running it again", async () => {
+    const bot = await busyBot("Failed turn", "failed");
+    const text = "Include the freight charge", sendId = "fixture-chat-freight-01";
+    const route = `/api/bots/${bot.id}/messages`;
+    expect((await request("POST", route, { text, sendId })).body).toMatchObject({ steered: true });
+    await expect.poll(async () => (await messages(bot.threadId)).at(-1)?.role, { timeout: 15000 }).toBe("bot");
+    writeFileSync(join(home, "failed.gate"), "go");
+    await expect.poll(() => busy(bot.id), { timeout: 30000 }).toBe(false);
+    await request("POST", route, { text, sendId });
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect({ prompts: allPrompts("failed"), cards: await cards(bot.threadId) }).toMatchObject({
+      prompts: 1, cards: [{ text, sendId, state: "refused", notice: "notConfirmed" }],
+    });
+    expect(await userCopies(bot.threadId, text)).toHaveLength(1);
+  }, 60000);
+
+  it("holds a recent delivered line put back by the previous version across ordinary restart", async () => {
+    const bot = await busyBot("Earlier queue", "previous");
+    const text = "File the receipt", sendId = "fixture-chat-receipt-01";
+    const sent = await request("POST", `/api/bots/${bot.id}/messages`, { text, sendId });
+    expect(sent.body).toMatchObject({ steered: true });
+    writeFileSync(join(home, "previous.gate"), "go");
+    await expect.poll(() => busy(bot.id), { timeout: 30000 }).toBe(false);
+    await waitForExit(child, { signal: "SIGTERM" });
+    // The old writer returns a delivered line without changing its steered mark.
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"));
+    try {
+      const ledger = new SendStore(() => db);
+      const row = ledger.bySendId(bot.threadId, sendId)!;
+      expect(ledger.requeueDelivered(row.seq, sent.body.message.id, text)).toBe(true);
+    } finally { db.close(); }
+    ({ child, desktop: desktopHeaders } = await bootServer(home, port));
+    for (const end = Date.now() + 20000; Date.now() < end && allPrompts("previous") === 1; ) {
+      if ((await cards(bot.threadId))[0]?.state === "refused") break;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    expect({ prompts: allPrompts("previous"), cards: await cards(bot.threadId) }).toMatchObject({
+      prompts: 1, cards: [{ text, sendId, state: "refused", notice: "notConfirmed" }],
+    });
+    expect(await userCopies(bot.threadId, text)).toHaveLength(1);
+  }, 60000);
+
+  it("offers an unconfirmed line before and after restart and remembers Dismiss", async () => {
+    const bot = await busyBot("No answer", "unknown");
+    const text = "Include the tax", sendId = "fixture-chat-tax-01";
+    const sent = await request("POST", `/api/bots/${bot.id}/messages`, { text, sendId });
+    expect(sent.body.message).toMatchObject({ steered: true, steerUnconfirmed: true });
+    writeFileSync(join(home, "unknown.gate"), "go");
+    await expect.poll(() => busy(bot.id), { timeout: 30000 }).toBe(false);
+    const before = await cards(bot.threadId);
+    await waitForExit(child, { signal: "SIGTERM" });
+    ({ child, desktop: desktopHeaders } = await bootServer(home, port));
+    const after = await cards(bot.threadId);
+    const card = { text, sendId, state: "refused", notice: "notConfirmed", queueId: sent.body.message.queueId };
+    expect({ before, after, prompts: allPrompts("unknown") }).toMatchObject({ before: [card], after: [card], prompts: 1 });
+    expect((await request("DELETE", `/api/bots/${bot.id}/queue/${card.queueId}`)).status).toBe(200);
+    await waitForExit(child, { signal: "SIGTERM" });
+    ({ child, desktop: desktopHeaders } = await bootServer(home, port));
+    expect(await cards(bot.threadId)).toEqual([]);
+    expect(allPrompts("unknown")).toBe(1);
+    expect(await userCopies(bot.threadId, text)).toHaveLength(1);
+  }, 90000);
+
+  it("recovers a pending follow-up if the process exits before the turn ends", async () => {
+    const bot = await busyBot("Interrupted turn", "interrupted");
+    const text = "Include the postage", sendId = "fixture-chat-postage";
+    const route = `/api/bots/${bot.id}/messages`;
+    const sent = await request("POST", route, { text, sendId });
+    expect(sent.body.message).toMatchObject({ steered: true, steerUnconfirmed: true });
+    await waitForExit(child, { signal: "SIGKILL" });
+    ({ child, desktop: desktopHeaders } = await bootServer(home, port));
+    const pending = await cards(bot.threadId);
+    expect(pending).toMatchObject([{ text, sendId, state: "refused", notice: "notConfirmed" }]);
+    expect(allPrompts("interrupted")).toBe(1);
+    expect(await userCopies(bot.threadId, text)).toHaveLength(1);
+    writeFileSync(join(home, "interrupted.gate"), "go");
+    const press = { text, sendId, resend: true, actionId: "fixture-chat-press" };
+    expect((await request("POST", route, press)).status).toBe(202);
+    await expect.poll(() => allPrompts("interrupted"), { timeout: 20000 }).toBe(2);
+    await expect.poll(() => busy(bot.id), { timeout: 20000 }).toBe(false);
+    expect((await request("POST", route, press)).status).toBeLessThan(300);
+    expect(allPrompts("interrupted")).toBe(2);
+  }, 90000);
 
   // C13 change 4, steer class (ASTRA :21685 on 88324b3ae7): a steer the engine took is a newer owner row inside the SAME running turn. When
   // that turn then shows a tool card and the app is killed unanswered, the next start still gives the turn its one interrupted note.

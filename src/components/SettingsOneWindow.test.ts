@@ -55,7 +55,7 @@ describe("one Settings window", () => {
 
   it("every way out of a bot's page asks that page first", () => {
     const modal = read("./SettingsModal.tsx");
-    expect(modal).toContain("if (bot) { leaveBotPage(operation); return; }");
+    expect(modal).toContain("if (bot || framed) { leaveBotPage(operation); return; }");
     expect(modal).toContain("registerBotPageLeave(() => botLeave.current)");
     expect(modal).toContain("const closeSettings = useCallback(() => leave(bot ? closeBot");
     expect(modal).toContain("if (bot) leave(() => dispatch({ type: \"toggleAppSettings\", open: true, section: id }))");

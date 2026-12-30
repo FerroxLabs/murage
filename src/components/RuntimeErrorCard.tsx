@@ -6,7 +6,8 @@ import { toolBudgetLabel } from "@/lib/tool-budget-copy";
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, CircleStop, Cpu, Shield, RefreshCw, Settings2 } from "lucide-react";
 import { isWordedLocalFailure, classifyLocalResourceConflict, classifyLocalSetupFailure, engineErrorCategory, type LocalResourceConflict, type LocalSetupFailure } from "../../shared/provider-error";
-import { t } from "@/lib/i18n";
+import { localeCode, t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import { localizedEngineClose } from "@/lib/plain-error";
 import { ENGINE_STOP_UNCONFIRMED_SENTENCE } from "../../shared/engine-close-copy.ts";
 import { inNativeShell, storeSafeText } from "@/lib/native-shell";
@@ -64,7 +65,10 @@ export function RuntimeErrorCard({ message: rawMessage, details: rawDetails, err
   // Read from the structured field only — the details begin with the engine's
   // own message, which must never be able to choose this copy.
   const category = engineErrorCategory(errorKind);
-  const explanation = category ? t(`runtimeError.engineKind.${category}`) : undefined;
+  const unavailable = errorKind === "model_unavailable" && /^(.+?): unavailable\b/.exec(message);
+  const explanation = unavailable
+    ? localeCode() === "en" ? unavailable[0] : sw("imageSettings.modelUnavailable", { model: unavailable[1]! })
+    : category ? t(`runtimeError.engineKind.${category}`) : undefined;
   // A raw provider response (`API error (status 400): {…}`) is not a
   // sentence: say what happened, naming the bot, and keep the provider's
   // words under Technical details (G11).
@@ -76,7 +80,7 @@ export function RuntimeErrorCard({ message: rawMessage, details: rawDetails, err
   // SE02: Murage's own failure (a queued message, a resume, an unconfirmed stop, an incident) is a plain Murage sentence, never the engine's.
   const close = setup ? undefined : localizedEngineClose(coded?.text ?? message);
   const own = setup ? undefined : message === ENGINE_STOP_UNCONFIRMED_SENTENCE ? close : murageOwnFailureText(message, { canRetry });
-  const plain = own ?? close ?? recallNoticeText(message) ?? toolBudgetLabel(message) ?? (!setup && botName ? plainEngineError(message, botName) : undefined) ?? coded?.text;
+  const plain = own ?? close ?? recallNoticeText(message) ?? toolBudgetLabel(message) ?? (!setup && botName ? plainEngineError(message, botName, { pictureError: t("runtimeError.picture", { botName }) }) : undefined) ?? coded?.text;
   const diagnostic = plain && details && !details.includes(message) ? `${message}\n${details}` : details || message;
   // 1.0.20 T1/B2: a reply Murage itself could not start (server/index.ts MURAGE_NOT_STARTED_LINE) is not the engine's or the model's
   // doing: the line says what to do, and the card offers Retry only, never Models or "pick another model".
@@ -88,7 +92,7 @@ export function RuntimeErrorCard({ message: rawMessage, details: rawDetails, err
         <p>{explanation ?? (generic
             ? `${botName ? `${botName}'s AI service` : "The AI service"} returned an error. Try again, or switch engine.`
             : plain ?? message)}</p>
-          {explanation && !generic && <p>{plain ?? message}</p>}
+          {explanation && !unavailable && !generic && <p>{plain ?? message}</p>}
 
       {setup || murageOwn || <p>{safetyBlocked
         ? t("ux.lcopyb.runtimeError.blockedBody")
@@ -115,10 +119,10 @@ function ResourceBusyCard({ conflict, message, diagnostic, turnId, incident, onR
   diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection;
 }) {
   return <div role="alert" data-runtime-error="resource-busy" className="w-full max-w-[42rem]">
-    <ErrorCard icon={CircleStop} title={t(`ux.face-g6c.err.busy.${conflict.resource}`)}
+    <ErrorCard tone="warn" icon={CircleStop} title={t(`ux.face-g6c.err.busy.${conflict.resource}`)}
       text={<>{t("ux.face-g6c.err.busy.summary")} {t(onRetry ? "ux.face-g6c.err.busy.retry" : "ux.face-g6c.err.busy.send")}</>}
       action={<>
-        {onRetry && <button type="button" className="lk-btn" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("runtimeError.busy.retry")}</button>}
+        {onRetry && <button type="button" className="lk-btn min-h-11" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("runtimeError.busy.retry")}</button>}
       </>}
       second={<ErrorDetails text={message}>
         <DiagnosticDetails diagnostic={diagnostic} turnId={turnId} incident={incident} />

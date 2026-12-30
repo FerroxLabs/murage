@@ -4,7 +4,7 @@ import { CLOUD_PRIVATE_MESSAGE_TYPES } from "./supervisor-port.ts";
 import { createSupervisorPort as productionSupervisorPort } from "../testing/composio-supervisor-fixture.ts";
 import { cloudHomeCopy } from "./copy.ts";
 import { LEGACY_PENDING_REVOKE_KEY, pendingRevokes } from "./credential-projection.ts";
-import { fluxKeyFingerprint } from "../../electron/flux-composio-token.mjs";
+import { brokerTokenFingerprint, fluxKeyFingerprint } from "../../electron/flux-composio-token.mjs";
 const ports: ReturnType<typeof productionSupervisorPort>[] = [];
 const createSupervisorPort = (options: Parameters<typeof productionSupervisorPort>[0]) => {
   const port = productionSupervisorPort(options); ports.push(port); return port;
@@ -975,4 +975,31 @@ describe("J lifecycle queue through the real supervisor", () => {
     expect(h.mints).toHaveLength(1); expect(h.queue()).toEqual([]); expect(h.deletes).toEqual([recP]);
     expect(h.store().readBack().fluxComposioBrokerToken).toBe(recM);
   });
+});
+
+it("renews the rejected home sign-in after restart without losing an exhausted revoke", async () => {
+  vi.useFakeTimers(); vi.setSystemTime(1_800_000_000_000);
+  const h = recoveryHome();
+  h.breakDelete(true);
+  const first = h.attach();
+  await first.handle({ type: "murage:flux-composio-token-rejected", tokenFingerprint: brokerTokenFingerprint(recP) });
+  await vi.advanceTimersByTimeAsync(600_001);
+  first.dispose();
+  const store = h.open();
+  expect(h.queue()).toMatchObject([{ token: recP, attempts: 3, exhausted: true }]);
+  const port = recoverySupervisor({ store, send: h.send, connectedAppsBrokerUrl: recUrl,
+    admissionStore: createComposioAdmissionStore(h.dir), admissionNow: Date.now, admissionMonotonic: Date.now,
+    composioTransport: async (_url, init) => {
+      if (init?.method === "DELETE") {
+        h.deletes.push(new Headers(init.headers).get("authorization")!.slice(7));
+        return Response.json({ revoked: true });
+      }
+      h.mints.push(Date.now());
+      return Response.json({ token: recN, expiresAt: recDocument().fluxComposioBrokerTokenExpiresAt });
+    } });
+  recoveryPorts.push(port);
+  await port.configure();
+  await port.handle({ type: "murage:flux-composio-token-rejected", tokenFingerprint: brokerTokenFingerprint(recM) });
+  expect([store.readBack().fluxComposioBrokerToken, h.mints.length, h.deletes, h.queue().map(row => row.token)])
+    .toEqual([recN, 2, [recP, recP, recP, recM], [recP]]);
 });

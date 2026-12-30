@@ -20,6 +20,12 @@ describe("ENGINE-DEFAULT native subscription birth", () => {
   it("R3 excludes a signed-out engine even with stale billing", () => {
     expect(pick([{ ...row("codex", "codex"), authenticated: false }])).toBeNull();
   });
+  it("R3b starts on a verified subscription, also when the engine to copy is only not verified", () => {
+    const unverified = { instanceId: "claude", driverKind: "claudeAgent", enabled: true };
+    const live = (id: string) => ({ driverKind: id === "claude" ? "claudeAgent" : "codex", models });
+    expect(pick([unverified as never, row("codex", "codex")], true, { instanceId: "claude", model: "opus" }, live)?.instanceId).toBe("codex");
+    expect(pick([unverified as never], true, { instanceId: "claude", model: "opus" }, live)).toBeNull();
+  });
   it("R4 skips missing, disabled and non-native live instances", () => {
     for (const refused of [null, { driverKind: "claudeAgent", enabled: false, models }, { driverKind: "claudeAgent", models: { default: "", options: [] } }]) {
       expect(birthCandidate({ reading: { seq: 1, epoch: 1, rows: [row("bad"), row("good")] }, paidOnly: true, source: null, live: id => id === "bad" ? refused : { driverKind: "claudeAgent", models } })?.instanceId).toBe("good");

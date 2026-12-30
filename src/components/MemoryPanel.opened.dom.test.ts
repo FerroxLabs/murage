@@ -96,6 +96,29 @@ describe("M5: Forget", () => {
     server.status = status(); await press("Reload and help"); await press("Reload"); await settled();
     expect(text()).not.toContain("still clearing"); expect(text()).toContain("Forgotten.");
   });
+  const FLUX_OPEN = "Flux has not confirmed every delete yet";
+  /** The server's answer about this one memory: its own copy at Flux is still there. */
+  const copyAtFlux = () => { const inspect = server.on.inspect!; server.on.inspect = body => ({ ...(inspect(body) as object), fluxOpen: true }); };
+  it("clean-up here is named before the copy at Flux, and the end of the first is not the end of the Forget", async () => {
+    server.status = status({ deletion: { pending: 1 } }); copyAtFlux();
+    const real = server.on.forget!; server.on.forget = body => ({ ...(real(body) as object), derivedCleanup: "pending", fluxOpen: true });
+    await openMemory(); await press("Forget"); await press("Forget it"); await settled();
+    expect(text()).toContain("Murage is still clearing it from Sable's notebook."); expect(text()).not.toContain(FLUX_OPEN);
+    server.status = status(); await press("Reload and help"); await press("Reload"); await settled();
+    expect(text()).toContain(FLUX_OPEN); expect(text()).not.toContain("Forgotten.");
+  });
+  it.each([true, false])("a lost Forget answer, then Check again: finished only when this memory's own copy at Flux is gone (still there: %s)", async there => {
+    // another delete is open with a key that was replaced: the status always says so
+    server.status = status({ fluxOpen: true });
+    await openMemory(); const real = server.on.forget!, inspect = server.on.inspect!;
+    server.on.forget = body => { real(body); return noAnswer(); }; server.on.inspect = noAnswer;
+    await press("Forget"); await press("Forget it"); await settled();
+    server.on.inspect = inspect; if (there) copyAtFlux();
+    await press("Check again"); await settled();
+    server.status = status({ fluxOpen: true }); await press("Reload and help"); await press("Reload"); await settled();
+    expect(text()).not.toContain("still clearing");
+    expect({ open: text().includes(FLUX_OPEN), said: text().includes("Forgotten.") }).toEqual({ open: there, said: !there });
+  });
   it("changed meanwhile: nothing is forgotten and the new version is on screen", async () => {
     await openMemory(); holds({ state: "superseded" }, { text: "Harbor & Pine pay 30 days after." });
     server.on.forget = () => { throw refusal(409, "MEMORY_CHANGED"); };
@@ -272,6 +295,16 @@ it("A1 failed notebook cleanup remains reachable even before status answers", as
   expect([rowIds(), !!button("Try again"), text().includes("A forget isn't finished")]).toEqual([[], true, true]);
   server.on["forget-retry"] = () => { server.status = status(); return { forget: { bots: [], pending: [] } }; };
   await press("Try again"); expect(text()).toContain("Forget finished.");
+});
+
+it("a stalled clean-up that ends while Flux is unavailable is not finished", async () => {
+  const real = server.on.forget!;
+  await openMemory();
+  server.on.forget = body => { real(body); server.status = new Error("offline"); throw refusal(503, "MEMORY_NOTEBOOK_NOT_CLEANED"); };
+  await press("Forget"); await press("Forget it");
+  server.on["forget-retry"] = () => { server.status = status({ fluxOpen: true }); return { forget: { bots: [], pending: [] }, fluxOpen: true }; };
+  await press("Try again"); await settled();
+  expect({ open: text().includes("Flux has not confirmed every delete yet"), said: /Forget finished|Forgotten\./.test(text()) }).toEqual({ open: true, said: false });
 });
 
 it("an unreadable approval cannot promise nothing changed", async () => {

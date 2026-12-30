@@ -45,8 +45,9 @@ describe("the lazy English Settings pack", () => {
   it("is reached only through the Settings chunk, a bot's model page, the picker dialog and the lazy used-up line", () => {
     // EngineSetup.tsx loads it with a dynamic import() before it draws a route line on a first-paint screen (No Engines,
     // a chat's error card, the set-up link; murage-releases#17), so it stays out of the first paint (first-paint.test.ts).
+    // RoutinePayer.tsx loads it the same way before a routine offer says who pays.
     // The bot's settings and its computer beside the chat are chunks of their own, loaded when one opens (1.0.28).
-    expect(importersOf(/(?:from|import)\s*\(?\s*["'][^"']*\bsettings-copy(?:\.ts)?["']/)).toEqual(["components/BotSidePanel.tsx", "components/ComputerPanel.tsx", "components/EngineSetup.tsx", "components/ModelPickerDialog.tsx", "components/SettingsModal.tsx", "components/UnifiedBrowserPanel.tsx", "components/bot-pages/BotModelPage.tsx", "components/settings/rows/BotRows.tsx", "components/settings/rows/GeneralRows.tsx", "lib/plan-used-up.ts"]);
+    expect(importersOf(/(?:from|import)\s*\(?\s*["'][^"']*\bsettings-copy(?:\.ts)?["']/)).toEqual(["components/BotSidePanel.tsx", "components/ComputerPanel.tsx", "components/EngineSetup.tsx", "components/ModelPickerDialog.tsx", "components/RoutinePayer.tsx", "components/SettingsModal.tsx", "components/UnifiedBrowserPanel.tsx", "components/bot-pages/BotModelPage.tsx", "components/settings/rows/BotRows.tsx", "components/settings/rows/GeneralRows.tsx", "lib/plan-used-up.ts"]);
   });
 
   it("holds only strings, none of them a key en.json already has", () => {

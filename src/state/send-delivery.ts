@@ -10,6 +10,8 @@ import { t } from "@/lib/i18n";
 import { draftAllowed, forgetDeletedDrafts, sendBelongsTo, type DeletedDraftOwner, OLD_OUTBOX_KEY, OUTBOX_KEY, unsignedRow, unclaimedKeptSend, writeUndraftedOutbox, type claimKeptLines, type KeptSendWords } from "../lib/drafts";
 
 export interface OutboxDraft {
+  /** Delivery resumed after sign-in must pass the same Forget checks as a retry. */
+  automatic?: boolean;
   draftId: string;
   /** This press of Send (lib/drafts.ts): a failure is about (sendId, attemptId), an ack about the sendId alone. */
   attemptId: string;
@@ -23,6 +25,10 @@ export interface OutboxDraft {
 /** The Post in… pick a 1:1 send carries (server parsePostPick). */
 export interface VenuePostPick { venueId: string; venueThreadId?: string }
 
+/** What a waiting job's press connected (server PressedStart): the server sends it only while the chat runs on exactly that.
+ *  `own`: the person's own Send of a calendar job, held to the calendar's Flux Router account alone. */
+export interface PressedStart { way?: string; account?: string | null; flux?: string; own?: true }
+
 /** The pick's fields for a send body: absent when there is no pick. */
 export function venuePostBody(entry: { postTo?: VenuePostPick; quoteMessageId?: string }): { postTo?: VenuePostPick; quoteMessageId?: string } {
   if (!entry.postTo || typeof entry.postTo.venueId !== "string" || !entry.postTo.venueId) return {};
@@ -30,6 +36,7 @@ export function venuePostBody(entry: { postTo?: VenuePostPick; quoteMessageId?: 
 }
 
 export interface OutboxEntry {
+  level?: Promise<void>;
   sendId: string;
   kind: "bot" | "group";
   botId?: string;
@@ -41,8 +48,10 @@ export interface OutboxEntry {
   /** VENUE-POST-1017: the owner's Post in… pick and the bot reply it quotes; posted with the send, never changed by a retry. */
   postTo?: VenuePostPick;
   quoteMessageId?: string;
+  pressed?: PressedStart;
   mode?: "chat" | "goal";
   responderId?: string;
+  defaultResponder?: import("../../shared/group-responder.ts").GroupDefaultResponder;
   draft?: OutboxDraft;
   /** Set by the chip's Send again: the server runs a restore-held send only on this. */
   resend?: true;
@@ -85,6 +94,7 @@ export type SendOutcome = "acked" | "refused" | "failed" | "cancelled";
 /** The draft records (lib/drafts.ts draftJournal): a drafted entry lives in its record, never in the outbox key. */
 export interface OutboxJournal {
   entries(): OutboxEntry[];
+  publish?(entry: OutboxEntry): boolean;
   classify?(entry: { sendId: string; draft?: { draftId?: unknown } }): "record" | "undrafted";
   holds(entry: OutboxEntry): boolean;
   settle(entry: OutboxEntry, outcome: SendOutcome): Promise<boolean>;
@@ -104,6 +114,8 @@ export const ATTEMPT_TIMEOUT_MS = 45_000;
 export const OUTBOX_GIVE_UP_MS = 10 * 60 * 1000;
 /** An attempt out longer than this, or a send waiting to retry after a network failure or a timed-out attempt, reads as a slow connection. */
 export const SLOW_AFTER_MS = 8_000;
+/** The server found the chat on another way or account than the one pressed, or none it could prove. */
+export const isStartChanged = (error: unknown): boolean => (error as { body?: { code?: unknown } } | null)?.body?.code === "start_changed";
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 function isEntry(value: unknown): value is OutboxEntry {
@@ -155,7 +167,7 @@ export function createOutbox(
   account?: () => string | undefined,
   kept?: { allowed: (account: string | undefined, at: number) => boolean; matches?: (account: string | undefined) => boolean; claimAccount?: () => string | undefined; changed: () => void; lock: <T>(run: () => T) => Promise<T> },
 ) {
-  // Only unavailable writes live here. A tab's copy of a stored entry never goes back to disk.
+  // Unavailable writes and sends awaiting a lower level live here. A tab's copy of a stored entry never goes back to disk.
   const memory = new Map<string, OutboxEntry | null>();
   const read = () => readUndraftedOutbox(storage);
   // Only the original array can be written back. An old tab may have appended rows since list().
@@ -191,6 +203,7 @@ export function createOutbox(
   // A change of profile hides a send without revoking its owner's durable copy.
   const allowed = (entry: OutboxEntry) => {
     if (!canRetain(entry)) return false;
+    if (entry.level && !entry.account && account?.()) return false;
     if (entry.account) return kept?.matches ? kept.matches(entry.account) : entry.account === account?.();
     return !isHelpOrResend(entry) || !account?.();
   };
@@ -226,6 +239,7 @@ export function createOutbox(
   const remove = (sendId: string, durable = false, expected?: OutboxEntry): boolean => {
     const entries = read();
     const current = entries?.find(item => item.sendId === sendId);
+    if (expected?.level && expected.keep && current?.givenUp) expected = { ...expected, givenUp: true };
     if (expected && current && !sameAttempt(current, expected)) return false;
     if (entries && !current) {
       if (memory.delete(sendId) || expected?.keep || (expected && "displayCommand" in expected)) return true;
@@ -290,7 +304,7 @@ export function createOutbox(
       const next = marker === "retireLine"
         ? { ...current, text: "", keep: { draftId: current.keep.draftId, text: "", lineAccount: current.keep.lineAccount, claimPermit: current.keep.claimPermit }, retireLine: true as const }
         : { ...current, givenUp: true as const };
-      if (memory.has(entry.sendId) && !entries.some(item => item.sendId === entry.sendId)) {
+      if (current.level || (memory.has(entry.sendId) && !entries.some(item => item.sendId === entry.sendId))) {
         memory.set(entry.sendId, next);
         kept?.changed();
         return true;
@@ -306,8 +320,23 @@ export function createOutbox(
       const ids = new Set([...(entries ?? []).map(item => item.sendId), ...memory.keys(), ...old.map(item => item.sendId)]);
       ids.delete(entry.sendId);
       if ([...ids].filter(id => lookup(entries, id) || old.some(item => item.sendId === id)).length >= MAX_OUTBOX_ENTRIES) return "full";
+      if (entry.level) {
+        // A call has no typed draft. A restart can recover its words, but cannot replay them.
+        if (entry.keep && !update(entries, entry.sendId, { ...entry, level: undefined, givenUp: true }, true)) return "unavailable";
+        memory.set(entry.sendId, entry);
+        return "ok";
+      }
       const durable = Boolean(entry.keep || entry.sendAction || entry.noSteer || "displayCommand" in entry);
       return update(entries, entry.sendId, entry, durable) || !durable ? "ok" : "unavailable";
+    },
+    publish(entry: OutboxEntry): boolean {
+      if (!allowed(entry)) return false;
+      if (entry.draft) return journal?.publish?.(entry) === true;
+      if (memory.get(entry.sendId) !== entry) return false;
+      const entries = read();
+      const stored = entries?.find(item => item.sendId === entry.sendId);
+      if (stored && (!entry.keep || !sameAttempt(stored, { ...entry, givenUp: true }))) return false;
+      return update(entries, entry.sendId, { ...entry, level: undefined }, true);
     },
     remove,
     discardKept,
@@ -338,6 +367,7 @@ export function createOutbox(
       const entries = read();
       const current = lookup(entries, entry.sendId);
       if (!current) { replaceOld(entry.sendId, row => ({ ...row, attempts: row.attempts + 1 })); return; }
+      if (current.level) { memory.set(entry.sendId, { ...current, attempts: current.attempts + 1 }); return; }
       if (canRetain(current) && !current.retireLine && !current.givenUp) {
         update(entries, entry.sendId, { ...current, attempts: current.attempts + 1 }, Boolean(current.keep));
       }
@@ -475,6 +505,7 @@ export interface DeliveryDeps {
   post: (entry: OutboxEntry, signal?: AbortSignal, automatic?: boolean) => Promise<any>;
   /** H211 (b2) C2: the Forget stamp held at a press, written onto an entry not in a draft record (a record's entry got it at its press). */
   pressStamp?: () => string | undefined;
+  pendingLevel?: (threadId: string) => Promise<void> | undefined;
   now: () => number;
   setTimer: (fn: () => void, ms: number) => unknown;
   /** The line shows as "Sending" until a receipt or a failure. */
@@ -599,7 +630,8 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
 
   const retryLater = (entry: OutboxEntry, error?: unknown) => {
     const delay = isIndexing(error) ? 5_000 : isBusyRefusal(error) ? busyRetryDelayMs(error) : RETRY_DELAYS_MS[Math.min(entry.attempts, RETRY_DELAYS_MS.length - 1)]!;
-    deps.setTimer(() => { void attempt(entry.sendId, false); }, delay);
+    const remaining = entry.level ? OUTBOX_GIVE_UP_MS - (deps.now() - entry.at) : delay;
+    deps.setTimer(() => { void attempt(entry.sendId, false); }, Math.min(delay, remaining));
   };
 
   const settle = (entry: OutboxEntry, outcome: SendOutcome) => withOutbox(() => {
@@ -688,6 +720,8 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
     const slowTick = deps.onSlowChange ? setTimeout(notifySlow, SLOW_AFTER_MS + 1) : undefined;
     const controller = new AbortController();
     let cancelTimer: () => void = () => {};
+    const expires = !entry.indexing && !indexing.has(sendId) && (!entry.sendAction || !!entry.level);
+    const expired = () => expires && deps.now() - entry.at >= OUTBOX_GIVE_UP_MS;
     try {
       if (entry.retireLine) {
         await settle(entry, "acked");
@@ -695,20 +729,19 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
         return;
       }
       // A failure line with this attempt's start time can survive a kill before outbox release.
-      const failed = entry.keep && deps.hasKeptFailure?.(entry);
+      const failed = entry.keep && !entry.level && deps.hasKeptFailure?.(entry);
       if (failed === null) {
         waitingForList.add(sendId);
         return;
       }
       waitingForList.delete(sendId);
-      if (entry.givenUp || failed
-        || (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS)) {
+      if (entry.givenUp || failed || expired()) {
         await finishFailed(entry, Object.assign(new Error(attemptTimedOutSentence()), { status: 408 }));
         return;
       }
       // Each attempt has its own clock: a POST or settings wait that never settles
       // is abandoned, counts as a failed attempt, and is retried with the same sendId.
-      const remaining = entry.sendAction || entry.indexing || indexing.has(sendId) ? ATTEMPT_TIMEOUT_MS : Math.max(1, OUTBOX_GIVE_UP_MS - (deps.now() - entry.at));
+      const remaining = expires ? Math.max(1, OUTBOX_GIVE_UP_MS - (deps.now() - entry.at)) : ATTEMPT_TIMEOUT_MS;
       const limit = Math.min(deps.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS, remaining);
       const timedOut = new Promise<never>((_, reject) => {
         const fire = () => { controller.abort(); reject(Object.assign(new Error(attemptTimedOutSentence()), { status: 408 })); };
@@ -765,7 +798,7 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
         await withOutbox(() => deps.outbox.holdForIndex(entry));
         hooksFor.get(sendId)?.onIndexing?.(entry);
         retryLater(entry, error);
-      } else if ((isDefinitiveFailure(error) && !unconfirmedPress) || (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS)) {
+      } else if ((isDefinitiveFailure(error) && !unconfirmedPress) || expired()) {
         await finishFailed(entry, error);
       } else {
         if (unconfirmedPress && !toldUnconfirmed.has(sendId)) { toldUnconfirmed.add(sendId); deps.recover(entry, error); }
@@ -799,6 +832,8 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
     if (deps.outbox.inRecord(entry)) return start(entry, hooks, deps.outbox.add(entry));
     // H211 (b2) C2/C5: every press (a first send, the chip's Send again) stamps its own entry with the value held now, never an older one
     { const { forgetStamp: _old, ...unstamped } = entry; const stamp = deps.pressStamp?.(); entry = stamp ? { ...unstamped, forgetStamp: stamp } : unstamped; }
+    const level = entry.kind === "bot" && deps.pendingLevel?.(entry.threadId);
+    if (level) entry = { ...entry, level };
     const admitted = withOutbox(() => {
       const account = entry.keep && !entry.account ? deps.outbox.claimAccount() : undefined;
       if (account) entry = { ...entry, account };
@@ -836,7 +871,7 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
       if (outcome === "acked" || outcome === "cancelled") hooks.onReceipt?.(entry, { settledElsewhere: true, ...(outcome === "cancelled" ? { cancelled: true } : {}) });
       else hooks.onGone?.(entry);
     });
-    return attempt(entry.sendId, true);
+    return attempt(entry.sendId, !entry.draft?.automatic);
   }
 
   return {

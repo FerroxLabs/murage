@@ -1,3 +1,4 @@
+import { withFluxThread } from "../flux-page.ts";
 import { senderWithheld } from "../transcript-page.ts";
 import { inertBot } from "../store.ts";
 // The HTTP door onto the voice host: `POST /api/bots/:id/voice-host`.
@@ -400,6 +401,7 @@ export async function handleVoiceHostRoute(
   let first: number | null = null;
   const chose = new Set<string>();
   let successful = false, spoken = false, failed = false;
+  await withFluxThread(threadId, async () => {
   for await (const event of events) {
     if (controller.signal.aborted) break;
     if (first === null && event.type !== "done") first = Date.now() - started;
@@ -412,6 +414,7 @@ export async function handleVoiceHostRoute(
       res.emit({ type: "hand_down", request, id: presentation.handDown(request) });
     } else res.emit(event);
   }
+  });
   const selected = presentation.finish(successful && !failed, spoken);
   if (selected && !controller.signal.aborted) res.emit({ type: "audio", callSessionId: selected.callId, threadId, replyId: selected.replyId });
   res.detach(cancelled);
