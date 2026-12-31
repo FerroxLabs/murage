@@ -19,6 +19,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative, resolve } from "node:path";
+import { readPartitions } from "./locale-partitions.mjs";
 import { settingsPageWords } from "./settings-page-label.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,7 +31,7 @@ const read = (path) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "
  * resolves its tool, bot-settings, place and route anchors against this, so a
  * stale committed file cannot vouch for an anchor (CAPABILITY-DB-1010 M6). */
 export function buildInventory() {
-const en = JSON.parse(read("src/locales/en.json"));
+const { main: en } = readPartitions();
 const items = [];
 const add = (kind, name, term, source, alt) => items.push(alt ? { kind, name, term, alt, source } : { kind, name, term, source });
 

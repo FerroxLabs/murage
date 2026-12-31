@@ -6,20 +6,21 @@
 // (Sean 11-06); the last card is a key saved by an older version, Advanced, and renders nothing unless that key is in use
 // with no engine that transcribes (standing 11-19). A Cloud window reaches this page only for
 // Images (this computer's search and voice keys stay on this computer), so the others are the computer-only stub there.
+import { isSimpleCard } from "@/lib/settings-simple-cards";
 import type { ReactNode } from "react";
 import { t } from "@/lib/i18n";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
 import { SearchSettings } from "../../SearchSettings";
 import { Card, PartSlot, PartsHost } from "../../SettingsPrimitives";
 import { ImagesSettings } from "../../ToolsSettings";
-import { OwnTranscriptionKeyCard, TranscriptionSettings } from "../../TranscriptionSettings";
+import { OwnTranscriptionKeyCard, TranscriptionSettings, useOwnTranscriptionKeyAvailable } from "../../TranscriptionSettings";
 import { PageCards } from "../PageCards";
 import { SpeakingSpeedRow } from "../../SpeakingSpeedRow";
 import { deviceGate, stub } from "./page-kit";
 
 export function webSearchCards({ desktop, cloud }: Pick<SettingsPageProps, "desktop" | "cloud">): SettingsPageCard[] {
   const card = (name: string, anchor: string, render: () => ReactNode, thisComputer = false): SettingsPageCard => ({
-    id: `webSearch.${name}`, anchor, simple: false,
+    id: `webSearch.${name}`, anchor, simple: isSimpleCard(`webSearch.${name}`),
     render: () => deviceGate(desktop, anchor, () => (thisComputer && cloud ? stub(anchor) : render())),
   });
   return [
@@ -36,9 +37,11 @@ export function webSearchCards({ desktop, cloud }: Pick<SettingsPageProps, "desk
 }
 
 export default function SearchImagesDictationPage({ mode, desktop, cloud }: SettingsPageProps) {
+  const ownKey = useOwnTranscriptionKeyAvailable(desktop === true && !cloud);
+  const cards = webSearchCards({ desktop, cloud }).filter(card => card.id !== "webSearch.voice-key" || ownKey);
   return (
     <PartsHost>
-      <PageCards cards={webSearchCards({ desktop, cloud })} mode={mode} />
+      <PageCards cards={cards} mode={mode} />
     </PartsHost>
   );
 }

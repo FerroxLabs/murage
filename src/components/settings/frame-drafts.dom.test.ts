@@ -1,9 +1,10 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, Suspense } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import App from "@/App";
+import { EngineSetup } from "../EngineSetup";
 import { useStore, type AppSettingsSection } from "@/state/store";
 import { settingsDrafts } from "@/lib/settings-drafts";
 import { SETTINGS_FRAME_KEY } from "@/lib/settings-frame";
@@ -14,17 +15,22 @@ import { defaultPhoneSettings } from "@/lib/phone-calls";
 import { readComposerDraft, setDraftSubject } from "@/lib/drafts";
 import { openLayers } from "@/lib/layers";
 import { TERMS_VERSION } from "@/lib/terms";
-import { cleanup, installDOMHarness, mount, press, settle } from "../../testing/dom-harness";
+import { LazyBoundary } from "../LazyBoundary";
+import { cleanup, gate, installDOMHarness, mount, press, settle } from "../../testing/dom-harness";
 
 // Observe the real store from the shell without rendering a transcript.
 let store: ReturnType<typeof useStore>;
 vi.mock("../ChatView", () => ({ ChatView: () => null }));
-vi.mock("../ServerLifecycleBanner", () => ({ ServerLifecycleBanner: () => { store = useStore(); return null; } }));
+vi.mock("../ServerLifecycleBanner", () => ({ ServerLifecycleBanner: () => { store = useStore();
+  const instance = store.state.instances.find(row => row.instanceId === "fuigo-setup");
+  return instance ? createElement(EngineSetup, { instance }) : null; } }));
 
 const bot = { id: "blue", name: "Blue", color: "blue", threadId: "chat", title: "", description: "", createdAt: 1,
   messages: [], skills: [], resumeCursors: {}, tasksEpoch: "E", tasksSeq: 1, recordSeq: 1, chiefOfStaff: true, chiefScope: "workspace",
   modelSelection: { instanceId: "fixture", model: "fixture" }, tasks: [{ threadId: "chat", title: "Chat", createdAt: 1, resumeCursors: {} }] };
 const gen = { epoch: "fixture", rev: 1 };
+let teamName: string | null;
+const puts: string[] = [];
 const posts: string[] = [];
 const introduction = '[data-settings-page="calls"] input[maxlength="300"]';
 const keep = "[data-keep]";
@@ -70,10 +76,13 @@ beforeEach(async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   HTMLElement.prototype.scrollTo = vi.fn();
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  teamName = "Team";
+  puts.length = 0;
   posts.length = 0;
   let phone = defaultPhoneSettings("one", "Owner");
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = new URL(url, location.href).pathname;
+    if (init?.method === "PUT") puts.push(path);
     if (init?.method === "POST") posts.push(path);
     switch (path) {
       case "/api/storage": return Response.json({ freeBytes: 12345, floorBytes: 10, attachments: { bytes: 42, inProgressBytes: 0 }, files: { bytes: 0 } });
@@ -110,9 +119,11 @@ beforeEach(async () => {
       case "/api/flux-connection": return Response.json({ configured: false, choices: [], conflict: false, revision: "1" });
       case "/api/local-models": return Response.json({ servers: [], looked: [], checkedAt: 1 });
       case "/api/owner/timezone": return Response.json({ timeZone: "UTC", chosen: false, computerTimeZone: "UTC" });
-      case "/api/about-me": return Response.json({ text: "", saved: true, chars: 0, maxChars: 4000 });
+      case "/api/about-me": return Response.json({ text: "<table></table>", saved: true, chars: 0, maxChars: 4000 });
       case "/api/browser-extension/clients": return Response.json({ enabled: true, profiles: [{ profileId: "one", browser: "Browser" }], clients: [] });
-      case "/api/bots/blue/sharing": return Response.json({ enabled: true, shareable: false, home: { name: "Team" }, sharedWith: { mode: "none", teams: [] }, teams: [], load: [], skills: [] });
+      case "/api/bots/blue/sharing":
+        if (!teamName) return Response.json({ error: "Teams unavailable" }, { status: 400 });
+        return Response.json({ enabled: true, shareable: false, home: { name: teamName }, sharedWith: { mode: "none", teams: [] }, teams: [], load: [], skills: [] });
       case "/api/bots/blue/general-notes": return Response.json({ text: "Notes", revision: "1" });
       case "/api/projects/new-options": return Response.json({ members: [bot] });
       case "/api/projects": return Response.json({ error: "Unavailable" }, { status: 400 });
@@ -186,7 +197,7 @@ it.each<[AppSettingsSection, string, (string | (() => Promise<void>))?, string?,
     });
     await act(async () => add.click());
   }],
-  ["models", 'input[name="flux-router-key"]', '[data-account="flux"] button[aria-expanded]'],
+  ["models", 'input[name="flux-router-key"]'],
   ["about", '[data-setting-control="news-heading"]', undefined, undefined, "news-heading"],
 ])("protects %s edits in %s", async (page, selector, show, value = "edited", anchor) => {
   await open(page, anchor);
@@ -203,9 +214,10 @@ it("protects the bot's general notes", async () => {
   await act(async () => store.dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "teams" } }));
   await ready("#bot-setting-teams");
   const field = await type('textarea[aria-labelledby="teams-general-notes"]', "Updated notes");
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   await click("[data-settings-back]");
-  expect(!!find(keep)).toBe(true);
-  await click(keep);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(confirm).toHaveBeenCalledWith("Discard unsaved changes and close bot settings?");
   expect([field.isConnected, field.value]).toEqual([true, "Updated notes"]);
 });
 
@@ -341,4 +353,276 @@ it("asks before a Storage search replaces an unsaved off-site destination", asyn
   await click(leave);
   await ready("#storage-heading");
   expect(field.isConnected).toBe(false);
+});
+
+it("Fuigo setup opens the Flux key editor on Flux Router", async () => {
+  await act(async () => store.dispatch({ type: "instances", instances: [{
+    instanceId: "fuigo-setup", driverKind: "fuigoAgent", displayName: "Fuigo",
+    models: { default: "", options: [] }, snapshot: { state: "available", authenticated: false },
+  }] }));
+  const button = [...document.querySelectorAll("button")].find(node => node.textContent === "Open Flux Router in Models");
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  await ready('[data-setting-control="flux-router-heading"]');
+  await settle();
+  expect(!!find('input[name="flux-router-key"]')).toBe(true);
+});
+
+it.each([
+  ['[aria-label="Your name"]', "New name", "/api/config"],
+  ['[aria-label="Your email"]', "new@example.com", "/api/config"],
+  ['input[data-setting-control="time-zone-heading"]', "Europe/Paris", "/api/owner/timezone"],
+])("leaving a focused %s makes no write", async (selector, value, path) => {
+  await open("general");
+  const field = await type(selector, value);
+  await act(async () => field.focus());
+  await click("[data-settings-back]");
+  await ready(keep);
+  await click(keep);
+  expect([puts.includes(path), field.value]).toEqual([false, value]);
+  await act(async () => { field.focus(); find("[data-settings-back]")!.focus(); });
+  await click("[data-settings-back]");
+  await click(leave);
+  expect(puts.includes(path)).toBe(false);
+});
+
+const changeDestination = async () => {
+  Object.assign(window.muragebox!, { backupRemote: { status: async () => ({
+    configured: true, supported: true, pending: false, state: "disconnected", revision: 1, remoteRef: "copy", kind: "sftp",
+    sftp: { host: "storage.example", port: 22, folder: "copies", user: "backup", publicKey: ["ssh-ed25519", btoa("fixture"), "murage-backup"].join(" ") },
+  }) } });
+  await open("backups");
+  await click("#backup-open-copy");
+  await click("#backup-offsite-details button[aria-expanded=false]");
+  const change = Array.from(document.querySelectorAll("button")).find(item => item.textContent === "Change destination")!;
+  await act(async () => change.click());
+  await click("#backup-offsite-details fieldset + button");
+  const folder = '#backup-offsite-details input[placeholder="murage-backups"]';
+  await ready(folder);
+  expect((find(folder) as HTMLInputElement).value).toBe("copies");
+  return folder;
+};
+
+it.each(["opened", "reverted", "edited"])("compares the %s destination with its opening values", async state => {
+  const folder = await changeDestination();
+  if (state !== "opened") await type(folder, "new");
+  if (state === "reverted") await type(folder, "copies");
+  await click("[data-settings-back]");
+  expect([!!find(keep), !!find("[data-settings-frame]")]).toEqual([state === "edited", state === "edited"]);
+});
+
+it("keeps Teams notes across section changes", async () => {
+  await act(async () => store.dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "teams" } }));
+  const notes = 'textarea[aria-labelledby="teams-general-notes"]';
+  await type(notes, "Updated notes");
+  const menu = Array.from(document.querySelectorAll<HTMLElement>("[data-bot-settings-pane] nav button"));
+  await act(async () => menu.find(item => item.textContent === "History")!.click());
+  await ready('[data-settings-section="teams"][hidden]');
+  const teams = menu.find(item => item.textContent === "Teams")!;
+  await act(async () => teams.click());
+  await ready(notes);
+  expect((find(notes) as HTMLTextAreaElement).value).toBe("Updated notes");
+});
+
+it("protects the next paste after a finished review", async () => {
+  await open("memory");
+  const paste = '[data-testid="learn-about-me"] textarea[placeholder]';
+  await type(paste, "Short answers");
+  const review = Array.from(document.querySelectorAll("button")).find(item => item.textContent === "Review what it found")!;
+  await act(async () => review.click());
+  await click('[data-lam-status="waiting"] button:last-child');
+  await ready('[data-lam-status="skipped"]');
+  const field = await type(paste, "Another preference");
+  await click("[data-settings-back]");
+  expect(!!find(keep)).toBe(true);
+  await click(keep);
+  expect([field.isConnected, field.value]).toEqual([true, "Another preference"]);
+  await type(paste, "Short answers");
+  await click("[data-settings-back]");
+  expect(!!find("[data-settings-frame]")).toBe(false);
+});
+
+it.each([
+  ['[aria-label="Your name"]', "New name", "/api/config"],
+  ['input[data-setting-control="time-zone-heading"]', "Europe/Paris", "/api/owner/timezone"],
+])("still saves %s when moving to another field", async (selector, value, path) => {
+  await open("general");
+  const field = await type(selector, value);
+  await act(async () => { field.focus(); find('[aria-label="Your email"]')!.focus(); });
+  expect(puts.filter(item => item === path)).toHaveLength(1);
+});
+
+it.each([
+  ["rules", '[data-settings-page="rules"] textarea'],
+  ["general", 'textarea[aria-label="About me"]'],
+  ["general", '[aria-label="Your name"]'],
+] as const)("a preload failure leaves %s typing in %s alone", async (page, selector) => {
+  const { installChunkReload } = await import("@/lib/chunk-reload");
+  const reload = vi.fn(), setItem = vi.fn();
+  const stop = installChunkReload({ target: window, storage: () => ({ getItem: () => null, setItem }), reload, now: Date.now });
+  const fail = () => window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+  try {
+    await open(page);
+    const field = await type(selector, "Part way through");
+    expect(fail()).toBe(true);
+    await settle();
+    expect([reload.mock.calls.length, setItem.mock.calls.length]).toEqual([0, 0]);
+    expect(field.value).toBe("Part way through");
+    await click("[data-settings-back]");
+    await click(leave);
+    expect(fail()).toBe(true);
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  } finally { stop(); }
+});
+
+it.each(["companion", "skills"] as const)("recovers from a failed %s import with House rules intact", async page => {
+  const { SETTINGS_V10_PAGE_LOADERS } = await import("./page-registry");
+  const load = vi.spyOn(SETTINGS_V10_PAGE_LOADERS, page).mockRejectedValueOnce(new Error("Failed to fetch dynamically imported module"));
+  const rules = '[data-settings-page="rules"] textarea';
+  await open("rules");
+  await type(rules, "Part way through");
+  await click(`button[data-settings-section="${page}"]`);
+  const retry = `[data-settings-page="${page}"] [role="alert"] button`;
+  await ready(retry);
+  expect(find(retry)!.textContent).toBe("Try again");
+  if (page === "companion") {
+    await click(retry);
+    expect(load).toHaveBeenCalledTimes(2);
+    await ready("#companion-heading");
+    expect(!!find(retry)).toBe(false);
+  }
+  await click('button[data-settings-section="rules"]');
+  await ready(rules);
+  expect((find(rules) as HTMLTextAreaElement).value).toBe("Part way through");
+  expect(!!find('[data-settings-page="rules"] [role="alert"] button')).toBe(false);
+});
+
+
+it.each(["s3", "sftp"])("protects the hidden %s draft until reverted", async kind => {
+  const folder = await changeDestination();
+  const select = async (value: string) => {
+    const where = Array.from(document.querySelectorAll("#backup-offsite-details button")).find(item => item.textContent === "Where")!;
+    await act(async () => (where as HTMLButtonElement).click());
+    await click(`input[name="offsite-kind"][value="${value}"]`);
+    await click("#backup-offsite-details fieldset + button");
+  };
+  const other = kind === "s3" ? "sftp" : "s3";
+  const field = kind === "s3" ? '#backup-offsite-details input[type="password"]' : folder;
+  if (kind === "s3") await select(kind);
+  await type(field, "edited");
+  await select(other);
+  await click("[data-settings-back]");
+  expect(!!find(keep)).toBe(true);
+  await click(keep);
+  await select(kind);
+  expect((find(field) as HTMLInputElement).value).toBe("edited");
+  await type(field, kind === "s3" ? "" : "copies");
+  await select(other);
+  await click("[data-settings-back]");
+  expect(find("[data-settings-frame]")).toBeNull();
+});
+
+it("protects pinning the computer zone until saved", async () => {
+  await open("general");
+  const zone = 'input[data-setting-control="time-zone-heading"]';
+  await type(zone, "U");
+  const field = await type(zone, "UTC");
+  await act(async () => { field.focus(); find("[data-settings-back]")!.focus(); });
+  await click("[data-settings-back]");
+  expect([!!find(keep), puts.includes("/api/owner/timezone")]).toEqual([true, false]);
+  await click(keep);
+  press("Enter", field);
+  await settle();
+  expect(puts.filter(path => path === "/api/owner/timezone")).toHaveLength(1);
+  await click("[data-settings-back]");
+  expect(find("[data-settings-frame]")).toBeNull();
+});
+
+const openWindow = async () => {
+  localStorage.setItem(SETTINGS_FRAME_KEY, "off");
+  await act(async () => store.dispatch({ type: "toggleAppSettings", open: true, section: "general" }));
+  await ready(".settings-dialog");
+};
+
+it.each(["window", "frame"])("profile Enter in the %s", async surface => {
+  if (surface === "window") await openWindow();
+  else await open("general");
+  const field = await type('[aria-label="Your name"]', "Updated");
+  await act(async () => field.focus());
+  press("Enter", field);
+  await settle();
+  expect(puts.filter(path => path === "/api/config")).toHaveLength(surface === "window" ? 0 : 1);
+  if (surface === "window") {
+    await act(async () => field.blur());
+    expect(puts.filter(path => path === "/api/config")).toHaveLength(1);
+  }
+});
+
+it.each([
+  ["window", "success"], ["window", "failure"], ["frame", "success"], ["frame", "failure"],
+])("refreshes Teams in the %s after %s", async (surface, initial) => {
+  if (surface === "window") localStorage.setItem(SETTINGS_FRAME_KEY, "off");
+  if (initial === "failure") teamName = null;
+  await act(async () => store.dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "teams" } }));
+  await ready(surface === "window" ? ".settings-dialog" : "[data-settings-frame]");
+  const panel = "#bot-setting-teams";
+  const notes = 'textarea[aria-labelledby="teams-general-notes"]';
+  await vi.waitFor(async () => {
+    await settle();
+    expect(find(panel)?.textContent).toContain(initial === "success" ? "home team is Team." : "Teams unavailable");
+  });
+  if (initial === "success") await type(notes, "My changes");
+  const section = async (label: string) => {
+    const menu = Array.from(document.querySelectorAll<HTMLElement>("[data-bot-settings-pane] nav button"));
+    await act(async () => menu.find(item => item.textContent === label)!.click());
+  };
+  await section("History");
+  teamName = "Updated";
+  await section("Teams");
+  await settle();
+  expect(find(panel)?.textContent).toContain("home team is Updated.");
+  expect(find(panel)?.textContent).not.toContain("Teams unavailable");
+  expect((find(notes) as HTMLTextAreaElement).value).toBe(surface === "frame" && initial === "success" ? "My changes" : "Notes");
+});
+
+it.each(['[aria-label="Your name"]', 'textarea[aria-label="About me"]'])("window reload after preload failure respects shared drafts in %s", async selector => {
+  const { installChunkReload } = await import("@/lib/chunk-reload");
+  await openWindow();
+  await type(selector, "Part way through");
+  const reload = vi.fn(), setItem = vi.fn();
+  const stop = installChunkReload({ target: window, storage: () => ({ getItem: () => null, setItem }), reload, now: Date.now });
+  try {
+    const fail = () => window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(fail()).toBe(true);
+    if (selector.startsWith("textarea")) {
+      await settle();
+      expect([reload.mock.calls.length, setItem.mock.calls.length]).toEqual([0, 0]);
+      expect((find(selector) as HTMLTextAreaElement).value).toBe("Part way through");
+      await type(selector, "<table></table>");
+      expect(fail()).toBe(true);
+    }
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    expect(setItem.mock.calls).toEqual([
+      [expect.stringMatching(/^murage-chunk-reload-chat:/), bot.id],
+      ["murage-chunk-reload-at", expect.stringMatching(/^\d+$/)],
+    ]);
+  } finally { stop(); }
+});
+
+it("window retry reloads only after unsaved words are reverted", async () => {
+  await openWindow();
+  await type('textarea[aria-label="About me"]', "Part way through");
+  const panel = gate(), reload = vi.fn();
+  const { container } = mount(createElement(LazyBoundary, {
+    inline: true, onRetry: panel.retry, reload,
+    children: createElement(Suspense, null, createElement(panel.Component)),
+  }));
+  await panel.rejectChunk();
+  await act(async () => container.querySelector("button")!.click());
+  await settle();
+  expect(reload).not.toHaveBeenCalled();
+  expect((find('textarea[aria-label="About me"]') as HTMLTextAreaElement).value).toBe("Part way through");
+  await type('textarea[aria-label="About me"]', "<table></table>");
+  await act(async () => container.querySelector("button")!.click());
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
 });

@@ -20,7 +20,10 @@ vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }),
   useStoreSelector: <T,>(select: (state: typeof initialState) => T) => select(fixture.state),
-  api: vi.fn(async () => { throw new Error("No network in the v10 shell fixture"); }),
+  api: vi.fn(async (path: string) => {
+    if (path === "/api/flux-connection") return { configured: false, revision: "fixture", conflict: false, choices: [] };
+    throw new Error("No network in the v10 shell fixture");
+  }),
 }));
 vi.mock("@/lib/use-surface", () => ({ useSurfaceState: () => ({ desktop: fixture.desktop, confirmed: true }), useDesktopSurface: () => fixture.desktop }));
 // A Cloud home window (W5): the shell reads the page's origin, the fixture answers it.
@@ -50,10 +53,10 @@ beforeEach(() => {
   setSettingsMode("advanced");
   fixture.desktop = true;
   fixture.cloud = false;
-  fixture.state = { ...initialState, bots: [{ id: "fixture-nova", name: "Nova" }] as never, appSettingsOpen: true };
+  fixture.state = { ...initialState, bots: [{ id: "fixture-nova", name: "Nova", modelSelection: { instanceId: "none", model: "none" } }] as never, appSettingsOpen: true };
   fixture.dispatch.mockImplementation((action) => { fixture.state = reducer(fixture.state, action); });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); localStorage.clear(); resetSettingsModeForTest(); });
+afterEach(() => { cleanup(); Reflect.deleteProperty(window, "muragebox"); vi.clearAllMocks(); localStorage.clear(); resetSettingsModeForTest(); });
 
 const shell = () => h(LazyOverlay, { name: "settings", kind: "window", covers: "always", onDismiss: vi.fn(), onRetry: vi.fn() }, h(SettingsModal));
 const railEntry = (id: string) => document.querySelector<HTMLButtonElement>(`[data-settings-section="${id}"]`);
@@ -65,18 +68,19 @@ async function open(section: string) {
   await redraw();
 }
 
-describe("W1 the rail is the 17 pages, none of 1.0.23's controls lost", () => {
+describe("W1 the rail is the 22 pages, none of 1.0.23's controls lost", () => {
   // The first card each page draws (its anchor is the card's heading id): present only when the page mounted with its content.
   const FIRST_CARD: Partial<Record<SettingsPage, string>> = {
     calls: "calls-settings-title", webSearch: "image-settings-heading", messaging: "telegram-settings-title", rules: "house-rules-heading",
-    connections: "connections-heading", models: "models-heading", general: "advanced-mode-heading", skills: "skill-recorder-heading",
+    connections: "connections-heading", models: "flux-router-key", subscriptions: "signin-heading", providers: "models-heading", engines: "engines-heading", localModels: "local-models-heading", whoPays: "who-pays-heading", general: "profile-heading", skills: "skill-recorder-heading",
   };
   // Written out, not read from the registry: the rail is the promise (id and the name the owner sees).
   const RAIL: ReadonlyArray<readonly [SettingsPage, string]> = [
-    ["overview", "Overview"], ["models", "Models & engines"], ["webSearch", "Search, images and dictation"], ["usage", "Usage"], ["tools", "Tools"],
+    ["overview", "Overview"], ["models", "Flux Router"], ["subscriptions", "AI subscriptions"], ["providers", "API keys"], ["engines", "Engines"],
+    ["localModels", "Local models"], ["whoPays", "Who pays"], ["usage", "Usage and cost"], ["webSearch", "Search, images and dictation"], ["tools", "Tools"],
     ["connections", "Connected apps"], ["computer", "Computer & browser"], ["messaging", "Messaging apps"], ["calls", "Calls"],
     ["companion", "Phone and other devices"], ["bots", "Bots"], ["rules", "How every bot behaves"], ["skills", "Skills"], ["memory", "Memory"],
-    ["general", "General"], ["backups", "Backups"], ["about", "About & help"],
+    ["general", "General"], ["backups", "Backups & storage"], ["about", "About & help"],
   ];
   it.each(RAIL)("%s has a rail entry named %s, and opening it mounts its page", async (id, name) => {
     mount(shell());
@@ -113,11 +117,11 @@ describe("W1 the rail is the 17 pages, none of 1.0.23's controls lost", () => {
     ["memory.import", "memory", "memory-import-heading"], ["memory.mode", "memory", "memory-mode-heading"],
     ["memory.connection", "memory", "memory-connection-heading"], ["memory.audience", "memory", "memory-audience-heading"],
     ["memory.procedures", "memory", "memory-procedures-heading"], ["memory.reindex", "memory", "memory-reindex-heading"],
-    ["memory.health", "memory", "memory-health-heading"], ["models.providers", "models", "models-heading"],
-    ["models.engines", "models", "engines-heading"], ["models.paste-keys", "models", "paste-any-keys"],
-    ["models.existing-keys", "models", "existing-keys-heading"], ["models.catalogs", "models", "model-catalogs-heading"],
-    ["models.local-servers", "models", "local-models-heading"], ["models.claude-accounts", "models", "claude-accounts-heading"],
-    ["botDefaults.new-bot-effort", "models", "new-bot-effort-heading"], ["models.command-lines", "models", "engine-command-lines-heading"],
+    ["memory.health", "memory", "memory-health-heading"], ["models.providers", "providers", "models-heading"],
+    ["models.engines", "engines", "engines-heading"], ["models.paste-keys", "providers", "paste-any-keys"],
+    ["models.existing-keys", "providers", "existing-keys-heading"], ["models.catalogs", "engines", "model-catalogs-heading"],
+    ["models.local-servers", "localModels", "local-models-heading"], ["models.claude-accounts", "subscriptions", "claude-accounts-heading"],
+    ["botDefaults.new-bot-effort", "whoPays", "new-bot-effort-heading"], ["models.command-lines", "engines", "engine-command-lines-heading"],
     ["webSearch.search", "webSearch", "search-settings-heading"], ["webSearch.images", "webSearch", "image-settings-heading"],
     ["webSearch.voice", "webSearch", "voice-settings-heading"], ["webSearch.provider-keys", "webSearch", "search-keys-heading"],
     ["webSearch.daily-check", "webSearch", "image-daily-check-heading"], ["webSearch.voice-key", "webSearch", "voice-key-heading"],
@@ -148,6 +152,10 @@ describe("W1 the rail is the 17 pages, none of 1.0.23's controls lost", () => {
   const NEEDS_APP_BRIDGE = new Set(["about.version", "about.diagnostics"]);
   const v10PageOf = (id: string, page: string): SettingsPage => (id.startsWith("channels.") ? "messaging" : page === "botDefaults" ? "rules" : page) as SettingsPage;
   it.each(CARDS_1023.filter(([id]) => signalSettingsEnabled || id !== "channels.signal"))("card %s (1.0.23 page %s) renders on its v10 page", async (id, page, anchor) => {
+    if (id === "webSearch.voice-key") {
+      fixture.state = { ...fixture.state, config: { tts: { routes: { transcribe: null } } } as never };
+      Object.defineProperty(window, "muragebox", { configurable: true, value: { transcription: { status: async () => ({ configured: true }) } } });
+    }
     mount(shell());
     await settle();
     const target = v10PageOf(id, page);
@@ -163,7 +171,7 @@ describe("W1 the rail is the 17 pages, none of 1.0.23's controls lost", () => {
     // controls come from the desktop app's own bridge (about-rows.tsx:51 exportDiagnostics, :215 updater), absent in any browser window.
     if (!NEEDS_APP_BRIDGE.has(id)) expect(document.getElementById(anchor)!.querySelector('[data-settings-stub="other-surface"]'), `${id} is a stub on this computer`).toBeNull();
   }, 30_000);
-  it("the rail has exactly those 17 entries", async () => {
+  it("the rail has exactly those 22 entries", async () => {
     mount(shell());
     await settle();
     expect([...document.querySelectorAll<HTMLElement>("[data-settings-section]")].map((el) => el.dataset.settingsSection).sort()).toEqual(RAIL.map(([id]) => id).sort());
@@ -173,7 +181,7 @@ describe("W1 the rail is the 17 pages, none of 1.0.23's controls lost", () => {
 describe("W2 every old id lands on the page and card that hold its controls", () => {
   // Written out, not read from SECTION_ALIASES: the table is the promise (the first five rows changed in v10, the rest are controls).
   const PAGE_OF: Record<string, [SettingsPage, string | null]> = {
-    providers: ["models", "models-heading"], engines: ["models", "engines-heading"], botDefaults: ["rules", null],
+    botDefaults: ["rules", null],
     houseRules: ["rules", "house-rules-heading"], channels: ["messaging", "telegram-settings-title"],
     aboutMe: ["general", "about-me-heading"], images: ["webSearch", "image-settings-heading"], voice: ["webSearch", "voice-settings-heading"],
     experimental: ["skills", "skill-recorder-heading"], storage: ["backups", "storage-heading"],
@@ -194,7 +202,15 @@ describe("W2 every old id lands on the page and card that hold its controls", ()
     await open(page);
     expect(current(), page).toBe(page);
   });
-  it.each([["providers", "models", "models-heading"], ["engines", "models", "engines-heading"], ["botDefaults", "rules", null], ["houseRules", "rules", "house-rules-heading"], ["channels", "messaging", "telegram-settings-title"]] as const)("the changed row %s is %s", (alias, page, anchor) => {
+  it.each([["providers", "models-heading"], ["engines", "engines-heading"]])("opens %s directly and from an old anchor", async (page, anchor) => {
+    await open(page);
+    expect(current()).toBe(page);
+    await act(async () => fixture.dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor }));
+    await redraw();
+    await vi.waitFor(() => expect(document.getElementById(anchor)?.contains(document.activeElement)).toBe(true));
+    expect(fixture.state.appSettingsSection).toBe(page);
+  });
+  it.each([["botDefaults", "rules", null], ["houseRules", "rules", "house-rules-heading"], ["channels", "messaging", "telegram-settings-title"]] as const)("the changed row %s is %s", (alias, page, anchor) => {
     expect(SECTION_ALIASES[alias as keyof typeof SECTION_ALIASES]).toEqual({ section: page, anchor });
   });
 });

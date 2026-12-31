@@ -24,6 +24,7 @@ import { SETTINGS_CARDS, cardLabel, cardNameWords } from "./settings-card-regist
 import { SETTINGS_EXPLAINERS, SETTINGS_INDEX, type ExplainerIndexEntry, type SettingsIndexEntry } from "./settings-index";
 import { findStem, findTokens, queryTokens, withinOneEdit } from "./palette-rank";
 import { t } from "./i18n";
+import "./settings-copy";
 import { BOT_SETTINGS_SECTIONS, botSettingsSectionLabel, botSettingsSectionWords } from "@/components/bot-settings-sections";
 import {
   SETTINGS_SECTIONS,

@@ -35,7 +35,7 @@ beforeEach(() => {
 const saved = (scope?: string) => localStorage.setItem("murage-connected-apps", JSON.stringify({ at: 1, ...(scope ? { scope } : {}), services: { gmail: { connected: true, accounts: [{ id: "acct-a1", status: "ACTIVE" }] } } }));
 /** The owner's own Refresh: the panel asks the server for the checked list. */
 async function ask() {
-  const button = [...document.querySelectorAll("button")].find(node => /Refresh connections/.test(node.textContent ?? ""));
+  const button = document.querySelector<HTMLButtonElement>('button[data-setting-control="connections-heading"]');
   expect(button).toBeTruthy();
   act(() => button!.click());
   await settle();

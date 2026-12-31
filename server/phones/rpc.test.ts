@@ -9,6 +9,7 @@ import { PhoneRegistry, initializePhones } from "./registry.ts";
 import { PHONE_COPY } from "./copy.ts";
 import { offeredPhoneTools, phoneRpc, type PhoneRpcDeps } from "./rpc.ts";
 import type { PhoneApps } from "../../shared/phone-apps.ts";
+import type { PhoneToolName } from "../../shared/phone-jobs-contract.ts";
 
 const fx = JSON.parse(readFileSync(new URL("../../apps/mobile/contract/phone-jobs.json", import.meta.url), "utf8"));
 const DEVICE = "11111111-1111-4111-8111-111111111111";
@@ -119,12 +120,33 @@ describe("phoneRpc", () => {
     expect((await phoneRpc(claim(), { tool: "phone_location_get", args: { precision: "approximate" } }, grantLow.deps)).ok).toBe(true);
   });
 
-  it("answers invalid_args with no mark and no job when the arguments fail the action schema", async () => {
-    for (const args of [{}, { start: "tomorrow", end: "later" }, { ...READ.args, extra: 1 }, null, "text"]) {
-      const r = rig();
-      const out = await phoneRpc(claim(), { tool: "phone_calendar_read", args }, r.deps);
-      expect(out, JSON.stringify(args)).toMatchObject({ ok: false, code: "invalid_args", text: PHONE_COPY.invalidArgs });
+  it.each<[string, PhoneToolName, unknown, string]>([
+    ["wrong type", READ.tool, { ...READ.args, limit: "17" }, "limit"],
+    ["missing end", READ.tool, { start: READ.args.start }, "end"],
+    ["missing both times", READ.tool, {}, "start, end"],
+    ["two invalid times", READ.tool, { start: "tomorrow", end: "later" }, "start, end"],
+    ["extra field", READ.tool, { ...READ.args, extra: 1 }, "unknown field"],
+    ["missing and unknown fields", READ.tool, { start: READ.args.start, finish: READ.args.end }, "end, unknown field"],
+    ["private key and another tool's field", READ.tool, { ...READ.args, "private appointment": 1, title: "lunch" }, "unknown field"],
+    ["invalid recipients", "phone_text_compose", { to: ["one", null, 2], body: "private message" }, "to"],
+    ["private values", "phone_text_compose", { to: ["private recipient"], body: { draft: "private draft" } }, "body"],
+    ["reversed range", READ.tool, { start: READ.args.end, end: READ.args.start }, ""],
+    ["null arguments", READ.tool, null, ""],
+    ["text arguments", READ.tool, "text", ""],
+  ])("returns and logs only the invalid fields without starting a job for %s", async (_case, tool, args, fields) => {
+    const r = rig({ grant: { calendar: "read", messages: "compose" } });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const out = await phoneRpc(claim(), { tool, args }, r.deps);
+      const suffix = fields ? ` (${fields})` : "";
+      expect({ out, warnings: warn.mock.calls }).toEqual({
+        out: { ok: false, code: "invalid_args", text: PHONE_COPY.invalidArgs + suffix },
+        warnings: [[`[phone] call refused: invalid_args${suffix}`]],
+      });
+      expect(r.lines).toEqual([]);
       expect(r.marks).toEqual([]); expect(r.request).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
     }
   });
 
@@ -178,10 +200,10 @@ describe("only the owner's private chat, and one line when nobody answered (PHON
     const out = await phoneRpc(claim(), READ, r.deps);
     expect(out).toEqual({ ok: false, code: "timeout", text: PHONE_COPY.mayHaveRun });
   });
-  it("nobody answered: one owner line, by whether the phone had taken it; nothing else posts one", async () => {
+  it("the call posts a timeout line only before the phone takes the request", async () => {
     const lineFor = async (outcome: unknown, change?: (r: Rig) => void) => { const r = rig({ outcome }); if (change) { r.deps.jobs = { request: () => ({ operationId: "op", outcome: Promise.resolve().then(() => { change(r); return outcome; }) }) } as any; } await phoneRpc(claim(), READ, r.deps); return r.lines; };
     expect(await lineFor({ kind: "did_not_run", line: "x", reason: "timeout" })).toEqual(["thread: Your phone didn't answer in time, so nothing was done. Ask again with Murage open on your phone."]);
-    expect(await lineFor({ kind: "may_have_run", line: "x", reason: "timeout" })).toEqual(["thread: Your phone started this but didn't report back. Check your phone before asking again."]);
+    expect(await lineFor({ kind: "may_have_run", line: "x", reason: "timeout" })).toEqual([]);
     for (const outcome of [{ kind: "declined", line: "x" }, { kind: "did_not_run", line: "x" }, { kind: "may_have_run", line: "x" }, undefined]) expect(await lineFor(outcome)).toEqual([]);
     expect(await lineFor({ kind: "did_not_run", line: "x", reason: "timeout" }, (r) => { r.privateChat.value = false; })).toEqual([]);
   });

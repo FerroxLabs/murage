@@ -613,6 +613,7 @@ export function FirstRunFluxCard({ settled, bot }: { settled: boolean; bot?: Bot
       </div>
       <FirstRunLine>{allowanceUsed ? copy.allowanceLead : fluxRecommendation(view)}</FirstRunLine>
 
+      <FirstRunLine>{copy.memory}</FirstRunLine>
       {offerSignin && (
         <>
           <FirstRunFluxMain disabled={busy} onClick={signIn}>
@@ -658,7 +659,7 @@ export function FirstRunFluxCard({ settled, bot }: { settled: boolean; bot?: Bot
           {/* One primary action, on the right; the secondary and the ghost
               before it, in the same order on every surface. */}
           <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
-            <button type="button" disabled={busy} onClick={notNowPressed} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
+            <button type="button" disabled={busy || !view} onClick={notNowPressed} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
               {dismissLabel}
             </button>
             <button

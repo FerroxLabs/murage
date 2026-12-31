@@ -162,10 +162,35 @@ it("Simple keeps the version, the update, What's new and the way back, and says 
   expect(page.box.querySelector("#previous-version-heading")).not.toBeNull();
   for (const id of ["health-heading", "diagnostics-heading", "announcements-heading"]) expect(page.box.querySelector(`#${id}`), id).toBeNull();
   expect(page.text()).toContain("Advanced");
+  await press("Advanced settings");
+  expect(page.box.querySelector("#health-heading")).not.toBeNull();
+  await press("Advanced settings");
+  expect(page.box.querySelector("#health-heading")).toBeNull();
 });
 
 it("R3 a Cloud-paired phone is not the computer", async () => {
   surface.computer = false;
   const page = await open({});
   expect(page.box.querySelector("[data-about-help]")).toBeNull();
+});
+
+const build = vi.hoisted(() => ({ revision: null as string | null }));
+vi.mock("@/lib/source-code", async load => ({
+  ...await load<object>(), get BUILD_COMMIT() { return build.revision; },
+}));
+it.each(["on", "off"])("identifies and copies two builds of the running version, page %s", async flag => {
+  localStorage.setItem(SETTINGS_PAGE_SWITCH, flag);
+  try {
+    for (const short of ["acb1234", "bed4567"]) {
+      build.revision = short.padEnd(40, "0");
+      const copyText = vi.fn(async () => true);
+      const page = await open({ mode: "simple", bridge: { copyText } });
+      await press("Copy version");
+      expect({ shown: page.text(), copied: copyText.mock.calls[0]?.join("") }).toEqual({
+        shown: expect.stringContaining(APP_VERSION + " (" + short + ")"),
+        copied: expect.stringContaining(APP_VERSION + " (" + short + ")"),
+      });
+      cleanup();
+    }
+  } finally { build.revision = null; }
 });

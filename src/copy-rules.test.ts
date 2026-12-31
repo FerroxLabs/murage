@@ -36,7 +36,7 @@ const SAFE_WORDS = /\bsaf(?:e|ely|ety)\b(?!-area)/i;
 // included, is a sentence.
 const UNSAFE_WORD = /\bunsafe\b/i;
 const CSP_KEYWORD = /'(?:wasm-)?unsafe-[a-z-]+'/g;
-const SAFE: Rule = { name: "safe, safely, safety or unsafe", pattern: { test: (text: string) => SAFE_WORDS.test(text) || (!/^[a-z0-9._-]+$/.test(text.trim()) && UNSAFE_WORD.test(text.replace(CSP_KEYWORD, ""))) } as RegExp };
+const SAFE: Rule = { name: "safe, safely, safety or unsafe", pattern: { test: (text: string) => SAFE_WORDS.test(text.replace(/\bmotion-safe:(?=[\w-])/g, "")) || (!/^[a-z0-9._-]+$/.test(text.trim()) && UNSAFE_WORD.test(text.replace(CSP_KEYWORD, ""))) } as RegExp };
 // On-screen text (JSX) has no codes: any "unsafe" there is held.
 const SHOWN_SAFE: Rule = { name: "safe, safely, safety or unsafe", pattern: { test: (text: string) => SAFE_WORDS.test(text) || UNSAFE_WORD.test(text) } as RegExp };
 const SERVICE: Rule = { name: "the connection service's name", pattern: /\bComposio\b/ };
@@ -72,6 +72,12 @@ function isQuiet(node: ts.Node, terminal = false): boolean {
       if (/^(?:cn|clsx|classNames)$|^RegExp$|^require$/.test(callee)) return true;
       // text being searched for or split on is read, not shown
       if (/\.(?:indexOf|lastIndexOf|includes|split|startsWith|endsWith|replace|replaceAll)$/.test(callee) && at.arguments[0] === child) return true;
+      // These argument slots take a setup step or reason. The buttons render separate labels.
+      if (ts.isStringLiteral(node) && node.text === "paid" && (child === node || ts.isConditionalExpression(child) && (child.whenTrue === node || child.whenFalse === node))) {
+        const file = rel(node.getSourceFile().fileName);
+        if (file === "src/components/EmberStart.tsx" && (callee === "finish" && at.arguments[0] === child || callee === "startConnect" && at.arguments[1] === child)) return true;
+        if (file === "src/components/StartConnectCard.tsx" && callee === "move" && at.arguments[0] === child) return true;
+      }
       // a catalogue key: the catalogue's own values are checked below
       if (callee === "word" && at.arguments[0] === node && ts.isStringLiteral(node) && node.text === "bills"
         && at.arguments.length === 2 && rel(node.getSourceFile().fileName) === "src/components/ModelPickerDialog.tsx") {
@@ -324,6 +330,21 @@ for (const [key, file, review] of [
   ["settings.images.mayDiffer", "en.json", "2026-12-29-folder-picture-notices-12eab14cbbe6"],
   ["signInWindow.billing", "en.json", "2026-12-29-desktop-signin-window-cdff9f381ac6"],
   ["ux.face-picker.bills", "en-ux/face-picker.json", "2026-12-28-facelift-copy-38912cf6ce80"],
+  ["ux.l2a.today.runCost.api", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.paidDay", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.apiMixed", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.notInTotal", "en.json", "2026-12-30-routine-cost-total-1029-9afe57907bbe"],
+  ["ux.l2a.today.runCost.notInTotalOne", "en.json", "2026-12-30-routine-cost-total-1029-9afe57907bbe"],
+  ["ux.l2a.today.runCost.partlyInTotal", "en.json", "2026-12-30-routine-cost-partly-1029-22e02ed9813b"],
+  ["ux.l2a.today.runCost.partlyInTotalOne", "en.json", "2026-12-30-routine-cost-partly-1029-22e02ed9813b"],
+  ["ux.l2a.today.runCost.cannotTell", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.apiUnknown", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.apiPrice", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.paid", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.compare", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.explainApi", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["ux.l2a.today.runCost.explainExtra", "en.json", "2026-12-30-routine-cost-1029-363917ac8548"],
+  ["slik.limitHeld", "en.json", "2026-12-29-waitlimit-1029-ba06a6de7f9b"],
 ]) {
   const { strings } = JSON.parse(readFileSync(join(ROOT, "src/locales/copy-lint/reviews", review + ".json"), "utf8"));
   for (const locale of ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {
@@ -467,6 +488,17 @@ describe("product copy rules", () => {
     expect(copyStrings("other.tsx", 'word("bills", { name })').map(entry => entry.text)).toEqual(["bills"]);
   });
 
+  it("distinguishes setup navigation from visible prices and message text", () => {
+    const start = join(ROOT, "src/components/EmberStart.tsx");
+    const card = join(ROOT, "src/components/StartConnectCard.tsx");
+    const prices = (file: string, sample: string) => copyStrings(file, sample).map(entry => entry.text).filter(text => PRICE.pattern.test(text));
+    expect(prices(start, 'finish("paid"); startConnect({}, ok ? "paid" : "ready");')).toEqual([]);
+    expect(prices(card, 'move("paid"); move(ok ? "flux" : "paid");')).toEqual([]);
+    expect(prices(start, 'startConnect({ text: "paid" }, "ready");')).toEqual(["paid"]);
+    expect(prices(card, '<p>paid</p>; move("price");')).toEqual(["paid", "price"]);
+    expect(prices("other.tsx", 'move("paid");')).toEqual(["paid"]);
+  });
+
   it("shows each payment warning exactly as reviewed in every language, without raw errors", () => {
     for (const [file, warnings] of PAYMENT_WARNINGS) {
       const catalogue = JSON.parse(readFileSync(join(ROOT, file), "utf8"));
@@ -528,9 +560,9 @@ describe("product copy rules", () => {
   });
 
   it("the safe rule holds unsafe in a sentence, and not a status code or a CSP keyword", () => {
-    for (const text of ["The file location is unsafe or changed.", "Unsafe package bot addition", "unsafe support file", "The companion origin directory is unsafe", "Keep it safe", "This is an unsafe-looking file.", "This file is UNSAFE.", "This is SAFE."])
+    for (const text of ["The file location is unsafe or changed.", "Unsafe package bot addition", "unsafe support file", "The companion origin directory is unsafe", "Keep it safe", "This is an unsafe-looking file.", "This file is UNSAFE.", "This is SAFE.", "motion-safe:transition-none Keep it safe."])
       expect(SAFE.pattern.test(text), text).toBe(true);
-    for (const text of ["unsafe", "unsafe-driver-owner", "style-src 'self' 'unsafe-inline'", "pb-[env(safe-area-inset-bottom)]"])
+    for (const text of ["unsafe", "unsafe-driver-owner", "style-src 'self' 'unsafe-inline'", "pb-[env(safe-area-inset-bottom)]", "motion-safe:active:before:scale-[calc(1/.98)]"])
       expect(SAFE.pattern.test(text), text).toBe(false);
   });
 

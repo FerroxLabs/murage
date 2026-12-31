@@ -16,7 +16,7 @@ entries:
       No money cap per bot. Watch Usage, give a project a work budget, or keep the bot on Ask so it
       checks with you first.
     ask_your_bot: Ask your bot to set up a weekly routine that reminds you to review Usage.
-    settings_path: Settings → Usage → This month by bot
+    settings_path: Settings → Usage and cost → This month by bot
     platforms: [all]
     engines: [all]
     anchors:
@@ -39,7 +39,7 @@ entries:
       Readings are available when Codex reports them. Other engines and Murage Cloud may
       show no reading. A reset time does not confirm that more use is available.
     ask_your_bot: Ask your bot to remind you to check your engine account when no reading is available.
-    settings_path: Settings → Usage
+    settings_path: Settings → Usage and cost
     platforms: [all]
     engines: [codex]
     anchors:

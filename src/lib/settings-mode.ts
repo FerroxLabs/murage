@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Advanced mode (SETTINGS-LOCKED-1019.md 2.5): one switch for the whole of Settings. Off is Simple, the default for a
-// new install; On shows every page and every card. A person flips it on General's first card; every "Set in Advanced"
-// line and every search or link that lands on an Advanced-only control flips it on for them (nothing is unreachable).
+// new install. Navigation reveals a destination without changing this preference.
 //
 // A per-device choice kept in this browser or window, like the sidebar density (lib/sidebar-preferences.ts); never read
 // on the first paint. An upgrader who had opened one of the old Advanced folds starts in Advanced: the fold's first

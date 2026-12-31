@@ -90,12 +90,14 @@ describe("GH18 Settings destination", () => {
   });
   it("gh18_search_opens_advanced_anchor_via_real_opener", async () => {
     await render(); await open();
-    expect(settingsMode()).toBe("advanced"); expect(state.settingsBotId).toBe(bots[1].id);
+    expect(settingsMode()).toBe("simple"); expect(state.settingsBotId).toBe(bots[1].id);
     const target = document.getElementById(anchor); expect(target).not.toBeNull();
+    expect(localStorage.getItem("murage.settings.mode")).toBe("simple");
     expect(document.activeElement).toBe(target); expect(target?.classList.contains("ring-accent")).toBe(true);
     expect(state.botSettingsIntent).toBeNull();
     await render();
     expect(state.botSettingsIntent).toBeNull();
+    expect(document.getElementById(anchor)).toBe(target);
   });
   it("gh18_back_restores_simple_mode_and_bot", async () => {
     await render(); await open();

@@ -1,5 +1,9 @@
 import { chatAnswers } from "../testing/flux-turn-answers.ts";
 // control: legacy cases retain their original assertions unless individually labelled red-at-4df086541 below.
+import { GrokDriver } from "./grok.ts";
+import { MinimaxDriver } from "./minimax.ts";
+import { OpenAICompatDriver } from "./openai-compat.ts";
+import { creditAnswers } from "../testing/flux-credit-answers.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 // Shared OpenAI chat-completions stream runtime (A3). A streamed reply is a
@@ -140,6 +144,32 @@ describe("createOpenAIChatRuntime stream contract", () => {
     instances.push(instance);
     return instance;
   };
+
+  for (const driver of [GrokDriver, MinimaxDriver, OpenAICompatDriver]) {
+    it.each(creditAnswers)(`Flux credit ${driver.driverKind} $name`, async ({ name, reason, chat }) => {
+      const headers = name.startsWith("live") ? { "X-Flux-Hold-Reason": reason === "credit" ? "credit_exhausted" : "credit_unresolved" } : undefined;
+      let sent = 0;
+      globalThis.fetch = async (_url, init) => {
+        if (init?.method !== "POST") return Response.json({ data: [] });
+        sent++;
+        return Response.json(chat, { status: 402, headers });
+      };
+      const config = { url: FLUX_URL, apiKeyEnv: "FIXTURE" };
+      const instance = await driver.create({ instanceId: driver.driverKind, displayName: "Fixture", enabled: true,
+        config, environment: { FIXTURE: SECRET, MINIMAX_API_KEY: SECRET } });
+      instances.push(instance);
+      const recorder = recordEvents(instance.adapter);
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "credit", text: "hi" });
+      await recorder.until(e => e.type === "turn.completed");
+      const errors = recorder.events.filter(e => e.type === "runtime.error");
+      expect(errors).toMatchObject([{ fluxDecision: { reason, action: "STOP" } }]);
+      if (reason !== "credit") {
+        expect(errors[0]).not.toHaveProperty("providerError.fluxBudget");
+        expect(errors[0]!.message).not.toMatch(/top up|add credit|billing/i);
+      }
+      expect(sent).toBe(1);
+    });
+  }
 
   it("P2 advertises the browser MCP capability", () => {
     expect(create().adapter.capabilities.browserMcp).toBe(true);

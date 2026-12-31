@@ -1024,7 +1024,7 @@
    }
   ],
   "companion.pairing::Status steps": "no-model-control",
-  "companion.pairing::Revoke {device}": [
+  "companion.pairing::Remove {device}": [
    {
     "dim": "kind",
     "shipped": "button",
@@ -1345,7 +1345,9 @@
     "shipped": true,
     "spec": null
    }
-  ]
+  ],
+  "general.tips::Tips": "no-model-control",
+  "general.tips::Reset tips": "no-model-control"
  },
  "cards": {
   "general.profile": {
@@ -1605,15 +1607,15 @@
     {
      "control": "Keep running when the window closes",
      "kind": "switch",
-     "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = macOS true, else false",
-     "default": null,
-     "source": "src/components/StartupSettings.tsx:8; electron/background-lifecycle.mjs:3-8",
+     "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = on with tray or Dock",
+     "default": true,
+     "source": "src/components/StartupSettings.tsx:9; electron/background-lifecycle.mjs:3-8",
      "modelControl": null
     },
     {
      "control": "Start when I sign in",
      "kind": "switch",
-     "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin",
+     "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin, automatic on first enable or pairing",
      "default": false,
      "source": "src/components/StartupSettings.tsx:13",
      "modelControl": "start-at-login"
@@ -1727,7 +1729,16 @@
   },
   "botDefaults.file-display": {
    "home": "botDefaults.file-display",
-   "controls": [{ "control": "file-display", "kind": "choice", "key": "features.fileDisplay", "default": "summary", "source": "src/components/FileDisplayChoices.tsx", "modelControl": "file-display" }]
+   "controls": [
+    {
+     "control": "file-display",
+     "kind": "choice",
+     "key": "features.fileDisplay",
+     "default": "summary",
+     "source": "src/components/FileDisplayChoices.tsx",
+     "modelControl": "file-display"
+    }
+   ]
   },
   "botDefaults.tool-calls": {
    "home": "botDefaults.tool-calls",
@@ -2744,6 +2755,14 @@
      "default": null,
      "source": "src/components/ModelsSettings.tsx:~195-199",
      "modelControl": null
+    },
+    {
+     "control": "Saved connections and replacement",
+     "kind": "list",
+     "key": "ProviderConnectionMutation.update",
+     "default": null,
+     "source": "src/components/ModelsSettings.tsx",
+     "modelControl": "saved-keys"
     }
    ]
   },
@@ -4243,7 +4262,7 @@
      "modelControl": "devices"
     },
     {
-     "control": "Revoke {device}",
+     "control": "Remove {device}",
      "kind": "button",
      "key": "muragebox.companion.revoke(deviceId)",
      "default": null,
@@ -4269,9 +4288,9 @@
     {
      "control": "Keep this computer awake while a phone is paired",
      "kind": "switch",
-     "key": "muragebox.companion.keepAwake(enabled)",
-     "default": false,
-     "source": "src/components/KeepAwakeOffer.tsx:15",
+     "key": "muragebox.companion.keepAwake(enabled) with a paired phone",
+     "default": "mains",
+     "source": "src/components/KeepAwakeOffer.tsx:16-24",
      "modelControl": null
     },
     {
@@ -5270,6 +5289,66 @@
      "default": null,
      "source": "src/components/UsageSection.tsx:150",
      "modelControl": "by-routine"
+    }
+   ]
+  },
+  "models.flux": {
+   "home": "models.flux",
+   "controls": [
+    {
+     "control": "Replace Flux Router key",
+     "kind": "button",
+     "key": "FluxConnectionMutation.replace",
+     "default": null,
+     "source": "src/components/FluxRouterConnection.tsx",
+     "modelControl": "replace"
+    }
+   ]
+  },
+  "subscriptions.signin": {
+   "home": "models.accounts",
+   "controls": [
+    {
+     "control": "Sign in to a plan",
+     "kind": "button",
+     "key": "modelSignIn.start",
+     "default": null,
+     "source": "src/components/SubscriptionSignIn.tsx",
+     "modelControl": "plans"
+    }
+   ]
+  },
+  "whoPays.bots": {
+   "home": "models.accounts",
+   "controls": [
+    {
+     "control": "Accounts by bot",
+     "kind": "list",
+     "key": "bot.modelSelection (read only)",
+     "default": null,
+     "source": "src/components/settings/pages/WhoPaysPage.tsx",
+     "modelControl": "saved-keys"
+    }
+   ]
+  },
+  "general.tips": {
+   "home": "general.appearance",
+   "controls": [
+    {
+     "control": "Tips",
+     "kind": "switch",
+     "key": "localStorage murage.tips.level",
+     "default": "on",
+     "source": "src/components/settings/rows/GeneralRows.tsx",
+     "modelControl": null
+    },
+    {
+     "control": "Reset tips",
+     "kind": "button",
+     "key": "localStorage murage.tips.closed",
+     "default": null,
+     "source": "src/components/settings/rows/GeneralRows.tsx",
+     "modelControl": null
     }
    ]
   }

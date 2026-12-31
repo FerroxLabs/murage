@@ -45,6 +45,9 @@ export const CLOUD_SETTINGS_CLASS: Readonly<Record<AppSettingsSection, CloudSett
   // page is read-only here (LOCKED 2.4): the engine list as a readout, every key and command-line card as the onComputer
   // stub (ModelsPage, modelsLive).
   models: "mixed",
+  subscriptions: "mixed",
+  localModels: "mixed",
+  whoPays: "mixed",
   engines: "mixed",
   images: "home",
   webSearch: "computer-only",

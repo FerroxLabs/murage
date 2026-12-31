@@ -25,7 +25,7 @@ it.each([
   ["Notify me where Murage reaches you", "features/voice-and-memory#where-murage-reaches-you", "General"],
   ["Notification sounds", "features/voice-and-memory#notification-sounds", "General"],
   ["Turn the quick panel on or off", "features/whats-new-and-tray#turn-the-quick-panel-on-or-off", "General"],
-  ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Models & engines"],
+  ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Connected apps"],
 ])("shows the Settings page for %s", (query, id, page) => {
   const match = searchHelp(query, { limit: 5 }).find(entry => entry.id === id);
   expect(match?.where).toBe(`Settings → ${page}`);
@@ -218,7 +218,7 @@ describe("the shipped index", () => {
   });
 
   it.each([
-    ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Settings → Models & engines"],
+    ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Settings → Connected apps"],
     ["Notification sounds", "features/voice-and-memory#notification-sounds", "Settings → General"],
     ["Turn the quick panel on or off", "features/whats-new-and-tray#turn-the-quick-panel-on-or-off", "Settings → General"],
   ])("shows the Settings destination for %s", (query, id, where) => {
@@ -281,12 +281,19 @@ describe("the shipped index", () => {
     expect(text).not.toContain("…");
   });
 
-  it.each([
-    ["what does Flux Router do in Models and engines", "providers#sign-in-with-flux"],
-    ["do I need Flux Router for connected apps and are app allowances separate", "connected-apps#flux-router-and-connected-apps"],
-  ])("answers %s in Help", (question, id) => {
-    const text = botHelp(question, id);
+  it("answers what Flux Router does in Models and engines", () => {
+    const text = botHelp("what does Flux Router do in Models and engines", "providers#sign-in-with-flux");
     expect(text).toContain("Connected apps need Flux Router");
+    expect(text).toContain("App allowances and model charges are separate");
+  });
+
+  it("directs app questions to the saved list and explains when sign-in is required", () => {
+    const result = searchHelpForBot("do I need Flux Router for connected apps and are app allowances separate")
+      .find(entry => entry.id === "connected-apps#flux-router-and-connected-apps");
+    expect(result?.where).toBe("Settings → Connected apps");
+    const { text } = helpResultForBot(result!);
+    expect(text).toContain("browse the saved app list in Settings → Connected apps without a key");
+    expect(text).toContain("Apps connect only through Flux Router");
     expect(text).toContain("App allowances and model charges are separate");
   });
 });

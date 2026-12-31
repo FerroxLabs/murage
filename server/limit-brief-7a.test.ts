@@ -202,7 +202,7 @@ describe("D4 escalated brief refusal: the chat is on the backup for the 10 minut
     const moves = new LimitFailoverStore(() => dir);
     let task: any = {};
     const { failOverThread } = wiring(["failOverThread"], {
-      backupVerdict: () => ({ ok: true }), limitFailovers: moves, limitState: new LimitStateStore(() => dir), engineKey, structuredClone,
+      backupVerdict: () => ({ ok: true }), limitFailovers: moves, limitState: new LimitStateStore(() => dir), engineKey, limitAccount: () => undefined, structuredClone,
       // fenceg8 800d825af20 refuses a failover on a forgotten line (its own witness); this fixture's source line is not forgotten.
       failoverSourceForgotten: () => false,
       settleCarriedRefusal: () => true, failoverRefusalSteps: () => ({}), murageLine: (row: unknown) => row, failoverLine: () => "Switched", engineLabelOf: () => "Fixture",

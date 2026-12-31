@@ -96,15 +96,17 @@ describe("Needs you", () => {
     const unsure = await open();
     for (const line of ["The accounts your bots use", "No connected app has", "Murage knows of no newer version"]) expect(unsure.text()).not.toContain(line);
   });
-  it("an account a bot uses, never an archived bot's, and it leads to Models & engines", async () => {
+  it("an account a bot uses, never an archived bot's, and both sign-in links lead to AI subscriptions", async () => {
     signOutGrok();
     const page = await open();
     expect(page.text()).toContain("Needs you · 1");
     expect(page.text()).toContain("Grok needs you to sign in");
     expect(page.text()).toContain("Bear's usual model is Grok.");
     expect(page.text()).not.toContain("Gone");
-    await press("Sign in to Grok");
-    expect(store.sent).toEqual([{ type: "toggleAppSettings", open: true, section: "models" }]);
+    const links = [...page.box.querySelectorAll<HTMLButtonElement>('button[aria-label="Sign in to Grok"]')];
+    expect(links).toHaveLength(2);
+    for (const link of links) await act(async () => link.click());
+    expect(store.sent).toEqual(links.map(() => ({ type: "toggleAppSettings", open: true, section: "subscriptions" })));
   });
   it("apps signed out, a phone link that stopped, and an update that is ready", async () => {
     store.reconnect = [{ slug: "gmail", label: "Gmail", accounts: [] }, { slug: "slack", label: "Slack", accounts: [] }];

@@ -44,12 +44,13 @@ const OLD_KEYWORDS = [
 ];
 
 describe("the grouped sections", () => {
-  it("are twenty-eight ids under six groups, in the approved order", () => {
+  it("are thirty-one ids under six groups, in the approved order", () => {
     // 1.0.26 H17 (Sean 11-20 decision 5): the five approved headings in the frozen v10 rail order; the older headings are search words.
     expect(SETTINGS_GROUPS).toEqual(["top", "keys", "access", "phone", "allBots", "bots", "app"]);
     expect(SETTINGS_SECTIONS.map((entry) => `${entry.group}:${entry.id}`)).toEqual([
       "top:overview",
-      "keys:models", "keys:providers", "keys:engines", "keys:images", "keys:webSearch", "keys:voice", "keys:usage",
+      "keys:models", "keys:subscriptions", "keys:providers", "keys:engines", "keys:localModels", "keys:whoPays", "keys:usage",
+      "access:images", "access:webSearch", "access:voice",
       "access:tools", "access:connections", "access:computer",
       "phone:channels", "phone:messaging", "phone:companion", "phone:calls",
       "allBots:bots", "allBots:rules", "allBots:botDefaults", "allBots:houseRules", "allBots:skills", "allBots:experimental", "allBots:memory",
@@ -64,8 +65,8 @@ describe("the grouped sections", () => {
   it("keeps every old id and adds six (storage in 1.0.3), two (calls and browseBots in 1.0.19) and six (v10), with plain English labels", () => {
     const ids = SETTINGS_SECTIONS.map((entry) => entry.id);
     for (const id of [...OLD_IDS, ...NEW_IDS, ...V10_IDS]) expect(ids, id).toContain(id);
-    expect(ids).toHaveLength(OLD_IDS.length + NEW_IDS.length + V10_IDS.length + 2);
-    for (const id of ["calls", "browseBots"]) expect(ids, id).toContain(id);
+    expect(ids).toHaveLength(OLD_IDS.length + NEW_IDS.length + V10_IDS.length + 5);
+    for (const id of ["calls", "browseBots", "subscriptions", "localModels", "whoPays"]) expect(ids, id).toContain(id);
     expect(settingsSectionLabel("connections")).toBe("Connected apps");
     expect(settingsSectionLabel("computer")).toBe("Computer & browser");
     expect(settingsSectionLabel("about")).toBe("About & updates");
@@ -81,8 +82,8 @@ describe("settings search across the groups", () => {
       ["tavily", "webSearch"], ["web search", "webSearch"],
       ["assemblyai", "voice"], ["transcription", "voice"], ["voice notes", "voice"],
       ["vps", "computer"], ["browser profile", "computer"], ["box", "computer"],
-      ["effort", "models"], ["tool calls", "botDefaults"], ["channel turns", "botDefaults"], ["starter profiles", "botDefaults"],
-      ["paste", "models"], ["mcp", "connections"],
+      ["effort", "whoPays"], ["tool calls", "botDefaults"], ["channel turns", "botDefaults"], ["starter profiles", "botDefaults"],
+      ["paste", "providers"], ["mcp", "connections"],
       ["diagnostics", "about"], ["keyboard", "about"], ["what's new", "about"],
       ["sidebar", "general"], ["language", "general"],
     ];
@@ -95,7 +96,7 @@ describe("settings search across the groups", () => {
     const ai = settingsSearchResults("models and tools");
     for (const id of ["models", "engines", "images", "webSearch", "voice"] as const) expect(ai).toContain(id);
     // The whole intended result, in order: the group's four pages, plus Models & engines, whose own words mention connections.
-    expect(settingsSearchResults("connections")).toEqual(["models", "connections", "computer", "channels", "messaging", "companion"]);
+    expect(settingsSearchResults("connections")).toEqual(["providers", "connections", "computer", "channels", "messaging", "companion"]);
     // and the approved names find theirs
     expect(settingsSearchResults("phone & messaging")).toEqual(["channels", "messaging", "companion", "calls"]);
     // "reach" was the old group id and is not a name anyone sees now.
@@ -107,15 +108,18 @@ describe("settings search across the groups", () => {
     expect(normalizeSettingsSection("storage")).toBe("storage");
   });
 
-  it("leaves no 0.1.61 search word stranded", () => {
-    for (const word of OLD_KEYWORDS) expect(settingsSearchResults(word).length, word).toBeGreaterThan(0);
+  it("finds every 0.1.61 setting except the retired analytics switch", () => {
+    for (const word of OLD_KEYWORDS) {
+      if (word === "analytics") expect(settingsSearchResults(word)).toEqual([]);
+      else expect(settingsSearchResults(word).length, word).toBeGreaterThan(0);
+    }
   });
 });
 
 describe("which sections a surface sees", () => {
   it("admits Calls, a read-only Models & engines, Apps and its Messaging alias alongside General, Usage and About on a paired phone", () => {
     // LOCKED 2.4 (G9 gap check H3): Calls and Models & engines are phone pages; Models renders read-only there.
-    const phone = ["overview", "models", "providers", "engines", "usage", "connections", "channels", "messaging", "calls", "general", "about"];
+    const phone = ["overview", "models", "subscriptions", "providers", "engines", "localModels", "whoPays", "usage", "connections", "channels", "messaging", "calls", "general", "about"];
     expect(sectionsForSurface(SETTINGS_SECTIONS, false).map((entry) => entry.id)).toEqual(phone);
     expect(sectionsForSurface(SETTINGS_SECTIONS, undefined).map((entry) => entry.id)).toEqual(phone);
     expect(sectionsForSurface(SETTINGS_SECTIONS, true)).toHaveLength(SETTINGS_SECTIONS.length);

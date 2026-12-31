@@ -7,6 +7,7 @@
 // newer than that answer) was hundreds of full transcript loads per poll. The
 // facts are a few indexed rows per conversation, and they only
 // change when that conversation is written, so they are kept until it is.
+import { isFluxCheckReason } from "../shared/flux-refusal.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { inboxProjectionPosition, inboxProjectionReady, threadFillName } from "./inbox.ts";
 import type { SetupThreadFacts } from "./setup.ts";
@@ -20,10 +21,11 @@ const ANSWER_SQL = `SELECT
   (SELECT at FROM setup_marks WHERE thread_id=?1 AND kind='reply' ORDER BY at DESC LIMIT 1) AS answered_at,
   (SELECT 1 FROM setup_marks WHERE thread_id=?1 AND kind='reply' AND solid=1 LIMIT 1) AS answered`;
 /** A refusal counts only when it is newer than the newest settled reply. */
-const REFUSAL_SQL = `SELECT at, http_status, provider FROM setup_marks WHERE thread_id=? AND kind='refusal' AND at>? ORDER BY at DESC, source_row DESC LIMIT 1`;
+const REFUSAL_SQL = `SELECT source_row, at, http_status, provider FROM setup_marks WHERE thread_id=? AND kind='refusal' AND at>? ORDER BY at DESC, source_row DESC LIMIT 1`;
 /** Whether the owner has written here, and whether anything has: the owner probe goes through messages_inbox (role,kind,thread_id), a seek, and the other through messages_thread. */
 const OWNER_SQL = `SELECT (SELECT 1 FROM messages WHERE role='user' AND kind='text' AND thread_id=?1 LIMIT 1) AS owner,
-  (SELECT 1 FROM messages WHERE thread_id=?1 LIMIT 1) AS anything`;
+  (SELECT 1 FROM messages WHERE thread_id=?1 LIMIT 1) AS anything,
+  (SELECT json_extract(json,'$.tool.providerError.fluxDecision.reason') FROM messages WHERE rowid=?2 AND thread_id=?1) AS reason`;
 /** A row of this conversation the fill has not projected yet: after its cursor, up to the high-water rowid (messages_thread, one seek). */
 const UNPROJECTED_SQL = `SELECT 1 FROM messages WHERE thread_id=? AND rowid>? AND rowid<=? LIMIT 1`;
 /** A row of this conversation the fill passed over because the slice budget could not admit it: a worker projects it. */
@@ -60,14 +62,14 @@ export function readSetupThreadFacts(db: DatabaseSync, threadId: string, stateme
 function readFacts(db: DatabaseSync, threadId: string, statements: Prepared): SetupThreadFacts {
   const answer = statements.answer.get(threadId) as { answered_at: number | null; answered: number | null } | undefined;
   const answeredAt = typeof answer?.answered_at === "number" ? answer.answered_at : -1;
-  const refusal = statements.refusal.get(threadId, answeredAt) as { at: number; http_status: unknown; provider: unknown } | undefined;
-  const spoke = statements.owner.get(threadId) as { owner: number | null; anything: number | null } | undefined;
+  const refusal = statements.refusal.get(threadId, answeredAt) as { source_row: number; at: number; http_status: unknown; provider: unknown } | undefined;
+  const spoke = statements.owner.get(threadId, refusal?.http_status === 402 ? refusal.source_row : null) as { reason: unknown; owner: number | null; anything: number | null } | undefined;
   const facts: SetupThreadFacts = {
     ownerSpoke: spoke?.owner === 1,
     hasMessages: spoke?.anything === 1,
     answered: answer?.answered === 1,
     answeredAt,
-    refusal: refusal ? { at: refusal.at, refusal: { httpStatus: refusal.http_status as number, ...(typeof refusal.provider === "string" && refusal.provider ? { provider: refusal.provider } : {}) } } : null,
+    refusal: refusal && !isFluxCheckReason(spoke?.reason) ? { at: refusal.at, refusal: { httpStatus: refusal.http_status as number, ...(typeof refusal.provider === "string" && refusal.provider ? { provider: refusal.provider } : {}) } } : null,
   };
   if (inboxProjectionReady(db)) return facts;
   // A conversation the fill completed ahead of the rest (the Chief's) is exact by one primary-key probe.

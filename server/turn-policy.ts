@@ -65,6 +65,7 @@ export function providerApprovalEdge(
   if ((outside || actor === "owner-routine") && sends.length) {
     return { kind: "refuse", message: "This action would send to a new recipient or publish outside this chat. Nothing was sent." };
   }
-  const consent = steer === "edge" ? stops.find(stop => stop.kind === "delete" && !stop.unread && stop.place !== undefined) : undefined;
+  // The place scopes a remembered answer. Its absence cannot supply consent.
+  const consent = steer === "edge" ? stops.find(stop => stop.kind === "delete") : undefined;
   if (consent) return { kind: "card", verdict: { approve: null, source: "stop-line", rule: consent.kind, note: consent.what } };
 }

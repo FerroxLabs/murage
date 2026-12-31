@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync } from "no
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { HOST_POWER_GAP_NOTICE } from "./host-power.ts";
 import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -30,9 +31,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     : { content: [{ type: 'text', text: 'screen-pong' }] };
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }) + String.fromCharCode(10));
 }`;
+let providerCalls = 0;
 const provider = createServer(async (req, res) => {
   if (req.url === "/browser") return res.end();
   if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: "fixture-model" }] }));
+  providerCalls++;
   let raw = "";
   for await (const part of req) raw += part;
   const { messages, tools } = JSON.parse(raw);
@@ -55,7 +58,7 @@ config.instances.openaiCompat = { driver: 'openai-compat' };
 fs.mkdirSync(path.join(process.env.HOME, '.fuigo'), { recursive: true });
 fs.writeFileSync(path.join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
 config.instances.acp = { driver: 'fuigoAgent', config: { cli: path.join(process.cwd(), 'server/testing/fake-acp-cli.ts') },
-  environment: { FAKE_ACP_VERSION: '1.0.40', FAKE_ACP_MCP_READY: '1', FAKE_CUSTOM_TOOL_SERVER: 'computer' } };
+  environment: { FAKE_ACP_VERSION: '1.0.40', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_CUSTOM_TOOL_SERVER: 'computer' } };
 fs.writeFileSync(file, JSON.stringify(config));
 process.env.NODE_ENV = 'test';
 process.env.MURAGE_MEMCORE = '1';
@@ -153,12 +156,55 @@ beforeAll(async () => {
 afterAll(async () => { provider.close(); await fixture?.close(); });
 
 const messages = async (thread: string) => (await api("GET", `/api/threads/${thread}/messages?limit=100`)).body.messages;
-const reply = async (thread: string) => (await messages(thread)).filter((m: any) => m.role === "bot").map((m: any) => m.text).join(" ").trim();
+// Linux can post its one-time protection notice in the bot's colours before admission.
+const reply = async (thread: string) => (await messages(thread))
+  .filter((m: any) => m.role === "bot" && !(m.actorKind === "murage" && m.murage?.kind === "status" && m.text === HOST_POWER_GAP_NOTICE))
+  .map((m: any) => m.text).join(" ").trim();
 function advance(minutes: number) {
   const marker = join(fixture.info.dataDir, "morning");
   onTestFinished(() => rmSync(marker, { force: true }));
   writeFileSync(marker, String(minutes * 60_000));
 }
+
+it.each(["off", "idle", "used"])("Auto reports the routine's screen wait with the browser %s and Stop removes the chat", async browser => {
+  const b = await bot("Screen queue", { computer: null, browser: browser !== "off" });
+  const name = "screen-work-" + browser, label = "waiting-chat-" + browser;
+  const work = await routine(b.id, name);
+  await expect.poll(() => reached(name), { timeout: START }).toBe(true);
+  const servers = dump().mcpConfig.mcpServers;
+  expect(servers.computer).toBeTruthy();
+  expect(Boolean(servers.browser)).toBe(browser !== "off");
+  if (browser === "used") expect((await step(mounts().browserToken)).status).toBe(200);
+  await say(b.id, b.first, label);
+  await expect.poll(async () => await waits(b.id, b.first) || reached(label), { timeout: START }).toBeTruthy();
+  expect((await task(b.id, b.first)).waitingFor).toMatchObject({
+    resource: browser === "used" ? "browser" : "computer", routine: "working", position: 1,
+  });
+  if (browser === "idle") {
+    const token = servers.browser.env.MURAGE_CONTROL_TOKEN;
+    expect((await internal("unified-browser", token, { method: "tools/list", params: {} })).status).toBe(200);
+    expect(await waits(b.id, b.first)).toBe("computer");
+    expect((await step(token)).status).toBe(200);
+    expect(await waits(b.id, b.first)).toBe("browser");
+  }
+  expect(reached(label)).toBe(false);
+  expect((await stop(b.id, b.first)).status).toBe(200);
+  await expect.poll(async () => (await task(b.id, b.first)).busy).toBe(false);
+  expect(await waits(b.id, b.first)).toBeUndefined();
+  expect((await task(b.id, (await work.state()).threadId)).busy).toBe(true);
+  await work.end();
+  expect(reached(label)).toBe(false);
+}, 90_000);
+
+it("a chat answers beside a routine with only an unused browser", async () => {
+  const b = await bot("Separate desks", { computer: "off" });
+  const work = await routine(b.id, "separate-work");
+  await expect.poll(() => reached("separate-work"), { timeout: START }).toBe(true);
+  mounts(false);
+  expect((await api("POST", `/api/bots/${b.id}/messages`, { threadId: b.first, text: "What day is it?" })).status).toBe(202);
+  await expect.poll(async () => await reply(b.first) || await waits(b.id, b.first), { timeout: START }).toContain("hello from fake claude");
+  expect((await task(b.id, (await work.state()).threadId)).busy).toBe(true);
+}, 90_000);
 
 it("the owner gets a reply while the routine still waits for approval after 13 minutes", async () => {
   const b = await bot("Approval", { computer: "off", autoApprove: false, fullAccess: false });
@@ -372,13 +418,16 @@ row.each([["acp", "fake-acp-model"], ["openaiCompat", "fixture-model"]])("%s wai
   const work = await routine(b.id, name);
   await expect.poll(() => reached(name), { timeout: START }).toBe(true);
   expect((await look(mounts().computerToken)).status).toBe(200);
+  const callsBefore = providerCalls;
   await say(b.id, b.second, "read-screen");
   await expect.poll(async () => await reply(b.second) || await waits(b.id, b.second), { timeout: START }).toBeTruthy();
   expect(await waits(b.id, b.second)).toBe("shared");
   expect(await reply(b.second)).toBe("");
   expect((await work.state()).status).toBe("running");
+  expect(providerCalls).toBe(callsBefore);
   await work.end();
   await expect.poll(() => reply(b.second), { timeout: START }).toContain("screen-pong");
+  if (instanceId === "openaiCompat") expect(providerCalls).toBeGreaterThan(callsBefore);
 }, 90_000);
 
 async function restart() {

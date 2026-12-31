@@ -43,6 +43,12 @@ describe("plan sign-in card", () => {
     expect(row({ provider: "chatgpt" })).toContain("leaves your Codex sign-in alone");
   });
 
+  it("names the replacement when a short code expires", () => {
+    const html = row({ provider: "supergrok", state: "waiting", device: { renewed: true, userCode: "NEXT", verificationUrl: "https://example.org" } });
+    expect(html).toContain(en["modelSignIn.device.renewed"]);
+    expect(html).toContain("NEXT");
+  });
+
   it("maps every error to a line, with provider wording for a refused account", () => {
     expect(errorLine("supergrok", "unauthorized")).toBe(en["modelSignIn.grok.unauthorized"]);
     expect(errorLine("chatgpt", "headless")).toBe(en["modelSignIn.error.headless"]);
@@ -61,6 +67,12 @@ describe("model picker line for engines that cannot use a plan", () => {
   // these words load with the open picker (src/lib/settings-copy.ts)
   beforeAll(() => { Object.assign(en, picker); });
   const signIn = { id: "signin-chatgpt", enabled: true, signIn: { provider: "chatgpt", state: "connected", unofficial: false } } as PublicProviderConnection;
+  it("shows a pause without a provider date only while the account is unavailable", () => {
+    const paused = { ...signIn, signIn: { ...signIn.signIn!, retryAt: Date.now() + 60_000 } };
+    expect.soft(row({ provider: "chatgpt", state: "connected" }, paused)).toContain(picker["picker.status.used"]);
+    expect.soft(signInPickerNote("codex", [paused], paused.id)).toBe(picker["picker.status.used"]);
+    expect(signInPickerNote("codex", [paused], paused.id, paused.signIn.retryAt)).toBe("");
+  });
   it("names Claude Code plainly, and says nothing where the plan is listed", () => {
     expect(signInPickerNote("claudeAgent", [signIn])).toBe(picker["modelPicker.signIn.claude"]);
     expect(signInPickerNote("piAgent", [signIn])).toBe(picker["modelPicker.signIn.noConnections"]);

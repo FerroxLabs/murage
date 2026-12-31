@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Part } from "./SettingsPrimitives";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import type { LocaleKey } from "@/locales";
 import type { PublicProviderConnection, SignInPreset } from "../../shared/provider-connections";
 import type { SignInError, SignInProviderStatus } from "../../shared/model-signin";
@@ -68,7 +69,8 @@ export function ProviderRow({ status, connection, busy, onStart, onStartDevice, 
     const accepted = await window.muragebox?.modelSignIn?.submitCode(provider, value).catch(() => false);
     if (!accepted) setCodeError(t("modelSignIn.codeRefused"));
   };
-  const pausedUntil = connection?.signIn?.pausedUntil;
+  const { pausedUntil, retryAt } = connection?.signIn ?? {};
+  const pauseEnds = pausedUntil ?? retryAt;
   const account = status.email ? t("modelSignIn.signedInAs", { email: status.email }) : t("modelSignIn.signedIn");
   return <div className="rounded-lg border border-hairline/40 p-3" data-signin-provider={provider}>
     {status.state === "connected" ? <div className="flex flex-wrap items-center justify-between gap-2">
@@ -79,7 +81,7 @@ export function ProviderRow({ status, connection, busy, onStart, onStartDevice, 
       <button type="button" className={button} disabled={busy} onClick={onSignOut}>{t("modelSignIn.signOut")}</button>
     </div> : status.state === "waiting" ? <div className="space-y-2">
       {status.device ? <div className="space-y-1" data-signin-device>
-        <p role="status" className="text-[12px] text-ink-secondary">{t("modelSignIn.device.open")}</p>
+        <p role="status" className="text-[12px] text-ink-secondary">{status.device.renewed ? t("modelSignIn.device.renewed") : t("modelSignIn.device.open")}</p>
         <p className="break-all text-[12px]"><a href={status.device.verificationUrl} target="_blank" rel="noreferrer noopener" className="underline">{status.device.verificationUrl}</a></p>
         <p className="text-[12px] text-ink-secondary">{t("modelSignIn.device.enter")}</p>
         <p className="select-all font-mono text-[20px] tracking-widest text-ink" aria-label={t("modelSignIn.device.codeLabel")}>{status.device.userCode}</p>
@@ -100,13 +102,16 @@ export function ProviderRow({ status, connection, busy, onStart, onStartDevice, 
     </div>}
     {provider === "supergrok" && <p className="mt-2 text-[11px] leading-relaxed text-ink-secondary">{t(COPY[provider].note)}</p>}
     {provider === "chatgpt" && <p className="mt-2 text-[11px] leading-relaxed text-ink-secondary">{t(COPY[provider].note)}</p>}
-    {pausedUntil && status.state === "connected" && <p role="status" className="mt-2 text-[12px] text-warning">{t("modelSignIn.paused", { time: new Date(pausedUntil).toLocaleString() })}</p>}
+    {pauseEnds !== undefined && pauseEnds > Date.now() && status.state === "connected" && <p role="status" className="mt-2 text-[12px] text-warning">
+      {pausedUntil === undefined ? sw("picker.status.used") : t("modelSignIn.paused", { time: new Date(pausedUntil).toLocaleString() })}
+    </p>}
   </div>;
 }
 
 // Keep the sign-in and its consumed press on the page. Only the controls move between account slots.
-export default function SubscriptionSignIn({ connections, onChanged, split, startNow }: {
+export default function SubscriptionSignIn({ connections, onChanged, split, startNow, onAvailable }: {
   connections: readonly PublicProviderConnection[]; onChanged: () => void; split?: true;
+  onAvailable?: (plans: SignInPreset[]) => void;
   startNow?: { plan: SignInPreset; press: number } | null;
 }) {
   const bridge = typeof window === "undefined" ? undefined : window.muragebox?.modelSignIn;
@@ -120,6 +125,7 @@ export default function SubscriptionSignIn({ connections, onChanged, split, star
     catch { if (mounted.current) setMessage({ tone: "error", text: t("modelSignIn.error.unknown") }); }
   };
   useEffect(() => { mounted.current = true; void read(); return () => { mounted.current = false; }; }, [bridge]);
+  useEffect(() => { onAvailable?.((providers ?? []).filter(row => row.enabled).map(row => row.provider)); }, [providers, onAvailable]);
   // A sign-in started before this page was opened (or in another window)
   // still finishes in the browser: follow it until it settles.
   const waitingElsewhere = busy === null && Boolean(providers?.some(status => status.state === "waiting"));

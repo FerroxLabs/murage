@@ -386,11 +386,11 @@ const external: string[] = [];
 // 5. Connected apps locked state (CTA1) — first, while no key exists
 // ═════════════════════════════════════════════════════════════════════════
 
-test("05 CTA1: no key → dimmed app grid behind 'Connect your apps', 'Add Flux Router key' lands on the key field, no catalog request", async ({ page }) => {
+test("05 CTA1: no key → saved apps, Connect Flux Router lands on the key field, no live request", async ({ page }) => {
   const catalog: string[] = [];
   page.on("request", (r) => {
     const url = new URL(r.url());
-    if (url.pathname.startsWith("/api/connectors/catalog") || /composio|logo\.clearbit|favicon/i.test(url.hostname + url.pathname)) catalog.push(r.method() + " " + url.href);
+    if ((url.pathname.startsWith("/api/connectors/catalog") && url.pathname !== "/api/connectors/catalog/cached") || /composio|logo\.clearbit|favicon/i.test(url.hostname + url.pathname)) catalog.push(r.method() + " " + url.href);
     if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") external.push(url.href);
   });
   for (const skin of ["light", "dark"] as const) {
@@ -399,21 +399,17 @@ test("05 CTA1: no key → dimmed app grid behind 'Connect your apps', 'Add Flux 
     // way a person does before opening the sidebar behind that screen.
     await dismissFirstRunWelcome(page);
     const panel = await openConnectedApps(page);
-    await expect(panel.getByText("Connect your apps", { exact: true })).toBeVisible({ timeout: 20_000 });
-    const lock = panel.locator("[data-connected-apps-lock]");
-    const showcase = lock.locator('[aria-hidden="true"]').first();
-    await expect(showcase).toBeVisible();
-    const look = await showcase.evaluate((el) => { const cs = getComputedStyle(el); return { opacity: Number(cs.opacity), filter: cs.filter, pointer: cs.pointerEvents, inert: (el as HTMLElement).inert, tiles: el.querySelectorAll(".grid > div").length }; });
-    note(`${skin}: showcase opacity ${look.opacity}, filter ${look.filter}, pointer-events ${look.pointer}, inert ${look.inert}, ${look.tiles} app tiles`);
-    expect(look.opacity).toBeLessThan(0.6);
-    expect(look.filter).toContain("blur");
-    expect(look.pointer).toBe("none");
-    expect(look.tiles).toBeGreaterThanOrEqual(4);
-    await expect(panel.getByRole("button", { name: "Add Flux Router key", exact: true })).toBeVisible();
-    await expect(panel.getByRole("textbox", { name: "Search apps" })).toHaveCount(0);
+    await expect(panel.getByText("2,600+ apps", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(panel.getByRole("button", { name: "Connect Flux Router", exact: true })).toBeVisible();
+    await expect(panel.getByRole("textbox", { name: /Search 2,600/ })).toBeVisible();
+    const actions = panel.locator("[data-connector-action]");
+    await expect(actions.first()).toBeVisible();
+    expect(await actions.count()).toBeGreaterThanOrEqual(4);
+    await expect(panel.getByRole("button", { name: /Connect, needs Flux Router/ }).first()).toBeVisible();
+    await expect(panel.locator("img, a")).toHaveCount(0);
     await shot(page, `05a-connected-apps-locked-${skin}`);
     if (skin === "light") {
-      await panel.getByRole("button", { name: "Add Flux Router key", exact: true }).click();
+      await panel.getByRole("button", { name: "Connect Flux Router", exact: true }).click();
       await expect(settingsFrame(page)).toBeVisible();
       await expect(page.getByLabel("Flux Router key", { exact: true })).toBeFocused();
       await shot(page, "05b-add-fluxrouter-key-lands-on-field");
@@ -426,7 +422,7 @@ test("05 CTA1: no key → dimmed app grid behind 'Connect your apps', 'Add Flux 
   }
   await page.setViewportSize({ width: 390, height: 844 });
   const narrow = await openConnectedApps(page);
-  await expect(narrow.getByText("Connect your apps", { exact: true })).toBeVisible();
+  await expect(narrow.getByText("2,600+ apps", { exact: true })).toBeVisible();
   await shot(page, "05c-connected-apps-locked-390");
   note(`catalog/logo requests while locked: ${JSON.stringify(catalog)}`);
   expect(catalog).toEqual([]);
@@ -510,10 +506,10 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   // Settings → Models: Local models.
   // MAIN RULING 1115-CIINH-ADV: the global switch replaced the Models disclosure.
   let models = await openSettings(page, "Models & engines");
-  await models.locator("[data-settings-mode-footer]").click();
-  const advanced = models.getByRole("switch", { name: "Advanced mode", exact: true });
+  await expect(models.locator("header #advanced-mode-heading")).toBeInViewport();
+  const advanced = models.locator('#advanced-mode-heading');
   // Exercise the switch from Off as well, so an inherited Advanced default cannot mask a lost save.
-  if ((await advanced.getAttribute("aria-checked")) === "true") await advanced.click();
+  if ((await advanced.getAttribute("aria-checked")) === "true") await models.locator('#advanced-mode-heading').click();
   await expect(advanced).toHaveAttribute("aria-checked", "false");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("murage.settings.mode"))).toBe("simple");
   if ((await advanced.getAttribute("aria-checked")) !== "true") await advanced.click();
@@ -522,7 +518,7 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await closeSettings(page);
   await page.reload();
   const general = await openSettings(page, "General");
-  await expect(general.getByRole("switch", { name: "Advanced mode", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(general.locator('#advanced-mode-heading')).toHaveAttribute("aria-checked", "true");
   await closeSettings(page);
   models = await openSettings(page, "Models & engines");
   await models.locator('[data-account="computer"] button[aria-expanded="false"]').click();
@@ -532,9 +528,10 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await shot(page, "07e-sweep-local-models-section", { clip: local });
   await closeSettings(page);
 
-  // Composio CTA with no key.
+  // The saved list and sign-in action are both visible without a key.
   const panel = await openConnectedApps(page);
-  await expect(panel.getByText("Connect your apps", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByRole("heading", { name: "2,600+ apps", exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByRole("button", { name: "Connect Flux Router", exact: true })).toBeEnabled();
   await shot(page, "07f-sweep-composio-cta-no-key");
   await page.keyboard.press("Escape");
 
@@ -623,15 +620,17 @@ test("06 QCARD1: single + multi-select card: padded groups, gapped rounded rows,
     const answered = page.locator('section[data-question-state="answered"]').last();
     await expect(answered).toContainText("Answered");
     const inside = await answered.evaluate((section) => {
-      const footer = [...section.querySelectorAll("div")].find((d) => d.innerText.trim().startsWith("Answered"))!;
+      const footer = section.querySelector<HTMLElement>(".question-line .question-status")!;
       const s = section.getBoundingClientRect(), f = footer.getBoundingClientRect();
-      return { inside: f.top >= s.top && f.bottom <= s.bottom, footerText: footer.innerText.trim(), borderTop: getComputedStyle(footer).borderTopWidth };
+      return { inside: f.width > 1 && f.height > 1 && f.left >= s.left && f.right <= s.right && f.top >= s.top && f.bottom <= s.bottom, footerText: footer.innerText.trim(), borderTop: getComputedStyle(footer).borderTopWidth };
     });
     note(`${skin} answered footer: ${JSON.stringify(inside)}`);
     expect(inside.inside).toBe(true);
+    expect(inside.footerText).toMatch(/^Answered/);
     await answered.scrollIntoViewIfNeeded();
     await shot(page, `06b-question-card-answered-${skin}-${width}`, { clip: answered });
-    // The picked rows stay visible as selected once answered.
+    // Open the settled record to inspect every pick.
+    await answered.locator("button[aria-expanded=false]").click();
     await expect(answered.getByRole("radio", { name: /^Detailed/ })).toHaveAttribute("aria-checked", "true");
   }
 });
@@ -876,7 +875,7 @@ test("02 LFU2: Settings → Engines shows the pinned Fuigo; a Fuigo bot complete
   if (!haveKey) return;
 
   const panel = await openConnectedApps(page);
-  await panel.getByRole("button", { name: "Add Flux Router key", exact: true }).click();
+  await panel.getByRole("button", { name: "Connect Flux Router", exact: true }).click();
   const field = page.getByLabel("Flux Router key", { exact: true });
   await expect(field).toBeFocused();
   await field.fill(readFileSync(FLUX_KEY_FILE, "utf8").trim());

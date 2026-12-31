@@ -117,7 +117,7 @@ export function VoiceSettings({
     setVoicesFailed(false);
     const recheck = recheckNext.current;
     recheckNext.current = false;
-    api(voicesUrl(provider, { recheck, query: voiceSearch }))
+    api(voicesUrl(provider, { botId: bot.id, recheck, query: voiceSearch }))
       .then((r: { voices?: typeof voices; error?: string; fluxEleven?: FluxElevenStatus }) => {
         if (!alive) return;
         setVoices(r.voices ?? []);
@@ -129,7 +129,7 @@ export function VoiceSettings({
     return () => {
       alive = false;
     };
-  }, [configured, provider, voiceReload, voiceSearch]);
+  }, [bot.id, configured, provider, hostedVia, voiceReload, voiceSearch]);
 
   // Picking a Voice Library voice adds it to the owner's ElevenLabs account
   // (a voice slot there), then picks the id the account gives it.
@@ -210,11 +210,13 @@ export function VoiceSettings({
   // The voice the app assigned is a Flux-list voice: where this bot speaks
   // another way, it is not shown as chosen.
   const assigned = bot.voiceAssigned && provider === "flux" ? bot.voice : undefined;
-  const selectedVoice = bot.voiceAssigned && provider !== "flux" ? "" : (bot.voice ?? "");
+  const saved = bot.voiceAssigned && provider !== "flux" ? "" : (bot.voice ?? "");
+  const replacement = voices.find(voice => voice.replaces?.includes(saved || tts.voice));
+  const selectedVoice = saved && replacement ? replacement.id : saved;
   // Kept at the top of the list: the workspace's voice, and a saved voice the
   // list no longer has.
   const pinned: PickerVoice[] = [
-    ...(tts.voice ? [{ id: "", label: "Workspace default", description: "The voice set for the whole workspace" }] : []),
+    ...(tts.voice ? [{ id: "", label: !saved && replacement ? `Workspace default (${replacement.label})` : "Workspace default", description: "The voice set for the whole workspace" }] : []),
     ...(selectedVoice && !loadingVoices && !voices.some((voice) => voice.id === selectedVoice) ? [{ id: selectedVoice, label: "Current voice", description: "Saved earlier, not in this list" }] : []),
   ];
 

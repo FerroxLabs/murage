@@ -13,7 +13,7 @@ import { openInstallerPage } from "@/lib/open-external";
 import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
 import { t } from "@/lib/settings-words-pack";
 import { flushSync } from "react-dom";
-import { DISCARD_SETTINGS_CHANGES, FrameDrafts, SettingsChat, settingsDrafts, useFrameDraft } from "@/lib/settings-drafts";
+import { DISCARD_SETTINGS_CHANGES, FrameDrafts, SettingsChat, settingsDrafts, useFrameDraft, useFrameDrafts } from "@/lib/settings-drafts";
 import { waitForAnchor } from "@/lib/anchor-wait";
 import { landOnSetting, type LandingElement } from "@/lib/settings-landing";
 import { Fragment, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -26,6 +26,7 @@ import { botSettingsLocation, hasBotSettingsReturn, restoreBotSettingsReturn } f
 import type { BackWords } from "@/lib/settings-return";
 import { settingsRoster } from "@/lib/settings-roster";
 import { loadSectionOrder } from "@/lib/sidebar-preferences";
+import { LeaveDialog } from "./settings/LeaveDialog";
 import { FRAME_ICONS, PageSelectArrow, SettingsPageFrame } from "./settings/SettingsPageFrame";
 import { builtInBrowserEnabled, skillRecorderEnabled } from "@/lib/feature-flags";
 import { useUpdaterState, type UpdaterState } from "@/lib/updater";
@@ -59,21 +60,19 @@ import {
   settingsSectionNote,
   settingsSectionRedirect,
 } from "@/lib/settings-sections";
-import { BOT_ROWS_GROUP, BROWSE_BOTS_ROUTE, SECTION_PAGES, UNHEADED_GROUPS, isSimpleTarget, resolveSettingsSection, type SettingsPage, type SettingsPageEntry } from "@/lib/settings-pages";
+import { BOT_ROWS_GROUP, BROWSE_BOTS_ROUTE, SECTION_PAGES, UNHEADED_GROUPS, resolveSettingsSection, type SettingsPage, type SettingsPageEntry } from "@/lib/settings-pages";
 import { selectorPageLabel, truncateAtWord } from "@/lib/settings-page-select";
-import { setSettingsMode, useSettingsMode } from "@/lib/settings-mode";
+import { useSettingsMode } from "@/lib/settings-mode";
 import { sidebarBots } from "@/lib/settings-shell-bots";
-import { isAdvancedOnlyCard } from "@/lib/settings-simple-cards";
 import { sw } from "@/lib/settings-words";
 import { settingsPageLink } from "@/lib/settings-link";
-import { ADVANCED_MODE_ANCHOR } from "./settings/AdvancedModeCard";
+import { AdvancedModeCard, RevealedSetting } from "./settings/AdvancedModeCard";
 import { BotAvatar } from "./Avatar";
 import { BrowseBotsPage } from "./settings/BrowseBotsPage";
 import { SettingsBreadcrumb } from "./settings/SettingsBreadcrumb";
 import { SettingsPageMount, hasPageFile } from "./settings/page-registry";
-import { SetInAdvancedLine } from "./settings/PageCards";
-import { cardForAnchor, type SettingsCard } from "@/lib/settings-cards";
-import { SETTINGS_CARDS, resolveSettingsCard } from "@/lib/settings-card-registry";
+import type { SettingsCard } from "@/lib/settings-cards";
+import { resolveSettingsCard } from "@/lib/settings-card-registry";
 // Settings' own words, on this chunk rather than the first paint (1.0.19, SettingsCopy.lazy.test.ts).
 import "@/lib/settings-copy";
 
@@ -95,7 +94,12 @@ const PAGE_ICONS: Record<SettingsPage, typeof User> = {
   rules: Users,
   skills: BookOpen,
   memory: Brain,
-  models: Globe,
+  models: FRAME_ICONS.models,
+  subscriptions: FRAME_ICONS.subscriptions,
+  providers: FRAME_ICONS.providers,
+  engines: FRAME_ICONS.engines,
+  localModels: FRAME_ICONS.localModels,
+  whoPays: FRAME_ICONS.whoPays,
   webSearch: Wrench,
   connections: Puzzle,
   companion: Smartphone,
@@ -463,7 +467,7 @@ export function BrowserProfilesRow() {
 const SETTINGS_NAV_STOPS = "[data-settings-section], [data-settings-bots-toggle], [data-settings-bot]";
 /** Up/Down (Left/Right on the phone strip) move between sections, Home and
  *  End jump to the ends. Group headings are not stops. */
-function moveBetweenSections(event: ReactKeyboardEvent<HTMLElement>) {
+export function moveBetweenSections(event: ReactKeyboardEvent<HTMLElement>) {
   const keys: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
   if (!(event.target instanceof HTMLElement) || !event.target.matches(SETTINGS_NAV_STOPS)) return;
   const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(SETTINGS_NAV_STOPS));
@@ -513,7 +517,14 @@ export function SettingsModal({ bot, onBotClose, frame, uncoverChat }: { bot?: B
   const mode = useSettingsMode(state.config?.settingsDefaultMode);
   // The store keeps the id it was asked for (any of the 19); the page it lands on is `section` below, so the page
   // bodies read as they always have. An alias also names a card on that page (state.appSettingsAnchor).
-  const requested = state.appSettingsSection;
+  const targetCard = state.appSettingsAnchor ? resolveSettingsCard(state.appSettingsAnchor) : undefined;
+  const requested = state.appSettingsSection === "models" && targetCard ? targetCard.section : state.appSettingsSection;
+  // Direct openers still send the old page with an inner anchor. Keep the new page when the anchor clears.
+  useEffect(() => {
+    if (requested !== state.appSettingsSection && state.appSettingsAnchor) {
+      dispatch({ type: "toggleAppSettings", open: true, section: requested, anchor: state.appSettingsAnchor });
+    }
+  }, [requested, state.appSettingsSection, state.appSettingsAnchor, dispatch]);
   // A Cloud window: a page it cannot use matches none of the page bodies and shows the "on your computer only" card instead.
   const cloud = isCloudOrigin();
   const blocked = cloudSectionBlocked(requested);
@@ -524,7 +535,6 @@ export function SettingsModal({ bot, onBotClose, frame, uncoverChat }: { bot?: B
   // The nav marks the page the request lands on, blocked or not, so a Cloud window still shows where the person is.
   // Browse bots is a route, not a page: no page is marked while it shows (it would read as General).
   const navPage = browsing ? null : resolveSettingsSection(requested).section;
-  const targetCard = state.appSettingsAnchor ? resolveSettingsCard(state.appSettingsAnchor) : undefined;
   const anchor = targetCard?.anchor ?? state.appSettingsAnchor;
   const dialogRef = useRef<HTMLDivElement>(null);
   const settingsLayerOwner = useLayerOwner();
@@ -532,24 +542,18 @@ export function SettingsModal({ bot, onBotClose, frame, uncoverChat }: { bot?: B
 const paneRef = useRef<HTMLDivElement>(null);
 const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
   const [query, setQuery] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
-  const q = query.trim();
+  const q = frame && bot ? "" : query.trim();
   const { desktop, confirmed } = useSurfaceState();
-  // Browse bots (`browsing`, above) is a route of the Each bot group, not one of the 13 pages (settings-pages.ts BROWSE_BOTS_ROUTE).
-  // Simple lists the pages marked `simple` and nothing else; Advanced lists all 13. An opener that lands on a page Simple
-  // does not list turns Advanced mode on (below), so nothing is ever out of reach.
-  const visiblePages = sectionsForSurface(PAGES, desktop).filter((entry) => mode === "advanced" || entry.simple);
+  const visiblePages = sectionsForSurface(PAGES, desktop);
   const current = PAGES.find((entry) => entry.id === resolved);
   const botRows = sidebarBots(state.bots, bot?.id);
   // The card an opener named stays "in view" for Copy link after the store has cleared the anchor, until the page changes.
   const [landed, setLanded] = useState<{ section: AppSettingsSection; anchor: string } | null>(null);
+  useEffect(() => { setLanded(null); }, [mode]);
   // A page left and come back to without a card does not keep the old card for Copy link.
   useEffect(() => { setLanded((now) => (anchor ? { section: requested, anchor } : now && now.section === requested ? now : null)); }, [anchor, requested]);
-  const pageLinkCard = landed && landed.section === requested ? cardForAnchor(SETTINGS_CARDS, landed.anchor) : undefined;
-  // A request for a page Simple does not list (a link, a What's new tile, a search result) turns Advanced mode on first.
-  useEffect(() => { if (!bot && mode === "simple" && !isSimpleTarget(requested)) setSettingsMode("advanced"); }, [bot, mode, requested]);
-  // One Advanced per page, closed on a page change unless an opener opens it (below).
-  const [advancedOpen, setAdvancedOpen] = useState<Record<SettingsPage, boolean>>(() => Object.fromEntries(SECTION_PAGES.map((entry) => [entry.id, false])) as Record<SettingsPage, boolean>);
+  const pageLinkCard = landed && landed.section === requested ? resolveSettingsCard(landed.anchor) : undefined;
+  const revealed = mode === "simple" ? targetCard ?? pageLinkCard : undefined;
 
   useEffect(() => {
     const visible = sectionsForSurface(SECTIONS, desktop);
@@ -561,23 +565,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
   useEffect(() => { setQuery(""); }, [requested, anchor, bot?.id]);
 
   useEffect(() => {
-    setAdvancedOpen((now) => (Object.values(now).some(Boolean) ? Object.fromEntries(SECTION_PAGES.map((entry) => [entry.id, false])) as Record<SettingsPage, boolean> : now));
-  }, [resolved]);
-
-  // Land on the card the opener named: its page's Advanced first when it lives there, then scroll, focus, highlight.
-  useEffect(() => {
     if (!anchor || query || bot) return;
-    const card = resolveSettingsCard(anchor);
-    if (card && mode === "simple" && isAdvancedOnlyCard(card.section, card.id)) {
-      setSettingsMode("advanced");
-      return;
-    }
-    if (card?.advanced && !advancedOpen[card.section]) {
-      setAdvancedOpen((now) => ({ ...now, [card.section]: true }));
-      return;
-    }
-    // The bound is in time and survives this effect re-running (Advanced opening re-runs it), so a slow
-    // status answer still lands on the card, and a card that never mounts lands on the top of the page.
     if (anchorWaitRef.current?.anchor !== anchor) anchorWaitRef.current = { anchor, at: Date.now() };
     const startedAt = anchorWaitRef.current.at;
     return waitForAnchor({
@@ -587,7 +575,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
       onFound: (element) => { anchorWaitRef.current = null; if (frame || settingsLayerOwner?.handle?.active) revealAnchor(element); dispatch({ type: "appSettingsAnchorDone" }); },
       onGiveUp: () => { anchorWaitRef.current = null; paneRef.current?.scrollTo?.({ top: 0 }); dispatch({ type: "appSettingsAnchorDone" }); },
     });
-  }, [anchor, query, advancedOpen, dispatch, bot, mode]);
+  }, [anchor, query, dispatch, bot]);
 
   // In the frame, Storage replaces Backups. Use the same destination as the sidebar so leaving checks local drafts.
   const openCard = (card: SettingsCard) => dispatch({ type: "toggleAppSettings", open: true, section: frame && card.id === "backups.storage" ? "storage" : card.section, anchor: card.anchor });
@@ -613,8 +601,8 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
   // Shared text survives page changes. An editor’s local values only survive while it is mounted.
   const [question, setQuestion] = useState<(() => void) | null>(null);
   const viewDrafts = useContext(FrameDrafts);
-  const [localDrafts] = useState(() => new Set<() => boolean>());
   const framed = Boolean(frame);
+  const localDrafts = useFrameDrafts(framed);
   const latestFrame = useRef(frame);
   latestFrame.current = frame;
   useLayoutEffect(() => {
@@ -655,7 +643,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
     const unsavedView = !inChat && [...viewDrafts].some(check => check());
     if (framed) leaveSettingsPage(go, unsavedView); else leave(go, unsavedView);
   };
-  const openPage = (id: SettingsPage | "storage") => { if (id === "backups") setLanded(null); setQuery(""); if (bot) leave(() => dispatch({ type: "toggleAppSettings", open: true, section: id })); else dispatch({ type: "toggleAppSettings", open: true, section: id }); };
+  const openPage = (id: SettingsPage | "storage") => { setLanded(null); setQuery(""); if (bot) leave(() => dispatch({ type: "toggleAppSettings", open: true, section: id })); else dispatch({ type: "toggleAppSettings", open: true, section: id }); };
   const openBot = (id: string) => { if (bot?.id === id) return; leave(() => dispatch({ type: "toggleSettings", open: true, botId: id })); };
   // As a page, a link inside a bot's own page that opens one of Murage's pages is a jump, and Esc goes back to that bot page
   // first. The list, the two cells and the chooser are choices, not jumps: they clear it.
@@ -736,7 +724,9 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               </div>
             )}
             {mountedPage && <SettingsChat.Provider value={returnToChat}>
-              <SettingsPageMount key={framed ? mountedPage : undefined} page={mountedPage} mode={mode} desktop={desktop} cloud={cloud} anchor={anchor} storageView={frame ? storage : undefined} />
+              <RevealedSetting.Provider value={{ id: revealed?.id === "memory.browser" ? "memory.people" : revealed?.id, state }}>
+                <SettingsPageMount key={framed ? mountedPage : undefined} page={mountedPage} mode={mode} desktop={desktop} cloud={cloud} anchor={anchor} storageView={frame ? storage : undefined} />
+              </RevealedSetting.Provider>
             </SettingsChat.Provider>}
             {browsing && (
               <BrowseBotsPage
@@ -752,13 +742,20 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
             </div>
   );
   const botBody = bot && (
-            <div data-settings-bot-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
+            <div hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
             <LazyBoundary inline onRetry={BotPane.retry} {...LOAD_FAILURE}>
               <Suspense fallback={<p role="status" className="px-5 text-[13px] text-ink-secondary">Loading {bot.name}'s settings</p>}>
                 <Fragment key={bot.id}><Pane bot={bot} onClose={closeBot} leaveRef={botLeave} /></Fragment>
               </Suspense>
             </LazyBoundary>
             </div>
+  );
+
+  if (frame && bot && settingsLayerOwner?.options.kind === "page") return (
+    <FrameDrafts.Provider value={localDrafts}>
+      {botBody}
+      {question && <LeaveDialog onKeep={() => setQuestion(null)} onLeave={() => { flushSync(() => setQuestion(null)); question(); }} />}
+    </FrameDrafts.Provider>
   );
 
   if (frame) {
@@ -797,23 +794,18 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               return (
                 <button key={id} type="button" data-settings-section={id} aria-current={here ? "page" : undefined} tabIndex={id === stop ? 0 : -1} onClick={() => openPage(id)} title={label}
                   className={cn(
-                    "flex h-[33px] w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
+                    id === "webSearch" ? "min-h-[33px]" : "h-[33px]",
+                    "flex w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
                     here && !q ? "border-hairline bg-raised text-ink" : "border-transparent text-ink-secondary hover:bg-raised/60 hover:text-ink",
                   )}>
                   <Icon aria-hidden="true" className="size-4 shrink-0" />
-                  <span className="min-w-0 truncate">{label}</span>
+                  <span className={id === "webSearch" ? "min-w-0 leading-4 md:whitespace-normal" : "min-w-0 truncate"}>{label}</span>
                 </button>
               );
             })}
           </div>
         ))}
-        listFoot={mode === "simple"
-          ? <div className="px-1"><SetInAdvancedLine count={SECTION_PAGES.length - visiblePages.length} /></div>
-          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")}. ${sw("settings.mode.footerChange")}`}
-              onClick={() => { setQuery(""); dispatch({ type: "toggleAppSettings", open: true, section: "general", anchor: ADVANCED_MODE_ANCHOR }); }}
-              className="flex min-h-8 w-full items-center justify-between gap-2 rounded-lg px-2 text-start text-ink-secondary [font:var(--lk-t-meta)] hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-              <span>{sw("settings.mode.footer")}</span><span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
-            </button>}
+        advanced={<AdvancedModeCard mode={mode} />}
         pageSelect={<>{pageSelect("h-11 w-full appearance-none truncate rounded-[10px] border border-hairline/60 bg-transparent ps-3 pe-8 text-ink [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus")}<PageSelectArrow /></>}
         title={title}
         note={note}
@@ -852,7 +844,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
         tabIndex={-1}
         className={cn(
           BOX_PANES,
-          "settings-dialog w-full rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none",
+          "settings-dialog flex-col w-full rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none",
           // overflow-clip, not overflow-hidden: a hidden box can still be
           // scrolled by focus, which slid the title and header off the top.
           // The list and the page each scroll on their own; the dialog never
@@ -876,38 +868,18 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
           "max-md:pt-[var(--inset-top)] max-md:pb-[var(--inset-bottom)]",
         )}
       >
-        {/* section nav */}
-        <nav
-          className={cn(
-            "flex flex-col border-r border-hairline/40 px-3 pb-2 pt-3",
-            // A window too short for every section scrolls the list, with the
-            // app's always-visible scrollbar, rather than clipping it (G3).
-            // 272px: the longest label, "Search, images and dictation", fits in Inter
-            // even beside the list's scrollbar on a short window.
-            "md:w-[272px] md:shrink-0 md:min-h-0 md:overflow-y-auto",
-            "max-md:w-full max-md:shrink-0 max-md:flex-row max-md:items-center max-md:gap-1.5 max-md:overflow-x-auto max-md:border-r-0 max-md:border-b max-md:px-4 max-md:py-2",
-            // Typing on a bot's page, the phone strip gives its height to the page. Only there: the strip of the
-            // app's own pages holds the search box, which the keyboard may be up for.
-            // Not while the app search has focus or words: the search box lives in this strip.
-            bot && !searchFocused && !q && "max-md:keyboard-open:hidden",
-          )}
-          ref={navRef}
-          aria-label={t("settings.navAria")}
-          onKeyDown={moveBetweenSections}
-        >
-          <div id="app-settings-title" className="px-2 pb-1.5 pt-0.5 text-[15px] font-semibold text-ink max-md:hidden">
+        <header className="flex shrink-0 items-center gap-3 border-b border-hairline/40 px-4 py-1.5 max-sm:gap-2 max-sm:px-3">
+          <div id="app-settings-title" className="w-[244px] px-1 text-[15px] font-semibold text-ink max-md:hidden">
             {t("settings.title")}
           </div>
           {/* One search across the app and every bot, on a bot's page too (LOCKED section 6): from Pepper's page an owner
             * finds another bot's engine or an app-wide setting. The bot pane's own box still narrows that bot's sections.
             * The app search is the anchor for its hint (L4C). */}
-          <div data-settings-search className="mb-1 flex min-h-8 items-center gap-2 rounded-lg bg-control/70 px-2.5 max-md:mb-0 max-md:min-h-11 max-md:min-w-0 max-md:flex-1">
+          <div data-settings-search className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg bg-control/70 px-2.5 max-md:mb-0 max-md:min-h-11 max-md:min-w-0 max-md:flex-1">
             <Search size={14} className="shrink-0 text-ink-secondary" aria-hidden="true" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => setSearchFocused(false)}
               onKeyDown={(e) => {
                 if (!canHandleLayerEscape(layer, e.nativeEvent)) return;
                 e.preventDefault();
@@ -919,12 +891,24 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               data-coach-anchor="settings-search"
               placeholder={t("settings.search")}
               aria-label={t("settings.searchAria")}
-              className="w-full bg-transparent text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
+              className="min-w-0 w-full bg-transparent text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
             />
           </div>
           {/* The phone: one page selector beside the search, as the locked mockup draws it, in place of a strip of chips
             * that put Search off-screen. The chips below stay for the desktop list and are hidden here. */}
-          {pageSelect("hidden min-h-11 min-w-0 flex-1 rounded-lg border border-hairline/50 bg-control/70 px-2.5 text-[13.5px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:block")}
+          <nav aria-label={t("settings.navAria")} className="hidden min-w-0 flex-1 max-md:block">
+            {pageSelect("min-h-11 w-full rounded-lg border border-hairline/50 bg-control/70 px-2.5 text-[13.5px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus")}
+          </nav>
+          <AdvancedModeCard mode={mode} />
+        </header>
+        <div className="flex min-h-0 flex-1 max-md:flex-col">
+        {/* section nav */}
+        <nav
+          className="hidden min-h-0 w-[272px] shrink-0 flex-col overflow-y-auto border-r border-hairline/40 px-3 pb-2 pt-3 md:flex"
+          ref={navRef}
+          aria-label={t("settings.navAria")}
+          onKeyDown={moveBetweenSections}
+        >
           {SETTINGS_GROUPS.map((group) => {
             const entries = visiblePages.filter((entry) => entry.group === group);
             // Each bot (LOCKED 2.1): up to five rows, the Chief first, the open bot always one of them; past five, the
@@ -962,14 +946,15 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                     aria-current={!bot && navPage === id ? "page" : undefined}
                     title={settingsPageLabel(id)}
                     className={cn(
-                      "flex h-7 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px]",
+                      id === "webSearch" ? "min-h-7" : "h-7",
+                      "flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px]",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                       "max-md:h-11 max-md:whitespace-nowrap max-md:rounded-full max-md:px-3.5",
                       !bot && !q && navPage === id ? "bg-control font-medium text-ink" : "text-ink-secondary hover:bg-control/50 hover:text-ink",
                     )}
                   >
                     <Icon size={15} className="shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{settingsPageLabel(id)}</span>
+                    <span className={id === "webSearch" ? "min-w-0 leading-4 md:whitespace-normal" : "min-w-0 truncate"}>{settingsPageLabel(id)}</span>
                   </button>
                 ))}
                 {group === BOT_ROWS_GROUP && botRows.total === 0 && state.hydrated && <p data-settings-no-bots className="px-2.5 py-1 text-[12.5px] leading-snug text-ink-secondary max-md:hidden">{sw("settings.browse.noBots")}</p>}
@@ -1012,21 +997,6 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               </div>
             );
           })}
-          {/* Simple lists eight pages; one line at the bottom takes a person to the rest, so no page is out of reach. */}
-          {mode === "simple" && !bot && <div className="mt-2 px-1.5 max-md:hidden"><SetInAdvancedLine count={SECTION_PAGES.length - visiblePages.length} /></div>}
-          {/* On Advanced the bottom of the list says so and opens the one switch (LOCKED 2.5). */}
-          {mode === "advanced" && !bot && (
-            <button
-              type="button"
-              data-settings-mode-footer
-              // Its own name, led by "Settings", so it never reads as a second "Advanced" beside a page's Advanced section.
-              aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")}. ${sw("settings.mode.footerChange")}`}
-              onClick={() => { setQuery(""); dispatch({ type: "toggleAppSettings", open: true, section: "general", anchor: ADVANCED_MODE_ANCHOR }); }}
-              className="mt-2 flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-left text-[12px] text-ink-secondary hover:bg-control/50 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:hidden"
-            >
-              <span>{sw("settings.mode.footer")}</span><span aria-hidden="true">·</span><span className="underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
-            </button>
-          )}
         </nav>
 
         <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !bot && "lk-page-pane")}>
@@ -1081,6 +1051,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
             <FrameDrafts.Provider value={localDrafts}>{pageBody}</FrameDrafts.Provider>
           </BoxBody>
           )}
+        </div>
         </div>
       </div>
     </div></LayerSurface>

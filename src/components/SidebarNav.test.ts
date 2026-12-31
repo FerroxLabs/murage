@@ -121,6 +121,7 @@ describe("the grandma test: plain words on every icon", () => {
   it("gives the header's icon buttons a plain tooltip, and every Settings page and group a one-line note", async () => {
     expect(sidebar).toContain('title={density === "icons" ? t("nav.tip.expand") : t("nav.tip.collapse")}');
     expect(sidebar).toContain('title={t("nav.tip.new")}');
+    await import("@/lib/settings-copy");
     const { en } = await import("@/locales");
     const { SETTINGS_SECTIONS, SETTINGS_GROUPS, settingsSectionNote } = await import("@/lib/settings-sections");
     // the note as the page shows it: the pages Settings v10 added keep theirs in settings-sections.ts, the rest are locale keys.

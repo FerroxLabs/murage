@@ -863,6 +863,13 @@ describe("configuration boundaries", () => {
 });
 
 describe("default fleet", () => {
+  it("adds the documented Gemini configuration without losing the desktop engines", () => {
+    const gemini = { driver: "geminiAgent", config: { cli: "custom-gemini" } };
+    const configured = parseStoredConfig({ instances: { gemini } });
+    expect(instanceConfigs(configured)).toMatchObject({ ...instanceConfigs({}), gemini });
+    expect(instanceConfigs({ ...configured, engineDiscovery: "explicit" })).toEqual({ gemini: { ...gemini, environment: {} } });
+  });
+
   it("ships Qwen and Hermes as custom-only engines", () => {
     const map = instanceConfigs({});
     expect(map.qwen).toEqual({ driver: "qwenAgent", environment: {} });

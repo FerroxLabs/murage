@@ -378,23 +378,6 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
     ]
   },
   {
-    "key": "settings:webSearch",
-    "pattern": "settings:webSearch",
-    "title": "ux.l4a.screen.settings.webSearch.title",
-    "intro": "ux.l4a.screen.settings.webSearch.intro",
-    "tips": [
-      "ux.l4a.screen.settings.webSearch.tip1"
-    ],
-    "why": "ux.l4a.screen.settings.webSearch.why",
-    "controls": [
-      {
-        "id": "settings-search",
-        "label": "ux.l4a.control.settingsSearch",
-        "address": "murage://settings/search"
-      }
-    ]
-  },
-  {
     "key": "settings:usage",
     "pattern": "settings:usage",
     "title": "ux.l4a.screen.settings.usage.title",
@@ -404,6 +387,23 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
       "ux.l4a.screen.settings.usage.tip2"
     ],
     "why": "ux.l4a.screen.settings.usage.why",
+    "controls": [
+      {
+        "id": "settings-search",
+        "label": "ux.l4a.control.settingsSearch",
+        "address": "murage://settings/search"
+      }
+    ]
+  },
+  {
+    "key": "settings:webSearch",
+    "pattern": "settings:webSearch",
+    "title": "ux.l4a.screen.settings.webSearch.title",
+    "intro": "ux.l4a.screen.settings.webSearch.intro",
+    "tips": [
+      "ux.l4a.screen.settings.webSearch.tip1"
+    ],
+    "why": "ux.l4a.screen.settings.webSearch.why",
     "controls": [
       {
         "id": "settings-search",

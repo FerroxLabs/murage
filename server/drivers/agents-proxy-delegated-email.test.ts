@@ -83,17 +83,29 @@ describe("T-DE-TRUST proxy", () => {
     for (const mode of ["send", "delegated"]) {
       const fetch = await proxy(mode);
       const listed = (await rpc("tools/list")).result!.tools!.filter(tool => tool.name.startsWith("email_")).map(tool => tool.name);
-      const allowed = ["email_list", "email_read", "email_send", "email_reply"];
-      expect(listed).toEqual(mode === "send" ? [...allowed, "email_trust_offer"] : allowed);
-      for (const name of allowed) {
-        expect((await rpc("tools/call", { name, arguments: {} })).result!.content).toEqual([{ type: "text", text: "fixture email result" }]);
+      const address = "member@example.invalid";
+      const allowed = {
+        email_list: {},
+        email_read: { message_id: "message" },
+        email_send: { to: [address], subject: "News", text: "Hello" },
+        email_reply: { message_id: "message", text: "Thanks" },
+      };
+      expect(listed).toEqual(mode === "send" ? [...Object.keys(allowed), "email_trust_offer"] : Object.keys(allowed));
+      for (const [name, args] of Object.entries(allowed)) {
+        expect((await rpc("tools/call", { name, arguments: args })).result!.content).toEqual([{ type: "text", text: "fixture email result" }]);
         expect(fetch).toHaveBeenLastCalledWith(`http://127.0.0.1:1/api/internal/email/${name}`, expect.objectContaining({ method: "POST" }));
       }
       fetch.mockClear();
-      const trust = await rpc("tools/call", { name: "email_trust_offer", arguments: {} });
+      const trust = await rpc("tools/call", { name: "email_trust_offer", arguments: { address, reason: "Known contact" } });
       if (mode === "send") expect(fetch).toHaveBeenCalledOnce();
       else { expect(trust.error).toEqual(expect.objectContaining({ code: -32602 })); expect(fetch).not.toHaveBeenCalled(); }
     }
+  });
+  it.each(["email_send", "email_reply", "email_trust_offer"])("refuses empty %s before contacting the harness", async name => {
+    const fetch = await proxy("send");
+    const reply = await rpc("tools/call", { name, arguments: {} });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(reply.result).toMatchObject({ isError: true });
   });
   it("keeps project turns without email even when the supplied mode is delegated", async () => {
     await proxy("delegated");

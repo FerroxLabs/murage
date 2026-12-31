@@ -46,6 +46,7 @@ const GENERAL: SettingsCard[] = [
   card("time-zone", "general", "time-zone-heading", { keywords: ["time zone", "timezone", "zone", "clock", "daylight saving", "dst", "calendar times"] }),
   card("send-key", "general", "send-key-heading", { keywords: ["sending messages", "send", "enter", "shift enter", "return key", "new line", "newline", "keyboard"], surface: "any" }),
   card("notifications", "general", "notifications-heading", { keywords: ["notifications", "sound", "sounds", "mute", "chime", "quiet hours", "at night", "night", "do not disturb", "privacy", "previews", "alert", "alerts", "notify", "ping", "badge"] }),
+  card("tips", "general", "tips-heading", { keywords: ["tips", "hints", "suggestions", "helpers"], surface: "any" }),
   card("startup", "general", "startup-heading", { keywords: ["startup", "background", "tray", "login", "sign in", "launch", "autostart", "open at login"], advanced: true }),
   card("about-me", "general", "about-me-heading", { keywords: ["about me", "profile", "who i am", "my name", "myself", "time zone", "preferences", "every bot"] }),
   card("bring-your-ai", "general", "bring-your-ai-heading", { keywords: ["bring what you already use", "bring your ai", "import", "grok bot", "chatgpt", "claude", "dots", "duet", "learn about me", "export"] }),
@@ -96,16 +97,19 @@ const MEMORY: SettingsCard[] = [
 
 // ---- Models & engines (L4) ----
 const MODELS: SettingsCard[] = [
-  card("providers", "models", "models-heading", { keywords: ["models", "providers", "keys", "api key", "catalog", "flux", "pricing", "openai", "anthropic", "gemini", "google", "local models", "secret", "ai", "provider key"] }),
-  card("engines", "models", "engines-heading", { keywords: ["models", "claude", "grok", "providers", "cli", "flux", "flux router", "router", "opencode", "keys", "accounts", "engines", "ai"] }),
-  card("paste-keys", "models", "paste-any-keys", { keywords: ["paste", "paste keys", "env", "add keys", "add a key", "replace keys", "api key", "secret"] }),
-  card("existing-keys", "models", "existing-keys-heading", { keywords: ["existing keys", "default keys", "opencode", "default connections"] }),
-  card("catalogs", "models", "model-catalogs-heading", { keywords: ["model catalogs", "catalog", "model list", "search models", "context", "chat models"], advanced: true }),
-  card("local-servers", "models", "local-models-heading", { keywords: ["local models", "local servers", "ollama", "llama", "lm studio", "model server", "vllm", "offline", "on this computer", "local ai"], advanced: true }),
-  card("claude-accounts", "models", "claude-accounts-heading", { keywords: ["claude accounts", "several claude accounts", "second account", "config directory", "work account"], advanced: true }),
+  card("flux", "models", "flux-router-heading", { keywords: ["flux router", "flux", "router", "models & engines", "monthly limit", "i have a key", "monatslimit", "ich habe einen schlüssel"] }),
+  card("signin", "subscriptions", "signin-heading", { keywords: ["subscriptions", "sign in", "chatgpt", "claude", "grok", "plan", "accounts"] }),
+  card("bots", "whoPays", "who-pays-heading", { keywords: ["who pays", "payer", "account", "per bot"] }),
+  card("providers", "providers", "models-heading", { idSection: "models", keywords: ["model", "models", "providers", "keys", "api key", "catalog", "flux", "pricing", "openai", "anthropic", "gemini", "google", "local models", "secret", "ai", "provider key"] }),
+  card("engines", "engines", "engines-heading", { idSection: "models", keywords: ["models", "claude", "grok", "providers", "cli", "flux", "flux router", "router", "opencode", "keys", "accounts", "engines", "ai"] }),
+  card("paste-keys", "providers", "paste-any-keys", { idSection: "models", keywords: ["paste", "paste keys", "env", "add keys", "add a key", "replace keys", "api key", "secret"] }),
+  card("existing-keys", "providers", "existing-keys-heading", { idSection: "models", keywords: ["existing keys", "default keys", "opencode", "default connections"] }),
+  card("catalogs", "engines", "model-catalogs-heading", { idSection: "models", keywords: ["model catalogs", "catalog", "model list", "search models", "context", "chat models"], advanced: true }),
+  card("local-servers", "localModels", "local-models-heading", { idSection: "models", keywords: ["local model servers", "local models", "local servers", "ollama", "llama", "lm studio", "model server", "vllm", "offline", "on this computer", "local ai"] }),
+  card("claude-accounts", "subscriptions", "claude-accounts-heading", { idSection: "models", keywords: ["claude accounts", "several claude accounts", "second account", "config directory", "work account"], advanced: true }),
   // Moved here from How every bot behaves (1.0.19 page 6); the id stays botDefaults.new-bot-effort.
-  card("new-bot-effort", "models", "new-bot-effort-heading", { idSection: "botDefaults", keywords: ["new bots", "effort", "default", "defaults"], advanced: true }),
-  card("command-lines", "models", "engine-command-lines-heading", { keywords: ["command line", "set cli", "cli", "binary", "path", "reset", "wrapper"], advanced: true }),
+  card("new-bot-effort", "whoPays", "new-bot-effort-heading", { idSection: "botDefaults", keywords: ["new bots", "effort", "default", "defaults"], advanced: true }),
+  card("command-lines", "engines", "engine-command-lines-heading", { idSection: "models", keywords: ["command line", "set cli", "cli", "binary", "path", "reset", "wrapper"], advanced: true }),
 ];
 
 // ---- Tools (L4) ----
@@ -183,6 +187,7 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
 /** Anchors of rows that now sit inside a merged card (About: Updates and Previous version inside Version and updates,
  *  Announcements inside News from us). A stub reads the merged card; an opener keeps the inner row's anchor. */
 export const MERGED_CARD_ANCHORS: Readonly<Record<string, string>> = {
+  "flux-router-key": "flux-router-heading",
   "updates-heading": "about-version-heading",
   "previous-version-heading": "about-version-heading",
   "announcements-heading": "news-heading",
@@ -231,12 +236,17 @@ export const ANCHORS_OWED: Readonly<Record<string, string>> = {};
 
 /** Cards whose name already lives with the card's own copy (SETTINGS-UX-1011 S2), read from there so the two never drift. */
 const CARD_NAMES: Readonly<Record<string, () => string>> = {
+  "models.local-servers": () => t("settings.ai.servers"),
+  "models.flux": () => t("settings.ai.models"),
+  "subscriptions.signin": () => t("settings.ai.subscriptions"),
+  "whoPays.bots": () => t("settings.ai.whoPays"),
   "botDefaults.file-display": () => t("fileDisplay.title"),
   "memory.browser": () => t("memorySettings.openMemory"),
   "channels.signal": () => "Signal",
   "connections.bot-email": () => EMAIL_OWNER_COPY.sectionTitle,
   // The screen's own words load with it (src/locales/lazy/phone-calls); search names the card in English, as Bot email does.
   "connections.phone-calls": () => "Phone calls",
+  "general.tips": () => t("ux.helpers.tips"),
   "general.send-key": () => t("settings.sendKey.title"),
   "usage.spend-limit": () => t("ux.l2c.usage.title"),
   "usage.by-routine": () => t("settings.l6.usage.byRoutine"),
@@ -250,6 +260,7 @@ const CARD_NAMES: Readonly<Record<string, () => string>> = {
  *  `keywords`. Matched, never shown; under `keywords` for the same reason as the registry's. */
 const CARD_NAME_WORDS: Readonly<Record<string, { keywords: readonly string[] }>> = {
   "connections.mcp": { keywords: ["mcp"] },
+  "models.providers": { keywords: ["model"] },
   // A bot's Model row is its engine (MURAGE-UX-BAR: "engine" stays the plain word): "rex engine" opens it, not the
   // "When this engine is at its limit" row below it.
   "bot.model.model": { keywords: ["engine"] },

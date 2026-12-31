@@ -31,7 +31,7 @@ import {
 import { runLoopback } from "./oauth/loopback.mjs";
 
 export const MODEL_SIGNIN_DOCUMENT_KEY = "modelSignIns";
-const FLOW_TIMEOUT_MS = 3 * 60 * 1000;
+const FLOW_TIMEOUT_MS = 25 * 60 * 1000;
 const NET_TIMEOUT_MS = 20 * 1000;
 const RETRY_MS = 60 * 1000;
 const MIN_TIMER_MS = 30 * 1000;
@@ -398,7 +398,7 @@ export function createModelSignIn(deps) {
       if (now() >= deadline) break;
       const reply = await poll();
       if (flow.cancelled) return { error: "cancelled" };
-      if (now() >= deadline) break; // a late answer is not accepted
+      if (now() >= deadline) return { error: "timeout" }; // never accept or retry a late answer
       if (reply.offline || reply.status >= 500 || reply.status === 429) {
         if (++bad >= DEVICE_MAX_POLL_FAILURES) return { error: "offline" };
         if (reply.status === 429) interval *= 2;
@@ -410,7 +410,14 @@ export function createModelSignIn(deps) {
       if (outcome.error || outcome.done) return outcome;
       if (outcome.slowDown) interval += 5000;
     }
-    return { error: "timeout" };
+    return { error: "timeout", renew: bad === 0 };
+  }
+
+  function showDeviceCode(flow, userCode, verificationUrl, expiresIn) {
+    if (flow.cancelled || userCode === flow.previousCode) return null;
+    const lifetime = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn * 1000 : DEVICE_TIMEOUT_MS;
+    flow.device = { userCode, verificationUrl, ...(flow.previousCode ? { renewed: true } : {}) };
+    return Math.min(flow.deadline, now() + lifetime);
   }
 
   async function chatgptDeviceGrant(flow, clientId) {
@@ -419,8 +426,9 @@ export function createModelSignIn(deps) {
     if (!started.ok) return { error: "unknown" };
     const deviceAuthId = started.body?.device_auth_id, userCode = started.body?.user_code ?? started.body?.usercode;
     if (!text(deviceAuthId, 500) || !text(userCode, 100)) return { error: "unknown" };
-    flow.device = { userCode, verificationUrl: CHATGPT_DEVICE_VERIFY_URL };
-    const outcome = await devicePoll(flow, deviceInterval(started.body?.interval, 5000), now() + DEVICE_TIMEOUT_MS,
+    const deadline = showDeviceCode(flow, userCode, CHATGPT_DEVICE_VERIFY_URL, Number(started.body?.expires_in));
+    if (!deadline) return { error: "timeout" };
+    const outcome = await devicePoll(flow, deviceInterval(started.body?.interval, 5000), deadline,
       () => deviceRequest(CHATGPT_DEVICE_TOKEN_URL, { json: { device_auth_id: deviceAuthId, user_code: userCode }, identity: true }),
       reply => {
         if (reply.ok) return text(reply.body?.authorization_code, 4096) && text(reply.body?.code_verifier, 512) ? { done: reply.body } : { error: "unknown" };
@@ -444,10 +452,9 @@ export function createModelSignIn(deps) {
     const { device_code: deviceCode, user_code: userCode } = started.body ?? {};
     const verificationUrl = pinnedXaiVerificationUrl(started.body?.verification_uri_complete, started.body?.verification_uri);
     if (!text(deviceCode, 2000) || !text(userCode, 100) || !verificationUrl) return { error: "unknown" };
-    flow.device = { userCode, verificationUrl };
-    const expiresIn = Number(started.body?.expires_in);
-    const lifetime = Number.isFinite(expiresIn) && expiresIn > 0 ? Math.min(expiresIn * 1000, DEVICE_TIMEOUT_MS) : DEVICE_TIMEOUT_MS;
-    const outcome = await devicePoll(flow, deviceInterval(started.body?.interval, 5000), now() + lifetime,
+    const deadline = showDeviceCode(flow, userCode, verificationUrl, Number(started.body?.expires_in));
+    if (!deadline) return { error: "timeout" };
+    const outcome = await devicePoll(flow, deviceInterval(started.body?.interval, 5000), deadline,
       () => deviceRequest(endpoints.tokenUrl, { form: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", client_id: clientId, device_code: deviceCode }) }),
       reply => {
         if (reply.ok) {
@@ -458,7 +465,7 @@ export function createModelSignIn(deps) {
         const code = String(reply.body?.error ?? "");
         if (code === "authorization_pending") return {};
         if (code === "slow_down") return { slowDown: true };
-        return { error: code === "expired_token" ? "timeout" : "unauthorized" };
+        return code === "expired_token" ? { error: "timeout", renew: true } : { error: "unauthorized" };
       });
     return outcome.done ? { tokens: outcome.done, tokenUrl: endpoints.tokenUrl } : outcome;
   }
@@ -468,11 +475,17 @@ export function createModelSignIn(deps) {
     if (!signInProviderEnabled(provider, env)) return { ok: false, error: "disabled" };
     const gen = nextGeneration(provider);
     flows.get(provider)?.finish({ error: "cancelled" });
-    const flow = { cancelled: false, wake: null, device: null, finish() { this.cancelled = true; this.wake?.(); } };
+    const flow = { cancelled: false, wake: null, device: null, deadline: now() + FLOW_TIMEOUT_MS, finish() { this.cancelled = true; this.wake?.(); } };
     flows.set(provider, flow);
     try {
       const clientId = resolveClientId(provider, env);
-      const grant = provider === "chatgpt" ? await chatgptDeviceGrant(flow, clientId) : await xaiDeviceGrant(flow, clientId);
+      const request = provider === "chatgpt" ? chatgptDeviceGrant : xaiDeviceGrant;
+      let grant = await request(flow, clientId);
+      while (grant.renew && !flow.cancelled && isCurrent(provider, gen) && now() < flow.deadline) {
+        flow.previousCode = flow.device.userCode;
+        flow.device = null;
+        grant = await request(flow, clientId);
+      }
       if (flow.cancelled || !isCurrent(provider, gen)) return { ok: false, error: "cancelled" };
       if (!grant.tokens) return { ok: false, error: grant.error ?? "unknown" };
       return await completeSignIn(provider, gen, clientId, grant.tokenUrl, grant.tokens);

@@ -94,6 +94,100 @@ posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesse
     }).toEqual({ wordStored: [], endStored: [], chipAfter: [`Please book ${MARK} ${phrase}`], chipRestart: [["refused", `Please book ${MARK} ${phrase}`]], sentOnItsOwn: 0, wordToBot: false });
   }, 300_000);
 
+  it("ESC-PHRASE keeps an ambiguous waiting line as it is, holds it and reports messages pending on replay too", async () => {
+    const bot = await lf.newBot("Folder list");
+    const line = "Check notes\\rAndy";
+    await lf.holdTurn(bot, "Start a list", "waiting-folder-start");
+    try {
+      expect((await lf.say(bot, line, "waiting-folder-line")).body.queued).toBe(true);
+      const body = { action: "notes-forget", phrase: "Andy", idempotencyKey: `${Date.now()}-folder-forget` };
+      for (let i = 0; i < 2; i++) {
+        const forgot = await lf.api("POST", "/api/memory/action", body);
+        expect(forgot.status).toBe(200);
+        expect({ answer: forgot.body, waiting: await lf.pendingSends(bot.threadId) }).toMatchObject({
+          answer: { stored: false, done: false, pending: expect.arrayContaining(["messages"]) }, waiting: [{ state: "refused", noticeDetail: "forgotten", text: line }],
+        });
+      }
+    } finally { await freeTurns(bot); }
+    expect(sent(bot, 1, "Check notes")).toHaveLength(0);
+  }, 60_000);
+
+  it.each([
+    ["Smith", "Keep it in users\\nSmith", "Keep it in users\\nSmith", true],
+    ["Patient [482731]", 'Patient [482731] requested "no calls"', `${MARK} requested "no calls"`, false],
+  ])("ESC-WAIT %s in a waiting message never reaches the bot, and only what is certain goes", async (word, line, after, left) => {
+    const bot = await lf.newBot("Waiting line");
+    await lf.holdTurn(bot, "Start here", `waiting-line-start-${left}`);
+    const from = lf.dump(bot.threadId).length;
+    try {
+      expect((await lf.say(bot, line, `waiting-line-${left}`)).body.queued).toBe(true);
+      const forgot = await lf.forgetWords([word], bot);
+      expect({ status: forgot.status, left: (forgot.left ?? []).includes("messages") }).toEqual({ status: 200, left });
+      expect(await lf.pendingSends(bot.threadId)).toMatchObject([{ state: "refused", noticeDetail: "forgotten", text: after }]);
+    } finally { await freeTurns(bot); }
+    expect(lf.dump(bot.threadId).slice(from)).toHaveLength(0);
+  }, 60_000);
+
+  it("ESC-TYPED a waiting list of files with a trailing comma stays byte for byte, is held and is said to be left", async () => {
+    const bot = await lf.newBot("File list");
+    const line = String.raw`["notes\randy.txt",]`;
+    await lf.holdTurn(bot, "Start here", "waiting-files-start");
+    const from = lf.dump(bot.threadId).length;
+    try {
+      expect((await lf.say(bot, line, "waiting-files-line")).body.queued).toBe(true);
+      const forgot = await lf.forgetWords(["Andy"], bot);
+      expect({ status: forgot.status, left: (forgot.left ?? []).includes("messages") }).toEqual({ status: 200, left: true });
+      expect(await lf.pendingSends(bot.threadId)).toMatchObject([{ state: "refused", noticeDetail: "forgotten", text: line }]);
+    } finally { await freeTurns(bot); }
+    expect(lf.dump(bot.threadId).slice(from)).toHaveLength(0);
+  }, 60_000);
+
+  it("ESC-SEND keeps paths and typed breaks in a waiting message and masks the decoded value", async () => {
+    const bot = await lf.newBot("Waiting paths");
+    const paths = String.raw`C:\Users\randy \\share\randy notes\randy.txt`;
+    const pasted = JSON.stringify({ folder: "notes\\randy", name: "hello\nAndy" });
+    const line = `${paths} ${pasted} hello\\nAndy`;
+    await lf.holdTurn(bot, "Start the list", "waiting-path-start");
+    try {
+      expect((await lf.say(bot, line, "waiting-path-line")).body.queued).toBe(true);
+      const forgot = await lf.forgetWords(["Andy"], bot);
+      expect(forgot.status).toBe(200);
+      expect(await lf.pendingSends(bot.threadId)).toMatchObject([
+        { state: "refused", text: `${paths} ${pasted.replace("Andy", MARK)} hello\\nAndy` },
+      ]);
+    } finally { await freeTurns(bot); }
+  }, 60_000);
+
+  it("ESC-JSON preserves the spelling of untouched escapes and decodes the word before matching", async () => {
+    const bot = await lf.newBot("Structured text");
+    const line = String.raw`Plan {"path":"notes\\nAndy","stop":"hello\n\u0041ndy","keep":"\u2603"}`;
+    await lf.holdTurn(bot, "Start a plan", "waiting-structured-start");
+    try {
+      expect((await lf.say(bot, line, "waiting-structured-line")).body.queued).toBe(true);
+      const forgot = await lf.forgetWords(["Andy"], bot);
+      expect(forgot.status).toBe(200);
+      expect(await lf.pendingSends(bot.threadId)).toMatchObject([
+        { state: "refused", text: line.replace("\\u0041ndy", MARK) },
+      ]);
+    } finally { await freeTurns(bot); }
+  }, 60_000);
+
+  it("SENDS-2 pasted message", async () => {
+    const bot = await lf.newBot("Waiting message");
+    const line = '📍 {"note":"Go\\nCafé, then\\nCaféteria, again\\u000ACafé","time":"noon\\tFriday"}';
+    await lf.holdTurn(bot, "Start on the plan", "waiting-plan-start");
+    const from = lf.dump(bot.threadId).length;
+    try {
+      expect((await lf.say(bot, line, "waiting-plan-visit")).body.queued).toBe(true);
+      const forgot = await lf.api("POST", "/api/memory/action", { action: "notes-forget", phrase: "café", idempotencyKey: `${Date.now()}-plan-visit-forget` });
+      expect(forgot.status, forgot.text).toBe(200);
+      expect(await lf.pendingSends(bot.threadId)).toMatchObject([
+        { state: "refused", noticeDetail: "forgotten", text: `📍 {"note":"Go\\n${MARK}, then\\nCaféteria, again\\u000A${MARK}","time":"noon\\tFriday"}` },
+      ]);
+    } finally { await freeTurns(bot); }
+    expect(sent(bot, from, "noon")).toHaveLength(0);
+  }, 60_000);
+
   it("SENDS-3 a line the engine took mid-turn, at the Forget: it is delivered, so no chip waits, its send row keeps no words and it is never sent again", async () => {
     const word = "Ochrevane", phrase = "before noon", line = `Ask ${word} ${phrase}`;
     const bot = await lf.newBot("Liveforget steer", "steers");

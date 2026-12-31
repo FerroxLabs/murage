@@ -87,6 +87,15 @@ function buildControls() {
 }
 
 const GENERATED = new URL("./settings-controls.generated.json", import.meta.url);
+if (process.env.SETTINGS_CONTROLS_WRITE === "1") {
+  const remove = APP_CARDS.cards["companion.pairing"]!.controls.find(row => row.key === "muragebox.companion.revoke(deviceId)")!;
+  const previous = `companion.pairing::${remove.control}`;
+  const words = readJson<Record<string, string>>("../locales/en-settings/settings.json");
+  remove.control = words["settings.phone.removeName"]!.replace("{name}", "{device}");
+  APP_CARDS.knownGaps = Object.fromEntries(Object.entries(APP_CARDS.knownGaps).map(([id, gaps]) =>
+    [id === previous ? `companion.pairing::${remove.control}` : id, gaps]));
+  writeFileSync(path("./settings-controls.appcards.json"), `${JSON.stringify(APP_CARDS, null, 1)}\n`);
+}
 const built = buildControls();
 if (process.env.SETTINGS_CONTROLS_WRITE === "1") writeFileSync(GENERATED, `${JSON.stringify(built, null, 2)}\n`);
 
@@ -113,7 +122,7 @@ describe("settings control survival (G1)", () => {
     // 40: bot pages B2 added the Archive or delete row (bot.identity.archive).
     // 84: 1.0.26 E05 added Hidden bots (botDefaults.hidden-bots), the one place a sidebar-hidden bot can be unhidden or deleted.
     // 41: 1.0.26 D9 added Suggest next steps (bot.voice.suggest-next-steps).
-    expect(built.counts).toMatchObject({ app: 85, bot: 42, botIndexed: 42, dataSetting: 42 });
+    expect(built.counts).toMatchObject({ app: 89, bot: 42, botIndexed: 42, dataSetting: 42 });
     expect(built.dataSetting).toEqual(built.bot.map((row) => row.id).sort());
   });
 

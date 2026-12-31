@@ -41,12 +41,12 @@ describe("TurnRefusal (Rules 67, 68c)", () => {
     const quiet = new TurnRefusal();
     quiet.refuse((started) => hookDidNotStartLine("Codex", started));
     expect(quiet.startedFirst).toBe(false);
-    expect(quiet.cause).toBe("Codex's pre-execution hook did not start, so this turn was stopped before it ran anything.");
+    expect(quiet.cause).toBe("Codex's pre-execution hook did not report in time, so this turn was stopped before it ran anything.");
     const begun = new TurnRefusal();
     begun.noteStarted();
     begun.refuse((started) => hookDidNotStartLine("Codex", started));
     expect(begun.startedFirst).toBe(true);
-    expect(begun.cause).toBe("Codex's pre-execution hook did not start, so this turn was stopped as soon as it started.");
+    expect(begun.cause).toBe("Codex's pre-execution hook did not report in time, so this turn was stopped as soon as it started.");
     // an item that starts after the refusal does not change what was recorded
     quiet.noteStarted();
     expect(quiet.startedFirst).toBe(false);

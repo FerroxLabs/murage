@@ -37,7 +37,7 @@ describe("screens index (House rule 7)", () => {
 
   it("declares every Settings page, bot settings section and first-run step", () => {
     // Settings v10 pages whose own help screen is owed: Rules keeps the Bot defaults screen, Messaging the Messaging apps one.
-    const helpOf: Record<string, string> = { rules: "botDefaults", messaging: "channels" };
+    const helpOf: Record<string, string> = { rules: "botDefaults", messaging: "channels", subscriptions: "models", providers: "models", engines: "models", localModels: "models", whoPays: "models" };
     const noOwnHelp = new Set(["overview", "bots", "tools"]);
     for (const page of SECTION_PAGES) if (!noOwnHelp.has(page.id)) expect(screenEntry(`settings:${helpOf[page.id] ?? page.id}`), page.id).toBeDefined();
     for (const section of BOT_SETTINGS_SECTIONS) expect(screenEntry(`bot:${section.id}`), section.id).toBeDefined();

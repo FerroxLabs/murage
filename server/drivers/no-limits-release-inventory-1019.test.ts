@@ -34,22 +34,23 @@ function inventory(){
   const result:Record<string,string[]>={};
   const serviceFiles=['decision/implementation.ts','narrow-denials.ts','memory/service-approval.ts','memory/authority.ts','index.ts'].map(file=>join(root,'..',file));
   for(const file of [...sources(root),...serviceFiles].sort()){
+    const key=relative(root,file).replaceAll('\\','/');
     const parsed=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);
     const rows:string[]=[];
     const visit=(node:ts.Node)=>{
-      if(relative(root,file)==='../index.ts'&&!/deliverAnswer|answerRegisteredApproval/.test(scopeOf(node))&&!ts.isSourceFile(node)){ts.forEachChild(node,visit);return;}
+      if(key==='../index.ts'&&!/deliverAnswer|answerRegisteredApproval/.test(scopeOf(node))&&!ts.isSourceFile(node)){ts.forEachChild(node,visit);return;}
       if(ts.isStringLiteral(node)&&permissionWords.has(node.text)&&!ts.isLiteralTypeNode(node.parent)){
         rows.push(`${scopeOf(node)} :: ${node.parent.getText(parsed).replace(/\s+/g,' ')}`);
       }else if(ts.isCallExpression(node)){
         const name=ts.isIdentifier(node.expression)?node.expression.text:ts.isPropertyAccessExpression(node.expression)?node.expression.name.text:'';
-        const genericTransport=['native-ask.ts','answer-delivery.ts','request-delivery.ts','request-transport.ts'].includes(relative(root,file));
+        const genericTransport=['native-ask.ts','answer-delivery.ts','request-delivery.ts','request-transport.ts'].includes(key);
         const deferredWrite=genericTransport&&name==='then'&&node.arguments.some(arg=>ts.isIdentifier(arg)&&['write','send'].includes(arg.text));
         if(transportNames.has(name)||deferredWrite||genericTransport&&['write','send','original','check','onRearmReady','onReopenReady','onReopen'].includes(name)||serviceFiles.includes(file)&&['execute','respond','accept'].includes(name))rows.push(`${scopeOf(node)} :: ${node.expression.getText(parsed)}(${node.arguments.map(a=>ts.isArrowFunction(a)||ts.isFunctionExpression(a)?'<callback>':a.getText(parsed).replace(/\s+/g,' ')).join(', ')})`);
       }
       ts.forEachChild(node,visit);
     };
     visit(parsed);
-    if(rows.length)result[relative(root,file).replaceAll('\\','/')]=rows;
+    if(rows.length)result[key]=rows;
   }
   return result;
 }

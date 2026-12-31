@@ -3,6 +3,7 @@
 //
 // The contract every Settings page plugs into (SETTINGS-SHELL-CONTRACT-1019.md). Types and pure rules only, no
 // components and no words: the page files and the shell both read it, and it rides no first paint.
+import { isSimpleCard, type VisibilityState } from "./settings-simple-cards";
 import type { ReactNode } from "react";
 import type { SettingsMode } from "./settings-mode";
 import { SECTION_PAGES, type SettingsPage } from "./settings-pages";
@@ -36,10 +37,10 @@ export interface SettingsPageCard {
   render: () => ReactNode;
 }
 
-/** The cards Simple or Advanced shows, in page order, and how many Simple left out (the "Set in Advanced" line's count). */
-export function visibleCards<T extends Pick<SettingsPageCard, "simple">>(cards: readonly T[], mode: SettingsMode): { shown: T[]; hidden: number } {
+/** The cards Simple or Advanced shows, in page order, and how many Simple left out. */
+export function visibleCards<T extends Pick<SettingsPageCard, "simple" | "id">>(cards: readonly T[], mode: SettingsMode, reveal?: string, state?: VisibilityState): { shown: T[]; hidden: number } {
   if (mode === "advanced") return { shown: [...cards], hidden: 0 };
-  const shown = cards.filter((card) => card.simple);
+  const shown = cards.filter((card) => card.simple || card.id === reveal || (state && isSimpleCard(card.id, state)));
   return { shown, hidden: cards.length - shown.length };
 }
 

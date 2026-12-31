@@ -162,6 +162,8 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     const active = document.activeElement;
     // A tab the owner moved to by keyboard keeps focus: the Apps page shows this screen as its Messaging tab.
     if (active?.closest('[role="tab"]')) return;
+    // A delayed status must leave a deep link or a keyboard choice on its setting.
+    if (active?.closest("[data-settings-page-body]")) return;
     if (active && active !== tokenInput.current && active.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
     tokenInput.current?.focus();
   }, [status, busy, linked]);

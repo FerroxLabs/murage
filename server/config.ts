@@ -29,7 +29,8 @@ import { keyIssuer } from "../electron/provider-connections.mjs";
 import { readPersistedJson, PersistedStateRecoveryError } from "./persisted-state.ts";
 import { notificationPreferencesSchema, type NotificationPreferences } from "../shared/notification-preferences.ts";
 import { isNetlifyMcpUrl, NETLIFY_TOKEN_ENTRY } from "../shared/published-sites.ts";
-import { setFluxMemoryConfig } from "./flux-memory-headers.ts";
+import { FLUX_CLAUDE_DEFAULTS, FLUX_CONTEXT_FLOOR } from "./flux-routing.ts";
+import { isFluxUrl, setFluxMemoryConfig } from "./flux-memory-headers.ts";
 import { setFluxExternalMemory } from "./flux-memory-envelope.ts";
 import { credentialEnv } from "./workspace-secrets.ts";
 
@@ -968,6 +969,11 @@ export const ROUTING_ENV = [
 /** Drop every ambient routing switch from a child-process env (in place).
  * Runs *before* the harness applies its own routing, never after. */
 export function stripRoutingEnv(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): void {
+  // Native providers (including Bedrock) use their own mappings under these same names.
+  if (env.ANTHROPIC_BASE_URL && isFluxUrl(env.ANTHROPIC_BASE_URL)) {
+    deleteEnvNames(env, FLUX_CLAUDE_DEFAULTS, platform);
+    if (env.CLAUDE_CODE_MAX_CONTEXT_TOKENS === String(FLUX_CONTEXT_FLOOR)) delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  }
   deleteEnvNames(env, ROUTING_ENV, platform);
 }
 
@@ -1374,7 +1380,9 @@ export function allInstanceConfigs(cfg: AppConfig): InstanceConfigMap {
     ...CUSTOM_ONLY,
   } as const;
   const configured = cfg.engineDiscovery === "explicit" ? cfg.instances ?? {} : cfg.instances && Object.keys(cfg.instances).length ? cfg.instances : null;
-  const map: InstanceConfigMap = configured ? { ...configured } : { ...DEFAULT_FLEET };
+  // The documented Gemini opt-in extends automatic discovery. A custom fleet still owns its membership.
+  const addGemini = cfg.engineDiscovery !== "explicit" && configured?.gemini?.driver === "geminiAgent" && Object.keys(configured).length === 1;
+  const map: InstanceConfigMap = !configured || addGemini ? { ...DEFAULT_FLEET, ...configured } : { ...configured };
   // Product fleets pick up newly shipped engines. A one-off test/shadow map
   // (no claude/grok/codex) is left exactly as written.
   if (

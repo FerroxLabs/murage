@@ -14,7 +14,7 @@
 // fence and edited words; its copies and file stay. ASTRA :21377 High 2: after D3's forget, messages.db and its log hold no byte of the
 // words the copies pass took (the log scrub runs after the copies pass).
 // Synthetic words, loopback only; the copies are written by the base importer in the server process (testing/legacy-import-seed.ts).
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -32,14 +32,17 @@ const SWITCH = "fh-doors-core-on", KILL = "fh-doors-kill-after-rows", KILL_PHRAS
 const KILL_CHATS = "fh-doors-kill-before-chats";
 const DOOR_CHAT_ATS = ['    // the phrase in every chat becomes "[forgotten]" (the owner\'s own action reaches every chat)\n', '      // the phrase in this bot\'s own chats becomes "[forgotten]" (the owner-alone audience reads only this bot\'s own place)\n'];
 /** D5rk: the line of forget-one.ts forgetPhraseStopped after the owed rows committed, right before the door runs (present since d153c5235aa). */
-const KILL_BEFORE_DOOR_AT = "  work = keysGoWhenRefused(work, fresh);\n";
+const KILL_BEFORE_DOOR_AT = '  const requester = reach === "owner" ? null : reach.botId;\n';
 /** D5k: the line of forget-one.ts forgetPhraseStopped right after the door's work committed, before the notebook passes (absent on a base build). */
 const BASE_KILL_PHRASE_AT = 'stopFirst(reach, () => work());', BASE_KILL_PHRASE_TO = "stopFirst(reach, () => { const answer = work(); if (globalThis.__fhDoorsKillPhrase()) process.kill(process.pid, 'SIGKILL'); return answer; });";
 // (q1026-portmem r8 c51415153a1) the same point in today's forgetPhraseStopped: the joint forgetkill port's log reservation (46568437954) made it
 // "  const answer = work();"; the first one the file holds is used
 const KILL_PHRASE_ATS = ["  if (phrase === undefined) return answer;\n", "  const answer = work();\n"], SNAP_AT = '  const owed = [...pass.copies || pass.files ? ["notebook"] : [], ...scrubbed ? [] : ["disk-log"]];\n';
 /** The whole note the tool door gives the engine after a forget by id (MAIN-RULING :32378): fixed text, never the record's words. */
-const TOOL_FORGET_NOTE = "This forgot one saved memory, now. Do not repeat what it said. Tell the owner they can choose Forget in Settings > Memory.";
+const toolAnswers = (id: string) => [["engine-sessions"], ["engine-sessions", "derived-cleanup"]].map(pending => ({
+  forgotten: false, finished: false, stored: true, done: false, pending, record: { id, version: 1 },
+  note: "Not finished. This saved record was removed. It is not fully forgotten yet. Do not repeat what it said. Tell the owner they can choose Forget in Settings > Memory.",
+}));
 const FINISH_WORD = "Rookhallow", FINISH_KEPT: [string, string, string] = ["glimmerton", "harrowdene", "ivelbrook"];
 const PHRASE_WORD = "Quillmarsh", PHRASE_KEPT: [string, string, string] = ["dunmarrow", "eskerholt", "faywick"];
 /** Words only an owner's edit of a notebook chunk holds (never in a stored revision): D3 and D4 forget them too (ASTRA r20 pass 2). */
@@ -130,7 +133,7 @@ const seedEditedTopic = async (b: Bot, edit: string, trace = "") => {
 /** The kept lines: still in a live chunk and in the file. */
 const kept = (b: Bot, n: [string, string, string]) => n.map(word => ({ word, ...holds(b, word) })).map(row => `${row.word}:${row.chunks > 0 ? "chunk" : "-"}:${row.file ? "file" : "-"}`);
 
-posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door takes the words out of headings and fences, in the stored notebook copies and the notebook file", () => {
+posixOnly("Notebook headings and fences in files and stored copies", () => {
   beforeAll(async () => {
     const anchor = 'emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });';
     // an ordered turn makes its memory calls and records what the door answered (forgettool-1024-api.test.ts pattern); any other turn answers as before
@@ -180,7 +183,7 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
         // the fake engine stands in for an engine whose tool items Murage sees in full (forgettool-1024-api.test.ts): its turns are not outside-marked
         if (url.endsWith('/memcore/door.ts')) return patch(url, ${JSON.stringify(DOOR_CHAT_ATS)}.map(at => [at, "    if (globalThis.__fhDoorsKillChats()) process.kill(process.pid, 'SIGKILL');\\n"]));
         if (url.endsWith('/email/external-marks.ts')) return patch(url, [['export function engineSeenInFull(driverKind: string | undefined): boolean { return ', "driverKind === 'fakeLateTerminal' || "]]);
-        if (url.endsWith('/memory/forget-one.ts')) return fhBaseKill(patch(url, [...(fs.readFileSync(new URL(url), 'utf8').includes(${JSON.stringify(SNAP_AT)}) ? [[${JSON.stringify(SNAP_AT)}, '    globalThis.__fhDoorsSnap2([...owed]);\\n']] : []), ...(fhKillAt(url) ? [[fhKillAt(url), "  if (globalThis.__fhDoorsKillPhrase()) process.kill(process.pid, 'SIGKILL');\\n"]] : []), ...(fs.readFileSync(new URL(url), 'utf8').includes(${JSON.stringify(KILL_BEFORE_DOOR_AT)}) ? [[${JSON.stringify(KILL_BEFORE_DOOR_AT)}, "  if (globalThis.__fhDoorsKillBeforeDoor()) process.kill(process.pid, 'SIGKILL');\\n"]] : []), ['    // 3 DELETE, core file (own try: a failure is said, the next steps still run)\\n', "    if (globalThis.__fhDoorsKill()) process.kill(process.pid, 'SIGKILL');\\n"], ['    left.push("routine-cards", "engine-sessions", "cards");\\n', '    globalThis.__fhDoorsSnap([...left]);\\n']]));
+        if (url.endsWith('/memory/forget-one.ts')) return fhBaseKill(patch(url, [...(fs.readFileSync(new URL(url), 'utf8').includes(${JSON.stringify(SNAP_AT)}) ? [[${JSON.stringify(SNAP_AT)}, '    globalThis.__fhDoorsSnap2([...owed]);\\n']] : []), ...(fhKillAt(url) ? [[fhKillAt(url), "  if (globalThis.__fhDoorsKillPhrase()) process.kill(process.pid, 'SIGKILL');\\n"]] : []), [${JSON.stringify(KILL_BEFORE_DOOR_AT)}, "  if (globalThis.__fhDoorsKillBeforeDoor()) process.kill(process.pid, 'SIGKILL');\\n"], ['    // 3 DELETE, core file (own try: a failure is said, the next steps still run)\\n', "    if (globalThis.__fhDoorsKill()) process.kill(process.pid, 'SIGKILL');\\n"], ['    left.push("routine-cards", "engine-sessions", "cards");\\n', '    globalThis.__fhDoorsSnap([...left]);\\n']]));
         if (!url.endsWith('/fake-late-terminal-driver.ts')) return next(url,context);
         let source = "import * as fhFs from 'node:fs'; import * as fhPath from 'node:path'; import {turnSecret as fhSecret} from '../turn-credential.ts';\\n" + fs.readFileSync(new URL(url),'utf8');
         if (!source.includes(${JSON.stringify(anchor)})) throw Error('fake engine fixture anchor changed');
@@ -220,7 +223,7 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
       // MAIN-RULING :32378 (MAIN 19:22Z item 4 for this rehearsal: it wins over :32251 for direct chat): the owner's direct turn continues after
       // the Forget, so the tool door answers 200 with the fixed note only, as D2 (before: 409 LEDGER_REFUSAL_LINE under :32251).
       expect(tool.status, JSON.stringify(tool.result).slice(0, 300)).toBe(200);
-      expect(tool.result, "the tool answer is exactly the forgotten record and the fixed note").toEqual({ forgotten: true, record: { id: saved.result.candidateId, version: 1 }, note: TOOL_FORGET_NOTE });
+      expect(toolAnswers(saved.result.candidateId), "exact record, status and fixed note only").toContainEqual(tool.result);
       expect(JSON.stringify(tool.result), "the tool answer carries the forgotten words").not.toMatch(/garden gate/);
       const deleted = peek(db => db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND reason='owner-forget'").get(saved.result.candidateId));
       expect(deleted).toBeDefined();
@@ -265,7 +268,7 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
       const tool = await answer(first, "Please forget the selected memory.", "/api/internal/memory/forget", { id, version: 1 });
       // MAIN-RULING :32378 (wins over :32251 for direct chat): the asking turn continues, 200 with the fixed note only (before: 409)
       expect(tool.status, JSON.stringify(tool.result).slice(0, 300)).toBe(200);
-      expect(tool.result, "the tool answer is exactly the forgotten record and the fixed note").toEqual({ forgotten: true, record: { id, version: 1 }, note: TOOL_FORGET_NOTE });
+      expect(toolAnswers(id), "exact record, status and fixed note only").toContainEqual(tool.result);
       expect(JSON.stringify(tool.result), "the tool answer carries the forgotten words").not.toMatch(/shed key/);
       expect(readFileSync(notebookFile(first), "utf8")).not.toContain(line);
     };
@@ -304,9 +307,9 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
     // MAIN-RULING :32378 (SEAN RULING, revokekeep; q1026-turnkeep d676cc78f3 consuming-turn-response.ts:129): the owner's direct turn CONTINUES
     // after a Forget, so the tool door answers 200 (before: 409 LEDGER_REFUSAL_LINE, MAIN r9 item 5). The answer the engine reads carries
     // none of the forgotten words; the witness is the copies below.
-    expect({ status: forgot.status, forgotten: forgot.result?.forgotten }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: true });
+    expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: false, stored: true });
     expect(JSON.stringify(forgot.result), "the tool answer carries the forgotten words").not.toMatch(/Tarnwick|orchard gate|4827/);
-    expect(forgot.result, "the tool answer is exactly the forgotten record and the fixed note (no other field)").toEqual({ forgotten: true, record: { id: saved.result.candidateId, version: 1 }, note: TOOL_FORGET_NOTE });
+    expect(toolAnswers(saved.result.candidateId), "exact record, status and fixed note only").toContainEqual(forgot.result);
     // WITNESS: no notebook copy (chunk or stored revision) and no notebook file line holds the words; the kept lines stay
     expect(holds(b, word), "D2 TOOL-ONE the words are left in a heading or fence").toEqual({ chunks: 0, revisions: 0, file: false });
     expect(kept(b, n), "D2 TOOL-ONE a kept line was lost").toEqual(n.map(w => `${w}:chunk:file`));
@@ -322,9 +325,9 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
     expect({ varnholt: holds(b, "Varnholt"), kestle: holds(b, "Kestle") }, "setup: the heading and the fence hold the lines in a chunk, a revision and the file").toEqual({ varnholt: { chunks: 1, revisions: 1, file: true }, kestle: { chunks: 1, revisions: 1, file: true } });
     const forgot = await answer(b, "Please forget those two.", "/api/internal/memory/forget", { id: saved.result.candidateId, version: 1 });
     // MAIN-RULING :32378: as D2, the asking turn continues (200) and its tool answer carries neither forgotten line.
-    expect({ status: forgot.status, forgotten: forgot.result?.forgotten }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: true });
+    expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored }, `the tool door answered ${JSON.stringify(forgot.result).slice(0, 300)}`).toEqual({ status: 200, forgotten: false, stored: true });
     expect(JSON.stringify(forgot.result), "the tool answer carries the forgotten words").not.toMatch(/Varnholt|Kestle/);
-    expect(forgot.result, "the tool answer is exactly the forgotten record and the fixed note (no other field)").toEqual({ forgotten: true, record: { id: saved.result.candidateId, version: 1 }, note: TOOL_FORGET_NOTE });
+    expect(toolAnswers(saved.result.candidateId), "exact record, status and fixed note only").toContainEqual(forgot.result);
     // WITNESS: the notebook file keeps neither short line in its heading or fence
     expect({ varnholt: holds(b, "Varnholt").file, kestle: holds(b, "Kestle").file }, "D2b TOOL-ONE LINES a short line is left in the notebook file").toEqual({ varnholt: false, kestle: false });
     expect({ varnholt: holds(b, "Varnholt"), kestle: holds(b, "Kestle"), kept: kept(b, n) }, "D2b TOOL-ONE LINES copies or kept lines").toEqual({ varnholt: { chunks: 0, revisions: 0, file: false }, kestle: { chunks: 0, revisions: 0, file: false }, kept: n.map(w => `${w}:chunk:file`) });
@@ -761,7 +764,10 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
     // MAIN :32378 keeps the owner's direct turn running. :21778 and :12614 leave the legacy purge for startup and require the answer to say so.
     expect(forgot.status, JSON.stringify(forgot.result)).toBe(200);
     expect(forgot.result?.left).toContain("legacy-copy");
-    expect(forgot.result?.note).toBe("Forgotten. Not finished: legacy copy.");
+    expect(forgot.result?.left).toContain("turn");
+    expect(forgot.result?.finished).toBe(false);
+    expect(forgot.result?.forgotten).toBeUndefined();
+    expect(forgot.result?.note).toBe("Not finished: legacy copy, turn.");
     const copies = () => peek(db => Number(db.prepare("SELECT count(*) AS n FROM memory_source_versions WHERE instr(payload, ?) > 0").get(kept)?.n));
     expect(copies()).toBeGreaterThan(0);
     expect(peek(db => db.prepare("SELECT source_id AS id FROM memory_source_versions WHERE instr(payload, ?) > 0").all(kept).map(row => String(row.id))), "only the copy the live Forget cannot blank is left")
@@ -822,4 +828,61 @@ posixOnly("q1026-forgetheadings doors (MAIN-RULING n4:21287): every Forget door 
       }
     } finally { removeTempDirSync(scratch); }
   });
+  it.each(["words", "phrase"])("notebook availability %s", async kind => {
+    // The preceding desktop restore pauses tool access.
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+    const b = await bot("Garden " + kind), word = kind === "words" ? "birchwood" : "orchard bench";
+    const path = `/api/bots/${b.id}/general-notes`, loaded = await api("GET", path);
+    const keep = "The rose is yellow.";
+    expect((await api("PUT", path, { text: `${keep}\nOld ${word} line.\n`, expectedRevision: loaded.body.revision })).status).toBe(200);
+    const file = dataFile(`workspaces/${b.id}.general/GENERAL.md`), aside = dataFile("garden.md");
+    renameSync(file, aside);
+    try {
+      if (kind === "words") {
+        const forgot = await answer(b, "Please forget that word.", "/api/internal/memory/forget", { words: [word] });
+        expect(forgot.status, forgot.result?.error).toBe(200);
+        expect.soft(forgot.result?.left ?? []).toContain("notebook");
+      } else {
+        const forgot = await api("POST", "/api/memory/action", { action: "notes-forget", phrase: word, idempotencyKey: `${Date.now()}-garden` });
+        expect(forgot.status, forgot.body?.error).toBe(200);
+        expect.soft(forgot.body.pending).toContain("notebook");
+      }
+      const owed = async () => (await api("GET", "/api/memory/status")).body.forget.bots.map((bot: Bot) => bot.id);
+      expect.soft(await owed()).toContain(b.id);
+      await fixture.restart(); await secret();
+      expect.soft(await owed()).toContain(b.id);
+    } finally { renameSync(aside, file); }
+    await fixture.restart(); await secret();
+    expect(readFileSync(file, "utf8").trim()).toBe(keep);
+    expect((await api("GET", "/api/memory/status")).body.forget.bots.map((bot: Bot) => bot.id)).not.toContain(b.id);
+  }, 240_000);
+
+  it("notebook availability topic", async () => {
+    // The preceding desktop restore pauses tool access.
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+    const b = await bot("Garden topic"), word = "willowbank", keep = "The gate is green.";
+    const dir = dataFile("workspaces/" + b.id + "/memory"), topic = join(dir, "walk.md"), aside = dataFile("walk.md");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(aside, keep + "\nOld " + word + " line.\n");
+    symlinkSync(aside, topic);
+    const forgot = await answer(b, "Please forget that word.", "/api/internal/memory/forget", { words: [word] });
+    expect(forgot.status, forgot.result?.error).toBe(200);
+    expect(forgot.result?.left ?? []).toContain("notebook");
+    renameSync(topic, dataFile("saved-walk"));
+    await fixture.restart(); await secret();
+    const status = async () => (await api("GET", "/api/memory/status")).body.forget;
+    expect.soft((await status()).bots.map((bot: Bot) => bot.id)).toContain(b.id);
+    const retry = await api("POST", "/api/memory/action", { action: "forget-retry" });
+    expect.soft(retry.body.forget.bots.map((bot: Bot) => bot.id)).toContain(b.id);
+    expect.soft(retry.body.forget.finished).toBe(false);
+    const sent = await api("POST", "/api/bots/" + b.id + "/messages", { threadId: b.threadId, text: "Describe the garden." });
+    expect.soft(sent.status).toBe(202);
+    await idleBot(b);
+    expect.soft((await status()).finished).toBe(false);
+    renameSync(aside, topic);
+    await fixture.restart(); await secret();
+    expect(readFileSync(topic, "utf8").trim()).toBe(keep);
+    expect((await status()).bots.map((bot: Bot) => bot.id)).not.toContain(b.id);
+  }, 240_000);
+
 });

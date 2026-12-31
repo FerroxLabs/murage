@@ -32,6 +32,14 @@ function wall(instances: InstanceInfo[], bot = onClaude) {
 }
 
 describe("F0: Fuigo front and center on the sign-in wall", () => {
+  it.each([undefined, "failed", "partial", "pass"] as const)("Use Fuigo instead on a local default with test %s", localTools => {
+    const id = "llamacpp::qwen4";
+    const local = engine("fuigo", "fuigoAgent", [], { models: { default: id, options: [
+      { id, label: "Small", custom: true, localServer: "llama.cpp", localTools },
+    ] } });
+    expect(wall([local, CLAUDE]).includes("data-use-fuigo-primary")).toBe(localTools === "pass" || localTools === "partial");
+  });
+
   it("Use Fuigo instead is the primary button on the sign-in wall, desktop and Cloud", () => {
     const html = wall([FUIGO, CLAUDE]);
     expect(html).toContain("Claude needs your own Claude account to sign in.");

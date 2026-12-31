@@ -4,7 +4,7 @@
 // Settings v10 B0: moved out of SettingsPanel.tsx verbatim (behaviour unchanged).
 import { BrowserChoice } from "../BrowserChoice";
 import { BrowserExtensionPanel } from "../BrowserExtensionPanel";
-import { FolderOpen } from "lucide-react";
+import { Blocks, FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { api, type Bot } from "@/state/store";
 import { CloudBackendPicker } from "../CloudBackendPicker";
@@ -117,6 +117,7 @@ export function AccessAppsPart({ ctx }: { ctx: BotPanelCtx }) {
     <>
           <SettingsSection id="access" active={section}>
           <div id="bot-setting-apps" data-setting="bot.access.apps" className="flex items-center justify-between gap-4 rounded-xl bg-card p-4">
+            <Blocks aria-hidden="true" size={18} className="bc-icon hidden" />
             <div>
               <div className="text-[15px] font-medium text-ink">{t("settings.bot.apps.title")}</div>
               <div className="mt-0.5 text-[13px] text-ink-secondary">

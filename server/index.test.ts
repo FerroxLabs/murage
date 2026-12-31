@@ -2481,7 +2481,7 @@ describe("harness HTTP API", () => {
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "N".repeat(101) })).status).toBe(400);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "   " })).status).toBe(400);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { title: "T".repeat(201) })).status).toBe(400);
-    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: "D".repeat(4001) })).status).toBe(400);
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: "D".repeat(8001) })).status).toBe(400);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { description: 7 })).status).toBe(400);
 
     // the per-bot composio gate is a boolean, and it round-trips
@@ -3081,4 +3081,37 @@ describe("harness HTTP API", () => {
     }
   });
 
+});
+
+it("saves the Chief's full brief and rejects one more character without losing it", async () => {
+  const { id } = (await desktopApi("POST", "/api/bots")).body.bot;
+  const path = `/api/bots/${id}`, description = "Keep the whole line.".repeat(400);
+  try {
+    expect((await desktopApi("PATCH", path, { description })).status).toBe(200);
+    expect((await desktopApi("PATCH", path, { description: description + "!" })).status).toBe(400);
+    expect((await desktopApi("GET", path)).body.bot.description).toBe(description);
+  } finally { await desktopApi("DELETE", path); }
+});
+
+it("pages Chrome actions with tied times across an append, scoped to the requested bot and task", async () => {
+  const { id } = (await desktopApi("POST", "/api/bots")).body.bot;
+  const dir = join(home, ".murage", "browser-extension", "activity");
+  const { BrowserActivityStore } = await import("./browser-extension-activity.ts");
+  const now = Date.now(), store = new BrowserActivityStore(dir, () => now);
+  const entry = { botId: id, bindingId: "pages", taskId: "work", action: "click", site: "example.com", level: 1, decision: "free" } as const;
+  const path = `/api/bots/${id}/browser-extension/activity?bindingId=pages&taskId=work&limit=2`;
+  try {
+    for (const target of ["one", "two", "three"]) expect(store.record({ ...entry, target })).toBe(true);
+    store.record({ ...entry, taskId: "other" });
+    store.record({ ...entry, botId: "other" });
+    const first = await desktopApi("GET", path);
+    expect(first.body.activity.map((line: { target: string }) => line.target)).toEqual(["two", "three"]);
+    expect(first.body.nextCursor).toBeTruthy();
+    store.record({ ...entry, target: "four" });
+    const last = await desktopApi("GET", path + "&before=" + encodeURIComponent(first.body.nextCursor));
+    expect(last.body.activity.map((line: { target: string }) => line.target)).toEqual(["one"]);
+    expect(last.body.nextCursor).toBeFalsy();
+    expect((await desktopApi("GET", path + "&before=invalid")).status).toBe(400);
+    expect((await desktopApi("GET", path.replace("limit=2", "limit=0"))).status).toBe(400);
+  } finally { store.deleteBinding("pages"); await desktopApi("DELETE", `/api/bots/${id}`); }
 });

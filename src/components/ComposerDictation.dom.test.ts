@@ -846,3 +846,19 @@ it("keeps a finished dictation local after switching cleanup off with blocked wr
     expect(toggle().getAttribute("aria-checked")).toBe("true");
   } finally { write.mockRestore(); }
 });
+
+it('dictation belongs to the question shown at microphone start even if the first words arrive late', async () => {
+  function show(id: string) {
+    current.messages = [{ id, role: 'bot', kind: 'options', at: Date.now(), card: {
+      title: 'Question', subtitle: id, tool: 'AskUserQuestion', options: ['Approve'], requestId: 'q.' + id, requestHandle: 'q.' + id,
+      questions: [{ id: 'q.0', question: id, options: [{ label: 'Approve' }], multiSelect: false, allowOther: false }],
+    } } as Bot['messages'][number]];
+    render();
+  }
+  show('first');
+  await listen();
+  show('second');
+  await say('Approve', false);
+  await clickSend();
+  expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'send', text: 'Approve', questionHandle: 'q.first' }));
+});

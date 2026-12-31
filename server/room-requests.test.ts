@@ -268,6 +268,34 @@ describe("completeRequest and continuations", () => {
     expect(JSON.parse(wakes[0].payloadText!).map((x: { requestId: string }) => x.requestId)).toEqual([one.id, two.id]);
   });
 
+  const senderRoot = (now: number, senderSubject?: string, sourceMessageId?: string) => insertRoomRequest(db, {
+    groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: `owner_send:g1:s-${now}`, lineage, payloadText: "hello", sendId: `s-${now}`, now,
+    targetThreadId: "room-t", ...(senderSubject !== undefined ? { senderSubject } : {}), ...(sourceMessageId ? { sourceMessageId } : {}),
+  }).request;
+  const finishedAssign = (parentId: string, key: string) => {
+    const q = insertRoomRequest(db, { groupId: "g1", verb: "assign", fromKind: "bot", fromBotId: "lead", toBotId: "jax", parentId, admissionKey: key, returnBotId: "lead", returnThreadId: "room-t", now: 1100 }).request;
+    markRequestDispatched(db, q.id, { now: 1110 });
+    return q;
+  };
+  const wakePayloads = () => listRoomRequests(db, { groupId: "g1" }).filter((q) => q.verb === "wake")
+    .map((w) => [w.parentId, JSON.parse(w.payloadText!).map((x: { requestId: string }) => x.requestId)]);
+
+  it("never absorbs another sender's result into a queued wake (two senders on the row)", () => {
+    const a = senderRoot(1000, "sender-a"), b = senderRoot(1001, "sender-b");
+    const forA = finishedAssign(a.id, "assign:a"), forB = finishedAssign(b.id, "assign:b");
+    expect(finishRequestTurn(db, forA.id, { ok: true, now: 1200 }).wakes).toHaveLength(1);
+    expect(finishRequestTurn(db, forB.id, { ok: true, now: 1210 }).wakes).toHaveLength(1);
+    expect(wakePayloads()).toEqual([[forA.id, [forA.id]], [forB.id, [forB.id]]]);
+  });
+
+  it("still absorbs a result of the same sender into its queued wake", () => {
+    const a = senderRoot(1000, "sender-a"), again = senderRoot(1001, "sender-a");
+    const one = finishedAssign(a.id, "assign:1"), two = finishedAssign(again.id, "assign:2");
+    finishRequestTurn(db, one.id, { ok: true, now: 1200 });
+    expect(finishRequestTurn(db, two.id, { ok: true, now: 1210 }).wakes).toEqual([]);
+    expect(wakePayloads()).toEqual([[one.id, [one.id, two.id]]]);
+  });
+
   it("outbox atomicity: a hook that throws rolls back the state change and the wake", () => {
     const r = root();
     const assign = insertRoomRequest(db, { groupId: "g1", verb: "assign", fromKind: "bot", toBotId: "jax", parentId: r.id, admissionKey: "assign:atom", returnBotId: "lead", returnThreadId: "room-t", now: 1100 }).request;

@@ -73,8 +73,8 @@ const PATH_CONTROLS = [
   // Learn about me renders on the workspace Memory page with no card of its own (MemorySettings.tsx `workspacePage &&`).
   { id: "memory/learn-about-me", root: "settings", page: "memory", card: null, advanced: false, labelKey: "learnAboutMe.title",
     proof: [["src/components/MemorySettings.tsx", "{workspacePage && <LearnAboutMe"], ["src/components/LearnAboutMe.tsx", "learnAboutMe.title"]] },
-  // The plan sign-in block on Models & engines, above the Model connections card (ModelsSettings.tsx).
-  { id: "models/plan-sign-in", root: "settings", page: "models", card: null, advanced: false, labelKey: "modelSignIn.heading",
+  // The sign-in address stays the same on AI subscriptions.
+  { id: "models/plan-sign-in", root: "settings", page: "subscriptions", card: null, advanced: false, labelKey: "modelSignIn.heading",
     proof: [["src/components/ModelsSettings.tsx", "<SubscriptionSignIn"], ["src/components/SubscriptionSignIn.tsx", "modelSignIn.heading"]] },
   // The Level for new chats block (the level new conversations start at) in a bot's Permissions section.
   { id: "permissions/approvals", root: "bot", section: "permissions", labelKey: "ux.lcopyb.level.newChats",

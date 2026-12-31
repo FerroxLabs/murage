@@ -27,8 +27,11 @@ it("rewrites the name inside a longer line and leaves other text alone", () => {
 it("is applied where engine events become messages, so cards, activity, Inbox and tray all read it", async () => {
   const { readFileSync } = await import("node:fs");
   const index = readFileSync(new URL("../server/index.ts", import.meta.url), "utf8");
-  const start = index.indexOf("  const pushMessage =");
-  const push = index.slice(start, index.indexOf("\n  if (coordinatorVisibleText)", start));
+  expect(index).toMatch(/const writer = runtimeMessageWriter\(event, [^\n]+\);\n  const pushMessage = writer\.push;/);
+  const start = index.indexOf("function runtimeMessageWriter(");
+  const push = index.slice(start, index.indexOf("\n}", start));
+  expect(push).toContain("const push = (raw:");
+  expect(push).toContain("return { push,");
   // Tool-action stamping now happens inside the normalization call. Every
   // append still consumes the normalized message, including non-tool rows.
   expect(push).toMatch(/const plain = plainConnectedAppMessage\(\{ \.\.\.raw, [^\n]+\}\);/);
@@ -36,7 +39,7 @@ it("is applied where engine events become messages, so cards, activity, Inbox an
   expect(push).toMatch(/const m = [^\n]*\? murageLine\(plain\) : plain;/);
   // A row is stored from the normalized message, appended or written ahead
   // of a hosted tool row (insertMessageBefore), never from the raw one.
-  expect(push).toContain('const stored = { ...(group && m.role === "bot" ? { ...m, from: speaker } : m),');
+  expect(push).toContain('const stored = { ...(group && m.role === "bot" ? { ...m, from: speaker, ...senderFields(m.senderSubject ?? sender) } : m),');
   expect(push).toContain("store.insertMessageBefore(event.threadId, before, stored, stableId, linkOutput, providerReply)");
   expect(push).toContain("store.appendMessage(event.threadId, stored, stableId, linkOutput, providerReply)");
   expect(push).not.toMatch(/(appendMessage|insertMessageBefore)\([^;]*\.\.\.raw/);

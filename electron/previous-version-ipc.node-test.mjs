@@ -276,7 +276,7 @@ test("H283 folder Forget and pending bot creation use the approved step-back dia
   }
 });
 
-for (const release of ["1.0.26", "1.0.27"]) test(`${release} is prepared as ${release}: named in every dialog, --to 16, then Murage quits`, async () => {
+for (const release of ["1.0.26", "1.0.27", "1.0.28"]) test(`${release} is prepared as ${release}: named in every dialog, --to 16, then Murage quits`, async () => {
   const runs = [];
   const { shown, quit } = await prepareDialogs(async (...run) => { runs.push(run); return { ok: true, operation: "memory-step-back", memoryFormat: { from: 16, to: 16 } }; }, release);
   assert.equal(JSON.stringify(runs), '[["memory-downgrade",{"to":"16"}]]');
@@ -285,7 +285,7 @@ for (const release of ["1.0.26", "1.0.27"]) test(`${release} is prepared as ${re
   assert.equal(quit, 1);
   const card = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_SKILL_CARD_OPEN" }), release);
   assert.equal(card.shown[1].detail, "Your chats and memories are as they were. A bot asked to change a skill and is waiting for your answer. Reopen this version of Murage, answer its card, then try again.");
-  for (const release of ["1.0.27", "1.0.26", "1.0.25", "1.0.24"]) {
+  for (const release of ["1.0.28", "1.0.27", "1.0.26", "1.0.25", "1.0.24"]) {
     const uncertain = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_SKILL_CHANGE_UNCONFIRMED" }), release);
     assert.deepEqual([uncertain.shown[1].message, uncertain.shown[1].detail], [`Murage can't go back to ${release}.`, `Your chats and memories are as they were. Murage couldn't confirm the skill change, so preparation stopped.`]);
     const unsaved = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_SKILL_RECORD_UNSAVED" }), release);
@@ -299,7 +299,7 @@ for (const release of ["1.0.26", "1.0.27"]) test(`${release} is prepared as ${re
 });
 
 test("a version with no step back is refused in one plain sentence: nothing runs, Murage stays open", async () => {
-  for (const [version, name] of [["1.0.28", "1.0.28"], ["1.0.99", "1.0.99"], ["1.0.17", "1.0.17"], ["toString", "toString"], [null, "the previous version"], [undefined, "the previous version"]]) {
+  for (const [version, name] of [["1.0.29", "1.0.29"], ["1.0.99", "1.0.99"], ["1.0.17", "1.0.17"], ["toString", "toString"], [null, "the previous version"], [undefined, "the previous version"]]) {
     const runs = [];
     const { shown, quit } = await prepareDialogs(async (...run) => { runs.push(run); return {}; }, version);
     assert.deepEqual({ runs, quit, shown: shown.map(({ type, message, detail }) => [type, message, detail]) },
@@ -311,5 +311,6 @@ test("the previous release comes from the app's version, and Help lists it first
   assert.deepEqual(["1.0.26", "1.0.27", "1.0.27-beta.2", "1.0.28", "1.1.0", "", undefined].map(previousRelease), ["1.0.25", "1.0.26", "1.0.26", "1.0.27", null, null, null]);
   assert.deepEqual(helpStepBacks("1.0.26"), ["1.0.25", "1.0.24", "1.0.18", "1.0.2"]);
   assert.deepEqual(helpStepBacks("1.0.27"), ["1.0.26", "1.0.25", "1.0.24", "1.0.18", "1.0.2"]);
+  assert.deepEqual(helpStepBacks("1.0.29"), ["1.0.28", "1.0.27", "1.0.26", "1.0.25", "1.0.24", "1.0.18", "1.0.2"]);
   assert.deepEqual(helpStepBacks("1.0.28"), ["1.0.27", "1.0.26", "1.0.25", "1.0.24", "1.0.18", "1.0.2"]);
 });

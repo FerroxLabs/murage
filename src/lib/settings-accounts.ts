@@ -53,7 +53,7 @@ export interface SettingsAccount {
 
 /** An engine that is somewhere on this computer: EnginesSettings lists the others under "More engines". */
 const isHere = (instance: InstanceInfo): boolean =>
-  instance.snapshot.state === "available" || instance.snapshot.setupAction === "repair" || Boolean(instance.cli) || Boolean(instance.snapshot.version);
+  instance.snapshot.state === "available" || instance.snapshot.authUnverified === true || instance.snapshot.setupAction === "repair" || Boolean(instance.cli) || Boolean(instance.snapshot.version);
 const PLAN_NAME: Record<SignInPreset, string> = { chatgpt: "ChatGPT", supergrok: "Grok" };
 const isPlan = (preset: string): preset is SignInPreset => preset === "chatgpt" || preset === "supergrok";
 const connectionRow = ({ preset, id }: PublicProviderConnection) =>
@@ -102,6 +102,7 @@ function fluxRow(facts: AccountFacts, bots: string[]): SettingsAccount {
 
 function connectionStanding(connection: PublicProviderConnection, name: string, used: boolean, now: number): Standing {
   const plan = connection.signIn;
+  if (connection.keyRejected) return { ready: false, line: sw("settings.ai.refused"), fix: openFix(name), used };
   if (plan?.state === "needs-sign-in") return { ready: false, line: sw("settings.route.signIn", { engine: name }), fix: signInFix(name), used };
   if (!connection.enabled) return { ready: false, line: sw("settings.route.off", { engine: name }), fix: openFix(name), used };
   // A plan at its limit comes back by itself: said, and nothing asked of the owner.

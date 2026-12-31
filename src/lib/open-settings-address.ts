@@ -72,7 +72,7 @@ export function settingsAddressActions(address: SettingsAddress, context: Addres
 }
 
 /** Opens an address. False when it could not open, so the caller can say so. */
-export function openSettingsAddress(address: SettingsAddress, context: AddressContext, dispatch: (action: Action) => void): boolean {
+export function openSettingsAddress(address: SettingsAddress, context: AddressContext, dispatch: (action: Action) => void, explicitMode?: "advanced"): boolean {
   const actions = settingsAddressActions(address, context);
   if (!actions) return false;
   // One question for the whole open: a "No" on a bot page's unsaved edits leaves the chat and the window as they were.
@@ -83,8 +83,8 @@ export function openSettingsAddress(address: SettingsAddress, context: AddressCo
     if (entry?.advanced && settingsMode() === "simple") {
       returnTo = { mode: "simple", botId: context.selectedBotId,
         section: botLocation?.section ?? lastBotSection(BOT_SETTINGS_SECTIONS.map(item => item.id)) ?? BOT_SETTINGS_SECTIONS[0].id };
-      setSettingsMode("advanced");
     }
+    if (explicitMode) setSettingsMode(explicitMode);
     for (const action of actions) dispatch(action);
   });
   return true;

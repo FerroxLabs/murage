@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // 1.0.19 Settings pages 1 to 7 (SETPAGES-A): each page lists every card the registry gives it, once, with the registry's
 // anchor; Simple flags come from one list; the legacy block of each moved page is gone; the shell edge (a link to an
-// Advanced-only card from Simple turns Advanced on) is one rule over data.
+// Advanced-only card from Simple reveals that card) is one rule over data.
 import { readFileSync, readdirSync } from "node:fs";
 import { Children, createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { pageCardProblems } from "@/lib/settings-page-contract";
+import { describe, expect, it, vi } from "vitest";
+import { pageCardProblems, visibleCards } from "@/lib/settings-page-contract";
 import { SETTINGS_CARDS } from "@/lib/settings-card-registry";
 import { cardForAnchor } from "@/lib/settings-cards";
 import { isAdvancedOnlyCard, isSimpleCard } from "@/lib/settings-simple-cards";
 import { SETTINGS_V10_PAGE_LOADERS } from "./page-registry";
+import * as pageCards from "./PageCards";
 import { botDefaultsCards } from "./pages/BotDefaultsPage";
 import { callsCards } from "./pages/CallsPage";
 import { generalCards } from "./pages/GeneralPage";
@@ -28,7 +29,15 @@ const on = { desktop: true as const, cloud: false };
 /** memory.limit (the monthly learning limit) is SETPAGES-B's: it moves to Usage there. Until the branches meet, the registry
  *  here still lists it on Memory, so pages 5 to 7 are checked against the registry without it. */
 // The browser is a nested search destination within the existing people card, not another page-level slot.
-const registryA = SETTINGS_CARDS.filter((entry) => entry.id !== "memory.limit" && entry.id !== "memory.browser");
+const registryA = SETTINGS_CARDS.filter((entry) => entry.id !== "memory.limit" && entry.id !== "memory.browser" && entry.id !== "general.mode");
+
+vi.mock("@/state/store", async (load) => ({
+  ...await load<object>(),
+  useStore: () => ({ state: { config: {}, bots: [], instances: [], homeUnreadByBot: {} } }),
+  useStoreIfAny: () => null,
+}));
+
+vi.mock("@/lib/surface", async (load) => ({ ...await load<object>(), knownComputer: () => true }));
 
 it("reports the configured voice-note route without claiming service health or guessing a missing route", () => {
   const voice = (route?: string | null) => renderToStaticMarkup(createElement(VoiceNotesStatus, { route }));
@@ -48,11 +57,27 @@ describe("pages 1 to 4 list every registered card once", () => {
     ["rules", botDefaultsCards(on)],
     ["skills", skillsCards(on)],
     ["memory", memoryCards(on)],
-    ["models", modelsCards(on)],
     ["webSearch", webSearchCards(on)],
   ] as const)("%s", (page, cards) => {
     expect(pageCardProblems(page, cards, registryA)).toEqual([]);
   });
+
+  it.each(["models", "subscriptions", "providers", "engines", "localModels", "whoPays"] as const)(
+    "%s mounts its own registered cards", async (page) => {
+      vi.stubGlobal("localStorage", { getItem: () => null });
+      vi.stubGlobal("window", {});
+      const renderCards = vi.spyOn(pageCards, "PageCards");
+      try {
+        const { default: Page } = await SETTINGS_V10_PAGE_LOADERS[page]();
+        renderToStaticMarkup(createElement(Page, { ...on, page, mode: "advanced", anchor: null }));
+        const cards = renderCards.mock.calls.flatMap(([props]) => props?.cards ?? []);
+        expect(pageCardProblems(page, cards, registryA)).toEqual([]);
+      } finally {
+        renderCards.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("each page has a loader and no legacy block left in the modal", () => {
     const modal = read("../SettingsModal.tsx");
@@ -64,43 +89,52 @@ describe("pages 1 to 4 list every registered card once", () => {
 });
 
 describe("Simple and Advanced on General", () => {
-  it("Simple keeps the mode switch, About you, Appearance, Notifications and sounds and Start at login", () => {
+  it("Simple keeps language, time zone, send key, About you, Appearance, Notifications and sounds and Start at login", () => {
     expect(generalCards(on).filter((card) => card.simple).map((card) => card.id)).toEqual([
-      "general.mode", "general.profile", "general.about-me", "general.appearance", "general.sidebar-density", "general.notifications", "general.startup",
+      "general.profile", "general.about-me", "general.appearance", "general.sidebar-density", "general.language", "general.time-zone", "general.send-key", "general.notifications", "general.tips", "general.startup",
     ]);
   });
-  it("Files bots make is the Simple card on How every bot behaves, and the other Advanced pages stay Advanced", () => {
-    expect(botDefaultsCards(on).filter(card => card.simple).map(card => card.id)).toEqual(["botDefaults.file-display"]);
-    for (const cards of [callsCards(on), skillsCards(on), memoryCards(on), webSearchCards(on)]) expect(cards.some((card) => card.simple)).toBe(false);
+  it("House rules and Files bots make stay visible on How every bot behaves, and formerly hidden pages have usable Simple cards", () => {
+    expect(botDefaultsCards(on).filter(card => card.simple).map(card => card.id)).toEqual(["botDefaults.file-display", "botDefaults.house-rules", "botDefaults.starter-profiles", "botDefaults.project-autonomy"]);
+    for (const cards of [callsCards(on), skillsCards(on), memoryCards(on), webSearchCards(on)]) {
+      const simple = visibleCards(cards, "simple").shown;
+      expect(simple.length).toBeGreaterThan(0);
+      expect(simple).toEqual(cards.filter(card => isSimpleCard(card.id)));
+    }
   });
   it("a card a person can reach from Simple is exactly the ones the list names", () => {
     expect(isSimpleCard("general.profile")).toBe(true);
     expect(isSimpleCard("general.sidebar-density")).toBe(true);
-    expect(isSimpleCard("general.language")).toBe(false);
+    expect(isSimpleCard("general.language")).toBe(true);
   });
 });
 
-describe("a link to a card Simple leaves out turns Advanced on (shell edge, item a)", () => {
+describe("a link to a card Simple leaves out reveals that card (shell edge, item a)", () => {
   it("is decided from data, before any page file has loaded", () => {
-    expect(isAdvancedOnlyCard("general", "general.language")).toBe(true);
+    expect(isAdvancedOnlyCard("general", "general.language")).toBe(false);
     expect(isAdvancedOnlyCard("general", "general.profile")).toBe(false);
-    expect(isAdvancedOnlyCard("skills", "skills.library")).toBe(true);
-    expect(isAdvancedOnlyCard("connections", "channels.slack")).toBe(false); // Messaging retains its Simple card within Apps
+    expect(isAdvancedOnlyCard("skills", "skills.library")).toBe(false);
+    expect(isAdvancedOnlyCard("skills", "skills.scan-rules")).toBe(false);
+    expect(isAdvancedOnlyCard("messaging", "channels.slack")).toBe(false);
+    expect(isAdvancedOnlyCard("messaging", "channels.slack-setup")).toBe(true);
   });
-  it("the modal's landing effect applies it to the card the anchor names, for both page families", () => {
-    const modal = read("../SettingsModal.tsx");
-    expect(modal).toMatch(/if \(card && mode === "simple" && isAdvancedOnlyCard\(card.section, card.id\)\) \{\s*setSettingsMode\("advanced"\);\s*return;/);
-    const card = cardForAnchor(SETTINGS_CARDS, "language-heading");
+  it("a technical target joins the everyday rows without its siblings", () => {
+    const ids = visibleCards(modelsCards(on), "simple", "models.catalogs").shown.map(card => card.id);
+    expect(ids).toContain("models.catalogs");
+    expect(ids).not.toContain("models.command-lines");
+    const card = cardForAnchor(SETTINGS_CARDS, "model-catalogs-heading");
     expect(card && isAdvancedOnlyCard(card.section, card.id)).toBe(true);
   });
 });
 
-describe("Set in Advanced keeps keyboard focus (shell edge, item b)", () => {
-  it("moves focus to the first revealed card, or the mode footer for the sidebar line, after the line has gone", () => {
-    const source = read("./PageCards.tsx");
-    expect(source).toContain("focusSoon(focusTarget)");
-    expect(source).toContain("firstHidden");
-    expect(source).toContain("[data-settings-mode-footer]");
+describe("the page disclosure keeps settings in place", () => {
+  it("opens the remaining rows without changing the saved preference or the everyday cards", () => {
+    const cards = modelsCards(on);
+    const simple = visibleCards(cards, "simple");
+    const expanded = visibleCards(cards, "advanced");
+    expect(expanded.shown).toContain(simple.shown[0]);
+    expect(expanded.shown.length - simple.shown.length).toBe(simple.hidden);
+    expect(expanded.shown.find(card => card.id === "models.command-lines")?.anchor).toBe("engine-command-lines-heading");
   });
 });
 
@@ -116,12 +150,12 @@ describe("Models & engines in Simple and Advanced", () => {
   it("Simple keeps the model connections (Flux first), Engines and Paste keys, in page order", () => {
     // G9 Fable H2: Existing/default connections left Simple (a third key field with an interrupt warning).
     // 1.0.21 (Sean, standing): Flux Router leads the page, so models.providers moved ahead of the engines.
-    expect(modelsCards(on).filter((card) => card.simple).map((card) => card.id)).toEqual(["models.providers", "models.engines", "models.paste-keys"]);
+    expect(modelsCards(on).filter((card) => card.simple).map((card) => card.id)).toEqual(["models.providers", "models.engines", "models.local-servers", "models.paste-keys", "models.claude-accounts"]);
   });
   it("lists the new-bot effort here under its old id, and How every bot behaves no longer lists it", () => {
     expect(modelsCards(on).map((card) => card.id)).toContain("botDefaults.new-bot-effort");
     expect(botDefaultsCards(on).map((card) => card.id)).not.toContain("botDefaults.new-bot-effort");
-    expect(SETTINGS_CARDS.find((card) => card.id === "botDefaults.new-bot-effort")).toMatchObject({ section: "models", anchor: "new-bot-effort-heading" });
+    expect(SETTINGS_CARDS.find((card) => card.id === "botDefaults.new-bot-effort")).toMatchObject({ section: "whoPays", anchor: "new-bot-effort-heading" });
   });
   it("draws every engine through S1's EngineRow, read from routeState, and the picker and a bot's Model card use the same row", () => {
     const engines = read("../EnginesSettings.tsx");
@@ -187,7 +221,7 @@ describe("cards made of pieces of one component (pages 5 to 7)", () => {
     // The monthly limit now has its own component and a single card on Usage.
     for (const piece of pieces) expect(slots.has(piece), piece).toBe(true);
     expect(pieces.has("memory.limit")).toBe(false);
-    expect(read("./pages/UsagePage.tsx")).toContain('id: "memory.limit", anchor: "memory-limit-heading", simple: false, render: () => <LearningLimitCard />');
+    expect(read("./pages/UsagePage.tsx")).toContain('id: "memory.limit", anchor: "memory-limit-heading", simple: isSimpleCard("memory.limit"), render: () => <LearningLimitCard />');
     expect(slots.has("memory.limit")).toBe(false);
   });
   it("a piece in a host with no slot renders nowhere, and outside a host renders in place", () => {
@@ -223,7 +257,7 @@ describe("cards made of pieces of one component (pages 5 to 7)", () => {
     const people = memoryCards(on).find(card => card.id === "memory.people")!;
     const browser = cardForAnchor(SETTINGS_CARDS, "memory-browser-heading")!;
     expect(browser.id).toBe("memory.browser");
-    expect(isAdvancedOnlyCard(browser.section, browser.id)).toBe(true);
+    expect(isAdvancedOnlyCard(browser.section, browser.id)).toBe(false);
     expect(people.anchor).toBe("memory-people-heading");
     expect(slotIds(people.render())).toEqual(["memory.people"]);
     expect(read("./pages/MemoryPage.tsx")).toContain('<MemoryBrowserSlot><PartSlot id="memory.people" card /></MemoryBrowserSlot>');

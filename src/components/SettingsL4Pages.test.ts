@@ -16,10 +16,15 @@ const PAGE_ANCHORS = new Set(readdirSync(fileURLToPath(new URL("./settings/pages
 
 // Every file a page draws its cards from.
 const PAGE_FILES: Record<string, string[]> = {
-  general: ["SettingsModal.tsx", "AboutMeSettings.tsx", "NotificationSettings.tsx", "StartupSettings.tsx", "ScriptAccessSettings.tsx"],
+  general: ["SettingsModal.tsx", "settings/AdvancedModeCard.tsx", "AboutMeSettings.tsx", "NotificationSettings.tsx", "StartupSettings.tsx", "ScriptAccessSettings.tsx"],
   calls: ["CallsSettings.tsx"],
   botDefaults: ["BotsSettings.tsx", "HouseRulesSettings.tsx", "StarterProfiles.tsx", "RoomTurnTimeoutSettings.tsx", "RoomRoutingSettings.tsx", "ProjectAutonomySetting.tsx"],
-  models: ["ModelsSettings.tsx", "EnginesSettings.tsx", "ClaudeAccountsSettings.tsx", "LocalModelsSettings.tsx"],
+  models: ["settings/pages/FluxRouterPage.tsx", "ModelsSettings.tsx"],
+  subscriptions: ["settings/pages/SubscriptionsPage.tsx", "ClaudeAccountsSettings.tsx"],
+  providers: ["settings/pages/ApiKeysPage.tsx", "ModelsSettings.tsx", "PasteKeys.tsx"],
+  engines: ["settings/pages/EnginesPage.tsx", "EnginesSettings.tsx"],
+  localModels: ["settings/pages/LocalModelsPage.tsx", "LocalModelsSettings.tsx"],
+  whoPays: ["settings/pages/WhoPaysPage.tsx", "BotModelRows.tsx"],
   webSearch: ["ToolsSettings.tsx", "SearchSettings.tsx", "ImageSettings.tsx", "TranscriptionSettings.tsx"],
   computer: ["settings/pages/ComputerPage.tsx", "SettingsModal.tsx", "LocalComputerSection.tsx", "ScriptAccessSettings.tsx"],
   companion: ["settings/pages/CompanionPage.tsx", "CompanionSection.tsx"],

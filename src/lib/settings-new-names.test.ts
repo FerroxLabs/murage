@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const groups = () => SETTINGS_PAGE_GROUPS.filter((group) => group !== "top" && group !== "bots").map(settingsGroupLabel);
-const TODAY = ["Keys & engines", "Tools & access", "Phone & messaging", "Bots", "This app"];
+const TODAY = ["AI", "Tools & access", "Phone & messaging", "Bots", "This app"];
 const label = (id: string) => botSettingsSectionLabel(BOT_SETTINGS_SECTIONS.find((each) => each.id === id)!, "Sable");
 
 describe("the groups", () => {
@@ -38,9 +38,9 @@ describe("the groups", () => {
     expect(groups()).toEqual(TODAY);
   });
   it("carry the approved names on the full page", () => {
-    expect(groups()).toEqual(["Models and who pays", "What bots can use", "Phone and messaging", "Every bot", "This app"]);
+    expect(groups()).toEqual(["AI", "What bots can use", "Phone and messaging", "Every bot", "This app"]);
     expect(settingsSectionNote("overview")).toBe("What needs you, what's connected, and the settings people change most.");
-    expect(settingsSectionNote("models")).toBe("The AI accounts your bots use, and who pays for each.");
+    expect(settingsSectionNote("models")).toBe("One key for the top models and 2,600+ apps. You pay for what you use.");
     expect(settingsSectionNote("companion")).toBe("Use Murage from your phone, a tablet or another computer.");
     expect(settingsSectionNote("about")).toBe("Your version, updates and where to get help.");
   });

@@ -1,10 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Computer & browser (SETTINGS-LOCKED-1019.md 3.13): where bots run and sign in. Simple shows Browser access;
-// Advanced shows every control the old page had, in the lock's order, with no fold:
-// the computer (local VM, browser profiles, browser access for other agents, the folders you trusted), the built-in browser switch, the remote
-// computer and script access.
+// Computer and browser settings use the existing controls and device restrictions.
+import { isSimpleCard } from "@/lib/settings-simple-cards";
 import { t } from "@/lib/i18n";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
 import { useStore } from "@/state/store";
@@ -25,10 +23,10 @@ type Bots = ReadonlyArray<{ id: string; name: string; hidden?: boolean }>;
 /** The cards of Computer & browser, in page order. */
 export function computerCards(bots: Bots): SettingsPageCard[] {
   return [
-    { id: "companion.computer", anchor: "computer-settings-heading", simple: false, render: () => <><LocalComputerSection /><DefaultComputerRow /><HostedComputersRow /><BrowserProfilesRow /><BrowserExternalClients /><SavedFolderTrust /></> },
-    { id: "companion.browser", anchor: "browser-settings-heading", simple: true, render: () => <><WorkspaceFeatureRow feature="browser" /><BrowserGrantSwitches /></> },
+    { id: "companion.computer", anchor: "computer-settings-heading", simple: isSimpleCard("companion.computer"), render: () => <><LocalComputerSection /><DefaultComputerRow /><HostedComputersRow /><BrowserProfilesRow /><BrowserExternalClients /><SavedFolderTrust /></> },
+    { id: "companion.browser", anchor: "browser-settings-heading", simple: isSimpleCard("companion.browser"), render: () => <><WorkspaceFeatureRow feature="browser" /><BrowserGrantSwitches /></> },
     {
-      id: "companion.vps", anchor: "vps-heading", simple: false, render: () => (
+      id: "companion.vps", anchor: "vps-heading", simple: isSimpleCard("companion.vps"), render: () => (
         <Card title={t("settings.computer.remoteTitle")} subtitle={t("settings.computer.remoteNote")}>
           <div className="flex flex-col gap-4">
             <ApiKeyRow section="box" settingControl="vps-heading" />
@@ -37,7 +35,7 @@ export function computerCards(bots: Bots): SettingsPageCard[] {
         </Card>
       ),
     },
-    { id: "companion.script-access", anchor: "script-access-heading", simple: false, render: () => <ScriptAccessSettings bots={bots} /> },
+    { id: "companion.script-access", anchor: "script-access-heading", simple: isSimpleCard("companion.script-access"), render: () => <ScriptAccessSettings bots={bots} /> },
   ];
 }
 

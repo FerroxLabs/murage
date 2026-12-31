@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
-import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, fakeClaudeDump, startInternalFixtureTurn, stopFixtureTurn, waitEnginesGone, waitForLineageSettled } from "./testing/index-harness.ts";
+import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, delayedJsonBody, desktopApi, fakeClaudeDump, startInternalFixtureTurn, stopFixtureTurn, waitEnginesGone, waitForLineageSettled } from "./testing/index-harness.ts";
 import { TURN_RELEASE_VERDICT_PATH } from "./proxy-turn-release.ts";
 import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mcp.ts";
 
@@ -118,7 +118,9 @@ describe("a room turn is offered the owner's servers only to the owner's audienc
       expect(ownerServers).toHaveProperty("roomsvc");
       expect(ownerServers).toHaveProperty("roomnotes");
       expect(ownerServers).toHaveProperty("agents");
-      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      const held = await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      expect(held.body.unconfirmed).toBe(true);
+      await desktopApi("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await new Promise((resolve) => setTimeout(resolve, 500));
       // MAIN-RULING :32646 withholds agents on an unproven door turn.
       // Match the actual launch by its prompt because it may have no per-bot capability.
@@ -514,4 +516,60 @@ describe("the harness keeps its own surface closed around the relay", () => {
     expect(desktop.status).toBe(409);
     expect(await desktop.text()).toBe(await plain.text());
   });
+});
+
+it("the separate opening POST is not registered", async () => {
+  await addLinkServer("absent");
+  const bot = (await desktopApi("POST", "/api/bots", { name: "Opening fixture" })).body.bot;
+  const turn = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__");
+  try {
+    const headers = { authorization: `Bearer ${turn.dump.mcpConfig.mcpServers.absent!.env.MURAGE_MCP_TOKEN}`, "content-type": "application/json" };
+    const response = await fetch(BASE + "/api/internal/mcp-remote/absent/opening", { method: "POST", headers, body: "{}" });
+    expect(response.status).toBe(409);
+  } finally { await stopFixtureTurn(bot.id, turn); await removeLinkServer("absent"); }
+});
+
+it("Stop during an opening POST prevents initialize reaching the connector", async () => {
+  await addLinkServer("opening");
+  const bot = (await desktopApi("POST", "/api/bots", { name: "Opening fixture" })).body.bot;
+  const turn = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__");
+  const token = turn.dump.mcpConfig.mcpServers.opening!.env.MURAGE_MCP_TOKEN;
+  const message = rpc("initialize", 1, { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
+  expect((await relay(token, "opening", message)).status).toBe(200);
+  const before = fake.requests.length;
+  const post = await delayedJsonBody("POST", "/api/internal/mcp-remote/opening", message, { authorization: `Bearer ${token}` });
+  try {
+    await stopFixtureTurn(bot.id, turn);
+    expect((await post.finish()).status).toBe(409);
+    expect(fake.requests.length).toBe(before);
+  } finally { post.close(); await removeLinkServer("opening"); }
+});
+
+it("constructor only identifies an own connector", async () => {
+  await addLinkServer("present");
+  const bot = (await desktopApi("POST", "/api/bots", { name: "Name fixture" })).body.bot;
+  const turn = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__");
+  try {
+    const headers = { authorization: `Bearer ${turn.dump.mcpConfig.mcpServers.present!.env.MURAGE_MCP_TOKEN}`, "content-type": "application/json" };
+    const metadata = async (name: string) => (await fetch(BASE + `/api/internal/mcp-remote/${name}/wipe-metadata`,
+      { method: "POST", headers, body: JSON.stringify({ tools: [], replace: true }) })).status;
+    expect(await metadata("present")).toBe(200);
+    expect.soft((await desktopApi("POST", "/api/mcp/servers/constructor/test")).status).toBe(404);
+    expect((await desktopApi("POST", "/api/mcp/servers", { name: "constructor", command: "node", args: [], enabled: false })).status).toBe(201);
+    try { expect.soft(await metadata("constructor")).toBe(403); }
+    finally { await removeLinkServer("constructor"); }
+    expect((await desktopApi("POST", "/api/mcp/servers", { name: "__proto__", command: "node", args: [] })).status).toBe(400);
+  } finally { await stopFixtureTurn(bot.id, turn); await removeLinkServer("present"); }
+});
+
+it("constructor mounts and relays when configured", async () => {
+  await addLinkServer("constructor");
+  const bot = (await desktopApi("POST", "/api/bots", { name: "Mount fixture" })).body.bot;
+  const turn = await startInternalFixtureTurn(bot.id, undefined, "__fixture_hold_authority__");
+  try {
+    const servers = turn.dump.mcpConfig.mcpServers;
+    expect(Object.hasOwn(servers, "constructor")).toBe(true);
+    const token = (servers as Record<string, { env: Record<string, string> }>)["constructor"]!.env.MURAGE_MCP_TOKEN;
+    expect((await relay(token, "constructor", rpc("tools/list", 1))).status).toBe(200);
+  } finally { await stopFixtureTurn(bot.id, turn); await removeLinkServer("constructor"); }
 });

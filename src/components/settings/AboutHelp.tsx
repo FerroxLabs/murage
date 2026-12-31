@@ -20,7 +20,6 @@ import { PreviousVersionRow } from "../PreviousVersionRow";
 import { UpdateActionButton, updatesStatusLine } from "../SettingsModal";
 import { chiefName } from "../SettingsStub";
 import { Button } from "../ui/Button";
-import { SetInAdvancedLine } from "./PageCards";
 import { SourceCodeRow, useDiagnostics, useUpdatesEarly, useVersionCopy } from "./pages/about-rows";
 import { SavedSwitch, SetFold, SetGroup, SetRow, landing } from "./SettingRows";
 import { StateBlock, type StateBlockProps } from "./StateBlock";
@@ -53,13 +52,28 @@ export function AboutHelp({ mode, arrival }: { mode: SettingsMode; arrival: stri
   const { state, dispatch } = useStore();
   const advanced = mode === "advanced";
   const { state: update, version, copied, copyFailed, copy } = useVersionCopy();
+  const status = versionState(version, update);
   const early = useUpdatesEarly();
   const canGoBack = typeof window.muragebox?.updater?.preparePreviousVersion === "function";
   const leave = (then: () => void) => { dispatch({ type: "toggleAppSettings", open: false }); then(); };
+  const helpAndNews = <>
+    <SetGroup title={sw("settings.help.help")}>
+      <SetRow id="health-heading" icon={Stethoscope} title={sw("settings.help.health")} onOpen={() => dispatch({ type: "showHealth" })} />
+      <SetRow id="shortcuts-heading" icon={Keyboard} title={t("settings.about.shortcutsTitle")} text={t("settings.about.shortcutsNote")} onOpen={() => leave(openKeyboardShortcuts)} />
+      <Diagnostics />
+      <SetRow id="setup-heading" icon={RotateCcw} title={sw("settings.help.setup")} text={sw("settings.help.setupText", { bot: chiefName(state.bots) })} onOpen={() => leave(openFirstRun)} />
+    </SetGroup>
+    <News arrival={arrival} />
+  </>;
+  const source = <SetFold title={t("settings.about.sourceTitle")} value={sw("settings.help.open")}>
+    <p className="mb-3 text-ink-secondary [font:var(--lk-t-body)]">{t("settings.about.sourceNote")}</p>
+    <SourceCodeRow />
+  </SetFold>;
   return (
     <div data-about-help="" className="flex min-w-0 flex-col gap-5">
       <div id="about-version-heading">
-        <StateBlock {...versionState(version, update)}
+        <StateBlock {...status}
+          hint={status.title.includes(version) || status.text?.includes(version) ? undefined : t("settings.about.versionTitle", { version })}
           primary={<span id="updates-heading" className={UPDATE_LOOK}><UpdateActionButton state={update} /></span>}
           second={<>
             <span id="whats-new-heading" className="contents"><Button kind="quiet" {...landing("whats-new-heading")} onClick={() => leave(openWhatsNew)}>{t("settings.about.whatsNewTitle")}</Button></span>
@@ -77,28 +91,19 @@ export function AboutHelp({ mode, arrival }: { mode: SettingsMode; arrival: stri
         </div>
       )}
 
-      {advanced && (
-        <SetGroup title={sw("settings.help.help")}>
-          <SetRow id="health-heading" icon={Stethoscope} title={sw("settings.help.health")} onOpen={() => dispatch({ type: "showHealth" })} />
-          <SetRow id="shortcuts-heading" icon={Keyboard} title={t("settings.about.shortcutsTitle")} text={t("settings.about.shortcutsNote")} onOpen={() => leave(openKeyboardShortcuts)} />
-          <Diagnostics />
-          <SetRow id="setup-heading" icon={RotateCcw} title={sw("settings.help.setup")} text={sw("settings.help.setupText", { bot: chiefName(state.bots) })} onOpen={() => leave(openFirstRun)} />
-        </SetGroup>
-      )}
-      {advanced && <News arrival={arrival} />}
+      {advanced && helpAndNews}
 
       {(advanced || canGoBack) && (
         <SetGroup title={sw("settings.phone.more")}>
           {canGoBack && <SetFold id="previous-version-heading" title={sw("settings.help.back")} holds={["previous-version-heading"]} arrival={arrival}><PreviousVersionRow inline /></SetFold>}
-          {advanced && (
-            <SetFold title={t("settings.about.sourceTitle")} value={sw("settings.help.open")}>
-              <p className="mb-3 text-ink-secondary [font:var(--lk-t-body)]">{t("settings.about.sourceNote")}</p>
-              <SourceCodeRow />
-            </SetFold>
-          )}
+          {advanced && source}
         </SetGroup>
       )}
-      {!advanced && <SetInAdvancedLine count={1} focusTarget={() => document.querySelector<HTMLElement>("#health-heading button")} />}
+      {!advanced && (
+        <SetFold title={sw("settings.view.advanced")} arrival={arrival} holds={["health-heading", "shortcuts-heading", "diagnostics-heading", "setup-heading", "announcements-heading", "news-heading"]}>
+          <div className="space-y-5">{helpAndNews}{source}</div>
+        </SetFold>
+      )}
     </div>
   );
 }

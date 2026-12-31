@@ -115,6 +115,14 @@ describe("createFluxSpendReader (pull only)", () => {
     expect(r.calls()).toBe(3);
   });
 
+  it("shares the current key's monthly read with Today while keeping their figures distinct", async () => {
+    const r = rig(() => respond(200, { ...ok, key_monthly_budget_usd: 20, bot_id: "bot", bot_spent_usd_this_month: 30 }));
+    const [monthly, today] = await Promise.all([r.reader.readLimits(), r.reader.read()]);
+    expect(monthly).toMatchObject({ state: "ok", keyBudgetUsd: 20, spentUsd: 12.4 });
+    expect(today.total).toEqual({ state: "multiKey" });
+    expect(r.calls()).toBe(1);
+  });
+
   it("no key: no fingerprint, pending, never asks Flux", async () => {
     const r = rig(() => respond(200, ok));
     r.live.key = null;

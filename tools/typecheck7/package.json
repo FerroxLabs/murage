@@ -1,0 +1,8 @@
+{
+  "name": "murage-typecheck7",
+  "private": true,
+  "description": "TypeScript 7 as a second checker. It never builds the app; see scripts/typecheck7.mjs.",
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

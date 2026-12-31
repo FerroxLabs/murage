@@ -39,7 +39,11 @@ function ids(text) {
 const settingsSource = read("src/lib/settings-pages.ts");
 // Settings v10 pages with no help screen of their own yet (their help copy is owed in all eight languages): Rules keeps the
 // Bot defaults screen (settings:botDefaults, a retained alias route below); the others open the general Settings help.
-const NO_OWN_HELP_SCREEN = new Set(["overview", "bots", "tools", "rules", "messaging"]);
+// The split AI pages reuse settings:models, as in screen-envelope.ts.
+const NO_OWN_HELP_SCREEN = new Set([
+  "overview", "bots", "tools", "rules", "messaging",
+  "subscriptions", "providers", "engines", "localModels", "whoPays",
+]);
 const settingsPages = ids(block(settingsSource, "export const SECTION_PAGES", "settings-pages.ts")).filter((page) => !NO_OWN_HELP_SCREEN.has(page));
 // Channels keeps its own help while it is a published alias into Connected apps.
 // Derive that retained route from SECTION_ALIASES; removing the alias must expose its orphan copy.

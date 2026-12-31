@@ -29,10 +29,33 @@ beforeAll(async () => {
     cfg.flux = { apiKey: ${JSON.stringify(key)} }; cfg.spend = { monthlyLimitUsd: 100 };
     cfg.profile = { ...cfg.profile, subject: ${JSON.stringify(subject)} };
     fs.writeFileSync(file, JSON.stringify(cfg));
-    const { loadConfig } = await import(${JSON.stringify(new URL("./config.ts", import.meta.url).href)});
+    const { loadConfig, saveConfig, syncCredentialEnv } = await import(${JSON.stringify(new URL("./config.ts", import.meta.url).href)});
     fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, "runtime-profile.json"), JSON.stringify(loadConfig().profile ?? {}));
     const state = path.join(process.env.MURAGE_DATA_DIR, 'pause-fixture.json');
     if (!fs.existsSync(state)) fs.writeFileSync(state, JSON.stringify({spent: 100, fail: false}));
+    const { syncBuiltinESMExports } = await import("node:module");
+    const rotate = path.join(process.env.MURAGE_DATA_DIR, "rotate");
+    const watch = setInterval(() => {
+      if (!fs.existsSync(rotate)) return;
+      clearInterval(watch);
+      const rename = fs.default.renameSync;
+      let writes = 0;
+      fs.default.renameSync = (from, to) => {
+        if (to === file && ++writes === 2) throw new Error("account write failed");
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+      try {
+        const patch = { flux: { apiKey: cfg.flux.apiKey.slice(0, -1) + "1" } };
+        syncCredentialEnv(patch);
+        saveConfig(patch);
+      } finally {
+        fs.default.renameSync = rename;
+        syncBuiltinESMExports();
+        fs.writeFileSync(rotate + ".done", String(writes));
+      }
+    }, 50);
+    watch.unref();
     const fluxRequests = path.join(process.env.MURAGE_DATA_DIR, "flux-requests.jsonl");
     let seq = 0; const original = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
@@ -185,4 +208,35 @@ it("the owner's pause response is bound to the configured credential inventory",
   expect(response.body.pauseFingerprint).toMatch(/^[a-f0-9]{64}$/);
   expect(response.body.pauseFingerprint).toBe(config.body.spend.pauseFingerprint);
   expect(response.body.pauseFingerprint).not.toContain(key);
+});
+
+it("an open window receives the changed Flux fingerprint even if the account write fails", async () => {
+  const before = (await api("GET", "/api/config")).body.spend.keyFingerprint;
+  const abort = new AbortController();
+  const stream = await fetch(fixture.info.url + "/api/events", { headers: { ...headers, accept: "text/event-stream" }, signal: abort.signal });
+  expect(stream.status).toBe(200);
+  let live = "";
+  const reading = (async () => {
+    const decoder = new TextDecoder();
+    try { for await (const chunk of stream.body as any) live += decoder.decode(chunk, { stream: true }); }
+    catch (error) { if (!abort.signal.aborted) throw error; }
+  })();
+  try {
+    const rotate = join(fixture.info.dataDir, "rotate");
+    writeFileSync(rotate, "");
+    await expect.poll(() => { try { return readFileSync(rotate + ".done", "utf8"); } catch { return ""; } }).toBe("2");
+    const after = (await api("GET", "/api/config")).body.spend.keyFingerprint;
+    expect(after).toBeTruthy();
+    expect(after).not.toBe(before);
+    const received = () => live.split("\n").filter(line => line.startsWith("data:")).some(line => {
+      const frame = JSON.parse(line.slice(5));
+      return frame.kind === "config" && frame.spend?.keyFingerprint === after;
+    });
+    // A later broadcast fences the stream even when the config frame was lost.
+    const marker = await api("POST", "/api/bots", { name: "Window marker" });
+    expect(marker.status).toBe(201);
+    await expect.poll(() => live.includes(marker.body.bot.id)).toBe(true);
+    expect(received()).toBe(true);
+    expect(live.includes(key.slice(0, -1))).toBe(false);
+  } finally { abort.abort(); await reading; }
 });

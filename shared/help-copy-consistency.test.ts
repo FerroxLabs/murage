@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { SECTION_PAGES, isSettingsPage } from "../src/lib/settings-pages";
 import { settingsPageLabel } from "../src/lib/settings-sections";
+import "../src/lib/settings-copy";
 import { buildNavigation } from "../scripts/build-capability-db.mjs";
 import { HELP_INDEX } from "./help-index";
 
@@ -55,7 +56,7 @@ describe("shipped help copy stays consistent with the app", () => {
   });
 
   it("refuses old page labels and unknown labels instead of falling back to General", () => {
-    for (const name of ["Devices", "Models", "Tools & Connections", "About me", "House rules", "Engines", "Voice", "Storage", "About & updates", "Generalized", ""]) {
+    for (const name of ["Devices", "Models", "Tools & Connections", "About me", "House rules", "Models & engines", "Usage", "Voice", "Storage", "About & updates", "Generalized", ""]) {
       expect(pageForPath(name), name).toBeUndefined();
     }
     for (const { id, label } of pages) {

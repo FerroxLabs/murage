@@ -17,7 +17,7 @@ describe("setup links to one Flux key editor", () => {
   });
   it("never holds or writes a key in the setup pointer", () => {
     expect(pointer).not.toMatch(/api\(|fluxKeyPatch|apiKey|useState|type="password"/);
-    expect(pointer).toContain('dispatch({ type: "toggleAppSettings", open: true, section: "models" })');
+    expect(pointer).toContain('dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "flux-router-key" })');
   });
   it("keeps the canonical typed field masked and write-only", () => {
     expect(renderCanonical(false)).toContain('type="password"');
@@ -25,8 +25,8 @@ describe("setup links to one Flux key editor", () => {
     expect(canonical).toContain('input.current.value = ""');
   });
   it("shows a saved key only as status, without rendering its field", () => {
-    expect(renderCanonical(true)).toContain("Connected · key saved");
-    expect(renderCanonical(true)).not.toContain("<input"); expect(renderCanonical(false)).not.toContain("Connected · key saved");
+    expect(renderCanonical(true)).toContain("Key saved");
+    expect(renderCanonical(true)).not.toContain("<input"); expect(renderCanonical(false)).not.toContain("Key saved");
   });
   it("keeps explicit disconnect separate from an empty replacement", () => {
     expect(canonical).toContain('if (kind === "save" && !key)');
@@ -81,7 +81,8 @@ describe("setup links to one Flux key editor", () => {
     // no first-run surface is unmounted or reset by a dialog opening, and none
     // of them is conditioned on one.
     for (const file of ["./FirstRunPhases.tsx", "./FirstRunCard.tsx", "./FirstRunFluxCard.tsx", "./FirstRunHelloCard.tsx"]) {
-      expect(read(file), file).not.toContain("appSettingsOpen");
+      // The one that may know: the backups line looks again once Settings, where backups are set up, is closed.
+      expect(read(file).replace("const backup = useFirstRunBackupRun(useStore().state.appSettingsOpen);", ""), file).not.toContain("appSettingsOpen");
     }
     // ...and the screen that needed the guard is gone from the shell for good.
     const app = read("../App.tsx");

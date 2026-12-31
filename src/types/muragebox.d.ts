@@ -305,6 +305,7 @@ type SkillRecordingPayload = {
         onSignInRequested?(callback: (request: { homeId: string; bot?: string; engine: string }) => void): () => void;
         /** Fires when Cloud goes live (true) or stops being live (false); the entry appears or disappears without a restart. */
         onLive(callback: (live: boolean) => void): () => void;
+        joinWaitlist(email: string): Promise<"joined" | "invalid" | "rate-limited" | "error">;
         /** Door v2: Connect from the browser. connectStart opens the system browser; the window then carries on by itself. */
         /** BUYCONNECT: "buy" opens the plans (Get Murage Cloud), "cloud" opens My Cloud (Connect my Cloud); both wait up to two hours. */
         connectStart(via?: "buy" | "cloud"): Promise<{ pending: true; startedAt: number }>;
@@ -339,7 +340,7 @@ type SkillRecordingPayload = {
       notifySurfaces?: import("@/lib/notify-surfaces").NotifySurfacesBridge;
       startup?: {
         status(): Promise<StartupBackgroundState>;
-        update(patch:{keepRunning?:boolean;startAtLogin?:boolean}):Promise<StartupBackgroundState>;
+        update(patch:{keepRunning?:boolean;startAtLogin?:boolean;dismissLoginNotice?:true}):Promise<StartupBackgroundState>;
         onChange(callback:(state:StartupBackgroundState)=>void):()=>void;
         onOpenInbox(callback:()=>void):()=>void;
         /** Has the person pressed What's new on the update screen and not yet had it shown. */
@@ -368,6 +369,7 @@ type SkillRecordingPayload = {
       /** The launch id this launch's engine puts in every answer (x-murage-launch); "" when main has none. */
       serverLaunch?: string;
       postQuestion?(path: string, body: string): Promise<{ status: number; headers: Record<string, string>; body: string } | null>;
+      reportCallActive?(active: boolean): void;
       /** The chat on screen, so a window that follows a restarted engine reopens it. */
       reportOpenChat?(threadId: string): void;
       getCapabilities(): Promise<DesktopCapabilities>;
@@ -690,9 +692,13 @@ export type TrayOpenTarget =
   | { kind: "compose"; botId: string; voice?: "dictate" | "call" };
 
 export interface StartupBackgroundState {
+  loginNotice?:"enabled"|"offer"|"approval"|"failed";
+  loginUndecided?:boolean;
+  loginUnused?:boolean;
   platform:NodeJS.Platform;
   keepRunning:boolean; defaultInherited:boolean; configurable:boolean;
   trayAvailable:boolean; canKeepRunning:boolean; effectiveKeepRunning:boolean;
+  windowClosing?:boolean;
   windowVisible:boolean; suspended:boolean; quitting:boolean; automationsPaused:boolean|null;
   login:{supported:boolean;openAtLogin:boolean;wasOpenedAtLogin?:boolean;requiresApproval?:boolean;reason?:string};
 }

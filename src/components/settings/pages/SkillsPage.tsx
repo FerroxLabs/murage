@@ -3,6 +3,7 @@
 //
 // Settings > Skills (1.0.19 page 4 of 14): teach a skill, the library and import, and the scan rules. The scan rules are
 // their own card now (they used to ride the page's Advanced slot).
+import { isSimpleCard } from "@/lib/settings-simple-cards";
 import type { ReactNode } from "react";
 import { cloudCardHidden } from "@/lib/cloud-settings";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
@@ -14,7 +15,7 @@ import { deviceGate, stub } from "./page-kit";
 
 export function skillsCards({ desktop, cloud, mode }: Pick<SettingsPageProps, "desktop" | "cloud"> & Partial<Pick<SettingsPageProps, "mode">>): SettingsPageCard[] {
   const card = (name: string, anchor: string, render: () => ReactNode): SettingsPageCard => ({
-    id: `skills.${name}`, anchor, simple: false, render: () => deviceGate(desktop, anchor, render),
+    id: `skills.${name}`, anchor, simple: isSimpleCard(`skills.${name}`), render: () => deviceGate(desktop, anchor, render),
   });
   return [
     card("recorder", "skill-recorder-heading", () => (cloudCardHidden("skill-recorder-heading", cloud) ? stub("skill-recorder-heading") : <WorkspaceFeatureRow feature="skillRecorder" />)),

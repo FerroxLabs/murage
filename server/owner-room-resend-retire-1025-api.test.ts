@@ -113,7 +113,11 @@ function harness() {
       oldChip: sql<{ status: string }>("SELECT status FROM owner_sends WHERE send_id=? AND status IN ('refused','failed')", sendId).length,
     };
   };
-  return { api, start, stop: async () => { await fixture?.close(); }, refusedChip, held, outcome, dataDir: () => fixture.info.dataDir };
+  const restart = async () => {
+    await fixture.restart();
+    headers["x-murage-surface-secret"] = (await api("GET", "/api/desktop-secret")).body.secret;
+  };
+  return { api, start, restart, sql, stop: async () => { await fixture?.close(); }, refusedChip, held, outcome, dataDir: () => fixture.info.dataDir };
 }
 
 posixOnly("W-R1-again-busy working room, Send again of a refused chip, a REAL lock right after the room request commit", () => {
@@ -154,5 +158,39 @@ posixOnly("W-R1-again-idle idle room, Send again of a refused chip, a REAL lock 
     // The member's start meets the same lock right after the room commit: that is the parked P-6 (MAIN-RULING 2026-11-29T01:14:34Z, a lock
     // over 1 s right after the room commit; the never-silent notice stays), so the owner gets the words run OR the visible reason, never silence.
     expect({ status: again.status, line: again.body?.message?.text, answered: ran || reason, ...seen }).toEqual({ status: 202, line: text, answered: true, lines: 1, oldChip: 0 });
+  }, 120000);
+});
+
+posixOnly("Room delivery", () => {
+  const h = harness();
+  beforeAll(h.start, 60000);
+  afterAll(h.stop);
+
+  it("keeps the owner's choice across restart", async () => {
+    const text = "read the garden notes", sendId = "room-garden-notes";
+    const { room, lead, pinned } = await h.refusedChip(text, sendId);
+    const path = `/api/groups/${room.id}/messages`;
+    const press = { text, sendId, responderId: pinned, resend: true, actionId: "garden-first-press" };
+    expect((await h.api("POST", path, { text: "work in the garden" })).status).toBe(202);
+    await expect.poll(() => h.held("work in the garden"), { timeout: 20000 }).toEqual(expect.any(Number));
+    const waiting = await h.api("POST", path, press);
+    expect(waiting.body.queued).toBe(true);
+    expect(h.sql("SELECT status FROM owner_sends WHERE send_id=?", sendId)).toEqual([]);
+    const stop = await h.api("POST", `/api/bots/${lead}/interrupt`, { all: true });
+    expect(stop.body).toMatchObject({ stopped: 1, unconfirmed: 0 });
+    await h.restart();
+    const lines = () => h.sql("SELECT id FROM messages WHERE thread_id=? AND role='user' AND text=?", room.threadId, text);
+    const chips = (await h.api("GET", "/api/bots?messages=0")).body.pendingSends?.[room.threadId] ?? [];
+    expect({ lines: lines(), chips, ran: !!h.held(text) }).toMatchObject({
+      lines: [], chips: [{ text, state: "refused", stopGen: expect.any(String) }], ran: false,
+    });
+    expect((await h.api("POST", path, press)).body.held).toBe(true);
+    const fresh = { ...press, actionId: "garden-second-press", stopGen: chips[0].stopGen };
+    const again = await h.api("POST", path, fresh);
+    expect(again.body.message?.text).toBe(text);
+    expect((await h.api("POST", path, fresh)).body.message?.id).toBe(again.body.message.id);
+    await expect.poll(() => h.held(text), { timeout: 20000 }).toEqual(expect.any(Number));
+    expect(lines()).toHaveLength(1);
+    expect(h.sql("SELECT id FROM room_requests WHERE send_id=? AND state='queued'", sendId)).toEqual([]);
   }, 120000);
 });

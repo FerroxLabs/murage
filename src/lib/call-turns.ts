@@ -410,7 +410,7 @@ export function turnTiming(t: {
  */
 export async function answerCallQuestion(
   threadId: string,
-  requestId: string,
+  requestId: string | import("@/state/store").DisplayAction,
   said: string,
   fetchImpl?: typeof fetch,
 ): Promise<"sent" | "failed" | "refused"> {
@@ -423,7 +423,7 @@ export async function answerCallQuestion(
       method: "POST",
       redirect: "error",
       headers: callRouteHeaders(),
-      body: JSON.stringify({ requestId, behavior: "answer", message: said }),
+      body: JSON.stringify(typeof requestId === "string" ? { requestId, behavior: "answer", message: said, spoken: true } : { ...requestId, spoken: true }),
     });
     if (res.ok) return "sent";
     // a 5xx, a timeout or a rate limit may pass; any other 4xx (not allowed,

@@ -17,6 +17,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { refusedSendsPath } from "./refused-sends.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/display-fixture.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -262,8 +264,11 @@ SendStore.prototype.markStopped=function(threadId,keepWaiting){const out=__stopp
     const pending = (await api("GET", "/api/bots?messages=0")).body.pendingSends?.[bot.threadId] ?? [];
     expect([status.body.answers, pending.map((row: any) => row.text)]).toEqual([[posted.body.queueId], ["Separate line"]]);
     expect(posted.body.answerState).toBe("waiting");
+    const receipt = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?around=${ask.card.id}&limit=1`)).body.answerState;
+    expect(await receipt()).toBe("waiting");
     release();
     await idle(bot.id);
+    expect(await receipt()).toBe("read");
     expect((await messages(bot.threadId)).find(line => line.text === ANSWER_TEXT && line.role === "user")?.queueId).toBe(posted.body.queueId);
   }, 60000);
 
@@ -431,6 +436,39 @@ SendStore.prototype.markStopped=function(threadId,keepWaiting){const out=__stopp
     expect(turnsWith(bot.threadId, ANSWER_TEXT)).toHaveLength(1);
     expect(steersOn(bot.threadId)).toEqual([]);
   }, 90000);
+
+  it.each([["Ask", false], ["No limits", true]] as const)("two questions left on an older version of the chat take no words and hold up no message; back on that version both are open again (%s)", async (_level, noLimits) => {
+    const bot = await createBot("Ask then edit", "queues");
+    if (noLimits) expect((await raiseLevel(api, bot.id, { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    const { card: first } = await openCard(bot, "two questions");
+    const { env } = await liveTurn();
+    const second = (await askUser(env.MURAGE_COMMS_TOKEN!, CHANNELS)).body.messageId as string;
+    release(); await idle(bot.id);
+    const open = async () => (await questionCards(bot.threadId)).filter((row) => !row.card.answered && !row.card.expired && !row.card.dismissed).map((row) => row.id);
+    let n = 0;
+    const send = async (text: string, questionHandle?: string) => {
+      const { status, body } = await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: `older-version-send-${n++}`, questionHandle });
+      await idle(bot.id);
+      return [status, body.noticeCode ?? (body.questionAnswered ? "answered" : "sent")];
+    };
+    expect(await send("hello", "none")).toEqual([409, "questionsOpen"]);
+
+    const original = (await messages(bot.threadId)).find((row) => row.role === "user")!;
+    expect((await api("POST", `/api/bots/${bot.id}/messages/${original.id}/edit`, { threadId: bot.threadId, text: "another start" })).status).toBe(202);
+    await idle(bot.id);
+    expect((await api("GET", `/api/threads/${bot.threadId}/open-cards`)).body.openCards ?? []).toEqual([]);
+    for (const handle of [undefined, "", "none", `q.${first.id}`]) expect(await send("hello", handle)).toEqual([202, "sent"]);
+    // words typed beside a secret question stay out of the chat on every version
+    expect(await send("tok_secret_9", "secret")).toEqual([409, "answerNotUsed"]);
+    expect(JSON.stringify(await messages(bot.threadId))).not.toContain("tok_secret_9");
+    expect(turnsWith(bot.threadId, "hello").length).toBeGreaterThanOrEqual(4);
+    expect(sendRows(bot.threadId)).toEqual([]);
+
+    expect((await api("POST", `/api/bots/${bot.id}/active-branch`, { threadId: bot.threadId, messageId: original.id })).status).toBe(200);
+    expect(await open()).toEqual([first.id, second]);
+    for (const handle of [undefined, "", "none"]) expect(await send("1", handle)).toEqual([409, "questionsOpen"]);
+    expect(await open()).toEqual([first.id, second]);
+  }, 60000);
 
   it("an answer while its own turn is live on a steering engine is steered into that turn, and runs no new one", async () => {
     const bot = await createBot("Ask steered", "steers");
@@ -632,6 +670,42 @@ SendStore.prototype.markStopped=function(threadId,keepWaiting){const out=__stopp
     await quiet(1500);
     expect(turnsWith(bot.threadId, ANSWER_TEXT)).toEqual([]);
   }, 90000);
+
+  it("keeps both conversations waiting after an interrupted save", async () => {
+    const first = await createBot("First garden", "queues"), next = await createBot("Second garden", "queues");
+    const { requestId } = await openCard(first, "garden question");
+    expect((await answer(first.threadId, requestId)).body.queued).toBe(true);
+    arm("hold");
+    const send = (text: string, sendId: string) => api("POST", `/api/bots/${next.id}/messages`, { threadId: next.threadId, text, sendId, noSteer: true });
+    expect((await send("Read the plan", "garden-plan-entry")).status).toBe(202);
+    await expect.poll(() => turnsWith(next.threadId, "Read the plan").length, { timeout: 15000 }).toBe(1);
+    const text = "Read the next page";
+    const waiting = await send(text, "garden-page-entry");
+    expect(waiting.body.queued).toBe(true);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    const stop = (id: string) => api("POST", `/api/bots/${id}/interrupt`, { all: true }).catch(() => undefined);
+    const notes = () => readFileSync(refusedSendsPath(fixture.info.dataDir), "utf8");
+    try {
+      expect(db.prepare("SELECT length(queue_id) AS size FROM owner_sends WHERE thread_id=? AND status='queued'").get(first.threadId)).toEqual({ size: 76 });
+      db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+      const a = await stop(first.id);
+      expect(a?.body).toMatchObject({ stopped: 0 });
+      const b = stop(next.id);
+      await expect.poll(() => notes().includes(waiting.body.queueId), { timeout: 15000 }).toBe(true);
+      const gone = new Promise(resolve => fixture.child.once("exit", resolve));
+      fixture.child.kill("SIGKILL");
+      await gone;
+      await b;
+    } finally { db.close(); }
+    await fixture.restart();
+    await connect();
+    await quiet(1500);
+    const pending = (await api("GET", "/api/bots?messages=0")).body.pendingSends;
+    expect({ first: pending?.[first.threadId], next: pending?.[next.threadId],
+      starts: [turnsWith(first.threadId, ANSWER_TEXT).length, turnsWith(next.threadId, text).length] }).toMatchObject({
+      first: [{ state: "refused", text: ANSWER_TEXT }], next: [{ state: "refused", text }], starts: [0, 0],
+    });
+  }, 60000);
 
   it("Stop while the answer waits, then a restart: the answer is a chip (Send again / Dismiss) and never runs by itself", async () => {
     const bot = await createBot("Ask stop held", "queues");

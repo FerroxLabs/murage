@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
+import { readRestoreReview } from "../electron/restore-review.mjs";
 import { closeDatabase, database, finishBackgroundUpgradeWorkNow, memoryHoldCode } from "./database.ts";
 import { Store } from "./store.ts";
 import { restoreInstallation } from "./installation-restore.ts";
@@ -175,6 +176,43 @@ describe("a backup of a database the app opens is never refused over one convers
     // the live database was read, never changed: the row is still there
     expect(ids(join(DATA_DIR, "messages.db"))).toEqual(before);
     expect(before.length).toBe(4 + rows.length);
+    if (parentOf.cc === "bad") {
+      await restoreInstallation(DATA_DIR, written.path, written.sha256);
+      const store = new Store();
+      expect(store.messageById("hurt", "cc")?.parentId).toBe("bad");
+      expect(store.activePath("hurt").map(m => m.id)).toEqual(["cc", "h3"]);
+      await settle();
+      expect(new Store().activePath("hurt").map(m => m.id)).toEqual(["cc", "h3"]);
+    }
+    if (code === "INVALID_ACTIVE_BRANCH") {
+      expect(readRestoreReview(restored.stateDirectory)).toMatchObject({
+        restoreMessages: { count: 0, incomplete: false }, omittedMessages: [],
+      });
+    }
+  });
+
+  it("keeps the answer to an unreadable edit off the abandoned first question", async () => {
+    asInstallation();
+    const store = new Store();
+    store.appendMessage("kept", { role: "user", kind: "text", text: "first" }, "original");
+    const edit = store.branchMessage("kept", "original", "second")!;
+    store.appendMessage("kept", { role: "bot", kind: "text", text: "answer", turnId: "second" }, "reply");
+    database().prepare("UPDATE messages SET text='mismatch' WHERE id=?").run(edit.id);
+    await settle();
+    const parent = mkdtempSync(join(tmpdir(), "murage-edit-")); parents.push(parent);
+    const saved = await writeInstallationArchive(DATA_DIR, join(parent, "edit.zip"));
+    await restoreInstallation(DATA_DIR, saved.path, saved.sha256);
+    expect(readRestoreReview(DATA_DIR)).toMatchObject({
+      restoreMessages: { count: 1, incomplete: false },
+      omittedMessages: [`messages.db/conversation kept/message ${edit.id}`],
+    });
+    for (let open = 0; open < 2; open++) {
+      const restored = new Store();
+      expect(restored.messageById("kept", "reply")?.parentId).toBe(edit.id);
+      expect(restored.activePath("kept").map(m => m.id)).toEqual(["reply"]);
+      expect(restored.messageById("kept", "original")?.text).toBe("first");
+      await settle();
+    }
   });
 
   // ASTRA 2be2eb0ef9: the row that keeps its parent is exactly the size a restore reads, so the parent written into it takes it past

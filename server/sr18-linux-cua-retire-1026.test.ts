@@ -6,6 +6,7 @@
 // (electron/cua-linux-runtime.cjs, the runtime electron/cua.mjs builds), whose posts go back through handleHostMessage
 // (the harness's one handler). Only the daemon child, the driver inspection and the socket probe are injected.
 // Counted unit: tools/call requests a stand-in RECEIVES while an earlier action has no reply and the daemon lives: 0.
+import { stoppedDriver } from "./testing/stopped-driver.ts";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -80,7 +81,7 @@ setInterval(() => {}, 1000);
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-function rig({ exitOn = ["stdin", "stdin"] as Array<"stdin" | "SIGTERM" | "SIGKILL" | "never">, session = "x11" as "x11" | "wayland", ownIdentifier = false } = {}) {
+function rig({ exitOn = ["stdin", "stdin"] as Array<"stdin" | "SIGTERM" | "SIGKILL" | "never">, session = "x11" as "x11" | "wayland", ownIdentifier = false } = {}, port?: ReturnType<typeof stoppedDriver>["port"]) {
   const userData = tempDir();
   const runtimeRoot = path.join(userData, "session");
   fs.mkdirSync(runtimeRoot, { mode: 0o700 });
@@ -125,7 +126,7 @@ function rig({ exitOn = ["stdin", "stdin"] as Array<"stdin" | "SIGTERM" | "SIGKI
     ...(ownIdentifier ? {} : { identifier: () => generations.shift() }),
     processId: process.pid,
     // main -> harness: the runtime's posts reach the harness's one handler
-    port: { postMessage: (message: { type: string }) => { log.push({ ...message }); handleHostMessage(message, broker, state); } },
+    port: port ?? { postMessage: (message: { type: string }) => { log.push({ ...message }); handleHostMessage(message, broker, state); } },
   });
   pidFiles.push(`${calls}.pids`);
   const received = () => fs.readFileSync(calls, "utf8").split("\n").filter(Boolean);
@@ -143,10 +144,41 @@ function rig({ exitOn = ["stdin", "stdin"] as Array<"stdin" | "SIGTERM" | "SIGKI
     const end = Date.now() + ms;
     while (Date.now() < end && !until(runtime.getConnection())) await sleep(25);
   };
-  return { runtime, broker, log, children, spawnProcess, userData, calls, received, mainPosts, order, settle, loseHealth, failProbe, holdProbe, proxyDir: userData };
+  return { runtime, broker, state, log, children, spawnProcess, userData, calls, received, mainPosts, order, settle, loseHealth, failProbe, holdProbe, proxyDir: userData };
 }
 
 describe("SR18 Linux: a stuck computer claim comes back on its own once the daemon's exit is confirmed", () => {
+  it.each([false, true])("Stop names the active X11 generation once, kept connection %s", async kept => {
+    const r = rig();
+    const connection = decodeLinuxDescriptor(await r.runtime.enable())!;
+    const stop = new AbortController();
+    const spec = { ...proxy(r.proxyDir, "silent", G1, r.calls), env: connection.env };
+    const call = r.broker.dispatch(spec, "tools/call", { name: "drag" }, () => true, stop.signal,
+      kept ? { key: "turn", owner: "thread" } : undefined);
+    await vi.waitFor(() => expect(r.received()).toEqual([G1]));
+    stop.abort();
+    await expect(call).rejects.toMatchObject({ code: "cancelled", sent: true });
+    (r.children[0]!.die as () => void)();
+    expect(r.log.filter(entry => entry.type === "murage:cua-release").map(entry => entry.generation)).toEqual([G1]);
+  });
+
+  it.each(["retry", "disable", "shutdown", "Wayland loss"])("driver release after Stop holds Linux %s before closing daemon stdin", async cause => {
+    vi.useFakeTimers();
+    try {
+      const driver = stoppedDriver();
+      const r = rig({ session: cause === "Wayland loss" ? "wayland" : "x11" }, driver.port);
+      await r.runtime.enable();
+      await driver.stop(G1);
+      const stopping = cause === "Wayland loss" ? r.loseHealth() : r.runtime[cause]();
+      await vi.advanceTimersByTimeAsync(109);
+      expect(r.order()).toEqual(["spawn:5000"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.order()).toContain("exit:5000");
+      await stopping;
+      await driver.broker.drain();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("W2: the proxy dies mid-action, the daemon lives: claim kept (0 calls received) until the daemon exits; withdrawn -> exit -> retired; the next action runs on G+1", async () => {
     const r = rig();
     await expect(r.runtime.enable()).resolves.toMatchObject({ status: "ready", generation: G1 });
@@ -318,5 +350,24 @@ describe("SR18 Linux: a stuck computer claim comes back on its own once the daem
     expect(r.order()).toEqual(["spawn:5000", "exit:5000", `retired:${G1}`]);
     await enabling;
     expect(r.spawnProcess).toHaveBeenCalledTimes(1);
+  }, 20_000);
+
+  it("only a restart Murage started is waited for: a daemon that dies on its own is not, and Disable leaves no wait", async () => {
+    const r = rig();
+    await r.runtime.enable();
+    (r.children[0]!.die as () => void)();
+    expect([r.state.withdrawnCause(G1), r.state.restart]).toEqual(["restart", undefined]);
+    await r.runtime.disable();
+    expect(r.state.restart).toBeUndefined();
+  }, 20_000);
+
+  it("a restart is announced from the stop until it has ended, ready or not", async () => {
+    const r = rig();
+    await r.runtime.enable();
+    const retried = r.runtime.retry();
+    expect(r.state.restart).toBe(G1);
+    r.failProbe(true);
+    await expect(retried).resolves.toMatchObject({ status: "error" });
+    expect(r.state.restart).toBeUndefined();
   }, 20_000);
 });

@@ -80,14 +80,15 @@ const cases: Case[] = [
 ];
 
 function contextFor(command: string, shell?: "pwsh", patch: Partial<AutoContext> = {}): AutoContext {
-  const cwd = shell ? "C:\\Users\\owner\\repo" : "/home/owner/repo";
-  const home = shell ? "C:\\Users\\owner" : "/home/owner";
+  const windows = shell || process.platform === "win32";
+  const cwd = windows ? "C:\\Users\\owner\\repo" : "/home/owner/repo";
+  const home = windows ? "C:\\Users\\owner" : "/home/owner";
   const call: GrantCall = { toolCall: { name: "shell", input: { command } }, toolKind: "execute", engine: "acp", commandShell: shell };
   return { fullAccessOrigin: "owner", commandText: command, commandCwd: cwd, call,
     handedPins: new Map(),
     stopLine: classifyAsk({ ...call, tool: "shell", summary: command }, {
       cwd, home, roots: [cwd], knownRecipients: new Set(),
-      realpath: path => shell ? win32.normalize(path) : posix.normalize(path),
+      realpath: path => windows ? win32.normalize(path) : posix.normalize(path),
     }), ...patch };
 }
 
@@ -99,6 +100,8 @@ describe("108 D deferred: unreadable commands keep asking (inert strings)", () =
       // proxy over the text); a row whose work is not the owner's (`keep`) still cards. Every other level keeps its expected hold.
       // MAIN RULING 2026-11-13 narrow-wipe (Sean)
       if(index===3&&wipe)expect(verdict).toMatchObject({approve:null,source:'always-ask',rule:'delete-root'});
+      else if (index === 3 && id === "D-15" && process.platform === "win32")
+        expect(verdict).toMatchObject({ approve: null, source: "always-ask", rule: "delete-home" });
       else if(index===3&&!keep&&["D-03-here-string","D-15"].includes(id)){expect(verdict.approve).toBeTruthy();}
       else if (index === 3 && obfuscated) noLimitsObfuscated(verdict, `${level}: ${JSON.stringify(verdict)}`);
       else if (index === 3 && asks[3] && !keep) noLimitsOutcome(verdict, command, shell, `${level}: ${JSON.stringify(verdict)}`);
@@ -259,7 +262,7 @@ it.each(["HOME", "USERPROFILE"])("No limits JavaScript %s home deletion remains 
   const command = `node -e 'require("fs").rmSync(process.env.${variable},{recursive:true})'`;
   // MAIN RULING 2026-11-13 narrow-wipe (Sean): native JavaScript bodies are outside this breaker; n4:6987 (11-25, incl. obfuscated)
   // later made the HOME form, which the reader resolves to the home folder, a wipe card at No limits
-  expect(autoVerdict(levels[3]![1], "shell", command, contextFor(command))).toMatchObject(variable === "HOME"
+  expect(autoVerdict(levels[3]![1], "shell", command, contextFor(command))).toMatchObject(variable === "HOME" || process.platform === "win32"
     ? { approve: null, source: "always-ask", rule: "delete-home" } : { approve: expect.any(String), source: "no-limits" });
   const printed = `node -e 'console.log("process.env.${variable}")'`;
   expect(autoVerdict(levels[3]![1], "shell", printed, contextFor(printed))).toMatchObject({ approve: expect.any(String), source: "no-limits" });

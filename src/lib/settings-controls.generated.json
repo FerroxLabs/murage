@@ -1,11 +1,11 @@
 {
   "generatedBy": "src/lib/settings-controls.test.ts (SETTINGS_CONTROLS_WRITE=1)",
   "counts": {
-    "app": 85,
+    "app": 89,
     "bot": 42,
     "botIndexed": 42,
     "dataSetting": 42,
-    "controlAnchors": 71,
+    "controlAnchors": 75,
     "dynamicControlAnchors": 16
   },
   "dataSetting": [
@@ -71,6 +71,7 @@
     "discord-app-setup-heading",
     "discord-settings-title",
     "file-display-heading",
+    "flux-router-heading",
     "health-heading",
     "image-daily-check-heading",
     "image-settings-heading",
@@ -104,6 +105,7 @@
     "search-settings-heading",
     "setup-heading",
     "shortcuts-heading",
+    "signin-heading",
     "skill-scan-rules-heading",
     "skills-settings-title",
     "slack-app-setup-heading",
@@ -113,6 +115,7 @@
     "storage-heading",
     "telegram-settings-title",
     "time-zone-heading",
+    "tips-heading",
     "tool-calls-heading",
     "updates-heading",
     "usage-by-routine-heading",
@@ -123,7 +126,8 @@
     "whats-new-heading",
     "whatsapp-allow-heading",
     "whatsapp-groups-heading",
-    "whatsapp-settings-title"
+    "whatsapp-settings-title",
+    "who-pays-heading"
   ],
   "controlHomes": [
     {
@@ -197,6 +201,10 @@
     {
       "anchor": "file-display-heading",
       "owner": "botDefaults.file-display"
+    },
+    {
+      "anchor": "flux-router-heading",
+      "owner": "models.flux"
     },
     {
       "anchor": "health-heading",
@@ -331,6 +339,10 @@
       "owner": "about.shortcuts"
     },
     {
+      "anchor": "signin-heading",
+      "owner": "subscriptions.signin"
+    },
+    {
       "anchor": "skill-scan-rules-heading",
       "owner": "skills.scan-rules"
     },
@@ -365,6 +377,10 @@
     {
       "anchor": "time-zone-heading",
       "owner": "general.time-zone"
+    },
+    {
+      "anchor": "tips-heading",
+      "owner": "general.tips"
     },
     {
       "anchor": "tool-calls-heading",
@@ -409,6 +425,10 @@
     {
       "anchor": "whatsapp-settings-title",
       "owner": "channels.whatsapp"
+    },
+    {
+      "anchor": "who-pays-heading",
+      "owner": "whoPays.bots"
     }
   ],
   "appControls": [
@@ -665,19 +685,37 @@
       "modelControl": null
     },
     {
+      "card": "general.tips",
+      "control": "Tips",
+      "kind": "switch",
+      "key": "localStorage murage.tips.level",
+      "default": "on",
+      "source": "src/components/settings/rows/GeneralRows.tsx",
+      "modelControl": null
+    },
+    {
+      "card": "general.tips",
+      "control": "Reset tips",
+      "kind": "button",
+      "key": "localStorage murage.tips.closed",
+      "default": null,
+      "source": "src/components/settings/rows/GeneralRows.tsx",
+      "modelControl": null
+    },
+    {
       "card": "general.startup",
       "control": "Keep running when the window closes",
       "kind": "switch",
-      "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = macOS true, else false",
-      "default": null,
-      "source": "src/components/StartupSettings.tsx:8; electron/background-lifecycle.mjs:3-8",
+      "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = on with tray or Dock",
+      "default": true,
+      "source": "src/components/StartupSettings.tsx:9; electron/background-lifecycle.mjs:3-8",
       "modelControl": null
     },
     {
       "card": "general.startup",
       "control": "Start when I sign in",
       "kind": "switch",
-      "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin",
+      "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin, automatic on first enable or pairing",
       "default": false,
       "source": "src/components/StartupSettings.tsx:13",
       "modelControl": "start-at-login"
@@ -1805,6 +1843,33 @@
       "modelControl": "policy"
     },
     {
+      "card": "models.flux",
+      "control": "Replace Flux Router key",
+      "kind": "button",
+      "key": "FluxConnectionMutation.replace",
+      "default": null,
+      "source": "src/components/FluxRouterConnection.tsx",
+      "modelControl": "replace"
+    },
+    {
+      "card": "subscriptions.signin",
+      "control": "Sign in to a plan",
+      "kind": "button",
+      "key": "modelSignIn.start",
+      "default": null,
+      "source": "src/components/SubscriptionSignIn.tsx",
+      "modelControl": "plans"
+    },
+    {
+      "card": "whoPays.bots",
+      "control": "Accounts by bot",
+      "kind": "list",
+      "key": "bot.modelSelection (read only)",
+      "default": null,
+      "source": "src/components/settings/pages/WhoPaysPage.tsx",
+      "modelControl": "saved-keys"
+    },
+    {
       "card": "models.providers",
       "control": "API key (Model API key)",
       "kind": "password",
@@ -1848,6 +1913,15 @@
       "default": null,
       "source": "src/components/ModelsSettings.tsx:~195-199",
       "modelControl": null
+    },
+    {
+      "card": "models.providers",
+      "control": "Saved connections and replacement",
+      "kind": "list",
+      "key": "ProviderConnectionMutation.update",
+      "default": null,
+      "source": "src/components/ModelsSettings.tsx",
+      "modelControl": "saved-keys"
     },
     {
       "card": "models.engines",
@@ -3228,7 +3302,7 @@
     },
     {
       "card": "companion.pairing",
-      "control": "Revoke {device}",
+      "control": "Remove {device}",
       "kind": "button",
       "key": "muragebox.companion.revoke(deviceId)",
       "default": null,
@@ -3257,9 +3331,9 @@
       "card": "companion.pairing",
       "control": "Keep this computer awake while a phone is paired",
       "kind": "switch",
-      "key": "muragebox.companion.keepAwake(enabled)",
-      "default": false,
-      "source": "src/components/KeepAwakeOffer.tsx:15",
+      "key": "muragebox.companion.keepAwake(enabled) with a paired phone",
+      "default": "mains",
+      "source": "src/components/KeepAwakeOffer.tsx:16-24",
       "modelControl": null
     },
     {
@@ -4458,6 +4532,19 @@
       }
     },
     {
+      "id": "general.tips",
+      "section": "general",
+      "anchor": "tips-heading",
+      "advanced": false,
+      "surface": "any",
+      "label": "Tips",
+      "home": {
+        "page": "general",
+        "card": "general.appearance",
+        "mode": "Simple"
+      }
+    },
+    {
       "id": "general.startup",
       "section": "general",
       "anchor": "startup-heading",
@@ -4848,8 +4935,47 @@
       }
     },
     {
-      "id": "models.providers",
+      "id": "models.flux",
       "section": "models",
+      "anchor": "flux-router-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Flux Router",
+      "home": {
+        "page": "models",
+        "card": "models.flux",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "subscriptions.signin",
+      "section": "subscriptions",
+      "anchor": "signin-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "AI subscriptions",
+      "home": {
+        "page": "models",
+        "card": "models.accounts",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "whoPays.bots",
+      "section": "whoPays",
+      "anchor": "who-pays-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Who pays",
+      "home": {
+        "page": "models",
+        "card": "models.accounts",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "models.providers",
+      "section": "providers",
       "anchor": "models-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4862,7 +4988,7 @@
     },
     {
       "id": "models.engines",
-      "section": "models",
+      "section": "engines",
       "anchor": "engines-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4875,7 +5001,7 @@
     },
     {
       "id": "models.paste-keys",
-      "section": "models",
+      "section": "providers",
       "anchor": "paste-any-keys",
       "advanced": false,
       "surface": "desktop",
@@ -4888,7 +5014,7 @@
     },
     {
       "id": "models.existing-keys",
-      "section": "models",
+      "section": "providers",
       "anchor": "existing-keys-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4901,7 +5027,7 @@
     },
     {
       "id": "models.catalogs",
-      "section": "models",
+      "section": "engines",
       "anchor": "model-catalogs-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4914,11 +5040,11 @@
     },
     {
       "id": "models.local-servers",
-      "section": "models",
+      "section": "localModels",
       "anchor": "local-models-heading",
-      "advanced": true,
+      "advanced": false,
       "surface": "desktop",
-      "label": "Local model servers",
+      "label": "Local servers",
       "home": {
         "page": "models",
         "card": "models.engines",
@@ -4927,7 +5053,7 @@
     },
     {
       "id": "models.claude-accounts",
-      "section": "models",
+      "section": "subscriptions",
       "anchor": "claude-accounts-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4940,7 +5066,7 @@
     },
     {
       "id": "botDefaults.new-bot-effort",
-      "section": "models",
+      "section": "whoPays",
       "anchor": "new-bot-effort-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4953,7 +5079,7 @@
     },
     {
       "id": "models.command-lines",
-      "section": "models",
+      "section": "engines",
       "anchor": "engine-command-lines-heading",
       "advanced": true,
       "surface": "desktop",

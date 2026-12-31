@@ -278,6 +278,24 @@ describe("every way a file gets into a draft holds the send", () => {
     expect(notices, "a notice was written to a composer that had gone").toHaveLength(0);
   });
 
+  it("keeps a pasted image pending while its draft write waits", async () => {
+    const writing = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const intake = composerPasteIntake({
+      threadId: "thread-a",
+      files: [png("clip.png")],
+      uploadImage: async file => uploaded(file.name) as never,
+      onAdd: () => { writing.resolve(); return saved.promise; },
+      onError: () => {},
+    });
+    await writing.promise;
+    await Promise.resolve();
+    expect(composerUploadsPending("thread-a")).toBe(true);
+    saved.resolve();
+    await intake;
+    expect(composerUploadsPending("thread-a")).toBe(false);
+  });
+
   it("holds it for a pasted image, which is the path that was unwrapped", async () => {
     let finish = (_: unknown) => {};
     const added: unknown[] = [];
@@ -288,7 +306,7 @@ describe("every way a file gets into a draft holds the send", () => {
         await new Promise((resolve) => { finish = resolve; });
         return uploaded(file.name) as never;
       },
-      onAdd: (attachments) => added.push(...attachments),
+      onAdd: (attachments) => { added.push(...attachments); },
       onError: () => {},
     });
 

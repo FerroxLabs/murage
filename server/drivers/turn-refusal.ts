@@ -9,7 +9,7 @@
 
 /** The owner line of a Codex turn refused for a missing SessionStart proof (Rule 68c, AMEND-13 r2). */
 export function hookDidNotStartLine(engine: string, startedFirst: boolean): string {
-  return `${engine}'s pre-execution hook did not start, so this turn was stopped ${startedFirst ? "as soon as it started" : "before it ran anything"}.`;
+  return `${engine}'s pre-execution hook did not report in time, so this turn was stopped ${startedFirst ? "as soon as it started" : "before it ran anything"}.`;
 }
 
 /** The SessionStart proof of one engine process, kept with the process between turns. A turn on a kept process starts proven

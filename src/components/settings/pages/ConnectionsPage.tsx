@@ -1,9 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Connected apps (SETTINGS-LOCKED-1019.md 3.11): the apps you connect once and the tools your bots can use. Simple shows
-// the apps card and the tools (MCP) card; Advanced adds bot email and Claude Code import. One list of cards, filtered by
-// the shell (PageCards). Remote surfaces retain app/email readouts and stub computer-only actions.
+// Remote surfaces retain app and email readouts and stub computer-only actions.
+import { isSimpleCard } from "@/lib/settings-simple-cards";
 import { cloudCardHidden } from "@/lib/cloud-settings";
 import { t } from "@/lib/i18n";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
@@ -27,16 +26,14 @@ export function ConnectedAppsCard({ readOnly = false }: { readOnly?: boolean }) 
   const go = (section: AppSettingsSection) => dispatch({ type: "toggleAppSettings", open: true, section });
   return (
     <>
-      <Card title={t("settings.section.connections")} subtitle={t(state.config?.composio?.mode === "managed" ? "settings.connections.noteManaged" : "settings.connections.note")}>
-        <div className="flex flex-col gap-4">
-          {/* An app to sign in again, first: the reconnect line can be put away, this stays until it is done (1.0.20). */}
-          {!readOnly && <ReconnectAppsNeedsYou dispatch={dispatch} label={t("connectorHealth.reconnect")} />}
-          <PluginsPanel embedded readOnly={readOnly} />
-          {state.config?.composio?.mode === "managed" ? (
-            <div className="rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[13px] text-success">{t("settings.connections.ready")}</div>
-          ) : null}
-        </div>
-      </Card>
+      <div className="flex flex-col gap-4">
+        {/* An app to sign in again, first: the reconnect line can be put away, this stays until it is done (1.0.20). */}
+        {!readOnly && <ReconnectAppsNeedsYou dispatch={dispatch} label={t("connectorHealth.reconnect")} />}
+        <PluginsPanel embedded readOnly={readOnly} />
+        {state.config?.composio?.mode === "managed" ? (
+          <div className="rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[13px] text-success">{t("settings.connections.ready")}</div>
+        ) : null}
+      </div>
       {readOnly && <ComputerOnlyStub anchor="connections-heading" />}
       {/* 1.0.26 H85: the remote-control section's always-there home (last used, Show all, Pause per app); Needs you shows it only for new DM runs.
           Every surface, as the 1.0.25 Needs you mount was: a Cloud or browser window can pause too, and after Got it this is where it does. */}
@@ -50,7 +47,7 @@ export function ConnectedAppsCard({ readOnly = false }: { readOnly?: boolean }) 
         {" · "}
         <button type="button" onClick={() => go("voice")} className={linkButton}>{settingsSectionLabel("voice")}</button>
         {" · "}
-        <button type="button" onClick={() => go("models")} className={linkButton}>{t("settings.models.pasteTitle")}</button>
+        <button type="button" onClick={() => go("providers")} className={linkButton}>{t("settings.models.pasteTitle")}</button>
         {" · "}
         <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "calls", anchor: "phone-calls-heading" })}
           className={linkButton}>{t("settings.l1.card.connections.phone-calls")}</button>
@@ -79,10 +76,10 @@ const stub = (anchor: string) => <ComputerOnlyStub anchor={anchor} />;
 export function connectionsCards({ desktop, cloud }: Pick<SettingsPageProps, "desktop" | "cloud">): SettingsPageCard[] {
   const live = desktop === true;
   return [
-    { id: "connections.apps", anchor: "connections-heading", simple: true, render: () => <ConnectedAppsCard readOnly={!live} /> },
-    { id: "connections.bot-email", anchor: "bot-email-heading", simple: false, render: () => (live && !cloud ? <BotEmailAccountCard /> : <BotEmailReadout />) },
-    { id: "connections.mcp", anchor: "mcp-servers-heading", simple: true, render: () => (live ? <McpToolsCard cloud={cloud} /> : stub("mcp-servers-heading")) },
-    { id: "connections.claude-code", anchor: "claude-code-import-heading", simple: false, render: () => (live ? <ClaudeCodeCard cloud={cloud} /> : stub("claude-code-import-heading")) },
+    { id: "connections.apps", anchor: "connections-heading", simple: isSimpleCard("connections.apps"), render: () => <ConnectedAppsCard readOnly={!live} /> },
+    { id: "connections.bot-email", anchor: "bot-email-heading", simple: isSimpleCard("connections.bot-email"), render: () => (live && !cloud ? <BotEmailAccountCard /> : <BotEmailReadout />) },
+    { id: "connections.mcp", anchor: "mcp-servers-heading", simple: isSimpleCard("connections.mcp"), render: () => (live ? <McpToolsCard cloud={cloud} /> : stub("mcp-servers-heading")) },
+    { id: "connections.claude-code", anchor: "claude-code-import-heading", simple: isSimpleCard("connections.claude-code"), render: () => (live ? <ClaudeCodeCard cloud={cloud} /> : stub("claude-code-import-heading")) },
   ];
 }
 

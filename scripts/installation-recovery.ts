@@ -1,6 +1,7 @@
 import "../shared/win-hide-child-process.mjs";
 import "./installation-recovery-stderr.ts";
 import { SignalDowngradeError } from "../server/channels/signal/park-downgrade.ts";
+import { updateRecoveryWords } from "../electron/update-recovery-copy.mjs";
 import { downgradeWorkPendingMessage, stepBackReason } from "../electron/prepare-work-pending.mjs";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -36,6 +37,8 @@ if (invokedAsMain()) {
       : code === "DOWNGRADE_WORK_PENDING" ? downgradeWorkPendingMessage("en", reason)
       : code === MEMORY_DOWNGRADE_GO_THROUGH_102 ? MEMORY_DOWNGRADE_GO_THROUGH_102_LINE
       : code === "DOWNGRADE_RESTORE_OPEN" ? RESTORE_OPEN_LINE
+      : code === "RESTORE_DATA_FOLDER_MISSING" ? updateRecoveryWords(Intl.DateTimeFormat().resolvedOptions().locale)["restore-missing-cli"]
+      : code === "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK" ? updateRecoveryWords(Intl.DateTimeFormat().resolvedOptions().locale)["restore-undo-cli"]
       : code === "SEPARATE_RESTORE_UNDO_IN_MURAGE" ? SEPARATE_RESTORE_UNDO_LINE
       : code === DOWNGRADE_MEMORY_CHECKPOINTS ? MEMORY_CHECKPOINTS_LINE
       : ["DOWNGRADE_PRESERVATION_FAILED", STEP_BACK_NOT_SENT, STEP_BACK_SKILL_CARD_OPEN, STEP_BACK_SKILL_CHANGE_UNCONFIRMED, STEP_BACK_SKILL_RECORD_UNSAVED].includes(code) && error instanceof Error ? error.message

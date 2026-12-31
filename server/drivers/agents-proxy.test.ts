@@ -25,6 +25,7 @@ const TOKEN = "test-comms-token";
 // scripted harness stub
 let stub: Server;
 let stubPort = 0;
+const siteCalls: string[] = [];
 let lastAuth: string | undefined;
 let disconnectAgents = false;
 let lastAskBody: any = null;
@@ -123,6 +124,11 @@ beforeAll(async () => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: "unauthorized" }));
+    }
+    if (req.url === "/api/internal/publish-site" || req.url === "/api/internal/take-down-site") {
+      siteCalls.push(req.url);
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end("{}");
     }
     if (req.url === "/api/internal/web-search") {
       let data = ""; req.on("data", chunk => { data += chunk; });
@@ -388,6 +394,24 @@ afterAll(async () => {
 });
 
 describe("agents-proxy MCP surface", () => {
+  it.each([
+    ["publish_site", null],
+    ["publish_site", "broken"],
+    ["take_down_site", { site_id: null }],
+    ["take_down_site", {}],
+  ] as const)("broken call to %s with %j stays out of the harness", async (name, args) => {
+    await rpc("tools/list");
+    siteCalls.length = 0;
+    const reply = await callTool(name, args);
+    expect(siteCalls).toEqual([]);
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.content[0].text).toMatch(/object|site_id/);
+  });
+  it("empty call to list routines still works", async () => {
+    const reply = await rpc("tools/call", { name: "list_routines" });
+    expect(reply.result.content[0].text).toContain("routine-1");
+  });
+
   it("answers the MCP handshake and lists the agents tools", async () => {
     const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
     expect(init.result.serverInfo.name).toBe("murage-agents");
@@ -1171,6 +1195,22 @@ describe("agents-proxy MCP surface", () => {
     expect(JSON.stringify(tool)).not.toMatch(/—/);
   });
 
+  it("describes repeat limits and forwards only an explicit request for no limit", async () => {
+    const input = { name: "Report", instructions: "Report status", schedule: { type: "interval", every_minutes: 60 } };
+    await callTool("propose_routine", input);
+    expect(lastRoutineRequestBody).toMatchObject({ action: "create", routine: { name: "Report" } });
+    expect(lastRoutineRequestBody!.routine).not.toHaveProperty("timeoutMinutes");
+    await callTool("propose_routine", { ...input, clear_timeout: true });
+    expect(lastRoutineRequestBody).toMatchObject({ routine: { timeoutMinutes: null } });
+    expect((await callTool("propose_routine", { ...input, timeout_minutes: 30, clear_timeout: true })).result.isError).toBe(true);
+    const tools = (await rpc("tools/list")).result.tools;
+    const fields = tools.find((tool: { name: string }) => tool.name === "propose_routine").inputSchema.properties;
+    expect(fields.timeout_minutes.description).toContain("30 minutes");
+    expect(fields.timeout_minutes.description).toContain("updates keep");
+    expect(fields.clear_timeout.description).toContain("only when the owner explicitly asks");
+    expect(fields.clear_timeout.description).not.toContain("Only for updates");
+  });
+
   it("proposes a weekly routine through a confirmation-only request", async () => {
     lastRoutineRequestBody = null;
     const res = await callTool("propose_routine", {
@@ -1635,7 +1675,7 @@ describe("murage_help answers Automatic mode (1.0.24)", () => {
 // Q1024-CONCIERGE round 3: murage_help through the spawned proxy for the five other stale answers.
 describe("murage_help answers the 1.0.24 stale questions", () => {
   it.each([
-    ["Which Fuigo version does Murage bundle?", "Which Fuigo version Murage bundles", "Fuigo 1.0.54"],
+    ["Which Fuigo version does Murage bundle?", "Which Fuigo version Murage bundles", "Fuigo 1.0.57"],
     ["What happens if a bot cannot reach its memory?", "A bot cannot reach its memory", "remembered context left out"],
     ["Where do I find what's new in this version?", "Find What's new", "About & help"],
     ["How do I connect a model provider?", "Connect a model provider", "Sign in with Flux Router"],

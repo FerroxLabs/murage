@@ -1,25 +1,6 @@
-// Connected apps, locked.
-//
-// Until a FluxRouter key exists there
-// is nothing the connected-apps panel can do, and until this it said so with
-// a warning line above an empty catalog. Now the panel is the offer: a
-// dimmed showcase of apps people recognise, and one sentence over it that
-// says what adding a key buys.
-//
-// Two rules the rest of the app depends on:
-//   - Nothing here touches the network. The showcase is a static list — no
-//     catalog call, no logo fetch, no favicon lookup — because the whole
-//     point of the gate is that no request goes to the connected-apps
-//     broker before a key exists. `connectedAppsLockState` is what the panel
-//     asks before it fetches anything, and it reads only what
-//     GET /api/config already said.
-//   - The lock decides from the same facts the server's config status
-//     carries (`flux.configured`, `composio.configured`), so the moment a
-//     key is saved the config frame flips the panel to the normal one
-//     without a reopen.
-import FluxWordmark from "./FluxWordmark";
+// The key gates account actions. Browsing saved app descriptions is local.
 import { t } from "@/lib/apps-words-pack";
-import { cn } from "@/lib/cn";
+import { ExternalLink } from "lucide-react";
 
 /** The facts the lock reads, as GET /api/config reports them. Presence only:
  * no key ever reaches the renderer. */
@@ -35,35 +16,21 @@ export type ConnectedAppsLockState = "unknown" | "locked" | "unlocked";
  *
  *   unknown  — GET /api/config has not answered yet; the panel fetches
  *              nothing and paints a loading line until it has.
- *   unlocked — a FluxRouter key exists (even while its broker is not ready:
- *              the panel's own "not reachable" line owns that case), or a
- *              broker already holds the person's apps (the Murage Worker
- *              until its cut-off), or the panel is
- *              showing a remembered inventory because the credential store
- *              could not be read — that list stays visible, as it always did.
- *   locked   — no key of either kind. Nothing is fetched. */
-export function connectedAppsLockState(
-  config: ConnectedAppsLockConfig | null | undefined,
-  options: { stale?: boolean } = {},
-): ConnectedAppsLockState {
+ *   unlocked — a Flux Router key exists; the panel can check connection status.
+ *   locked   — no Flux Router key. Only the saved app list is read. */
+export function connectedAppsLockState(config: ConnectedAppsLockConfig | null | undefined): ConnectedAppsLockState {
   if (!config) return "unknown";
-  if (config.flux?.configured === true) return "unlocked";
-  if (config.composio?.configured === true) return "unlocked";
-  if (options.stale) return "unlocked";
-  return "locked";
+  return hasFluxKey(config) ? "unlocked" : "locked";
 }
 
-// The locked showcase never requests a catalogue or logos.
-export const SHOWCASE_APPS = [
-  "Gmail", "Google Calendar", "Google Drive", "Slack", "Notion", "GitHub", "Linear", "Jira",
-  "Trello", "HubSpot", "Salesforce", "Stripe", "Shopify", "Airtable", "Discord", "Telegram",
-  "X", "LinkedIn", "YouTube", "Dropbox", "Zoom", "Calendly", "Asana", "Todoist",
-] as const;
+export function hasFluxKey(config: ConnectedAppsLockConfig | null | undefined) {
+  return config?.flux?.configured === true;
+}
 
 /** What the catalog is called, in the one wording the product uses for it.
  *
  * It lived in SetupChecklist.tsx, which is a first-run panel and can go away;
- * the claim outlives it, so it is stated here, beside the showcase it
+ * the claim outlives it, so it is stated here, beside the catalogue it
  * describes. Named apps, not a vendor: people recognise Gmail and Slack, and
  * the company behind the catalog is not something they bought. */
 export const APPS_CLAIM = "apps, including Gmail, Slack, Notion and GitHub";
@@ -136,52 +103,15 @@ export function OwnKeyRetiredLine() {
  * headline says that instead of offering apps as if for the first time. */
 export function ConnectedAppsLock({ onAddFluxKey, retired = false }: { onAddFluxKey: () => void; retired?: boolean }) {
   return (
-    <div data-connected-apps-lock="" className="relative min-h-0 flex-1 overflow-hidden px-6 pb-7 pt-5 sm:px-8">
-      {/* The showcase. Hidden from assistive tech and from the tab order, and
-          it takes no pointer: it is scenery, not a catalog. */}
-      <div
-        aria-hidden="true"
-        inert
-        className="pointer-events-none select-none opacity-35 blur-[1.5px]"
-      >
-        <div className="mb-3 text-[12px] font-medium text-ink-secondary">Available apps</div>
-        <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
-          {SHOWCASE_APPS.map((app) => (
-            <div key={app} className="flex min-h-[72px] items-center gap-3 border-b border-hairline/35 px-1 py-3.5">
-              <div className="size-11 shrink-0 rounded-xl bg-hairline" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[14px] font-medium text-ink">{app}</div>
-                <div className="mt-0.5 h-3 w-2/3 rounded bg-raised" />
-              </div>
-              <div className="min-w-[88px] rounded-full bg-raised px-3 py-2 text-center text-[12.5px] text-ink">Connect</div>
-            </div>
-          ))}
-        </div>
+    <div data-connected-apps-lock="" role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-[14px] border border-ink-secondary bg-card p-3.5">
+      <div className="min-w-0 flex-[1_1_18rem]">
+        <p className="text-sm font-semibold text-ink">{t(retired ? "connectedApps.lock.retiredTitle" : "plugins.catalog.need")}</p>
+        <p className="text-[13px] leading-[18px] text-ink-secondary">{t(retired ? "connectedApps.lock.retiredBody" : "plugins.catalog.why")}</p>
       </div>
-
-      {/* The offer, over the glass. */}
-      <div className="absolute inset-0 flex items-center justify-center p-6 sm:p-10">
-        <section
-          aria-labelledby="connected-apps-lock-title"
-          className={cn(
-            "w-full max-w-[440px] rounded-2xl border border-hairline/60 bg-panel/95 px-6 py-6 text-center shadow-2xl shadow-black/30 backdrop-blur-md sm:px-8 sm:py-7",
-          )}
-        >
-          <div className="mb-4"><FluxWordmark height={26} /></div>
-          <h3 id="connected-apps-lock-title" className="text-[19px] font-semibold tracking-[-0.01em] text-ink">
-            {t(retired ? "connectedApps.lock.retiredTitle" : "connectedApps.lock.title")}
-          </h3>
-          <p className="mx-auto mt-2 max-w-[38ch] text-[13.5px] leading-relaxed text-ink-secondary">{t(retired ? "connectedApps.lock.retiredBody" : "connectedApps.lock.body")}</p>
-          <button
-            type="button"
-            data-connected-apps-lock-primary=""
-            onClick={onAddFluxKey}
-            className="mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-accent px-5 py-2.5 text-[14px] font-medium text-accent-ink transition-[filter] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-panel"
-          >
-            {t("connectedApps.lock.button")}
-          </button>
-        </section>
-      </div>
+      <button type="button" data-connected-apps-lock-primary="" onClick={onAddFluxKey}
+        className="inline-flex min-h-9 items-center gap-2 rounded-xl bg-accent px-3.5 py-2 text-[13px] font-semibold text-accent-ink hover:brightness-110 focus-visible:ring-2 focus-visible:ring-focus">
+        <ExternalLink size={15} aria-hidden="true" />{t("connectedApps.flux.legacyConnect")}
+      </button>
     </div>
   );
 }

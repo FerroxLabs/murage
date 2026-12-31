@@ -10,10 +10,10 @@ import { OVERVIEW_SECTION_LOADERS, OverviewSection } from "./overview-sections";
 import OverviewPage from "./pages/OverviewPage";
 
 describe("v10 page slots", () => {
-  it("names the 17 pages of the rail once each, every one an existing page with content", () => {
-    expect(SETTINGS_V10_PAGE_IDS).toHaveLength(17);
+  it("names the 22 pages of the rail once each, every one an existing page with content", () => {
+    expect(SETTINGS_V10_PAGE_IDS).toHaveLength(22);
     expect([...SETTINGS_V10_PAGE_IDS]).toEqual([
-      "overview", "models", "webSearch", "usage", "tools", "connections", "computer", "messaging", "calls",
+      "overview", "models", "subscriptions", "providers", "engines", "localModels", "whoPays", "usage", "webSearch", "tools", "connections", "computer", "messaging", "calls",
       "companion", "bots", "rules", "skills", "memory", "general", "backups", "about",
     ]);
   });

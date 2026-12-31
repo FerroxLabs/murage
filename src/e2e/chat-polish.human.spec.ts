@@ -82,14 +82,14 @@ for (const platform of ["darwin", "win32"]) test("shortcut reference searches pl
   if (platform === "win32") await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + "/__polish?platform=" + platform + "&skin=" + (platform === "win32" ? "light" : "dark"));
   const opener = page.getByRole("button", { name: "Keyboard shortcuts", exact: true }); await opener.click();
-  const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true }); await expect(dialog).toBeVisible(); await expect(page.getByRole("textbox", { name: "Search shortcuts" })).toBeFocused();
+  const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true }); await expect(dialog).toBeVisible(); await expect(page.getByRole("searchbox", { name: "Search shortcuts" })).toBeFocused();
   await page.screenshot({ path: info.outputPath("shortcuts-" + platform + ".png"), fullPage: true });
-  await page.getByRole("textbox", { name: "Search shortcuts" }).fill(platform === "darwin" ? "command" : "ctrl k");
+  await page.getByRole("searchbox", { name: "Search shortcuts" }).fill(platform === "darwin" ? "command" : "ctrl k");
   const paletteTerm = dialog.getByRole("term").filter({ hasText: "Search and switch conversations" });
   await expect(paletteTerm).toHaveText("Search and switch conversationsCommand palette"); await expect(paletteTerm).toBeVisible();
   const paletteKeys = paletteTerm.locator("..").locator("kbd");
   await expect(paletteKeys).toHaveText([platform === "darwin" ? "⌘" : "Ctrl", "K"]);
-  await page.getByRole("textbox", { name: "Search shortcuts" }).fill("no-such-action"); await expect(dialog.getByRole("status")).toContainText("No shortcuts match");
+  await page.getByRole("searchbox", { name: "Search shortcuts" }).fill("no-such-action"); await expect(dialog.getByRole("status")).toContainText("No shortcuts match");
   for (let i = 0; i < 5; i++) { await page.keyboard.press("Tab"); expect(await dialog.evaluate(element => element.contains(document.activeElement))).toBe(true); }
   await dialog.getByRole("button", { name: "Close keyboard shortcuts", exact: true }).focus();
   await page.keyboard.press("Shift+Tab"); await expect(dialog.getByRole("button", { name: "Done", exact: true })).toBeFocused();

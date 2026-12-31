@@ -408,9 +408,14 @@ posixOnly("G03 A4: Keep / Remove limit on the 1.0.26 update line, through the re
     const runs = async () => (await remote("GET", "/api/routines")).runs.filter((r: { routineId: string }) => r.routineId === routine.id);
     await settle(async () => (await runs()).length >= 2, 500);
     const between = await runs();
-    const last = await run();
-    expect({ between: between.map((r: { manual: boolean }) => r.manual), same: first.run.id === last.run.id, count: (await runs()).length })
-      .toEqual({ between: [false, true], same: true, count: 2 });
+    const clock = join(server.info.dataDir, "limit-clock");
+    try {
+      // Keep the final press inside the coalescing window while the scheduler runs on wall time.
+      writeFileSync(clock, String(first.run.createdAt + 500));
+      const last = await run();
+      expect({ between: between.map((r: { manual: boolean }) => r.manual), same: first.run.id === last.run.id, count: (await runs()).length })
+        .toEqual({ between: [false, true], same: true, count: 2 });
+    } finally { rmSync(clock, { force: true }); }
   });
 
   it("PC-split shows two named groups and live minutes on the updated project", async () => {

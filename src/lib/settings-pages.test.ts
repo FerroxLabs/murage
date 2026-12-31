@@ -8,17 +8,17 @@ import { SETTINGS_SECTIONS, sectionsForSurface, settingsSectionRedirect } from "
 import { ANNOUNCEMENT_ACTION_SECTIONS } from "./announcements";
 
 describe("the Settings pages", () => {
-  it("are the 17 v10 rail pages (Messaging, Tools, Bots, Rules and Overview joined the 13), each heading's pages together", () => {
-    expect(SECTION_PAGES).toHaveLength(17);
+  it("are the 22 rail pages (Messaging, Tools, Bots, Rules and Overview joined the 13), each heading's pages together", () => {
+    expect(SECTION_PAGES).toHaveLength(22);
     const groups = SECTION_PAGES.map((page) => page.group);
     expect(groups.filter((group, index) => group !== groups[index - 1])).toEqual(SETTINGS_PAGE_GROUPS.filter((group) => group !== "bots"));
-    expect(settingsPageGroup("webSearch")).toBe("keys");
+    expect(settingsPageGroup("webSearch")).toBe("access");
   });
 
   // 1.0.3 attachment-cap added "storage" (the Composer's "manage storage" link): an alias onto the Backups page's Storage card, so every id
   // still lands on one of the pages. 1.0.19: Calls and Computer & browser became pages, and Browse bots is a route.
-  it("alias resolve: every one of the 28 ids lands on a page, aliases with their anchor", () => {
-    expect(SETTINGS_SECTIONS).toHaveLength(28);
+  it("alias resolve: every one of the 31 ids lands on a page, aliases with their anchor", () => {
+    expect(SETTINGS_SECTIONS).toHaveLength(31);
     const pages = new Set(SECTION_PAGES.map((page) => page.id));
     for (const { id } of SETTINGS_SECTIONS) {
       if (id === BROWSE_BOTS_ROUTE) continue;
@@ -27,8 +27,8 @@ describe("the Settings pages", () => {
       if (isSettingsPage(id)) expect(target).toEqual({ section: id, anchor: null });
       else expect(target).toEqual(SECTION_ALIASES[id as keyof typeof SECTION_ALIASES]);
     }
-    expect(Object.keys(SECTION_ALIASES).sort()).toEqual(["aboutMe", "botDefaults", "channels", "engines", "experimental", "houseRules", "images", "providers", "storage", "voice"]);
-    expect(new Set(Object.values(SECTION_ALIASES).map((alias) => alias.anchor)).size).toBe(10);
+    expect(Object.keys(SECTION_ALIASES).sort()).toEqual(["aboutMe", "botDefaults", "channels", "experimental", "houseRules", "images", "storage", "voice"]);
+    expect(new Set(Object.values(SECTION_ALIASES).map((alias) => alias.anchor)).size).toBe(8);
     expect(SECTION_ALIASES.storage).toEqual({ section: "backups", anchor: "storage-heading" });
   });
 

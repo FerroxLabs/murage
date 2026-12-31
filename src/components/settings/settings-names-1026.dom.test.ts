@@ -39,7 +39,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); localStorage.clear(); resetSettingsModeForTest(); });
 
 const shell = () => h(LazyOverlay, { name: "settings", kind: "window", covers: "always", onDismiss: vi.fn(), onRetry: vi.fn() }, h(SettingsModal));
-const APPROVED = ["Keys & engines", "Tools & access", "Phone & messaging", "Bots", "This app"];
+const APPROVED = ["AI", "Tools & access", "Phone & messaging", "Bots", "This app"];
 /** The heading text drawn over a rail entry, or null when its group draws none. */
 const headingOver = (entry: Element): string | null => entry.closest('[role="group"]')?.querySelector('[id^="settings-group-"]')?.textContent ?? null;
 
@@ -48,7 +48,8 @@ describe("H17 the rail draws the five approved group names", () => {
   // (Search, images and dictation; Calls) beside their nearest v10 neighbour. Overview stands alone, as in v10.
   const UNDER: ReadonlyArray<readonly [SettingsPage, string | null]> = [
     ["overview", null],
-    ["models", "Keys & engines"], ["webSearch", "Keys & engines"], ["usage", "Keys & engines"],
+    ["models", "AI"], ["subscriptions", "AI"], ["providers", "AI"], ["engines", "AI"],
+    ["localModels", "AI"], ["whoPays", "AI"], ["usage", "AI"], ["webSearch", "Tools & access"],
     ["tools", "Tools & access"], ["connections", "Tools & access"], ["computer", "Tools & access"],
     ["messaging", "Phone & messaging"], ["companion", "Phone & messaging"], ["calls", "Phone & messaging"],
     ["bots", "Bots"], ["rules", "Bots"], ["skills", "Bots"], ["memory", "Bots"],

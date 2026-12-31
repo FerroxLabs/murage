@@ -1,8 +1,4 @@
-// Where each Settings page is mounted (SETTINGS-SHELL-CONTRACT-1019.md). Settings v10: the rail is these 17 ids, each an
-// existing page file with content. A page builder adds ONE line to SETTINGS_V10_PAGE_LOADERS (one entry per line, rail
-// order), writes the page as the default export of src/components/settings/pages/<Page>Page.tsx taking SettingsPageProps,
-// and never edits SettingsModal.tsx. Providers and Engines are not pages: they are the first two cards of Models &
-// engines, reached through SECTION_ALIASES (lib/settings-pages.ts).
+// Each Settings page has its own lazy boundary and retry.
 import { Suspense, type ComponentType } from "react";
 import type { SettingsPageProps } from "@/lib/settings-page-contract";
 import type { SettingsPage } from "@/lib/settings-pages";
@@ -11,7 +7,7 @@ import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "../LazyBoundary";
 type PageLoader = () => Promise<{ default: ComponentType<SettingsPageProps> }>;
 
 export const SETTINGS_V10_PAGE_IDS = [
-  "overview", "models", "webSearch", "usage", "tools", "connections", "computer", "messaging", "calls",
+  "overview", "models", "subscriptions", "providers", "engines", "localModels", "whoPays", "usage", "webSearch", "tools", "connections", "computer", "messaging", "calls",
   "companion", "bots", "rules", "skills", "memory", "general", "backups", "about",
 ] as const satisfies readonly SettingsPage[];
 export type SettingsV10Page = (typeof SETTINGS_V10_PAGE_IDS)[number];
@@ -19,7 +15,12 @@ export type SettingsV10Page = (typeof SETTINGS_V10_PAGE_IDS)[number];
 /** page id -> its lazy page file. One entry per line, in rail order. */
 export const SETTINGS_V10_PAGE_LOADERS: Record<SettingsV10Page, PageLoader> = {
   overview: () => import("./pages/OverviewPage"),
-  models: () => import("./pages/ModelsPage"),
+  models: () => import("./pages/FluxRouterPage"),
+  subscriptions: () => import("./pages/SubscriptionsPage"),
+  providers: () => import("./pages/ApiKeysPage"),
+  engines: () => import("./pages/EnginesPage"),
+  localModels: () => import("./pages/LocalModelsPage"),
+  whoPays: () => import("./pages/WhoPaysPage"),
   webSearch: () => import("./pages/SearchImagesDictationPage"),
   usage: () => import("./pages/UsagePage"),
   tools: () => import("./pages/ToolsPage"),

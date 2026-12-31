@@ -34,7 +34,7 @@ it("the work thread strip: the team and the brief, and once closed, the line kep
 it("the composer locks a closed work thread with that line, and the chat shows the strip", () => {
   const composer = readFileSync(new URL("./Composer.tsx", import.meta.url), "utf8");
   expect(composer).toMatch(/const closedWork = !group && bot \? closedComposerLine\(bot\) : null;/);
-  expect(composer).toMatch(/const locked = setupLocked \|\| Boolean\(bot\?\.awaitingThreadSnapshot\) \|\| closedWork !== null;/);
+  expect(composer).toMatch(/const locked = setupLocked \|\| Boolean\(bot\?\.awaitingThreadSnapshot\) \|\| closedWork !== null \|\| openingChat;/);
   expect(composer).toMatch(/closedWork\s*\?\s*\{ lead: closedWork \}/);
   expect(readFileSync(new URL("./ChatView.tsx", import.meta.url), "utf8")).toContain("<WorkThreadNotice bot={bot} />");
 });

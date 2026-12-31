@@ -387,8 +387,45 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   {
     "kind": "settings-page",
     "name": "models",
-    "term": "Models & engines",
+    "term": "Flux Router",
     "alt": "Models",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "subscriptions",
+    "term": "AI subscriptions",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "providers",
+    "term": "API keys",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "engines",
+    "term": "Engines",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "localModels",
+    "term": "Local models",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "whoPays",
+    "term": "Who pays",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "usage",
+    "term": "Usage and cost",
+    "alt": "Usage",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -396,12 +433,6 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "name": "webSearch",
     "term": "Search, images and dictation",
     "alt": "Web search",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "usage",
-    "term": "Usage",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -474,7 +505,8 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   {
     "kind": "settings-page",
     "name": "backups",
-    "term": "Backups",
+    "term": "Backups & storage",
+    "alt": "Backups",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -506,18 +538,6 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "kind": "settings-page",
     "name": "houseRules",
     "term": "House rules",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "providers",
-    "term": "Models",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "engines",
-    "term": "Engines",
     "source": "src/lib/settings-pages.ts"
   },
   {

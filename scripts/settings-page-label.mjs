@@ -11,7 +11,7 @@ export function settingsPageWords(sectionsSource, en) {
   const wordsOf = new Map([...(sectionsSource.match(/const WORDS_OF[^=]*=\s*\{([^}]*)\}/)?.[1] ?? "").matchAll(/([A-Za-z]+): "([A-Za-z]+)"/g)].map((m) => [m[1], m[2]]));
   return {
     /** The label settingsPageLabel(id) renders, or undefined when neither source has one. */
-    label: (id) => english.get(id) ?? en[`settings.page.${wordsOf.get(id) ?? id}`],
+    label: (id) => en[`settings.ai.${id}`] ?? english.get(id) ?? en[`settings.page.${wordsOf.get(id) ?? id}`],
     /** The older settings.section.<id> word (the docs may still use it), under the same mapping. */
     legacy: (id) => (english.has(id) ? undefined : en[`settings.section.${wordsOf.get(id) ?? id}`]),
     /** The label settingsSectionLabel(id) renders (aliases keep a settings.section.<id> word), under the same mapping. */

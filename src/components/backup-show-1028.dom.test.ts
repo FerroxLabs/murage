@@ -7,7 +7,7 @@
 import { act, createElement, type FunctionComponent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StoreProvider, useStore } from "@/state/store";
+import { StoreProvider, useStore, type Action } from "@/state/store";
 import { OffsiteDetails, useBackupRemote, type RemoteController } from "./BackupRemoteSettings";
 import { setSettingsMode, settingsMode, SETTINGS_MODE_KEY } from "@/lib/settings-mode";
 import { BackupSettings } from "./BackupSettings";
@@ -43,8 +43,10 @@ afterEach(async () => {
 });
 function SettingsDestination() {
   const { state } = useStore();
-  return createElement("output", null, state.appSettingsOpen && state.appSettingsSection === "about" && state.appSettingsAnchor);
+  return createElement("output", { "data-bots": state.bots.length }, state.appSettingsOpen && state.appSettingsSection === "about" && state.appSettingsAnchor);
 }
+let dispatch: ReturnType<typeof useStore>["dispatch"];
+function Roster() { dispatch = useStore().dispatch; return null; }
 /** The real page over a desktop bridge that answers `state`. */
 async function show(state: Record<string, unknown> | Error, { mode, remote, closed, backup }: { backup?: object; mode?: "simple" | "advanced"; remote?: unknown; closed?: unknown } = {}) {
   restart = vi.fn(async () => ({ restarting: false })); saveCopy = vi.fn(async () => ({ cancelled: true })); setUp = vi.fn(async () => ({ cancelled: true }));
@@ -56,7 +58,7 @@ async function show(state: Record<string, unknown> | Error, { mode, remote, clos
     ...(remote ? { backupRemote: { status: async () => remote } } : {}),
   };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))); });
+  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(Roster), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))); });
   await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
 }
 const card = () => host.querySelector("section")!;
@@ -65,6 +67,16 @@ const text = () => (card().textContent ?? "").replace(/\s+/g, " ");
 const green = () => card().getAttribute("data-backup-tone") === "ok";
 const button = (label: string, within: Element = host) => [...within.querySelectorAll("button")].find((node) => node.textContent === label);
 const press = async (label: string, within?: Element) => { const node = button(label, within); expect(node, label).toBeDefined(); await act(async () => { node!.click(); }); };
+
+it("Settings notices the tool recover even with daily backups off", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now });
+  const state = { ...base, enabled: false, schedule: { ...schedule, enabled: false }, supported: false, unavailable: "tool" };
+  await show(state);
+  expect(title()).toBe("Backups can't run right now.");
+  Object.assign(state, { supported: true, unavailable: undefined });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(title()).toBe("Daily backups are off. Nothing new is being backed up.");
+});
 
 describe("the first sentence", () => {
   it("is the last checked backup with its own time, green, with what Murage does not know beside it", async () => {
@@ -273,6 +285,24 @@ describe("what was left out", () => {
     expect(card().querySelector("[data-left-out=rebuildable]")!.textContent).toContain("Installed packages and caches in Moss's folder.");
     expect(text()).toContain("All 9 listed.");
   });
+  it("names a skipped chat and keeps message and thread ids off the page even for old receipts", async () => {
+    await show({ ...base, lastSkipped: { count: 2, items: [
+      { path: "messages.db/conversation thread-one/message row-one", reason: "unreadable" },
+      { path: "messages.db/conversation thread-two/message row-two", reason: "unreadable" },
+    ] } });
+    await act(async () => dispatch({ type: "hydrate", source: "http", sentAt: Date.now(), expired: false, computerControl: {}, groups: [],
+      bots: [{ id: "bot", name: "Moss", threadId: "thread-one", messages: [], tasks: [{ threadId: "thread-one", title: "Stock check", createdAt: 1 }] }],
+    } as unknown as Action));
+    expect(text()).toContain("without 2 messages");
+    await press("Show details");
+    expect.soft(text()).toContain("Stock check");
+    expect(text()).not.toMatch(/thread-one|thread-two|row-one|row-two/);
+  });
+  it("keeps a complete backup free of omission notices", async () => {
+    await show({ ...base, lastSkipped: { count: 0, items: [], bots: {} } });
+    expect(green()).toBe(true);
+    expect(text()).not.toMatch(/left out|Show details|notification settings/i);
+  });
   it("says which messages are missing", async () => {
     await show({ ...base, lastSkipped: { count: 5, items: [...messages, ...packages(2)] } });
     expect(green()).toBe(false);
@@ -416,6 +446,22 @@ describe("advice that can help", () => {
   });
 });
 
+it("a Windows backup stopped at its size limit is not described as never started",async()=>{
+  await show({...base,phase:"needs-review",captureFailure:{stage:"capture",code:"BACKUP_WINDOWS_SIZE_LIMIT"}});
+  expect(text()).toMatch(/20 GiB.*while it was being made.*stopped it.*no new backup/i);
+  expect(text()).not.toMatch(/hasn.t started|did not start/i);
+  expect(green()).toBe(false);
+});
+
+it.each(["card","Health"])("not complete on %s with the missing document's folder and count",async surface=>{
+  const status={...base,lastSkipped:{count:2,items:[{path:"workspaces/project/report.doc",reason:"unreadable"},{path:"workspaces/project/node_modules",reason:"rebuildable"}],bots:{}}};
+  await show(status);
+  const reading=(await import("./health/health-backup")).readBackup(status as BackupScheduleStatus,now);
+  expect(surface==="card"?text():reading?.line).toMatch(/not complete.*1 item.*project.*report\.doc/i);
+  expect(green()).toBe(false);
+  expect(reading?.state).toBe("look");
+});
+
 it.each(["heading", "setup"])("one press enables daily backups from the %s", async (entry) => {
   await show({ ...base, enabled: false, phase: "idle", schedule: { ...schedule, enabled: false } });
   const bridge = window.muragebox!.backupSchedule!;
@@ -556,7 +602,7 @@ describe("Backups and Storage pages", () => {
     expect(row).toBeTruthy();
     await act(async () => row!.click());
     expect(host.querySelector<HTMLInputElement>("#backup-catchup")?.disabled).toBe(true);
-    await press("Backups");
+    await press("Backups & storage");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Schedule and limits");
     expect(setUp).not.toHaveBeenCalled();
   });
@@ -681,7 +727,7 @@ it.each([
   expect.soft([settingsMode(), localStorage.getItem(SETTINGS_MODE_KEY)]).toEqual(["simple", "simple"]);
   const switchTo = async (mode: "simple" | "advanced") => {
     setSettingsMode(mode);
-    await act(async () => root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))));
+    await act(async () => root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(Roster), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))));
   };
   await switchTo("advanced");
   expect(host.querySelector(selector)).toBeTruthy();
@@ -739,7 +785,7 @@ it.each(["disabled", "enabled", "needs-review"])("explains upload consent and au
     expect.soft(consent.closest("label")!.textContent).toContain("verschlüsselte Sicherung");
     expect(host.textContent).toContain(state === "disabled" ? "Automatische Uploads sind aus" : state === "enabled" ? "Automatische Uploads sind aktiv" : "Automatische Uploads pausieren");
     expect(host.textContent).not.toMatch(/Changing the destination|Review the uncertain upload|Automatic uploads require/);
-    const upload = button("Letzte geprüfte Sicherung hochladen")!;
+    const upload = button(state === "needs-review" ? "Jetzt versuchen" : "Letzte geprüfte Sicherung hochladen")!;
     expect(upload.disabled).toBe(true);
     await act(async () => consent.click());
     expect(upload.disabled).toBe(false);
@@ -762,4 +808,26 @@ it("V52 a failed integrity check opens Diagnostics without restarting", async ()
   await press("Open diagnostics", card());
   expect(host.querySelector("output")?.textContent).toBe("diagnostics-heading");
   expect(restart).not.toHaveBeenCalled();
+});
+
+it.each([["a room", "r-now", {}], ["an earlier room conversation", "r-old", {}], ["a direct chat", "m-now", { queueIds: [] }]])("End that run reaches %s", async (_where, threadId, extra) => {
+  const calls: [string, unknown][] = [];
+  vi.stubGlobal("EventSource", class { close() {} addEventListener() {} });
+  vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+    const path = String(input);
+    if (path.includes("/interrupt")) calls.push([path, JSON.parse(String(init?.body))]);
+    if (path.endsWith("/api/config")) return Response.json({ surface: "desktop", composio: {} });
+    if (path.endsWith("/api/instances")) return Response.json({ instances: [] });
+    if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
+    if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
+    return Response.json(path.includes("/api/bots?view=sidebar") ? {
+      bots: [{ id: "m", name: "Moss", threadId: "m-now", messages: [], tasks: [] }],
+      groups: [{ id: "g", name: "Garden", threadId: "r-now", memberIds: ["m"], messages: [], tasks: [{ id: "t", threadId: "r-old", title: "Earlier" }] }],
+    } : {});
+  }));
+  await show({ ...base, heldBy: { occasion: "manual", since: 1, bots: [{ botId: "m", name: "Moss", threadId }] } });
+  await vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)); }); expect(host.querySelector("output")!.dataset.bots).toBe("1"); }, { timeout: 5000 });
+  await press("End that run"); await press("End the run");
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  expect(calls).toEqual([[expect.stringMatching(/\/api\/bots\/m\/interrupt$/), { threadId, ...extra }]]);
 });

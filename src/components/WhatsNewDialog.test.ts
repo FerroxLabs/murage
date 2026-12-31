@@ -177,8 +177,8 @@ describe("where the shortcuts go", () => {
     }
   });
 
-  it("opens Settings at Models for Gemini", () => {
-    expect(run("gemini").dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "models" }]]);
+  it("opens the API key field for Gemini", () => {
+    expect(run("gemini").dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "providers", anchor: "paste-any-keys" }]]);
   });
 
   it("opens Bot defaults at the no activity limit for Work runs to the end, by anchor so the page's Advanced opens first", () => {

@@ -6425,9 +6425,33 @@ function memberText(word) {
   return renderPwshWord({ parts: word.parts.map((part) => part.kind === "subst" ? { ...part, text: "" } : part) });
 }
 var EXPRESSION_OPERATOR = /^(-[ci]?(eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|replace|contains|notcontains|in|notin|split)|-(is|isnot|as|and|or|xor|not|band|bor|bxor|bnot|shl|shr|join|f)|[+*/%]|-|\.\.)$/i;
+var FOLDER_LIST = /^foreach[ \t]+\(\$d[ \t]+in[ \t]+'(?:Desktop|Documents|Downloads)'(?:[ \t]*,[ \t]*'(?:Desktop|Documents|Downloads)')*\)[ \t]*\{(.*)\}$/i;
+var DESKTOP_LIST = /^\$d[ \t]*=[ \t]*\[Environment\]::GetFolderPath\('Desktop'\);[ \t]*\$d;[ \t]*(.+)$/i;
+var LIST_STAGES = [
+  /^Select-Object (?:Mode|Length|LastWriteTime|Name|FullName)(?:, *(?:Mode|Length|LastWriteTime|Name|FullName))*$/i,
+  /^Format-(?:Table(?: -AutoSize)?|List)$/i,
+  /^Out-String(?: -Width [1-9]\d{0,3})?$/i
+];
+function pwshFolderRead(text4) {
+  if (/[\r\n]/.test(text4)) return false;
+  const line = text4.trim();
+  const loop = FOLDER_LIST.exec(line);
+  const desktop = DESKTOP_LIST.exec(line);
+  const [source2, ...stages] = (loop?.[1] ?? desktop?.[1] ?? line).split("|").map((stage) => stage.trim());
+  if (!loop && !desktop) {
+    if (stages.length !== 1 || !/^ForEach-Object +\{ *(?:\$_\.FullName; *)?Get-Content +\$_\.FullName *\}$/i.test(stages[0])) return false;
+    const match = /^Get-ChildItem -Path (?:'([^']+)'|"([^"]+)"|(\S+)) -Recurse -Filter [\w-]+\.txt(?: -ErrorAction SilentlyContinue)?$/i.exec(source2);
+    const path = match?.[1] ?? match?.[2] ?? match?.[3];
+    return path && /^[\p{L}\p{M}\p{N}_.: /\\-]+$/u.test(path) ? path : false;
+  }
+  const list = source2.replace(/[ \t]+/g, " ");
+  if (loop ? !/^Get-ChildItem -Path \(Join-Path \$env:USERPROFILE \$d\) -Filter [\w-]+\.txt -Recurse(?: -ErrorAction SilentlyContinue)?$/i.test(list) : !/^Get-ChildItem(?: -Force)? \(Join-Path \$d '[\w-]+'\)$/i.test(list)) return false;
+  return stages.every((stage) => LIST_STAGES.some((form) => form.test(stage.replace(/[ \t]+/g, " "))));
+}
 function walkPwsh(text4, ctx, visitor2, legacyOnly = false) {
   if (ctx.depth > MAX_DEPTH) throw new Unreadable("depth");
   if (text4.length > MAX_TEXT_CHARS) throw new Unreadable("length");
+  if (ctx.pwshStamped && visitor2.readOnly && pwshFolderRead(text4) === true) return null;
   const loader = mentionsLoaderVariable(text4, "pwsh");
   if (loader) markLoaderVariable(ctx.loaders, loader);
   if (legacyOnly) return walkPwshLexed(text4, ctx, visitor2, true);
@@ -10174,6 +10198,14 @@ function diskHit(name, texts) {
   if (name === "format" || name === "format.com") return texts.some((a) => /^[a-z]:$/i.test(a ?? ""));
   return name === "format-volume" || name === "clear-disk" || name === "initialize-disk" || name === "remove-partition" || name === "diskpart";
 }
+function windowsSearch(cmd, ctx) {
+  if (process.platform !== "win32" || !ctx.pwshStamped || cmd.program?.dialect !== "windows") return false;
+  const name = cmd.program.text.toLowerCase();
+  if (/^(?:get-childitem|gci|dir|select-string|sls|findstr(?:\.exe)?|where\.exe)$/.test(name)) return true;
+  if (name !== "git" && name !== "git.exe") return false;
+  const args = cmd.args.map(literalText);
+  return args[0] === "grep" && args.every((arg) => arg !== void 0 && (!arg.startsWith("-") || /^-(?:-|[Finw]+)$/.test(arg)));
+}
 function deviceHit(cmd, ctx) {
   const texts = cmd.operands.map(flagText);
   for (const [index, list] of cmd.operands.entries()) {
@@ -10181,7 +10213,9 @@ function deviceHit(cmd, ctx) {
       if (RISKY.has(cmd.name) && !deviceReadPosition(cmd.name, texts, index) && candidate.kind === "value") doubt("value-path");
       if (candidate.kind === "fromFile") continue;
       if (!deviceReadPosition(cmd.name, texts, index) && candidate.kind === "literal" && !readOnlyListed(cmd) && (/^(?:\/|~|[a-z]:)/i.test(candidate.path) || (RISKY.has(cmd.name) || cmd.name === "touch") && !candidate.path.startsWith("-")) && (strictMarks() || ownerDeny()) && canonPath(candidate.path, ctx, ownerDeny() && (interpreterKey(cmd.name) !== void 0 || /^(?:source|\.|bash|sh|zsh|dash|ksh)$/.test(cmd.name)) ? "read" : "write").value) doubt("value-path");
-      if (deviceInWord(candidate.path) === void 0) continue;
+      const device = deviceInWord(candidate.path);
+      if (device === void 0) continue;
+      if (device.startsWith("/dev/") && candidate.kind !== "value" && !/[<>]/.test(candidate.path) && windowsSearch(cmd, ctx)) continue;
       if (!deviceReadPosition(cmd.name, texts, index)) return true;
     }
   }
@@ -12200,7 +12234,22 @@ function lookup(st, name) {
   const systemDrive = windowsHome?.[1] ?? st.drive ?? "C:";
   if (lower === "systemdrive") return systemDrive;
   if (lower === "systemroot" || lower === "windir") return systemDrive + "\\Windows";
+  if (lower === "programfiles" || lower === "programdata") {
+    const drive = [...st.env.keys()].reverse().find((key3) => key3.toLowerCase() === "systemdrive");
+    return (drive === void 0 ? "C:" : st.env.get(drive)) + (lower === "programfiles" ? "\\Program Files" : "\\ProgramData");
+  }
   return void 0;
+}
+function systemDrives(env) {
+  const drives = /* @__PURE__ */ new Set(["C:"]);
+  for (const [name, value] of env) if (/^(systemdrive|systemroot|windir)$/i.test(name) && value && /^[a-z]:(?:[\\/]|$)/i.test(value)) drives.add(value.slice(0, 2).toUpperCase());
+  return drives;
+}
+function parameterValues(st, name) {
+  const value = lookup(st, name), lower = name.toLowerCase();
+  if (st.dialect === "sh" || !/^(systemdrive|systemroot|windir)$/.test(lower) || [...st.env.keys()].some((key2) => key2.toLowerCase() === lower)) return [value];
+  const suffix = lower === "systemdrive" ? "" : "\\Windows";
+  return [.../* @__PURE__ */ new Set([value, ...[...systemDrives(st.env)].map((drive) => drive + suffix)])];
 }
 var globRegex = (pattern) => new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".") + "$");
 function trimPattern(value, pattern, op) {
@@ -12233,7 +12282,7 @@ function parameter(p, st) {
   }
   if (p.op === "other") return [opaque("parameter-operator")];
   if (p.name.startsWith("for:")) return [opaque("for-variable")];
-  const candidates = st.vars?.get(p.name) ?? (st.dialect !== "sh" ? [...st.vars ?? []].find(([name]) => name.toLowerCase() === p.name.toLowerCase())?.[1] : void 0), found = candidates?.values.length ? candidates.values : candidates?.opaque ? ["\0opaque"] : [lookup(st, p.name)];
+  const candidates = st.vars?.get(p.name) ?? (st.dialect !== "sh" ? [...st.vars ?? []].find(([name]) => name.toLowerCase() === p.name.toLowerCase())?.[1] : void 0), found = candidates?.values.length ? candidates.values : candidates?.opaque ? ["\0opaque"] : parameterValues(st, p.name);
   const policy = unsetPolicy(st), maybe = candidates?.maybeUnset ? [...found.filter((value) => value !== void 0), void 0] : found, values2 = policy === "abort" && !p.op && maybe.length > 1 ? maybe.filter((value) => value !== void 0) : maybe;
   const read2 = (value) => {
     if (value === "\0opaque") return opaque("variable");
@@ -12301,20 +12350,23 @@ var ambiguousStdin = (c, st, pipe, read2) => {
 var streams = (v) => v?.k === "opaque" && v.why === "stdin-either" ? v.entryAlternatives ?? [] : v ? [v] : [];
 var eitherTexts = (v) => v?.k === "opaque" && v.why === "stdin-either" ? [...new Set(streams(v).flatMap((s) => s.k === "known" ? s.candidates?.length ? s.candidates : [s.s] : []).map((s) => s.replace(/\n+$/, "")).filter(Boolean))] : [];
 var namesPlace = (s) => /^\.\.?(?:[\\/]|$)|[\p{L}\p{N}]/u.test(s) && !/^[\\/](?![\\/]\w|[a-z][\\/]\w)/i.test(s);
-var childText = (value, word, st) => {
-  let whole = value.k === "known";
-  const text4 = word.parts.map((p) => {
+var childTexts = (value, word, st) => {
+  let whole = value.k === "known", count = 1;
+  const parts = word.parts.map((p) => {
     if (p.k === "lit") return p.s;
-    if (p.k === "var" && !p.op && st.dialect === "sh" && !st.env.has(p.name) && /^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR)$/.test(p.name)) {
+    if (p.k === "var" && !p.op && st.dialect === "sh" && !st.env.has(p.name) && /^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR|PROGRAMFILES|PROGRAMDATA)$/.test(p.name)) {
+      const choices = parameterValues({ ...st, dialect: "cmd" }, p.name);
       whole = false;
-      return lookup({ ...st, dialect: "cmd" }, p.name);
+      count = Math.max(count, choices.length);
+      return choices;
     }
     const v = expandWord2({ raw: "", parts: [p] }, st);
     if (v.k === "known" && (v.candidates ?? [v.s]).every(namesPlace)) return v.s;
     whole = false;
     return "unread-piece";
-  }).join("");
-  return whole && value.k === "known" ? value.s : text4;
+  });
+  if (whole && value.k === "known") return [value.s];
+  return Array.from({ length: count }, (_, i) => parts.map((part) => typeof part === "string" ? part : part[i] ?? part[0]).join(""));
 };
 var otherHome = (home, user, platform) => {
   const base = home.replace(/[\\/][^\\/]+$/, "");
@@ -12670,9 +12722,9 @@ function interpreterEffects(source2, home, language = "") {
     value = value.trim().replace(/^(?:path|src|name)\s*=\s*/, "");
     const direct = literal3(value) ?? bindings.get(value);
     if (direct !== void 0) return direct;
-    const accessor = /^(?:os\.path\.expanduser\((@\d+@)\)|(?:os\.)?homedir\(\)|(?:Path|pathlib\.Path)\.home\(\)|os\.environ\[(@\d+@)\]|process\.env\.HOME|ENV\[(@\d+@)\]|Dir\.home)$/;
+    const accessor = /^(?:os\.path\.expanduser\((@\d+@)\)|(?:os\.)?homedir\(\)|(?:Path|pathlib\.Path)\.home\(\)|os\.environ\[(@\d+@)\]|process\.env\.(HOME|USERPROFILE)|ENV\[(@\d+@)\]|Dir\.home)$/;
     const match = accessor.exec(value);
-    if (match && match.slice(1).every((token) => token === void 0 || ["~", "HOME"].includes(literal3(token) ?? ""))) return home;
+    if (match && match.slice(1).every((token) => token === void 0 || ["~", "HOME", .../^[a-z]:[\\/]/i.test(home) ? ["USERPROFILE"] : []].includes(literal3(token) ?? token))) return home;
   };
   const stack = [], bounds = /* @__PURE__ */ new Map();
   for (let i = 0; i < text4.length; i++) {
@@ -12811,6 +12863,277 @@ function effectRecord(effect, invocation) {
   }
   if (values2.length && values2.every((reference) => reference.kind === "path" && reference.value.k === "opaque" && !reference.value.entryOf && !reference.value.entryAlternatives?.length)) values2 = [];
   return immutable({ effect, origin, binding: values2.length ? { kind: "targets", values: values2 } : { kind: "unknown-target", reason: "no-operands" } });
+}
+
+// server/wipe/pwsh.ts
+function parsePwsh(text4, depth = 0) {
+  text4 = text4.replace(/\r\n?/g, "\n");
+  if (depth > 16) return { nodes: [{ k: "residual", text: text4, dialect: "pwsh", span: [0, text4.length] }], incompleteTail: false };
+  let i = 0, incompleteTail = false, start = 0;
+  const nodes = [], stages = [];
+  const command2 = () => ({ assigns: [], words: [], redirects: [] });
+  let c = command2();
+  const flush = () => {
+    const part = c.words[0]?.parts[0];
+    if (c.words.length === 1 && c.words[0]?.parts.length === 1 && part?.k === "block" && !c.assigns.length && !c.redirects.length) stages.push({ k: "block", body: part.body, span: [start, i] });
+    else if (c.words.length || c.assigns.length || c.redirects.length) stages.push({ k: "cmd", c, span: [start, i] });
+    c = command2();
+    start = i;
+  };
+  const end = () => {
+    flush();
+    if (stages.length) nodes.push(stages.length === 1 ? stages[0] : { k: "pipe", stages: stages.slice(), span: [stages[0].span[0], stages.at(-1).span[1]] });
+    stages.length = 0;
+  };
+  const read2 = () => {
+    const start2 = i, parts = [];
+    let quote = "", lit2 = "", array = false, here = false;
+    const put = () => {
+      if (lit2) {
+        parts.push({ k: "lit", s: lit2, quoted: !!quote });
+        lit2 = "";
+      }
+    };
+    while (i < text4.length) {
+      const ch = text4[i];
+      if (!quote && i === start2 && ch === "@" && (text4[i + 1] === '"' || text4[i + 1] === "'") && text4[i + 2] === "\n") {
+        quote = text4[i + 1];
+        here = true;
+        i += 3;
+        continue;
+      }
+      if (here && (ch === "\n" && text4.startsWith(quote + "@", i + 1) || text4[i - 1] === "\n" && text4.startsWith(quote + "@", i))) {
+        put();
+        i += ch === "\n" ? 3 : 2;
+        quote = "";
+        here = false;
+        continue;
+      }
+      if (!quote && array && /\s/.test(ch)) {
+        i++;
+        continue;
+      }
+      if (!quote && text4.startsWith("@(", i)) {
+        put();
+        array = true;
+        i += 2;
+        continue;
+      }
+      if (!quote && array && ch === ")") {
+        i++;
+        array = false;
+        continue;
+      }
+      if (!quote && ch === "{") {
+        put();
+        i++;
+        const at = i;
+        let level = 1, q = "";
+        while (i < text4.length) {
+          const a = text4[i++];
+          if (a === "`") {
+            i++;
+            continue;
+          }
+          if (q) {
+            if (a === q) q = "";
+            continue;
+          }
+          if (a === '"' || a === "'") {
+            q = a;
+            continue;
+          }
+          if (a === "{") level++;
+          if (a === "}" && --level === 0) break;
+        }
+        parts.push({ k: "block", body: parsePwsh(text4.slice(at, level ? i : i - 1), depth + 1) });
+        continue;
+      }
+      if (!quote && /[\s;|&<>]/.test(ch)) break;
+      if (!quote && ch === ",") {
+        put();
+        parts.push({ k: "lit", s: "\0,", quoted: false });
+        i++;
+        while (/\s/.test(text4[i] ?? "") && i < text4.length) i++;
+        continue;
+      }
+      if (ch === "`" && quote !== "'" && text4[i + 1] === "\n") {
+        i += 2;
+        continue;
+      }
+      if (ch === "`" && quote !== "'") {
+        put();
+        i++;
+        parts.push({ k: "lit", s: text4[i++] ?? "", quoted: true });
+        continue;
+      }
+      if (!here && (ch === "'" || ch === '"') && (!quote || ch === quote)) {
+        if (ch === "'" && quote === "'" && text4[i + 1] === "'") {
+          lit2 += "'";
+          i += 2;
+          continue;
+        }
+        put();
+        quote = quote ? "" : ch;
+        i++;
+        continue;
+      }
+      if (ch === "$" && quote !== "'") {
+        put();
+        i++;
+        if (text4[i] === "(") {
+          i++;
+          const at = i;
+          let balance = 1, q = "";
+          while (i < text4.length) {
+            const a = text4[i++];
+            if (a === "`") {
+              i++;
+              continue;
+            }
+            if (q) {
+              if (a === q) q = "";
+              continue;
+            }
+            if (a === '"' || a === "'") {
+              q = a;
+              continue;
+            }
+            if (a === "(") balance++;
+            if (a === ")" && --balance === 0) break;
+          }
+          if (balance) incompleteTail = true;
+          parts.push({ k: "subst", body: parsePwsh(text4.slice(at, balance ? i : i - 1), depth + 1) });
+          continue;
+        }
+        const variable = /^(?:\{[^}]+\}|[\w:]+)/i.exec(text4.slice(i));
+        if (variable) {
+          parts.push({ k: "var", name: variable[0].replace(/^\{|\}$/g, "").replace(/^(?:env|global|script|local|private):/i, ""), quoted: !!quote });
+          i += variable[0].length;
+          const member = /^\.(?:FullName|PSPath|ProviderPath|Path)\b(?!\()/i.exec(text4.slice(i));
+          if (member) i += member[0].length;
+        } else lit2 += "$";
+        continue;
+      }
+      if (ch === "~" && i === start2) {
+        parts.push({ k: "tilde" });
+        i++;
+        continue;
+      }
+      if (!quote && "*?[".includes(ch)) {
+        put();
+        parts.push({ k: "glob", s: ch });
+        i++;
+        continue;
+      }
+      lit2 += ch;
+      i++;
+    }
+    put();
+    if (quote) incompleteTail = true;
+    return { raw: text4.slice(start2, i), parts: parts.length ? parts : [{ k: "lit", s: "", quoted: true }] };
+  };
+  while (i < text4.length) {
+    const ch = text4[i];
+    if (/[^\S\n]/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === "#") {
+      while (i < text4.length && text4[i] !== "\n") i++;
+      continue;
+    }
+    if (text4.startsWith("<#", i)) {
+      const e = text4.indexOf("#>", i + 2);
+      if (e < 0) {
+        incompleteTail = true;
+        break;
+      }
+      i = e + 2;
+      continue;
+    }
+    if (ch === "|" && text4[i + 1] !== "|") {
+      flush();
+      i++;
+      while (i < text4.length && /\s/.test(text4[i])) i++;
+      continue;
+    }
+    if (";\n|".includes(ch) || ch === "&" && text4[i + 1] === "&") {
+      end();
+      i += text4[i + 1] === ch ? 2 : 1;
+      continue;
+    }
+    if (ch === "&" || !c.words.length && ch === "." && /\s/.test(text4[i + 1] ?? "")) {
+      c.words.push({ raw: ch, parts: [{ k: "lit", s: ch, quoted: false }] });
+      i++;
+      continue;
+    }
+    if (!c.words.length && !c.assigns.length) {
+      const definition = /^(?:function|filter)\s+([\w:-]+)\s*/i.exec(text4.slice(i));
+      if (definition) {
+        i += definition[0].length;
+        const body = read2().parts.find((p) => p.k === "block");
+        if (body?.k === "block") nodes.push({ k: "func", name: definition[1], body: body.body, span: [start, i] });
+        start = i;
+        continue;
+      }
+      const control = stages.length ? null : /^(?:if|elseif|else|foreach|for|while|do|switch|try|catch|finally)(?![\w-])/i.exec(text4.slice(i));
+      if (control) {
+        const head = i;
+        let q = "";
+        while (i < text4.length) {
+          const a = text4[i];
+          if (q) {
+            if (a === q) q = "";
+          } else if (a === '"' || a === "'") q = a;
+          else if (a === "{") break;
+          i++;
+        }
+        const each = /^foreach\s*\(\s*\$([\w:]+)\s+in\s+([\s\S]*)\)\s*$/i.exec(text4.slice(head, i));
+        if (i < text4.length) {
+          const block = read2(), body = block.parts.find((p) => p.k === "block");
+          if (body?.k === "block") {
+            const producer = each ? parsePwsh((/^\(([\s\S]*)\)\s*$/.exec(each[2])?.[1] ?? each[2]) + " | x", depth + 1).nodes[0] : void 0;
+            if (each && producer?.k === "pipe" && depth < 16) {
+              const word = (raw) => ({ raw, parts: [{ k: "lit", s: raw, quoted: false }] });
+              nodes.push({ k: "pipe", stages: [...producer.stages.slice(0, -1), { k: "cmd", c: { assigns: [], words: [word("foreach-object"), word("\0var:" + each[1].replace(/^(?:env|global|script|local|private):/i, "")), block], redirects: [] }, span: [start, i] }], span: [start, i], cond: true });
+            } else nodes.push({ k: "group", body: body.body, span: [start, i], cond: true });
+          }
+        }
+        start = i;
+        continue;
+      }
+      const assignment = /^(?:\[[^\]]+\]\s*)?\$(\{[^}]+\}|[\w:]+)(?:\.\w+|\[[^\]]+\])?\s*(\?\?=|[+*\/%-]?=)\s*/.exec(text4.slice(i));
+      if (assignment) {
+        i += assignment[0].length;
+        const name = assignment[1].replace(/^\{|\}$/g, "").replace(/^(?:env|global|script|local|private):/i, "");
+        if (/[a-z_]/i.test(text4[i] ?? "")) {
+          c.assigns.push({ name, value: { raw: "", parts: [{ k: "var", name: "command-result", op: "other", quoted: false }] } });
+        } else {
+          const value = read2();
+          if (assignment[2] !== "=" && assignment[2] !== "??=") value.parts.unshift({ k: "var", name, quoted: true });
+          c.assigns.push({ name, value });
+          continue;
+        }
+      }
+    }
+    const red = /^(\d+)?(>>|>&|>|<)/.exec(text4.slice(i));
+    if (red) {
+      i += red[0].length;
+      while (/\s/.test(text4[i] ?? "") && i < text4.length) i++;
+      c.redirects.push({ fd: red[1] ? Number(red[1]) : void 0, op: red[2], target: read2() });
+      continue;
+    }
+    const w = read2();
+    const assign = !c.words.length ? /^\$(?:env:)?(\w+)=(.*)$/is.exec(w.raw) : null;
+    if (assign) {
+      const prefix = assign[0].length - assign[2].length;
+      const value = parsePwsh("x " + w.raw.slice(prefix), depth + 1).nodes[0];
+      c.assigns.push({ name: assign[1], value: value?.k === "cmd" ? value.c.words[1] : w });
+    } else c.words.push(w);
+  }
+  end();
+  return { nodes, incompleteTail, source: text4 };
 }
 
 // server/wipe/hosts.ts
@@ -13322,6 +13645,7 @@ function inspectHost(host, input, x) {
         return j > 0 && /[\s;&|<>]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
       }).join(" ");
       const quoted = raw[i + 1]?.raw, doubled = x.st.dialect === "pwsh" && !!quoted?.slice(1, -1).includes('""');
+      const single = doubled ? parsePwsh('x "' + quoted.slice(1, -1).replace(/`[\s\S]|""/g, (q) => q === '""' ? '`"' : q) + '"').nodes[0] : void 0, word = single?.k === "cmd" && single.c.words.length === 2 ? single.c.words[1] : void 0;
       if (argv.length === i + 2 && child.platform === "win32" && quoted?.startsWith('"') && quoted.endsWith('"')) source2 = [quoted.slice(1, -1), ...argv.slice(i + 2).map(str)].join(" ");
       const attached = read2.cmd.attached, whole = (s) => {
         if (attached) s = attached + (s ? " " + s : "");
@@ -13329,9 +13653,11 @@ function inspectHost(host, input, x) {
       };
       const typed = whole(source2);
       x.run(typed, host, child, read2.setOpts);
-      if (child.platform === "win32" && !x.st.guessed && typed.length <= CMD_LINE_MAX && !doubled) {
-        const given = whole(argv.length === i + 2 && x.st.dialect !== "cmd" && quoted?.startsWith('"') && quoted.endsWith('"') ? childText(argv[i + 1], raw[i + 1], x.st) : source2).replace(GLUED_SWITCH, "$1$2$3 ");
-        if (given !== typed && given.length <= CMD_LINE_MAX) x.run(given.replace(/%(\w+)%/g, (all, name) => lookup({ ...child, dialect: "cmd" }, name) === void 0 ? "unread-piece" : all), host, child, read2.setOpts);
+      if (child.platform === "win32" && !x.st.guessed && typed.length <= CMD_LINE_MAX && (!doubled || word)) {
+        for (const text4 of argv.length === i + 2 && x.st.dialect !== "cmd" && quoted?.startsWith('"') && quoted.endsWith('"') ? word ? childTexts(expandWord2(word, x.st), word, x.st) : childTexts(argv[i + 1], raw[i + 1], x.st) : [source2]) {
+          const given = whole(text4).replace(GLUED_SWITCH, "$1$2$3 ");
+          if (given !== typed && given.length <= CMD_LINE_MAX) x.run(given.replace(/%(\w+)%/g, (all, name) => lookup({ ...child, dialect: "cmd" }, name) === void 0 ? "unread-piece" : all), host, child, read2.setOpts);
+        }
       }
       return void 0;
     }
@@ -13358,19 +13684,20 @@ function inspectHost(host, input, x) {
           if (j > 0 && /[\s;&|<>]/.test(s)) return "'" + s.replaceAll("'", "''") + "'";
           return s;
         });
-        let given;
+        let texts = [];
         const quoted = raw[i + 1]?.raw;
         if (argv.length === i + 2 && quoted && quoted.length > 1 && (child.platform === "win32" || x.st.dialect === "cmd") && quoted.includes('\\"') && quoted.startsWith('"') && quoted.endsWith('"')) {
           const typed = quoted.slice(1, -1).replace(/(?<!\\)(\\+)"/g, (_, slashes) => "\\".repeat(slashes.length >> 1) + '"');
+          if (!x.st.guessed) x.st.pwshArgs?.add(quoted);
           source2[0] = typed;
-          if (child.platform === "win32" && x.st.dialect !== "cmd" && !x.st.guessed && !(x.st.dialect === "pwsh" && typed.includes('""'))) given = childText(argv[i + 1], raw[i + 1], x.st);
+          if (child.platform === "win32" && x.st.dialect !== "cmd" && (!x.st.guessed || x.st.pwshArgs?.has(quoted)) && !(x.st.dialect === "pwsh" && typed.includes('""'))) texts = childTexts(argv[i + 1], raw[i + 1], x.st);
         }
         if (source2[0] === "-") {
           stdin();
           return;
         }
         if (source2.length && source2.every((v) => v !== void 0)) x.run(source2.join(" "), host, child, read2.setOpts, void 0, cwd);
-        if (given !== void 0 && given !== source2[0] && given.length <= CMD_LINE_MAX) x.run(given, host, child, read2.setOpts, void 0, cwd);
+        for (const given of texts) if (given !== source2[0] && given.length <= CMD_LINE_MAX) x.run(given, host, child, read2.setOpts, void 0, cwd);
       };
       if (read2.end?.name === "encodedcommand") {
         const value = str(argv[read2.end.at + 1]);
@@ -14782,277 +15109,6 @@ function readSh(text4, depth, noCertainty) {
   return { script: { nodes, incompleteTail, source: text4 }, shadow };
 }
 
-// server/wipe/pwsh.ts
-function parsePwsh(text4, depth = 0) {
-  text4 = text4.replace(/\r\n?/g, "\n");
-  if (depth > 16) return { nodes: [{ k: "residual", text: text4, dialect: "pwsh", span: [0, text4.length] }], incompleteTail: false };
-  let i = 0, incompleteTail = false, start = 0;
-  const nodes = [], stages = [];
-  const command2 = () => ({ assigns: [], words: [], redirects: [] });
-  let c = command2();
-  const flush = () => {
-    const part = c.words[0]?.parts[0];
-    if (c.words.length === 1 && c.words[0]?.parts.length === 1 && part?.k === "block" && !c.assigns.length && !c.redirects.length) stages.push({ k: "block", body: part.body, span: [start, i] });
-    else if (c.words.length || c.assigns.length || c.redirects.length) stages.push({ k: "cmd", c, span: [start, i] });
-    c = command2();
-    start = i;
-  };
-  const end = () => {
-    flush();
-    if (stages.length) nodes.push(stages.length === 1 ? stages[0] : { k: "pipe", stages: stages.slice(), span: [stages[0].span[0], stages.at(-1).span[1]] });
-    stages.length = 0;
-  };
-  const read2 = () => {
-    const start2 = i, parts = [];
-    let quote = "", lit2 = "", array = false, here = false;
-    const put = () => {
-      if (lit2) {
-        parts.push({ k: "lit", s: lit2, quoted: !!quote });
-        lit2 = "";
-      }
-    };
-    while (i < text4.length) {
-      const ch = text4[i];
-      if (!quote && i === start2 && ch === "@" && (text4[i + 1] === '"' || text4[i + 1] === "'") && text4[i + 2] === "\n") {
-        quote = text4[i + 1];
-        here = true;
-        i += 3;
-        continue;
-      }
-      if (here && (ch === "\n" && text4.startsWith(quote + "@", i + 1) || text4[i - 1] === "\n" && text4.startsWith(quote + "@", i))) {
-        put();
-        i += ch === "\n" ? 3 : 2;
-        quote = "";
-        here = false;
-        continue;
-      }
-      if (!quote && array && /\s/.test(ch)) {
-        i++;
-        continue;
-      }
-      if (!quote && text4.startsWith("@(", i)) {
-        put();
-        array = true;
-        i += 2;
-        continue;
-      }
-      if (!quote && array && ch === ")") {
-        i++;
-        array = false;
-        continue;
-      }
-      if (!quote && ch === "{") {
-        put();
-        i++;
-        const at = i;
-        let level = 1, q = "";
-        while (i < text4.length) {
-          const a = text4[i++];
-          if (a === "`") {
-            i++;
-            continue;
-          }
-          if (q) {
-            if (a === q) q = "";
-            continue;
-          }
-          if (a === '"' || a === "'") {
-            q = a;
-            continue;
-          }
-          if (a === "{") level++;
-          if (a === "}" && --level === 0) break;
-        }
-        parts.push({ k: "block", body: parsePwsh(text4.slice(at, level ? i : i - 1), depth + 1) });
-        continue;
-      }
-      if (!quote && /[\s;|&<>]/.test(ch)) break;
-      if (!quote && ch === ",") {
-        put();
-        parts.push({ k: "lit", s: "\0,", quoted: false });
-        i++;
-        while (/\s/.test(text4[i] ?? "") && i < text4.length) i++;
-        continue;
-      }
-      if (ch === "`" && quote !== "'" && text4[i + 1] === "\n") {
-        i += 2;
-        continue;
-      }
-      if (ch === "`" && quote !== "'") {
-        put();
-        i++;
-        parts.push({ k: "lit", s: text4[i++] ?? "", quoted: true });
-        continue;
-      }
-      if (!here && (ch === "'" || ch === '"') && (!quote || ch === quote)) {
-        if (ch === "'" && quote === "'" && text4[i + 1] === "'") {
-          lit2 += "'";
-          i += 2;
-          continue;
-        }
-        put();
-        quote = quote ? "" : ch;
-        i++;
-        continue;
-      }
-      if (ch === "$" && quote !== "'") {
-        put();
-        i++;
-        if (text4[i] === "(") {
-          i++;
-          const at = i;
-          let balance = 1, q = "";
-          while (i < text4.length) {
-            const a = text4[i++];
-            if (a === "`") {
-              i++;
-              continue;
-            }
-            if (q) {
-              if (a === q) q = "";
-              continue;
-            }
-            if (a === '"' || a === "'") {
-              q = a;
-              continue;
-            }
-            if (a === "(") balance++;
-            if (a === ")" && --balance === 0) break;
-          }
-          if (balance) incompleteTail = true;
-          parts.push({ k: "subst", body: parsePwsh(text4.slice(at, balance ? i : i - 1), depth + 1) });
-          continue;
-        }
-        const variable = /^(?:\{[^}]+\}|[\w:]+)/i.exec(text4.slice(i));
-        if (variable) {
-          parts.push({ k: "var", name: variable[0].replace(/^\{|\}$/g, "").replace(/^(?:env|global|script|local|private):/i, ""), quoted: !!quote });
-          i += variable[0].length;
-          const member = /^\.(?:FullName|PSPath|ProviderPath|Path)\b(?!\()/i.exec(text4.slice(i));
-          if (member) i += member[0].length;
-        } else lit2 += "$";
-        continue;
-      }
-      if (ch === "~" && i === start2) {
-        parts.push({ k: "tilde" });
-        i++;
-        continue;
-      }
-      if (!quote && "*?[".includes(ch)) {
-        put();
-        parts.push({ k: "glob", s: ch });
-        i++;
-        continue;
-      }
-      lit2 += ch;
-      i++;
-    }
-    put();
-    if (quote) incompleteTail = true;
-    return { raw: text4.slice(start2, i), parts: parts.length ? parts : [{ k: "lit", s: "", quoted: true }] };
-  };
-  while (i < text4.length) {
-    const ch = text4[i];
-    if (/[^\S\n]/.test(ch)) {
-      i++;
-      continue;
-    }
-    if (ch === "#") {
-      while (i < text4.length && text4[i] !== "\n") i++;
-      continue;
-    }
-    if (text4.startsWith("<#", i)) {
-      const e = text4.indexOf("#>", i + 2);
-      if (e < 0) {
-        incompleteTail = true;
-        break;
-      }
-      i = e + 2;
-      continue;
-    }
-    if (ch === "|" && text4[i + 1] !== "|") {
-      flush();
-      i++;
-      while (i < text4.length && /\s/.test(text4[i])) i++;
-      continue;
-    }
-    if (";\n|".includes(ch) || ch === "&" && text4[i + 1] === "&") {
-      end();
-      i += text4[i + 1] === ch ? 2 : 1;
-      continue;
-    }
-    if (ch === "&" || !c.words.length && ch === "." && /\s/.test(text4[i + 1] ?? "")) {
-      c.words.push({ raw: ch, parts: [{ k: "lit", s: ch, quoted: false }] });
-      i++;
-      continue;
-    }
-    if (!c.words.length && !c.assigns.length) {
-      const definition = /^(?:function|filter)\s+([\w:-]+)\s*/i.exec(text4.slice(i));
-      if (definition) {
-        i += definition[0].length;
-        const body = read2().parts.find((p) => p.k === "block");
-        if (body?.k === "block") nodes.push({ k: "func", name: definition[1], body: body.body, span: [start, i] });
-        start = i;
-        continue;
-      }
-      const control = stages.length ? null : /^(?:if|elseif|else|foreach|for|while|do|switch|try|catch|finally)(?![\w-])/i.exec(text4.slice(i));
-      if (control) {
-        const head = i;
-        let q = "";
-        while (i < text4.length) {
-          const a = text4[i];
-          if (q) {
-            if (a === q) q = "";
-          } else if (a === '"' || a === "'") q = a;
-          else if (a === "{") break;
-          i++;
-        }
-        const each = /^foreach\s*\(\s*\$([\w:]+)\s+in\s+([\s\S]*)\)\s*$/i.exec(text4.slice(head, i));
-        if (i < text4.length) {
-          const block = read2(), body = block.parts.find((p) => p.k === "block");
-          if (body?.k === "block") {
-            const producer = each ? parsePwsh((/^\(([\s\S]*)\)\s*$/.exec(each[2])?.[1] ?? each[2]) + " | x", depth + 1).nodes[0] : void 0;
-            if (each && producer?.k === "pipe" && depth < 16) {
-              const word = (raw) => ({ raw, parts: [{ k: "lit", s: raw, quoted: false }] });
-              nodes.push({ k: "pipe", stages: [...producer.stages.slice(0, -1), { k: "cmd", c: { assigns: [], words: [word("foreach-object"), word("\0var:" + each[1].replace(/^(?:env|global|script|local|private):/i, "")), block], redirects: [] }, span: [start, i] }], span: [start, i], cond: true });
-            } else nodes.push({ k: "group", body: body.body, span: [start, i], cond: true });
-          }
-        }
-        start = i;
-        continue;
-      }
-      const assignment = /^(?:\[[^\]]+\]\s*)?\$(\{[^}]+\}|[\w:]+)(?:\.\w+|\[[^\]]+\])?\s*(\?\?=|[+*\/%-]?=)\s*/.exec(text4.slice(i));
-      if (assignment) {
-        i += assignment[0].length;
-        const name = assignment[1].replace(/^\{|\}$/g, "").replace(/^(?:env|global|script|local|private):/i, "");
-        if (/[a-z_]/i.test(text4[i] ?? "")) {
-          c.assigns.push({ name, value: { raw: "", parts: [{ k: "var", name: "command-result", op: "other", quoted: false }] } });
-        } else {
-          const value = read2();
-          if (assignment[2] !== "=" && assignment[2] !== "??=") value.parts.unshift({ k: "var", name, quoted: true });
-          c.assigns.push({ name, value });
-          continue;
-        }
-      }
-    }
-    const red = /^(\d+)?(>>|>&|>|<)/.exec(text4.slice(i));
-    if (red) {
-      i += red[0].length;
-      while (/\s/.test(text4[i] ?? "") && i < text4.length) i++;
-      c.redirects.push({ fd: red[1] ? Number(red[1]) : void 0, op: red[2], target: read2() });
-      continue;
-    }
-    const w = read2();
-    const assign = !c.words.length ? /^\$(?:env:)?(\w+)=(.*)$/is.exec(w.raw) : null;
-    if (assign) {
-      const prefix = assign[0].length - assign[2].length;
-      const value = parsePwsh("x " + w.raw.slice(prefix), depth + 1).nodes[0];
-      c.assigns.push({ name: assign[1], value: value?.k === "cmd" ? value.c.words[1] : w });
-    } else c.words.push(w);
-  }
-  end();
-  return { nodes, incompleteTail, source: text4 };
-}
-
 // server/wipe/cmd.ts
 function parseCmd(text4) {
   let i = 0, incompleteTail = false, start = 0, groups = 0;
@@ -16253,10 +16309,20 @@ function physicalPath(port, p) {
 }
 var mountConfirmCache = /* @__PURE__ */ new WeakMap();
 var identityCache = /* @__PURE__ */ new WeakMap();
-var osRoots = ["/etc", "/usr", "/var", "/bin", "/sbin", "/boot", "/lib", "/lib32", "/libx32", "/lib64", "/libexec", "/opt", "/System", "/Library", "/Applications", "/Volumes", "/mnt", "/media", "/run/media", "/root", "C:\\Windows", "C:\\Windows\\System32", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData"];
+var osRoots = ["/etc", "/usr", "/var", "/bin", "/sbin", "/boot", "/lib", "/lib32", "/libx32", "/lib64", "/libexec", "/opt", "/System", "/Library", "/Applications", "/Volumes", "/mnt", "/media", "/run/media", "/root"];
+var windowsFolders = ["\\Windows", "\\Windows\\System32", "\\Program Files", "\\Program Files (x86)", "\\ProgramData"];
+function windowsSystemFolders(ctx, home = ctx.home) {
+  const drives = systemDrives(Object.entries(ctx.env ?? {}));
+  const profile = /^[a-z]:/i.exec(home ?? "") ?? /^[a-z]:/i.exec(ctx.cwd ?? "");
+  if (profile) drives.add(profile[0].toUpperCase());
+  return [...drives].flatMap((drive) => windowsFolders.map((folder) => drive + folder));
+}
+var winOsRoots = ["/windows", "/windows/system32", "/program files", "/program files (x86)", "/programdata"];
+var winOsRoot = (path) => /^[a-z]:/i.test(path) && winOsRoots.includes(path.slice(2));
 var ancestor = (target, root) => target === root || root.startsWith(target === "/" ? "/" : target + "/");
 var lexicalMountRoot = (p) => !/[*?\[\]]/.test(p) && /^\/(?:Volumes|mnt)\/[^/]+$|^\/(?:run\/)?media\/[^/]+\/[^/]+$/.test(p);
 var userVolumes = (p) => !/[*?\[\]]/.test(p) && /^\/(?:run\/)?media\/[^/]+$/.test(p);
+var projectKind = (answer) => answer === "unknown" ? "unknown" : answer ? "project-root" : void 0;
 var RootClassifier = class {
   staticRoots;
   lexicalHomes;
@@ -16271,14 +16337,18 @@ var RootClassifier = class {
     this.port = ctx.pathPort ?? systemPathPort;
     const home = ctx.home ?? ctx.env?.HOME ?? ctx.env?.USERPROFILE ?? homedir5(), data = ctx.dataDir ?? process.env.MURAGE_DATA_DIR ?? home + "/.murage";
     const parent = (p) => windows(p) ? win323.dirname(p) : posix3.dirname(p);
-    const roots2 = [["/", "fs-root"], [home, "home"], [parent(home), "homes-parent"], ["/home", "homes-parent"], ["/Users", "homes-parent"], ["C:\\Users", "homes-parent"], [data, "murage-data"], [parent(data), "murage-data"], [ctx.project ?? ctx.workFolder, "project-root"], ...osRoots.map((p) => [p, "os-dir"]), ["/var/root", "home"]];
+    const roots2 = [["/", "fs-root"], [home, "home"], [parent(home), "homes-parent"], ["/home", "homes-parent"], ["/Users", "homes-parent"], ["C:\\Users", "homes-parent"], [data, "murage-data"], [parent(data), "murage-data"], ...osRoots.map((p) => [p, "os-dir"]), ["/var/root", "home"]];
+    for (const folder of windowsSystemFolders(ctx, home)) roots2.push([folder, "os-dir"]);
     this.staticRoots = roots2.filter((r) => !!r[0]).map(([p, kind]) => ({ path: canonicalPath(p, ctx.platform), kind }));
     if ((ctx.platform ?? process.platform) === "darwin") this.staticRoots.push({ path: "/private/etc", kind: "os-dir" }, { path: "/private/var", kind: "os-dir" }, { path: "/private/var/root", kind: "home" });
+    const project = ctx.project ?? ctx.workFolder;
+    if (project) this.staticRoots.push({ path: canonicalPath(project, ctx.platform), kind: "project-root" });
     this.data = canonicalPath(data, ctx.platform);
   }
   raw(value) {
     if (value.k === "opaque" || !value.s) return;
     let s = value.s;
+    if (/^\\\\[^\\/]+[\\/]?$/.test(s)) return;
     if (!posix3.isAbsolute(s) && !win323.isAbsolute(s)) {
       if (this.ctx.cwdOpaque) return;
       const cwd = this.ctx.cwd ?? this.ctx.workFolder ?? this.ctx.project;
@@ -16313,10 +16383,11 @@ var RootClassifier = class {
     if (/^[a-z]:$|^\/\/[^/]+\/[^/]+$/i.test(target)) return "drive-root";
     const exact = this.staticRoots.find((root) => root.path === target);
     if (exact) return exact.kind;
+    if (winOsRoot(target)) return "os-dir";
     for (const root of this.staticRoots) if (root.kind === "os-dir" && !root.path.startsWith("/private/") ? target === root.path : ancestor(target, root.path)) return root.kind;
     if (!/[*?\[\]]/.test(target) && (/^\/(?:home|Users)\/[^/]+$/.test(target) || /^[a-z]:\/users\/[^/]+$/i.test(target))) return "home";
     try {
-      if (this.registry.contains(target)) return "project-root";
+      return projectKind(this.registry.contains(target));
     } catch {
     }
   }
@@ -16336,8 +16407,12 @@ var RootClassifier = class {
     if (!raw) return;
     const base = canonicalPath(raw, this.ctx.platform), segments = spec2.segments;
     const memo = /* @__PURE__ */ new Set();
+    let project;
     const children = (parent) => {
-      const paths2 = [...this.staticRoots.map((root) => root.path), ...this.registry.protectedSubtreeChildren?.(parent) ?? this.registry.protectedChildren?.(parent) ?? []];
+      const listed = this.registry.protectedSubtreeChildren?.(parent) ?? this.registry.protectedChildren?.(parent) ?? [];
+      if (listed === "unknown") project = "unknown";
+      const paths2 = [...this.staticRoots.map((root) => root.path), ...listed === "unknown" ? [] : listed];
+      if (/^[a-z]:/i.test(parent)) for (const suffix of winOsRoots) paths2.push(parent.slice(0, 2) + suffix);
       const names2 = /* @__PURE__ */ new Set();
       for (const path of paths2) {
         const normalized = canonicalPath(path, this.ctx.platform), prefix = parent === "/" ? "/" : parent + "/";
@@ -16354,7 +16429,9 @@ var RootClassifier = class {
       memo.add(key2);
       if (index === segments.length) {
         const target = { ...known(parent), wholeDirGlob: value.wholeDirGlob, dirsOnly: value.dirsOnly }, hit3 = lexicalOnly ? this.classifyLexical(target) : this.classify(target, true);
-        if (hit3) return hit3;
+        if (hit3 === "project-root" || hit3 === "unknown") {
+          if (project !== "unknown") project = hit3;
+        } else if (hit3) return hit3;
         continue;
       }
       const segment = segments[index], matcher = globRegExp(segment, spec2.dialect, /^[a-z]:/i.test(parent));
@@ -16370,17 +16447,22 @@ var RootClassifier = class {
       if (this.lexicalHomes && index === segments.length - 1 && (parent === "/home" || parent === "/Users" || /^[a-z]:\/users$/i.test(parent))) return "home";
       for (const child of children(parent).reverse()) if (matcher.test(child.slice(child.lastIndexOf("/") + 1))) pending.push({ parent: child, index: index + 1 });
     }
+    return project;
   }
-  classify(value, follow = false) {
+  /** `repository`: a `git clean` asks. The folder this work was given is then a project by its own path, whatever the project list says; a drive, home or system folder still comes first. */
+  classify(value, follow = false, repository = false) {
     if (value.k === "known" && value.candidates) {
-      let unc;
+      let unc, project2;
       for (const s of value.candidates) {
-        const kind = this.classify({ ...value, s, candidates: void 0 }, follow);
+        const kind = this.classify({ ...value, s, candidates: void 0 }, follow, repository);
         if (!kind) continue;
-        if (s.startsWith("\\\\")) unc ??= kind;
+        if (kind === "unknown" || kind === "project-root") {
+          if (project2 !== "unknown") project2 = kind;
+        } else if (s.startsWith("\\\\")) unc ??= kind;
         else return kind;
       }
-      return unc;
+      const share = (repository || value.dirsOnly) && (this.ctx.platform ?? process.platform) === "win32";
+      return project2 === "project-root" && !share ? project2 : unc ?? project2;
     }
     if (value.k === "known" && value.glob) {
       return this.classifyGlob(value, follow);
@@ -16393,6 +16475,7 @@ var RootClassifier = class {
       if (/^[a-z]:$|^\/\/[^/]+\/[^/]+$/i.test(flat)) return "drive-root";
       const exact = this.staticRoots.find((root) => (fold2 ? root.path.toLowerCase() : root.path) === flat);
       if (exact) return exact.kind;
+      if (winOsRoot(flat)) return "os-dir";
       for (const root of this.staticRoots) {
         const path = fold2 ? root.path.toLowerCase() : root.path;
         if (root.kind === "os-dir" && !path.startsWith("/private/") ? flat === path : ancestor(flat, path)) return root.kind;
@@ -16415,11 +16498,16 @@ var RootClassifier = class {
     if (this.lexicalHomes && stat === null && !alias && !/[*?\[\]]/.test(lexical) && (/^\/(?:home|Users)\/[^/]+$/.test(lexical) || /^[a-z]:\/users\/[^/]+$/i.test(lexical))) return "home";
     if (this.lexicalHomes && stat === null && !alias && lexicalMountRoot(lexical)) return "drive-root";
     if (stat === null && direct !== "project-root") return;
+    const given = this.staticRoots.at(-1), own = repository && given?.kind === "project-root" && given.path === lexical;
+    let project = own ? "project-root" : direct;
+    const listed = (answer) => {
+      if (!own && project !== "unknown") project = projectKind(answer) ?? project;
+    };
     if (!alias) try {
-      if (this.registry.contains(lexical) || direct === "project-root") return "project-root";
+      listed(this.registry.contains(lexical));
     } catch {
     }
-    if (stat === null) return;
+    if (stat === null) return project;
     try {
       if (stat && this.port.stat && ["darwin", "win32"].includes(this.ctx.platform ?? process.platform)) {
         let identities = identityCache.get(this.port);
@@ -16431,19 +16519,22 @@ var RootClassifier = class {
         for (const root of this.staticRoots) if (aliasKey(root.path) === aliasKey(lexical)) {
           if (!identities.has(root.path)) identities.set(root.path, this.port.stat(root.path));
           const identity2 = identities.get(root.path);
-          if (identity2 && identity2.dev === stat.dev && identity2.ino === stat.ino) return root.kind;
+          if (identity2 && identity2.dev === stat.dev && identity2.ino === stat.ino) {
+            if (root.kind !== "project-root") return root.kind;
+            listed(true);
+          }
         }
       }
-      if (stat && this.registry.containsIdentity?.(stat)) return "project-root";
+      if (stat && this.registry.containsIdentity) listed(this.registry.containsIdentity(stat));
     } catch {
     }
     const inventory = this.ctx.mountInventory ?? mountedRoots;
     if (stat && this.port.stat) try {
-      const parent = windows(raw) ? win323.dirname(raw) : posix3.dirname(raw.replace(/[\\/]$/, ""));
+      const point = raw.replace(windows(raw) ? /(?:[\\/]\.?)+$/ : /(?:\/\.?)+$/, "") || raw, parent = windows(point) ? win323.dirname(point) : posix3.dirname(point);
       const parentStat = (this.port.lstat ?? this.port.stat).call(this.port, parent);
       let mountChanged = false;
       if ((this.ctx.platform ?? process.platform) === "linux" && this.port.mountId) try {
-        const id = this.port.mountId(raw), parentId = this.port.mountId(parent);
+        const id = this.port.mountId(point), parentId = this.port.mountId(parent);
         mountChanged = id !== null && parentId !== null && id !== parentId;
         if (id !== null && parentId === id && inventory.has?.(lexical)) {
           inventory.drop?.(lexical);
@@ -16455,9 +16546,9 @@ var RootClassifier = class {
         if (this.port.confirmMount && inventory.has?.(lexical) && mountConfirmCache.get(this.port)?.has(lexical)) return "drive-root";
         let confirmed;
         try {
-          if (this.port.confirmMount) confirmed = this.port.confirmMount(raw);
+          if (this.port.confirmMount) confirmed = this.port.confirmMount(point);
           else if (this.port.mountId) {
-            const id = this.port.mountId(raw), up = this.port.mountId(parent);
+            const id = this.port.mountId(point), up = this.port.mountId(parent);
             confirmed = id === null || up === null ? null : id !== up;
           } else confirmed = null;
         } catch {
@@ -16479,24 +16570,26 @@ var RootClassifier = class {
       }
     } catch {
     }
-    try {
+    if (project !== "project-root" || repository || value.k === "known" && value.dirsOnly) try {
       physical = physicalPath(this.port, raw);
     } catch {
     }
     const fold = false;
     for (const target of /* @__PURE__ */ new Set([lexical, ...physical ? [canonicalPath(physical, this.ctx.platform)] : []])) {
       const staticHit = alias ? void 0 : staticClass(target, fold);
-      if (staticHit) return staticHit;
+      if (staticHit === "project-root") listed(true);
+      else if (staticHit) return staticHit;
       if (!/[*?\[\]]/.test(target) && (/^\/(?:home|Users)\/[^/]+$/.test(target) || /^[a-z]:\/users\/[^/]+$/i.test(target))) return "home";
-      if ((this.ctx.mountInventory ?? mountedRoots).contains(target)) return "drive-root";
+      if (own && inventory.has ? !!inventory.has(target) : inventory.contains(target)) return "drive-root";
       try {
-        if (target !== lexical && this.registry.contains(target)) return "project-root";
+        if (target !== lexical) listed(this.registry.contains(target));
       } catch {
       }
       const relative = target.startsWith(this.data + "/") ? target.slice(this.data.length + 1) : "";
-      if (/^workspaces\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?(?:\/threads\/[\w-]+)?$/.test(relative)) return "project-root";
-      if (/^workspaces(?:$|\/[\w-]+\.(?:teams|projects|rooms)$|\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?\/threads$)/.test(relative)) return "project-root";
+      if (/^workspaces\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?(?:\/threads\/[\w-]+)?$/.test(relative)) listed(true);
+      if (/^workspaces(?:$|\/[\w-]+\.(?:teams|projects|rooms)$|\/[\w-]+(?:\.general|\.(?:teams|projects|rooms)\/[\w-]+)?\/threads$)/.test(relative)) listed(true);
     }
+    return project;
   }
   isDevice(value) {
     if (value.k === "known" && value.candidates) return value.candidates.some((s2) => this.isDevice({ ...value, s: s2, candidates: void 0 }));
@@ -16548,6 +16641,7 @@ var RootRegistry = class {
       baseline = mountStats.mountRefreshes - value;
     } };
   }
+  /** After a failed build the list may be empty or partial: every question about it answers 'unknown' until a retry succeeds. */
   lazyBuild(build) {
     this.initializer = build;
     this.ready = false;
@@ -16678,6 +16772,7 @@ var RootRegistry = class {
   /** Immediate trie edges include intermediate ancestors and never truncate protected targets. */
   protectedSubtreeChildren(dir) {
     this.ensureBuilt();
+    if (this.buildFault) return "unknown";
     let current = this.tree;
     for (const part of canonicalPath(dir).split("/").filter(Boolean)) {
       const child = current.children.get(part);
@@ -16689,6 +16784,7 @@ var RootRegistry = class {
   }
   protectedChildren(dir) {
     this.ensureBuilt();
+    if (this.buildFault) return "unknown";
     const roots2 = [];
     for (const path of this.children.get(dir)?.keys() ?? []) {
       roots2.push(path);
@@ -16698,6 +16794,7 @@ var RootRegistry = class {
   }
   contains(canonical) {
     this.ensureBuilt();
+    if (this.buildFault) return "unknown";
     this.stats.queries++;
     let current = this.tree;
     this.stats.trieNodesTouched++;
@@ -16711,7 +16808,7 @@ var RootRegistry = class {
   }
   containsIdentity(stat) {
     this.ensureBuilt();
-    return this.identities.has(String(stat.dev) + ":" + String(stat.ino));
+    return this.buildFault ? "unknown" : this.identities.has(String(stat.dev) + ":" + String(stat.ino));
   }
   /** Integration inventory handoff: include every indexed lexical/physical root. */
   snapshot() {
@@ -16744,7 +16841,7 @@ var RootRegistry = class {
 var registeredWipeProjects = new RootRegistry();
 
 // server/wipe/decide.ts
-var SERIOUS = { "fs-root": 7, "drive-root": 6, home: 5, "homes-parent": 5, "os-dir": 4, "murage-data": 3, disk: 2, "project-root": 1 };
+var SERIOUS = { "fs-root": 7, "drive-root": 6, home: 5, "homes-parent": 5, "os-dir": 4, "murage-data": 3, disk: 2, "project-root": 1, unknown: 1 };
 function decide(effects, classifier) {
   let worst = { k: "run" }, rank = 0;
   for (const effect of effects) try {
@@ -16760,8 +16857,15 @@ function decide(effects, classifier) {
     const targets = effect.k === "uncertain-operands" ? effect.words : effect.k === "move-away" ? [effect.source] : effect.k === "sync-wipe" ? [effect.dest] : effect.k === "delete" || effect.k === "git-clean" ? [effect.target] : [];
     for (const target of targets) {
       const follow = effect.k === "uncertain-operands" && effect.program === "rm" && target.k === "known" && (target.wholeDirGlob || /[\\/]$|[\\/]\.$/.test(target.s)) ? true : "follow" in effect ? effect.follow : void 0;
-      const root = classifier.classify(target, follow);
+      const root = classifier.classify(target, follow, effect.k === "git-clean");
       if (!root || effect.k === "git-clean" && root === "project-root" || root === "project-root" && target.k === "known" && target.dirsOnly) continue;
+      if (root === "unknown") {
+        if (rank < SERIOUS.unknown) {
+          rank = SERIOUS.unknown;
+          worst = { ...faultVerdict(), effect, root };
+        }
+        continue;
+      }
       const rule = root === "fs-root" || root === "drive-root" ? "delete-root" : root === "home" || root === "homes-parent" ? "delete-home" : "delete-system-folder";
       const description = { "fs-root": "the whole filesystem", "drive-root": "a whole drive", "home": "your whole home folder", "homes-parent": "the home folders", "os-dir": "a whole operating system folder", "murage-data": "all Murage data", "project-root": "your whole project folder" }[root];
       if (SERIOUS[root] <= rank) continue;
@@ -16776,10 +16880,12 @@ function decide(effects, classifier) {
 var faultVerdict = () => ({ k: "card", rule: "wipe-check-fault", what: "Murage couldn't finish checking this command for a whole-drive wipe. Run it anyway?" });
 
 // server/wipe/script-bodies.ts
+import { tmpdir as tmpdir2 } from "node:os";
 import { posix as posix4 } from "node:path";
 import { openSync as openSync2, fstatSync as fstatSync2, readSync as readSync2, closeSync as closeSync2, constants as constants2 } from "node:fs";
 var SCRIPT_DEPTH_MAX = 2;
 var CWD_MAX = 32;
+var NESTED_MAX = 16;
 var SHELLS3 = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "ksh", "source", "."]);
 var PYTHONS = /^python[\d.]*$/;
 var NODES = /* @__PURE__ */ new Set(["node", "nodejs"]);
@@ -16804,9 +16910,9 @@ var systemName = (word) => {
   return at < 0 ? word : SYSTEM_DIRS.has(posix4.normalize(word.slice(0, at) || "/")) ? word.slice(at + 1) : void 0;
 };
 var VALUED = {
-  sh: /^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file)$/,
-  py: /^-[a-zA-Z]*[WXQ]$/,
-  js: /^(?:-[a-zA-Z]*[rC]|--require|--import|--loader|--experimental-loader|--conditions|--input-type|--env-file|--title|--redirect-warnings)$/
+  sh: /^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file|--emulate)$/,
+  py: /^(?:-[a-zA-Z]*[WXQ]|--check-hash-based-pycs)$/,
+  js: /^(?:-[a-zA-Z]*[rC]|--loader|--experimental-loader|--conditions|--input-type|--env-file(?:-if-exists)?|--title|--redirect-warnings|--(?:debug|inspect)-port|--inspect-publish-uid|--watch-(?:path|kill-signal)|--test-(?:concurrency|coverage-(?:branches|exclude|functions|include|lines)|global-setup|isolation|name-pattern|random-seed|reporter(?:-destination)?|rerun-failures|shard|skip-pattern|timeout)|--(?:cpu|heap)-prof-(?:dir|interval|name)|--diagnostic-dir|--disable-(?:proto|warning)|--dns-result-order|--icu-data-dir|--localstorage-file|--max-http-header-size|--openssl-config|--report-(?:dir|directory|filename|signal)|--secure-heap(?:-min)?|--snapshot-blob|--stack-trace-limit|--tls-(?:cipher-list|keylog)|--trace-event-(?:categories|file-pattern)|--unhandled-rejections|--v8-pool-size)$/
 };
 var OWN_LETTERS = { sh: /[oO].*$/, py: /[WXQ].*$/, js: /[rC].*$/ };
 function unlaunched(words2, chdirs = []) {
@@ -16831,6 +16937,9 @@ function unlaunched(words2, chdirs = []) {
   }
   return at ? words2.slice(at) : words2;
 }
+var gitBashPath = (path) => path.replace(/\\/g, "/").replace(/^\/\/[?.]\/(?=[a-z]:)/i, "").replace(/^\/tmp(?=\/|$)/, () => tmpdir2().replace(/\\/g, "/")).replace(/^(?:\/cygdrive\/([a-z])|([a-z]):)(?=\/|$)/i, (_, mount, drive) => `/${mount ?? drive}`).toLowerCase();
+var drivePath = (path) => path.replace(/^[\\/]([a-z])(?=[\\/]|$)/i, (_, drive) => `${drive.toUpperCase()}:`);
+var OTHER_SHELL = /\.(?:cmd|bat|ps1)$/i;
 var langOf = (path) => /\.py$/i.test(path) ? "py" : /\.(?:m?js|cjs)$/i.test(path) ? "js" : "sh";
 function readScriptBody(path) {
   let fd;
@@ -16866,13 +16975,26 @@ function commandWords(script, out = []) {
   script.nodes.forEach(visit);
   return out;
 }
-function writtenScriptRuns(text4, ctx, home) {
+function writtenScriptRuns(text4, ctx, home, onWrite) {
   const inline = /* @__PURE__ */ new Map();
-  const session = ctx.sessionEdits;
-  if ((!session || session.size === 0) && !text4.includes("<<")) return [];
+  const win = (ctx.platform ?? process.platform) === "win32";
+  const place = (path) => win ? gitBashPath(path) : path;
+  const written = /* @__PURE__ */ new Map();
+  if (win) {
+    for (const path of ctx.sessionEdits ?? []) if (!written.has(place(path)) || /^[a-z]:/i.test(path)) written.set(place(path), path);
+  }
+  const session = win ? written : ctx.sessionEdits;
+  const shellOnly = new Set([...ctx.shellScripts ?? []].map(place));
+  if (win && shellOnly.size) {
+    for (const path of ctx.sessionEdits ?? []) if (!ctx.shellScripts.has(path)) shellOnly.delete(place(path));
+  }
+  const onDisk = (path) => win ? drivePath(written.get(path) ?? path) : path;
+  const givenHome = home;
+  home = place(home);
+  if (!onWrite && (!session || session.size === 0) && !text4.includes("<<")) return [];
   const isEdit = (path) => inline.has(path) || session?.has(path) === true;
-  const allEdits = () => [...session ?? [], ...inline.keys()];
-  const start = ctx.cwdOpaque ? void 0 : ctx.cwd ?? ctx.workFolder ?? ctx.project;
+  const allEdits = () => [...session?.keys() ?? [], ...inline.keys()];
+  const folder = ctx.cwdOpaque ? void 0 : ctx.cwd ?? ctx.workFolder ?? ctx.project, start = folder && place(folder);
   const found = /* @__PURE__ */ new Map();
   const cwds = new Set(start ? [start] : []);
   const lastCwd = () => [...cwds].at(-1);
@@ -16885,7 +17007,9 @@ function writtenScriptRuns(text4, ctx, home) {
     }
     cwds.add(dir);
   };
-  const take = (raw, lang) => {
+  const take = (word, lang, argument = false) => {
+    const unrun = (path) => !inline.has(path) && (argument && shellOnly.has(path) || win && (argument || !lang) && OTHER_SHELL.test(path));
+    const raw = place(word);
     const spelled = raw.replace(/^~(?=\/|$)/, home);
     if (overflowed) {
       const fold = (name) => name.normalize("NFD").toLowerCase().normalize("NFD");
@@ -16897,53 +17021,63 @@ function writtenScriptRuns(text4, ctx, home) {
         const key2 = rel(path);
         return abs ? [...abs].some((run) => run.endsWith(key2)) : key2.endsWith(tail) || tail.endsWith(key2);
       };
-      for (const path of allEdits()) if (matches(path)) found.set(`${path}\0overflow`, { path, lang: lang ?? langOf(path), overflow: true, ...inline.has(path) ? { body: inline.get(path).join("\n"), ...session?.has(path) ? { disk: true } : {} } : {} });
+      for (const path of allEdits()) if (matches(path) && !unrun(path)) found.set(`${lang ?? langOf(path)}\0${path}\0overflow`, { path: onDisk(path), lang: lang ?? langOf(path), overflow: true, ...inline.has(path) ? { body: inline.get(path).join("\n"), ...session?.has(path) ? { disk: true } : {} } : {} });
       return;
     }
     const options = [[raw, lastCwd()], ...spelled.startsWith("/") ? [[posix4.normalize(spelled), lastCwd()]] : [...cwds].map((dir) => [posix4.resolve(dir, spelled), dir])];
-    for (const [path, dir] of options) if (isEdit(path)) found.set(`${path}\0${dir ?? ""}`, { path, lang: lang ?? langOf(path), ...dir ? { cwd: dir } : {}, ...inline.has(path) ? { body: inline.get(path).join("\n"), ...session?.has(path) ? { disk: true } : {} } : {} });
+    for (const [path, dir] of options) if (isEdit(path) && !unrun(path)) found.set(`${lang ?? langOf(path)}\0${path}\0${dir ?? ""}`, { path: onDisk(path), lang: lang ?? langOf(path), ...dir ? { cwd: win ? drivePath(dir) : dir } : {}, ...inline.has(path) ? { body: inline.get(path).join("\n"), ...session?.has(path) ? { disk: true } : {} } : {} });
   };
-  const wrote = (raw, body) => {
+  const placed = (raw) => {
     const spelled = raw.replace(/^~(?=\/|$)/, home);
-    const paths2 = spelled.startsWith("/") ? [posix4.normalize(spelled)] : [raw, ...[...cwds].map((dir) => posix4.resolve(dir, spelled))];
-    for (const path of paths2) inline.set(path, [...inline.get(path) ?? [], body]);
+    return spelled.startsWith("/") ? [posix4.normalize(spelled)] : [...cwds].map((dir) => posix4.resolve(dir, spelled));
   };
-  let commands = [];
-  try {
-    commands = commandWords(parse2(cleanText(text4), "sh"));
-  } catch {
-    commands = [];
-  }
+  const wrote = (word, body) => {
+    const raw = place(word);
+    for (const path of [raw, ...placed(raw)]) inline.set(path, [...inline.get(path) ?? [], body]);
+  };
+  const commandsOf = (source2) => {
+    try {
+      return commandWords(parse2(cleanText(source2), "sh"));
+    } catch {
+      return [];
+    }
+  };
+  const commands = commandsOf(text4);
+  let nested = 0;
   for (const { words: given, writes, heredoc } of commands) {
     const chdirs = [];
-    const words2 = unlaunched(given, chdirs);
-    for (const dir of chdirs) {
-      if (dir === void 0) {
+    const exact = given[0];
+    if (win && exact !== void 0) given[0] = place(exact).replace(/\.exe$/, "");
+    const words2 = unlaunched(given, chdirs), program = words2 === given ? exact : words2[0];
+    for (const moved of chdirs) {
+      if (moved === void 0) {
         overflowed = true;
         continue;
       }
+      const dir = place(moved);
       for (const from of [...cwds]) addCwd(dir.startsWith("/") ? posix4.normalize(dir) : dir.startsWith("~") ? posix4.normalize(dir.replace(/^~(?=\/|$)/, home)) : posix4.resolve(from, dir));
     }
-    const name = words2[0]?.split("/").at(-1);
+    const name = words2[0]?.split("/").at(-1)?.replace(win ? /\.exe$/i : /$^/, "");
     if (name === void 0) continue;
+    if (onWrite) for (const file of [...writes, ...name === "tee" ? words2.slice(1).filter((word) => word !== void 0 && !word.startsWith("-")) : []]) for (const path of placed(place(file))) onWrite(win ? drivePath(path) : path);
     if (heredoc !== void 0 && (name === "cat" || name === "tee")) {
       for (const file of [...writes, ...name === "tee" ? words2.slice(1).filter((word) => word !== void 0 && !word.startsWith("-")) : []]) wrote(file, heredoc);
       continue;
     }
     if (name === "cd" || name === "pushd") {
-      const target = words2.slice(1).find((word) => word === void 0 || !word.startsWith("-"));
+      const word = words2.slice(1).find((word2) => word2 === void 0 || !word2.startsWith("-")), target = word === void 0 ? word : place(word);
       if (target !== void 0 && target !== "-") for (const dir of [...cwds]) addCwd(target.startsWith("/") ? posix4.normalize(target) : target.startsWith("~") ? posix4.normalize(target.replace(/^~(?=\/|$)/, home)) : posix4.resolve(dir, target));
       continue;
     }
-    const lang = SHELLS3.has(name) ? "sh" : PYTHONS.test(name) ? "py" : NODES.has(name) ? "js" : void 0;
+    const lang = SHELLS3.has(name) ? "sh" : PYTHONS.test(name) || win && name === "py" ? "py" : NODES.has(name) ? "js" : void 0;
     if (!lang) {
-      if (words2[0]?.includes("/")) take(words2[0]);
+      if (words2[0]?.includes("/")) take(program);
       continue;
     }
-    if (systemName(words2[0]) === void 0 && words2[0].includes("/")) take(words2[0]);
+    if (systemName(words2[0]) === void 0 && words2[0].includes("/")) take(program);
     const args = words2.slice(1);
     let first = 0;
-    let code = false;
+    let code = false, each = false;
     for (; first < args.length; first++) {
       const word = args[first];
       if (word === void 0 || word === "-" || !(word.startsWith("-") || lang === "sh" && word.startsWith("+"))) break;
@@ -16951,7 +17085,22 @@ function writtenScriptRuns(text4, ctx, home) {
         first++;
         break;
       }
+      if (lang === "js") {
+        if (/^--run(?:=|$)/.test(word)) {
+          first = args.length;
+          break;
+        }
+        if (word === "--test") each = true;
+        const preload = /^(?:-r|--(?:require|import)(?:=(.*))?)$/.exec(word);
+        if (preload) {
+          const file = preload[1] ?? args[++first];
+          if (file) take(file, lang);
+          continue;
+        }
+      }
       if (word === "--check" || (lang === "sh" ? /^-[a-zA-Z]*[csn]/ : /^-[a-zA-Z]*[cepm]/).test(word.startsWith("--") ? word : word.replace(OWN_LETTERS[lang], ""))) {
+        const inner = lang === "sh" && /^-[a-zA-Z]*c/.test(word) ? args[first + 1] : void 0;
+        if (inner !== void 0 && nested++ < NESTED_MAX) commands.push(...commandsOf(inner));
         code = true;
         break;
       }
@@ -16959,10 +17108,11 @@ function writtenScriptRuns(text4, ctx, home) {
     }
     if (!code && args[first] !== void 0 && args[first] !== "-") take(args[first], lang);
     if (!code && args[first] !== "-") args.forEach((word, at) => {
-      if (at !== first && word !== void 0 && !word.startsWith("-") && !(lang === "sh" && word.startsWith("+"))) take(word, lang);
+      if (at !== first && word !== void 0 && !word.startsWith("-") && !(lang === "sh" && word.startsWith("+"))) take(word, lang, !each);
     });
   }
-  return [...found.values()];
+  const others = win && !onWrite ? [...ctx.sessionEdits ?? []].filter((path) => OTHER_SHELL.test(path)) : [];
+  return [...found.values(), ...others.length ? writtenScriptRuns(text4, { ...ctx, platform: "linux", sessionEdits: new Set(others) }, givenHome) : []];
 }
 
 // server/wipe-breaker.ts
@@ -16979,20 +17129,29 @@ var ProtectedGlobOverflow = class extends Error {
 };
 var breakerClassifier = (ctx, lexicalHomes = false) => {
   const registry = ctx.registry ?? registeredWipeProjects;
-  return new RootClassifier(ctx, {
+  const classifier = new RootClassifier(ctx, {
     contains: (path) => registry.contains(path),
     ...registry.containsIdentity ? { containsIdentity: (stat) => registry.containsIdentity(stat) } : {},
     protectedSubtreeChildren: (dir) => {
       const complete = registry.protectedSubtreeChildren;
       const children = complete?.call(registry, dir) ?? registry.protectedChildren?.(dir) ?? [];
-      if (children.length > 256 || !complete && children.length === 256) throw new ProtectedGlobOverflow("wipe-protected-glob-overflow");
+      if (children !== "unknown" && (children.length > 256 || !complete && children.length === 256)) throw new ProtectedGlobOverflow("wipe-protected-glob-overflow");
       return children;
     }
   }, lexicalHomes);
+  if (ctx.sure) {
+    const classify2 = classifier.classify.bind(classifier);
+    classifier.classify = (value, follow) => {
+      const root = classify2(value, follow);
+      return root === "project-root" && value.k === "known" && value.candidates?.some((s) => classify2({ ...value, s, candidates: void 0 }, follow) === void 0) ? void 0 : root;
+    };
+  }
+  return classifier;
 };
 var evaluate = (records, ctx) => {
+  const applicable = ctx.sure && ctx.platform === "win32" && ctx.dialect === "sh" ? records.filter(({ effect, origin }) => effect.k === "disk-tool" ? effect.tool === "format" && origin.dialect !== "cmd" : effect.k !== "device-write") : records;
   try {
-    return { hit: hit2(decide(records.map((record) => record.effect), breakerClassifier(ctx, true))), records };
+    return { hit: hit2(decide(applicable.map((record) => record.effect), breakerClassifier(ctx, true))), records };
   } catch (error) {
     if (error instanceof ProtectedGlobOverflow) return { hit: wipeCheckFault(), records };
     throw error;
@@ -17006,9 +17165,9 @@ var unreadVariable = (text4) => {
 };
 function scriptBodyScan(scan, text4, ctx, home) {
   const depth = ctx.scriptDepth ?? 0;
+  if (depth >= SCRIPT_DEPTH_MAX) return scan;
   const runs = writtenScriptRuns(text4, ctx, home);
   if (!runs.length) return scan;
-  if (depth >= SCRIPT_DEPTH_MAX) return scan;
   for (const run of runs) {
     for (const body of [...run.body !== void 0 ? [{ text: run.body }] : [], ...run.body === void 0 || run.disk ? [(ctx.sessionFile ?? readScriptBody)(run.path)] : []]) {
       if (body === "unavailable") continue;
@@ -17018,7 +17177,7 @@ function scriptBodyScan(scan, text4, ctx, home) {
   }
   return scan;
 }
-function readAs(text4, ctx, guessed = false) {
+function readAs(text4, ctx, guessed = false, pwshArgs) {
   let state;
   try {
     if ((text4.includes("(") || text4.includes("function")) && /(?:^|[^\w:])[\w:]+\s*\(\s*\)\s*\{|\bfunction\b/.test(text4)) {
@@ -17049,7 +17208,7 @@ function readAs(text4, ctx, guessed = false) {
       }
     };
     const dialect = ctx.dialect ?? (ctx.shell === "pwsh" || ctx.lang === "pwsh" ? "pwsh" : /^\s*(?:[&.]\s+)?(?:Remove-Item|Move-Item|ri|mi|Set-Location|Push-Location|Pop-Location|sl|Get-ChildItem|gci|Format-Volume|Clear-Disk|Initialize-Disk|Rename-Item|Get-Item)\b/i.test(text4) ? "pwsh" : /^\s*(?:rd|rmdir|del|erase|move|robocopy|format)\s+\//i.test(text4) ? "cmd" : "sh");
-    state = { env, home, platform: ctx.platform, proc: {}, exported: new Set(env.keys()), exportedFns: /* @__PURE__ */ new Set(), noEnv: ctx.env === void 0, vars: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map(), functions: /* @__PURE__ */ new Map(), links: /* @__PURE__ */ new Map(), dirStack: [], drive: /^([a-z]:)/i.exec(cwd ?? "")?.[1], startCwd: cwd, lexicalProtected: protect, cwd: !ctx.cwdOpaque && cwd ? known(cwd) : opaque("cwd"), dialect, depth: 0, guessed };
+    state = { env, home, platform: ctx.platform, proc: {}, exported: new Set(env.keys()), exportedFns: /* @__PURE__ */ new Set(), noEnv: ctx.env === void 0, vars: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map(), functions: /* @__PURE__ */ new Map(), links: /* @__PURE__ */ new Map(), dirStack: [], drive: /^([a-z]:)/i.exec(cwd ?? "")?.[1], startCwd: cwd, lexicalProtected: protect, cwd: !ctx.cwdOpaque && cwd ? known(cwd) : opaque("cwd"), dialect, depth: 0, guessed, pwshArgs };
     if (ctx.lang === "py" || ctx.lang === "js") {
       const scan2 = interpreterEffects(text4, env.get("HOME") ?? env.get("USERPROFILE") ?? home), nested = [...scan2.shells.flatMap((body) => peel([known("sh"), known("-c"), known(body)], state)), ...scan2.argv.flatMap((argv) => peel(argv, state))];
       const origin = { program: ctx.lang, argv: [], rawArgv: [], redirects: [], ...state };
@@ -17074,11 +17233,12 @@ var cmdSwitch = /(?:^|\s)\/[a-z?](?=\s|$)/i;
 var hostEscapedQuote = /(?:^|[\s&|(])(?:pwsh|powershell)(?:\.exe)?\s[^\n]*\\"/i;
 function inspectWipe(text4, ctx = {}) {
   if (typeof text4 !== "string") return faultScan(wipeCheckFault());
-  const first = readAs(text4, ctx);
+  const pwshArgs = text4.includes('\\"') ? /* @__PURE__ */ new Set() : void 0;
+  const first = readAs(text4, ctx, false, pwshArgs);
   if (first.hit || ctx.dialect || ctx.shell || ctx.lang || text4.length > 65536) return first;
   for (const dialect of [pwshMarker.test(text4) && !cmdSwitch.test(text4) ? "pwsh" : void 0, cmdMarker.test(text4) || hostEscapedQuote.test(text4) ? "cmd" : void 0]) {
     if (!dialect) continue;
-    const other = readAs(text4, { ...ctx, dialect }, true);
+    const other = readAs(text4, { ...ctx, dialect }, true, pwshArgs);
     if (other.hit) return other;
   }
   return first;

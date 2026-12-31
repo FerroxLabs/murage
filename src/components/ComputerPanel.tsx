@@ -927,7 +927,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
   const usingThisScreen = Boolean(bot.busy) && autoMountsThisComputer({ platform: hostPlatform, computer: bot.computer });
   const takeScreen = useCallback(async () => (await transitionControl("take")).held === true, [transitionControl]);
   const stopTurn = useCallback(async () => {
-    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId }) });
+    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId, queueIds: [] }) });
   }, [bot.id, bot.threadId]);
   // A 200 from the stop is not proof the bot stopped; the bot list is.
   const confirmIdle = useCallback(async () => {
@@ -1604,6 +1604,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
               </span>
             )}
           </div>
+          <div className="mt-0.5 text-[13px] text-ink-secondary">{t("routines.scheduleHere", { bot: bot.name })}</div>
           {capabilitiesReady && localAvailable && localSelectable && selectedInstance?.snapshot.state === "available" && selectedInstance.driverKind !== "boxAgent" && (
             <div className="mt-0.5 text-[13px] text-ink-secondary">{routineCopy.setup}</div>
           )}
@@ -1636,7 +1637,7 @@ export function ComputerPanel({ bot, onOpenVmWorkspace, onExpandBrowser }: Compu
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-medium text-ink">{routine.name}</span>
                     <span className="block truncate text-[10.5px] text-ink-secondary">
-                      {routineScheduleLabel(routine)}{routine.runOn === "cloud" ? " · runs on VM" : ""}
+                      {routineScheduleLabel(routine)}{routine.runOn === "cloud" && ` · ${t("routines.cloudUnavailable")}`}
                     </span>
                   </span>
                   <span className="shrink-0 text-[10px] text-ink-secondary">{nextRunLabel(routine.nextRunAt)}</span>

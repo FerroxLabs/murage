@@ -52,9 +52,11 @@ describe("native Claude account boundaries",()=>{
     expect(command).toContain("C:\\Account''s root");expect(command).toContain("finally");expect(command).toContain("$murageAccountSaved[$key]");
     const quoted=`'${executable.replaceAll("'","''")}'`;
     expect(command).toContain(`& ${quoted} 'auth' 'login'`);
-    expect(claudeSignInCommand("claude","","win32")).toBe(`& ${quoted}`);
+    expect(claudeSignInCommand("claude","","win32")).toBe(`& ${quoted} 'auth' 'login'`);
+    const saved=claudeSignInCommand("claude","","win32",{USERPROFILE:"D:\\work"});
+    expect(saved).toContain("$env:USERPROFILE = 'D:\\work'; & ");
     expect(resolver).toHaveBeenCalledWith("claude",["auth","login"]);
-    expect(resolver).toHaveBeenLastCalledWith("claude",[]);
+    expect(resolver).toHaveBeenLastCalledWith("claude",["auth","login"]);
     } finally { resolver.mockRestore(); }
   });
 });

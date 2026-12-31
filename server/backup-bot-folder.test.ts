@@ -320,6 +320,33 @@ it("the stage copies no owner file, and refuses one that changed after it was ha
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
 
+it.each([false, true])("keeps notes in venv beside 51 caches and is complete only when nothing of the owner's is left out, outside shortcut=%s", async outside => {
+  const { backupLeftOut, incompleteBackup } = await import("../shared/backup-skipped.mjs");
+  const { skippedSummary } = await import("./backup-skipped-summary.ts");
+  const f = backupFixture(), project = join(f.data, "workspaces", "bot", "project");
+  try {
+    for (let i = 0; i < 51; i++) {
+      const cache = join(project, "part" + i, "__pycache__");
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(join(cache, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+    }
+    mkdirSync(join(project, "venv"));
+    writeFileSync(join(project, "venv", "notes.md"), "my own notes");
+    if (outside) symlinkSync(f.parent, join(project, "z-outside"));
+    f.db.close();
+    const saved = await writeInstallationArchive(f.data, join(f.parent, "archive.zip"));
+    const { skipped } = skippedSummary(saved.manifest);
+    const target = join(f.parent, "restored");
+    await restoreInstallation(target, saved.path, saved.sha256, { requireNew: true });
+    const notes = join(target, "workspaces", "bot", "project", "venv", "notes.md");
+    expect(existsSync(notes) && readFileSync(notes, "utf8")).toBe("my own notes");
+    expect(skipped.count).toBe(outside ? 52 : 51);
+    expect(backupLeftOut(skipped)?.calm).toBe(!outside);
+    if (outside) expect(incompleteBackup(skipped)).toMatch(/not complete.*1 item.*z-outside/);
+    else expect(incompleteBackup(skipped)).toBeNull();
+  } finally { removeTempDirSync(f.parent); }
+});
+
 it("restores original work under every conventional tool folder name", async () => {
   const f = backupFixture(), desk = deskOf(f.data);
   const names = ["node_modules", ".pnpm-store", ".yarn-cache", ".npm", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",

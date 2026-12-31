@@ -13,9 +13,24 @@ const context = { botIds: ["nova", "chief"], selectedBotId: "chief" };
 
 describe("Settings addresses", () => {
   it.each([
+    ["paste-keys", "providers", "paste-any-keys", "paste keys"],
+    ["engines", "engines", "engines-heading", "engines"],
+    ["catalogs", "engines", "model-catalogs-heading", "model catalogs"],
+    ["command-lines", "engines", "engine-command-lines-heading", "command line"],
+    ["local-servers", "localModels", "local-models-heading", "ollama"],
+    ["claude-accounts", "subscriptions", "claude-accounts-heading", "claude accounts"],
+  ])("opens the saved models/%s address and search hit on the same AI page", (name, section, anchor, query) => {
+    const address = parseSettingsAddress(`murage://settings/app/models/${name}`)!;
+    expect(settingsAddressActions(address, context)).toEqual([{ type: "toggleAppSettings", open: true, section, anchor }]);
+    const results = searchSettingsIndex(query, { desktop: true, cloud: false, bots: [] });
+    expect([...results.hits, ...results.more].find(hit => hit.entry.id === `models.${name}`)?.entry)
+      .toMatchObject({ scope: "app", section, anchor });
+  });
+
+  it.each([
     ["updates", "updates-heading", false],
     ["previous-version", "previous-version-heading", false],
-    ["announcements", "announcements-heading", true],
+    ["announcements", "announcements-heading", false],
   ] as const)("opens the merged About %s row from saved ids, old anchors and search", (name, anchor, advanced) => {
     const expected = [{ type: "toggleAppSettings", open: true, section: "about", anchor }];
     for (const path of [`app/about/${name}`, `app/about/${anchor}`, `about.${name}`, anchor]) {

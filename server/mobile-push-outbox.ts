@@ -53,7 +53,7 @@ export interface OutboxWorld {
    *  one that throws flags the row (fail closed). */
   phoneMarked?(threadId: string): boolean;
   /** The turn this event is about was started from a phone paired with the demo code: only then is such a phone told. Left out, or throwing, it is not. */
-  strangersTurn?(threadId: string, messageId: string | null): boolean;
+  strangersTurn?(threadId: string, messageId: string | null, questionRequestId?: string): boolean;
   /** Bot calls dispatch fence (5.5): the intent (a call row's request id) is `ringing` and its `deadline_at` is still ahead. A `call`
    *  row is sent only while this says true; left out, or throwing, no ring is sent (fail closed). */
   callRinging?(intentId: string): boolean;
@@ -114,8 +114,10 @@ export class PushOutbox {
     try { return this.world.phoneMarked?.(threadId) === true; } catch (error) { this.warn("phone-mark", error); return true; }
   }
 
-  private strangers(threadId: string, messageId: string | null): boolean {
-    try { return this.world.strangersTurn?.(threadId, messageId) === true; } catch (error) { this.warn("strangers-turn", error); return false; }
+  private strangers(n: OutboxNotification, messageId: string | null): boolean {
+    // The latest message can be an unrelated question from an earlier turn.
+    const question = n.kind === "question" && n.messageId ? n.requestId : undefined;
+    try { return this.world.strangersTurn?.(n.threadId, messageId, question) === true; } catch (error) { this.warn("strangers-turn", error); return false; }
   }
 
   enqueue(n: OutboxNotification): number {
@@ -145,7 +147,7 @@ export class PushOutbox {
     let created = 0;
     // S39: while the owner is present, an ask turn's done goes to the asking phone alone, with no hold.
     const askOnly = present && !isAttention(n.kind) && n.askDeviceId !== undefined;
-    const demo = store.demoPhones(), theirs = demo.size > 0 && this.strangers(n.threadId, messageId);
+    const demo = store.demoPhones(), theirs = demo.size > 0 && this.strangers(n, messageId);
     for (const binding of store.bindings()) {
       if (demo.has(binding.bindingId) && !theirs) continue;
       if (askOnly && binding.deviceId !== n.askDeviceId) continue;

@@ -69,11 +69,13 @@ export function TranscriptionSettings() {
   return <div data-setting-control="voice-settings-heading" tabIndex={-1} className="outline-none"><VoiceNotesStatus route={state.config?.tts?.routes?.transcribe} /></div>;
 }
 
-/** Whether a key is saved in this computer's protected store; follows Save and Clear. Null until known. */
-function useTranscriptionKeySaved(): boolean | null {
-  const bridge = typeof window === "undefined" ? undefined : window.muragebox?.transcription;
+/** Count the optional card only while it can be shown, including after Save or Clear. */
+export function useOwnTranscriptionKeyAvailable(enabled: boolean): boolean {
+  const { state } = useStore();
+  const bridge = !enabled || typeof window === "undefined" ? undefined : window.muragebox?.transcription;
   const [saved, setSaved] = useState<boolean | null>(null);
   useEffect(() => {
+    if (!bridge) return;
     let alive = true;
     const onStatus = (event: CustomEvent<{ configured: boolean }>) => setSaved(event.detail.configured);
     window.addEventListener(TRANSCRIPTION_STATUS_EVENT, onStatus);
@@ -82,22 +84,16 @@ function useTranscriptionKeySaved(): boolean | null {
       .catch(() => alive && setSaved(false));
     return () => { alive = false; window.removeEventListener(TRANSCRIPTION_STATUS_EVENT, onStatus); };
   }, [bridge]);
-  return saved;
-}
-
-/** The Advanced card on Search, images and dictation. Renders nothing unless a key saved earlier is in use. */
-export function OwnTranscriptionKeyCard() {
-  const { state } = useStore();
-  return <OwnTranscriptionKey route={state.config?.tts?.routes?.transcribe} keySaved={useTranscriptionKeySaved()} />;
+  return enabled && showOwnTranscriptionKey(state.config?.tts?.routes?.transcribe, saved);
 }
 
 /** Nothing when Flux or any engine transcribes, while unknown, or with no saved key; otherwise the plain field. The stored
  *  key is never touched here; only the person's own Clear removes it. */
 export function OwnTranscriptionKey({ route, keySaved }: { route?: string | null; keySaved: boolean | null }) {
-  return showOwnTranscriptionKey(route, keySaved) ? <OwnTranscriptionKeyField /> : null;
+  return showOwnTranscriptionKey(route, keySaved) ? <OwnTranscriptionKeyCard /> : null;
 }
 
-function OwnTranscriptionKeyField() {
+export function OwnTranscriptionKeyCard() {
   const { bridge, configured, value, setValue, saving, error, clearing, save } = useTranscriptionKey();
   return (
     <div tabIndex={-1} className="rounded-xl bg-card p-4 outline-none">

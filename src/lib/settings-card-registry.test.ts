@@ -32,7 +32,7 @@ describe("the card registry", () => {
   it.each([
     ["about.updates", "updates-heading", "about.version", false],
     ["about.previous-version", "previous-version-heading", "about.version", false],
-    ["about.announcements", "announcements-heading", "about.news", true],
+    ["about.announcements", "announcements-heading", "about.news", false],
   ] as const)("resolves %s and its old anchor to the retained row and owning card", (id, anchor, owner, advanced) => {
     for (const target of [id, anchor]) {
       const card = resolveSettingsCard(target)!;

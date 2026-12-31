@@ -58,6 +58,15 @@ describe("phone-jobs proxy", () => {
     expect(unknown.result.tools.map((t: any) => t.name)).toEqual(["phone_calendar_read"]);
   });
 
+  it("refuses a calendar request without the required time range before contacting the phone", async () => {
+    const seen: any[] = [];
+    const base = await route(200, { ok: true, text: "events" }, seen);
+    const [reply] = await exchange(base, "phone_calendar_read", [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_calendar_read" } }]);
+    expect(seen).toHaveLength(0);
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.content[0].text).toMatch(/start/);
+  });
+
   it("forwards a listed call with the device token and returns the harness text", async () => {
     const seen: Array<{ auth: string | undefined; path: string | undefined; body: any }> = [];
     const base = await route(200, { ok: true, text: "{\"phone\":\"P\",\"result\":{}}" }, seen);
@@ -72,7 +81,7 @@ describe("phone-jobs proxy", () => {
     const base = await route(200, { ok: false, code: "refused", text: "That phone tool is not available in this conversation." }, seen);
     const [outside, refused] = await exchange(base, "phone_calendar_read", [
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_call_dial", arguments: { number: "5551234" } } },
-      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "phone_calendar_read", arguments: {} } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "phone_calendar_read", arguments: { start: "2026-10-01T09:00:00Z", end: "2026-10-02T09:00:00Z" } } },
     ]);
     expect(outside.result.isError).toBe(true);
     expect(seen).toHaveLength(1);
@@ -82,7 +91,7 @@ describe("phone-jobs proxy", () => {
 
   it("answers a harness failure with a plain error and no detail", async () => {
     const base = await route(401, { error: "secret detail" });
-    const [call] = await exchange(base, "phone_calendar_read", [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_calendar_read", arguments: {} } }]);
+    const [call] = await exchange(base, "phone_calendar_read", [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_calendar_read", arguments: { start: "2026-10-01T09:00:00Z", end: "2026-10-02T09:00:00Z" } } }]);
     expect(call.result.isError).toBe(true);
     expect(JSON.stringify(call)).not.toContain("secret detail");
   });

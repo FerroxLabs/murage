@@ -1,5 +1,5 @@
 // Memory-worker timing trace, behind MURAGE_TURN_TRACE=1 like the turn trace
-// (../turn-trace.ts). Off, every function here is one environment read.
+// (../turn-trace.ts). Long synchronous steps also feed the local stall log with tracing off.
 // Counts and milliseconds only: step names are fixed words, never job, source
 // or scope ids and never message content.
 import { turnTraceEnabled } from "../turn-trace.ts";
@@ -22,7 +22,6 @@ export function traceSlowStep(name: string, ms: number, sink: Sink = defaultSink
 
 /** Run one synchronous step of a pass and slow-trace it by its fixed name. */
 export function timedStep<T>(name: string, step: () => T, sink: Sink = defaultSink): T {
-  if (!turnTraceEnabled()) return step();
   const started = performance.now();
   try { return step(); } finally { traceSlowStep(name, performance.now() - started, sink); }
 }

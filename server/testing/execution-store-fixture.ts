@@ -16,7 +16,9 @@ export function executionStoreFixture(roster?: { bots: BotRecord[]; groups: Grou
   const fixture = {
     get bots() { return store.bots; }, get groups() { return store.groups; },
     bot: store.bot.bind(store), group: store.group.bind(store),
+    groupByThread: store.groupByThread.bind(store), groupHasThread: store.groupHasThread.bind(store),
     taskByThread: store.taskByThread.bind(store), threadIdsForBot: store.threadIdsForBot.bind(store),
+    firstTaskByThread: store.firstTaskByThread.bind(store),
     createTask: store.createTask.bind(store), patchTask: store.patchTask.bind(store),
     createSharedWorkTask: store.createSharedWorkTask.bind(store), ensureProjectDesk: store.ensureProjectDesk.bind(store),
     projectBotForTask: store.projectBotForTask.bind(store), activeTextLines: store.activeTextLines.bind(store),

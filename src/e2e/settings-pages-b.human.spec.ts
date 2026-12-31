@@ -126,13 +126,13 @@ async function mount(page: Page, mode?: "simple" | "advanced", surface: "desktop
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Settings", exact: true });
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 const PAGES: Record<string, { section: string; title: RegExp; simpleCards: string[]; advancedCards: string[] }> = {
-  about: { section: "about", title: /About/, simpleCards: ["about-version-heading", "updates-heading", "whats-new-heading"], advancedCards: ["news-heading", "health-heading", "diagnostics-heading", "setup-heading", "shortcuts-heading"] },
-  connections: { section: "connections", title: /Connected apps|Apps/, simpleCards: ["connections-heading", "mcp-servers-heading"], advancedCards: ["bot-email-heading", "claude-code-import-heading"] },
-  channels: { section: "channels", title: /Messaging apps/, simpleCards: ["telegram-settings-title"], advancedCards: ["slack-app-setup-heading", "whatsapp-allow-heading"] },
-  computer: { section: "computer", title: /Computer/, simpleCards: ["browser-settings-heading"], advancedCards: ["computer-settings-heading", "vps-heading", "script-access-heading"] },
+  about: { section: "about", title: /About/, simpleCards: ["about-version-heading", "updates-heading", "whats-new-heading", "news-heading", "health-heading"], advancedCards: ["diagnostics-heading", "setup-heading", "shortcuts-heading"] },
+  connections: { section: "connections", title: /Connected apps|Apps/, simpleCards: ["connections-heading", "bot-email-heading", "mcp-servers-heading"], advancedCards: ["claude-code-import-heading"] },
+  channels: { section: "channels", title: /Messaging apps/, simpleCards: ["telegram-settings-title", "whatsapp-allow-heading", "whatsapp-groups-heading"], advancedCards: ["slack-app-setup-heading", "discord-app-setup-heading"] },
+  computer: { section: "computer", title: /Computer/, simpleCards: ["computer-settings-heading", "browser-settings-heading", "script-access-heading"], advancedCards: ["vps-heading"] },
   companion: { section: "companion", title: /Phone/, simpleCards: ["companion-heading"], advancedCards: [] },
-  backups: { section: "backups", title: /Backups/, simpleCards: ["backups-heading"], advancedCards: ["storage-heading"] },
-  usage: { section: "usage", title: /Usage/, simpleCards: ["usage-heading", "spend-limit-heading", "usage-by-routine-heading", "plan-usage-heading"], advancedCards: ["usage-learning-heading", "memory-limit-heading"] },
+  backups: { section: "backups", title: /Backups/, simpleCards: ["backups-heading", "storage-heading"], advancedCards: [] },
+  usage: { section: "usage", title: /Usage/, simpleCards: ["usage-heading", "usage-learning-heading", "memory-limit-heading", "spend-limit-heading", "usage-by-routine-heading", "plan-usage-heading"], advancedCards: [] },
 };
 const only = (process.env.SPB_PAGES ?? Object.keys(PAGES).join(",")).split(",");
 
@@ -216,26 +216,24 @@ for (const id of only) {
         for (const anchor of spec.advancedCards) await expect(body.locator(`#${anchor}`), anchor).toHaveCount(mode === "advanced" || !spec.simpleCards.length ? 1 : 0);
         if (id === "usage") {
           const anchors = body.locator("[data-settings-page-body] > div[id]");
-          const expected = mode === "advanced"
-            ? ["usage-heading", "usage-learning-heading", "memory-limit-heading", "spend-limit-heading", "usage-by-routine-heading", "plan-usage-heading"]
-            : ["usage-heading", "spend-limit-heading", "usage-by-routine-heading", "plan-usage-heading"];
+          const expected = ["usage-heading", "usage-learning-heading", "memory-limit-heading", "spend-limit-heading", "usage-by-routine-heading", "plan-usage-heading"];
           await expect(anchors).toHaveCount(expected.length);
           expect(await anchors.evaluateAll((nodes) => nodes.map((node) => node.id))).toEqual(expected);
         }
-        if (mode === "simple" && spec.simpleCards.length && spec.advancedCards.length) await expect(body.locator("[data-settings-page-body] [data-set-in-advanced]:visible")).toHaveCount(1);
+        if (mode === "simple" && spec.simpleCards.length && spec.advancedCards.length) await expect(body.locator("[data-settings-page-body] [data-settings-more]:visible")).toHaveCount(1);
         if (id === "computer" || id === "companion") {
-          await expect(body.locator("[data-settings-page-body] [data-set-in-advanced]")).toHaveCount(mode === "simple" && spec.advancedCards.length ? 1 : 0);
+          await expect(body.locator("[data-settings-page-body] [data-settings-more]")).toHaveCount(mode === "simple" && spec.advancedCards.length ? 1 : 0);
           expect(await page.evaluate(() => localStorage.getItem("murage.settings.mode"))).not.toBe(mode === "simple" ? "advanced" : "simple");
         }
         if (id === "computer" && mode === "advanced") await expect(dialog(page).locator("[data-selected=true]")).toContainText("Shared");
         if (id === "channels") await expect(dialog(page).locator("ol [aria-current=page]")).toHaveText("Messaging apps");
         if (id === "connections") { await expect(dialog(page).getByText("Pick an app below to connect it.")).toBeVisible(); await expect(dialog(page).getByText("Add the key here")).toHaveCount(0); }
         if (size.w === 390) {
-          // Phone shell (locked mockup): Search and one page selector side by side, no strip of chips hiding Search.
+          // Phone shell (locked mockup): Search in the header and one page selector, no strip of chips hiding Search.
           const nav = dialog(page).getByRole("navigation", { name: "Settings sections" });
           const select = nav.getByRole("combobox", { name: "Settings page", exact: true });
           await expect(select).toBeVisible();
-          await expect(nav.locator("#settings-search")).toBeInViewport();
+          await expect(dialog(page).locator("header #settings-search")).toBeInViewport();
           expect(await select.evaluate((node) => (node as HTMLSelectElement).selectedOptions[0]?.textContent?.length ?? 0)).toBeGreaterThan(0);
           await expect(nav.locator("[data-settings-section]:visible")).toHaveCount(0);
         }
@@ -392,9 +390,8 @@ if (only.includes("connections")) {
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Close connected apps" })).toHaveCount(0);
     await expect(apps.getByText("Work", { exact: true })).toBeVisible();
-    const views = apps.getByRole("group", { name: "Connected apps view", exact: true });
-    await expect(views.getByRole("button", { name: "Refresh connections" })).toBeVisible();
-    await views.getByRole("tab", { name: "Marketplace", exact: true }).focus();
+    await expect(apps.getByRole("button", { name: "Check all now", exact: true })).toBeVisible();
+    await apps.getByRole("tab", { name: "All", exact: true }).focus();
     await page.keyboard.press("ArrowRight");
     const connected = apps.getByRole("tab", { name: /^Connected/ });
     await expect(connected).toBeFocused();
@@ -402,8 +399,12 @@ if (only.includes("connections")) {
     const panelId = await connected.getAttribute("aria-controls");
     await expect(apps.locator(`[id="${panelId}"]`)).toBeVisible();
     await page.keyboard.press("Home");
-    await expect(apps.getByRole("tab", { name: "Marketplace", exact: true })).toBeFocused();
+    await expect(apps.getByRole("tab", { name: "All", exact: true })).toBeFocused();
     await page.keyboard.press("End");
+    await expect(apps.getByRole("tab", { name: "Not connected" })).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(apps.getByRole("tab", { name: /^Needs you/ })).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
     await expect(connected).toBeFocused();
     const deleted = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/api/connectors/gmail/accounts/gmail-work"));
     page.once("dialog", (confirmation) => confirmation.accept());
@@ -411,7 +412,7 @@ if (only.includes("connections")) {
     await deleted;
     await expect(apps.getByText("Work", { exact: true })).toHaveCount(0);
     await expect(apps.getByText("Personal", { exact: true })).toBeVisible();
-    await apps.getByRole("tab", { name: "Marketplace", exact: true }).click();
+    await apps.getByRole("tab", { name: "All", exact: true }).click();
     await expect(apps.getByText("Work", { exact: true })).toHaveCount(0);
     await expect(apps.getByText("Personal", { exact: true })).toBeVisible();
     await tools.getByRole("button", { name: "Actions for fixture-tool" }).click();
@@ -846,7 +847,7 @@ if (only.includes("companion")) {
   const PHONE: Record<string, { patch: Record<string, unknown>; cap: number; controls: string[] }> = {
     P1: { patch: {}, cap: 110, controls: ["Turn on", "How this works"] },
     P3: { patch: { enabled: true, browser: { scheme: "http", host: "100.64.0.7", port: 4317 }, remoteAccess: { on: false, desired: false, url: null, available: true, reason: "no-certificates", problem: null } }, cap: 190, controls: ["Open Tailscale settings"] },
-    P4: { patch: { enabled: true, browser: { scheme: "https", host: "murage-box.tail0a1b.ts.net", port: 443 }, remoteAccess: { on: true, desired: true, url: "https://murage-box.tail0a1b.ts.net", available: true, reason: null, problem: null }, devices: [{ id: "d1", name: "Ada's phone", createdAt: Date.now() - 3600_000, lastSeenAt: Date.now() - 60_000, cloudDesktopAccess: false }], lanPairing: { on: true, chosen: true, mode: "loopback", unencrypted: true, note: null } }, cap: 200, controls: ["Copy address", "Revoke", "Turn off", "Computer view access"] },
+    P4: { patch: { enabled: true, browser: { scheme: "https", host: "murage-box.tail0a1b.ts.net", port: 443 }, remoteAccess: { on: true, desired: true, url: "https://murage-box.tail0a1b.ts.net", available: true, reason: null, problem: null }, devices: [{ id: "d1", name: "Ada's phone", createdAt: Date.now() - 3600_000, lastSeenAt: Date.now() - 60_000, cloudDesktopAccess: false }], lanPairing: { on: true, chosen: true, mode: "loopback", unencrypted: true, note: null } }, cap: 200, controls: ["Copy address", "Remove Ada's phone", "Turn off", "Computer view access"] },
   };
   for (const [name, fixture] of Object.entries(PHONE)) {
     test(`phone ${name} in Simple: word cap, no banned word, no long block, honest value markers`, async ({ page }) => {
@@ -928,13 +929,34 @@ if (only.includes("channels")) {
     for (const app of ["Slack", "Discord", "WhatsApp"]) await expect(body.getByRole("button", { name: `Set up ${app}` })).toHaveCount(0);
     for (const button of await body.getByRole("button", { name: "How this works" }).all()) await expect(button).toHaveAttribute("aria-expanded", "true");
   });
+  test("a Messaging link keeps focus on its one Advanced row when Telegram finishes loading", async ({ page }) => {
+    await mount(page, "simple");
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/telegram/status", async route => { await ready; await route.fallback(); });
+    await page.evaluate(() => (window as unknown as { __settings: { open: (s: string, a: string) => void } }).__settings.open("messaging", "slack-app-setup-heading"));
+    const body = dialog(page);
+    const link = body.locator('[data-setting-control="slack-app-setup-heading"]');
+    try { await expect(link).toBeFocused(); } finally { release(); }
+    await expect(body.locator("#telegram-settings-title [role=status]")).toHaveText("Not set up");
+    expect(await link.evaluate(element => document.activeElement === element)).toBe(true);
+    await expect(body.locator("#discord-app-setup-heading")).toHaveCount(0);
+    await expect(body.locator("#whatsapp-allow-heading, #whatsapp-groups-heading")).toHaveCount(2);
+    await expect(body.locator("#advanced-mode-heading")).not.toBeChecked();
+  });
   test("S5: a Telegram draft and an open Setup area survive Simple to Advanced and back", async ({ page }) => {
     await mount(page, "simple");
     await openSection(page, "channels");
     const token = dialog(page).getByRole("textbox", { name: "Bot token" });
     await token.fill("123456:draft");
     await dialog(page).getByRole("button", { name: "Set up Slack" }).click();
-    await dialog(page).locator("[data-set-in-advanced]:visible").first().getByRole("button").click();
+    const more = dialog(page).locator("[data-settings-more]");
+    await more.click();
+    await expect(dialog(page).locator("#discord-app-setup-heading")).toBeVisible();
+    await expect(dialog(page).locator("#advanced-mode-heading")).not.toBeChecked();
+    await more.click();
+    await expect(dialog(page).locator("#discord-app-setup-heading")).toHaveCount(0);
+    await dialog(page).locator("#advanced-mode-heading").click();
     await expect(dialog(page).getByRole("button", { name: "Set up Slack" })).toHaveCount(0);
     await expect(dialog(page).getByRole("textbox", { name: "Bot token" }).first()).toHaveValue("123456:draft");
   });

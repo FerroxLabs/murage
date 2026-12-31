@@ -236,7 +236,7 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
           // "two-send-stop": the owner presses Stop (the real route, from the test) while the second send waits; the close begins once its row is marked
           if(arm('two-send-stop')){
             fs.writeFileSync(path.join(dir,'${INSTANCE}-two-second-waiting'),threadId);
-            while(!sendStore.pending(threadId).some(r=>r.status==='sending'&&r.stopped))await new Promise(resolve=>setTimeout(resolve,5));
+            while(!sendStore.pending(threadId).some(r=>(r.status==='sending'||r.status==='refused')&&r.stopped))await new Promise(resolve=>setTimeout(resolve,5));
             console.warn('[fixture] the owner pressed Stop while the second send waited');
           }
           keepThrows=twoSend==='keep';
@@ -463,12 +463,12 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
       .toEqual({ second: SECOND_SAVED, ownerLines: 1, handedAfterRestart: 2, replies: 2, failureRows: [] });
   }, 240_000);
 
-  it("SERVER-RESTART-TWO-SEND-STOPPED: the same two sends, the owner pressing Stop while the second waits: the second is decided during the close but keeps today's 503 notRecorded, never the saved 202 (the next start holds a stopped row as a refused chip and never runs it)", async () => {
+  it("SERVER-RESTART-TWO-SEND-STOPPED: the same two sends, the owner pressing Stop while the second waits: the second is held at the press and answered 202 as every held message is, never as saved for the restart, and the next start never runs it", async () => {
     // MAIN-RULING q1025-lateseal (B): the S-e condition is !dispatched AND not stopped AND sealed (send-store markStopped; recover refuses it notConfirmed).
     // 6b08086c00: the second send is answered 202 savedForRestart, though the next server never runs it.
     const result = await twoSendsAsServerCloses("Server restart two sends stopped", "two-send-keep-throws", {}, true);
     expect({ second: result.second, forced: result.forced.filter(line => line.startsWith("[fixture] the owner pressed Stop")), ownerLines: result.ownerLines, handedAfterRestart: result.handedAfterRestart }, JSON.stringify(result))
-      .toEqual({ second: { status: 503, queued: false, noticeCode: "notRecorded" }, forced: ["[fixture] the owner pressed Stop while the second send waited"], ownerLines: 0, handedAfterRestart: 1 });
+      .toEqual({ second: { status: 202, queued: true, noticeCode: undefined }, forced: ["[fixture] the owner pressed Stop while the second send waited"], ownerLines: 0, handedAfterRestart: 1 });
   }, 240_000);
 
   it("SERVER-RESTART-DISPATCHED-SEALED: a send already marked dispatched whose start meets the sealed messages.db keeps today's refusal (503 notRecorded), never the saved 202, and the next server does not run it", async () => {

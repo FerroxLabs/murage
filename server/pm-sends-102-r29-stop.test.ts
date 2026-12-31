@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { initializeSendAttempts } from "./send-attempt-state.ts";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { pendingItem, sendStore } from "./send-store.ts";
 import { drainSteeredMessages, type SteerStore } from "./steer-queue.ts";
@@ -41,6 +42,28 @@ const TYPED = 1_700_000_000_000;
 const waiting = (text: string, sendId: string, at = TYPED) => sendStore.accept({ kind: "bot", ownerId: "bot-1", threadId: "t1", text, sendId, fingerprint: sendFingerprint(text), status: "queued", now: at });
 
 describe("bug A: a stopped conversation's waiting messages are held by a restart", () => {
+  it.each([false, true])("a crash after linking Send again holds it only before release of its first write (released=%s)", released => {
+    initializeSendAttempts(sendStore.database());
+    const text = "summarize the report";
+    waiting(text, "s1");
+    sendStore.markStopped("t1");
+    start();
+    sendStore.recover();
+    const [held] = sendStore.pending("t1");
+    const replacement = sendStore.accept({ kind: "bot", ownerId: "bot-1", threadId: "t1", text, sendId: "s1", fingerprint: sendFingerprint(text),
+      resend: true, actionId: "press-1", stopGen: pendingItem(held!).stopGen! });
+    expect(replacement.kind).toBe("new");
+    const { seq } = replacement.row;
+    expect(sendStore.markDispatched(seq)).toBe(true);
+    const [key] = sendStore.bindBatch([seq], "turn", "engine");
+    sendStore.settle(seq, "started", "line");
+    if (released) sendStore.attempts()!.releaseWrite(key!, sendStore.attemptFor(replacement.row)!.revision, 1);
+    start();
+    expect(sendStore.recover().requeued).toEqual([]);
+    if (released) expect(sendStore.bySeq(seq)!.text).toBe("");
+    expect(sendStore.pending("t1").map(row => [row.status, row.text])).toEqual(released ? [] : [["refused", text]]);
+  });
+
   it("stop, then restart: nothing runs, the row is held (Send again / Dismiss, the not-sure copy) at its typed time; Send again runs it once", () => {
     waiting("summarize the report", "s1");
     sendStore.markStopped("t1");                                                       // the owner pressed Stop
@@ -59,6 +82,7 @@ describe("bug A: a stopped conversation's waiting messages are held by a restart
     drain(bot);
     drain(bot);
     expect(bot.runs).toEqual(["summarize the report"]);
+    expect(sendStore.pending("t1")).toEqual([]);
   });
   it("stop, then restart, then Dismiss: the held row is dropped and never runs", () => {
     waiting("draft the email", "s2");
