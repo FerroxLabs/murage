@@ -20,6 +20,7 @@ const api = async (path: string, body?: unknown) => {
 };
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    process.env.VITEST = 'true';
     process.env.NODE_ENV = 'test';
     globalThis[Symbol.for('murage.hostPower.testUnwrapped')] = true;
     const fs = await import('node:fs'); const path = await import('node:path');

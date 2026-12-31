@@ -69,6 +69,15 @@ const send = async (bot: Bot, steps: object[]) => {
   writeFileSync(join(home, "script.json"), JSON.stringify(steps));
   await must("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "go" });
 };
+/** Open turns never become idle. Wait for the activity or approval event before inspecting the page. */
+async function sendOpen(bot: Bot, steps: object[], kind: "activity" | "options") {
+  const stream = await openSse(`${base}/api/events`, headers);
+  try {
+    await stream.until(frame => frame.kind === "hello");
+    await send(bot, steps);
+    await stream.until(frame => frame.kind === "message" && frame.threadId === bot.threadId && frame.message?.kind === kind);
+  } finally { stream.close(); }
+}
 const idle = (bot: Bot) => expect.poll(async () => (await must("GET", `/api/bots/${bot.id}`)).bot.busy, { timeout: 60_000, interval: 100 }).toBeFalsy();
 /** The rows of a turn that makes these calls. */
 const run = async (bot: Bot, calls: Call[]) => {
@@ -126,9 +135,13 @@ describe("step details, on the real server", () => {
     // its words stand in a file beside the data folder and not in config.json, which the scans below read too
     const codexCli = join(home, "codex.mjs");
     writeFileSync(codexCli, `#!/usr/bin/env node\nObject.assign(process.env, ${JSON.stringify({ FAKE_CODEX_COMMAND: COMMAND, FAKE_CODEX_OUTPUT: RESULT })});\nawait import(${JSON.stringify(pathToFileURL(join(SERVER, "testing", "fake-codex-app-server.ts")).href)});\n`);
-    for (const file of [cli, codexCli, claudeCli]) chmodSync(file, 0o755);
+    const recorded = join(home, "recorded.mjs");
+    writeFileSync(recorded, `#!/usr/bin/env node\nimport { readFileSync } from "node:fs"; process.env.FAKE_CODEX_TOOLS = readFileSync(${JSON.stringify(join(home, "recorded.json"))}, "utf8");\nawait import(${JSON.stringify(pathToFileURL(join(SERVER, "testing", "fake-codex-app-server.ts")).href)});\n`);
+    writeFileSync(join(home, "recorded.json"), "[]");
+    for (const file of [cli, codexCli, claudeCli, recorded]) chmodSync(file, 0o755);
     writeFileSync(join(data(), "config.json"), JSON.stringify({ defaultModel: { instanceId: "fixture", model: "fake-acp-model" },
       instances: { fixture: { driver: "fuigoAgent", config: { cli, fullAuto: false }, environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_MCP_READY: "1", FAKE_ACP_SCRIPT_FILE: join(home, "script.json") } },
+        recorded: { driver: "codex", config: { cli: recorded, fullAuto: true } },
         codex: { driver: "codex", config: { cli: codexCli, fullAuto: false } },
         claude: { driver: "claudeAgent", config: { cli: claudeCli }, environment: { FAKE_CLAUDE_PERM_ANY_LINE: "1", FAKE_CLAUDE_PERM_STEPS_FILE: join(home, "claude-steps.json") } } } }));
     // three things of the running server a test can't reach from outside: how often one step reads the forgotten phrases, a conversation that
@@ -184,6 +197,116 @@ describe("step details, on the real server", () => {
   }, 90_000);
   afterAll(async () => { await stop("SIGKILL"); await removeTempDir(home); });
 
+  it("keeps only checked first-line claims in the owner detail and label, never in the page or log", async () => {
+    const bot = await newBot("Claims"), other = await newBot("Outside");
+    const prefix = "Find <b>orders</b> ", text = prefix + "字".repeat(200 - prefix.length);
+    const [row, file] = await run(bot, [
+      { ...LS, input: { command: "ls notes", description: `\u202eFind <b>or\tders</b> ${"字".repeat(185)}\nextra line` } },
+      { title: "Read", kind: "read", input: { file_path: "shop/pages/order.js" } },
+    ]);
+    const claims = await labels(bot, [row, file]);
+    expect.soft(claims).toMatchObject({ status: 200, cache: "no-store", body: {
+      [row.id]: { action: "purpose", text }, [file.id]: { action: "read", text: "order.js", folder: "shop/pages" },
+    } });
+    expect.soft((await detail(bot, row)).body.purpose).toBe(text);
+    expect(JSON.stringify(claims.body)).not.toMatch(/ls notes|extra line|a\.md/);
+    expect(JSON.stringify(await page(bot))).not.toContain("Find <b>");
+    expect(holding("Find <b>")).toEqual([]);
+    expect(JSON.stringify((await labels(other, [row])).body)).not.toContain("Find <b>");
+    expect((await labels(bot, [row], {})).status).toBeGreaterThanOrEqual(401);
+    writeFileSync(join(home, "shared"), bot.threadId);
+    try { expect((await labels(bot, [row])).status).toBe(404); }
+    finally { writeFileSync(join(home, "shared"), ""); }
+    await must("DELETE", `/api/bots/${bot.id}`);
+    expect((await labels(bot, [row])).status).toBe(404);
+  });
+
+  it("names the running command and clears the pending and completed words on Forget", async () => {
+    const bot = await newBot("Running");
+    await must("POST", "/api/memory/action", { action: "configure", mode: "active" });
+    const { record } = await must("POST", "/api/memory/action", { action: "remember", actionId: "steps-note", text: "Orders go to the shop." });
+    const [first] = await run(bot, [{ ...LS, input: { command: "npm install" } }]);
+    await sendOpen(bot, script([{ ...LS, input: { command: "npm test", description: "Test orders" }, open: true }], []), "activity");
+    await expect.poll(async () => (await rows(bot)).length).toBe(2);
+    const last = (await rows(bot))[1];
+    try {
+      expect.soft((await labels(bot, [first, last])).body).toMatchObject({ [first.id]: { action: "install" }, [last.id]: { action: "purpose", text: "Test orders" } });
+      await must("POST", "/api/memory/action", { action: "forget", kind: "record", id: record.id });
+      expect.soft((await labels(bot, [first, last])).body).toEqual({ [first.id]: { action: "cleared" }, [last.id]: { action: "cleared" } });
+      expect((await detail(bot, first)).status).toBe(404);
+    } finally { await must("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }); await idle(bot); }
+  });
+
+  it("links only the waiting command to the existing approval when two run together", async () => {
+    const bot = await newBot("Together");
+    await must("PATCH", `/api/bots/${bot.id}`, { autoApprove: false });
+    const [ask, other] = script([{ ...LS, input: { command: "rm shop/tmp/a.txt", description: "Delete the old test orders" }, open: true },
+      { ...LS, input: { command: "npm test" }, open: true }], []);
+    await sendOpen(bot, [ask!, { ...other, at: 15 }, { at: 80, request: { id: 9400, method: "session/request_permission",
+      params: { toolCall: (ask as any).update, options: [{ optionId: "once", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } } }], "options");
+    try {
+      const card = async () => (await page(bot)).messages.find((m: any) => m.kind === "options" && (m.card?.requestHandle || m.card?.requestId));
+      await expect.poll(card).toBeTruthy();
+      const made = await rows(bot), got = (await labels(bot, made)).body;
+      expect(got[made[0].id].reviewMessageId).toBe((await card())!.id);
+      expect(got[made[1].id]).toEqual({ action: "test" });
+    } finally { await must("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }); await idle(bot); }
+  });
+
+  it("masks the entire step when its claim, command, file or result holds protected words", async () => {
+    const bot = await newBot("Masked");
+    const db = new DatabaseSync(join(data(), "messages.db"));
+    try { noteForgottenPhrases(db, bot.id, ["violet fern"]); } finally { db.close(); }
+    const made = await run(bot, [
+      LS, { ...LS, input: { command: "ls", description: "Count violet fern leaves" } },
+      { ...LS, input: { command: "ls", description: "Look " + TOKEN } },
+      { ...LS, input: { command: "echo " + KEY, description: "Echo leaves" } },
+      { title: "Read", input: { file_path: KEY } }, { ...LS, output: KEY },
+    ]);
+    expect.soft((await labels(bot, made)).body).toEqual({ [made[0].id]: { action: "list" } });
+    for (const row of made.slice(1)) expect.soft((await detail(bot, row)).status).toBe(404);
+  });
+
+  it("uses only safe command subjects, never header, environment, query or password arguments", async () => {
+    const bot = await newBot("Names");
+    const commands = ["npm run dev", "npm test", "git status", "sort a | uniq | wc", "./tidy-orders.sh", "grep -n error logs/site.log",
+      "curl http://localhost:3000/orders", "curl -H 'X-Name: hide-me' example.org", "NOTE=hide-me pdftotext input.pdf", "curl https://example.org/?q=hide-me", "python -c 'hide-me'",
+      "NAME=folder/hide-me", "https://example.org/hide-me", "curl|cat/hide-me", 'NAME="red blue" curl', "cat /lib/order.js"];
+    const made = await run(bot, commands.map(command => ({ ...LS, input: { command }, output: "one\ntwo\nthree" })));
+    const got = (await labels(bot, made)).body;
+    expect(made.map(row => got?.[row.id])).toEqual([
+      { action: "start", hint: "npm run dev" }, { action: "test" }, { action: "changes" }, { action: "pipeline", text: "sort", n: 2 },
+      { action: "script", text: "tidy-orders.sh" }, { action: "searchFile", text: "site.log", lines: 3 },
+      { action: "request", text: "localhost:3000" }, { action: "program", text: "curl" }, { action: "program", text: "pdftotext" },
+      { action: "program", text: "curl" }, { action: "program", text: "python" },
+      undefined, undefined, { action: "program", text: "curl" }, { action: "program", text: "curl" },
+      { action: "read", text: "order.js", folder: "/lib" },
+    ]);
+  });
+
+  it("reads a captured Codex execution and gives a captured unstamped Hermes call no detail", async () => {
+    const dir = join(SERVER, "testing/fixtures");
+    const frames = readFileSync(join(dir, "hermes-0.22.2-tool-identity-s0b/codex-frames.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).filter(frame => frame.direction === "stdout").map(frame => JSON.parse(frame.line));
+    const item = (method: string) => frames.find(frame => frame.method === method && frame.params.item.type === "commandExecution").params.item;
+    const bot = await newBot("Recorded");
+    const updates = JSON.parse(readFileSync(join(dir, "hermes-0.22.2-tool-identity/tool-frames.json"), "utf8"))
+      .filter((entry: any) => entry.scenario === "terminal" && entry.frame.method === "session/update").map((entry: any) => entry.frame.params.update);
+    const start = updates.find((update: any) => update.sessionUpdate === "tool_call");
+    await send(bot, [...updates.filter((u: any) => u.toolCallId === start.toolCallId).map((update: any) => ({ at: 0, update })), { at: 0, result: { stopReason: "end_turn" } }]);
+    await idle(bot);
+    await expect.poll(async () => (await rows(bot)).length).toBe(1);
+    expect((await detail(bot, (await rows(bot))[0])).status).toBe(404);
+    await must("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "recorded", model: "gpt-5.5" } });
+    const tools = [{ kind: "item", id: item("item/started").id, item: item("item/started"), end: item("item/completed") }];
+    writeFileSync(join(home, "recorded.json"), JSON.stringify(tools));
+    await must("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "go" });
+    await idle(bot);
+    await expect.poll(async () => (await rows(bot)).length).toBe(2);
+    const row = (await rows(bot))[1];
+    expect((await labels(bot, [row])).body).toEqual({ [row.id]: { action: "program", text: "printf" } });
+  });
+
   it("keeps the named fields of a known kind, and the row itself only says that there is something", async () => {
     const bot = await newBot("Kinds");
     const got = await run(bot, [
@@ -202,7 +325,7 @@ describe("step details, on the real server", () => {
       { kind: "search", tool: "Grep", request: [{ label: "words", value: { text: "price" } }, { label: "folder", value: { text: "/work" } }], result: { text: "brief.md:3" } },
       { kind: "webPage", tool: "WebFetch", request: [{ label: "page", value: { text: "https://example.com/tides" } }], result: { text: "High 06:12" } },
       { kind: "write", tool: "Write", request: [{ label: "file", value: { text: "/work/out.md" } }, { label: "text", value: { text: "done" } }] },
-      { kind: "command", tool: "Bash", request: [{ label: "command", value: { text: "ls notes" } }], result: { text: "a.md\nb.md" } },
+      { kind: "command", tool: "Bash", request: [{ label: "command", commandString: true, value: { text: "ls notes" } }], result: { text: "a.md\nb.md" } },
     ]);
   }, 90_000);
 
@@ -248,7 +371,7 @@ describe("step details, on the real server", () => {
   it("reads a call the engine wraps by the tool inside", async () => {
     const bot = await newBot("Wrapped");
     const [row] = await run(bot, [{ title: "use_tool", name: "use_tool", input: { variant: "UseTool", tool_name: "run_terminal_cmd", tool_input: { command: "ls notes", timeout_ms: 1 } }, output: "a.md" }]);
-    expect((await detail(bot, row)).body).toEqual({ kind: "command", tool: "run_terminal_cmd", request: [{ label: "command", value: { text: "ls notes" } }], result: { text: "a.md" } });
+    expect((await detail(bot, row)).body).toEqual({ kind: "command", tool: "run_terminal_cmd", request: [{ label: "command", commandString: true, value: { text: "ls notes" } }], result: { text: "a.md" } });
   }, 90_000);
 
   it("keeps nothing of a step with a bare long token or a password behind a command's own short flag", async () => {
@@ -345,7 +468,7 @@ describe("step details, on the real server", () => {
     expect(readFileSync(join(home, "lookups"), "utf8")).toBe("x");
     // an answer too long to check is not held at all, and the step still says that there was one; a call that long has no detail
     const [long, huge] = await run(bot, [{ ...LS, output: "a b\n".repeat(100_000) }, { ...LS, input: { command: "ls notes", other: "a b\n".repeat(600_000) } }]);
-    expect((await detail(bot, long)).body).toEqual({ kind: "command", tool: "Bash", request: [{ label: "command", value: { text: "ls notes" } }], tooLong: true });
+    expect((await detail(bot, long)).body).toEqual({ kind: "command", tool: "Bash", request: [{ label: "command", commandString: true, value: { text: "ls notes" } }], tooLong: true });
     expect([huge.tool.kept, (await detail(bot, huge)).status]).toEqual([undefined, 404]);
   }, 90_000);
 
@@ -584,18 +707,21 @@ describe("step details, on the real server", () => {
   ])("%s: what a step was asked and answered is nowhere on the disk, not after the turn, a restart, an export or a backup", async (engine, modelSelection, has) => {
     const bot = await newBot(`Disk ${engine}`);
     await must("PATCH", `/api/bots/${bot.id}`, { modelSelection });
-    writeFileSync(join(home, "script.json"), JSON.stringify(script(STEPS)));
-    writeFileSync(join(home, "claude-steps.json"), JSON.stringify({ messages: STEPS.map(({ title, input }) => [{ tool: title, input }]) }));
+    const purpose = "Find the otter drawings";
+    const withPurpose = [STEPS[0]!, { ...STEPS[1]!, input: { command: COMMAND, description: purpose } }];
+    writeFileSync(join(home, "script.json"), JSON.stringify(script(withPurpose)));
+    writeFileSync(join(home, "claude-steps.json"), JSON.stringify({ messages: withPurpose.map(({ title, input }) => [{ tool: title, input }]) }));
     await must("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_permission_tool__" });
     await expect.poll(async () => (await rows(bot)).filter((row) => row.tool.kept).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(has.file ? 2 : 1); await idle(bot);
     const read = JSON.stringify(await Promise.all((await rows(bot)).map(async (row) => (await detail(bot, row)).body)));
     expect([read.includes(FILE), read.includes(COMMAND), read.includes(RESULT)], "setup: the open step shows them").toEqual([has.file, true, has.result]);
-    const words = [FILE, RESULT];
+    const words = [FILE, RESULT, purpose];
     const nowhere = (when: string, dir = data()) => {
       for (const one of words) expect(holding(one, dir), `${one} ${when}`).toEqual([]);
       onlyInherited(COMMAND, when, dir);
       expect(holding("step-details", dir), when).toEqual([]);
     };
+    expect.soft(read.includes(purpose)).toBe(engine !== "Codex");
     nowhere("after the turn");
     const exported = await fetch(`${base}/api/threads/${bot.threadId}/export`, { headers });
     expect(exported.status, "setup: the export").toBe(200);
@@ -632,3 +758,6 @@ describe("step details, on the real server", () => {
     expect((await detail(bot, row)).status).toBe(404);
   }, 240_000);
 });
+
+const labels = (bot: Bot, list: { id: string }[], as = headers) =>
+  api("GET", `/api/threads/${bot.threadId}/step-labels?ids=${list.map(row => row.id).join(",")}`, undefined, as);

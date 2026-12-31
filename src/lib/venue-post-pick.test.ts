@@ -30,7 +30,7 @@ it("the pick rides BOTH send paths: the outbox delivery post and the direct post
   expect(store).toMatch(/api\(`\/api\/bots\/\$\{entry\.botId\}\/messages`[\s\S]{0,400}\.\.\.venuePostBody\(entry\)/);
   const send = store.slice(store.indexOf('case "send": {'), store.indexOf('case "sendGroup": {'));
   expect(send).toMatch(/const profile = stateRef\.current\.config\?\.profile;\n\s+const account = keptOwnerAccount\(profile\);/);
-  expect(send).toMatch(/\.\.\.venuePostBody\(action\),\n\s+\.\.\.\(action\.noSteer \? \{ noSteer: true, account \} : \{\}\),\n\s+\.\.\.\(action\.outboxDraft \? \{ draft: action\.outboxDraft, account: action\.draftOwner\?\.account \} : \{\}\)/);
+  expect(send).toMatch(/\.\.\.venuePostBody\(action\),\n\s+\.\.\.\(action\.noSteer \? \{ noSteer: true, account \} : \{\}\),\n\s+\.\.\.\(threadWrites\.levelPending\(threadId\) \? \{ account \} : \{\}\),\n\s+\.\.\.\(action\.outboxDraft \? \{ draft: action\.outboxDraft, account: action\.draftOwner\?\.account \} : \{\}\)/);
   expect(store).toMatch(/JSON\.stringify\(\{ text: action\.text, replyToId: action\.replyToId, threadId, sendId, \.\.\.venuePostBody\(action\) \}\)/);
   const composer = readFileSync(join(import.meta.dirname, "../components/Composer.tsx"), "utf8");
   expect(composer.match(/\.\.\.pickFields,/g)?.length).toBe(2);

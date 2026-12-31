@@ -2,15 +2,20 @@
 // Evaluate the actual index.ts functions without starting its process-wide app.
 // Dependencies are injected at the S0 boundary; no second implementation of S4.
 // Production wiring owner: MAIN; fixture dependency owner: x3-restore.
+import { senderFields } from '../sender-subject-store.ts';
+import { requestChainSender } from '../room-requests.ts';
+import { database } from '../database.ts';
 import ts from 'typescript';
 import { readFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import { setRuntimeCredentialRoot } from '../../shared/runtime-credential-paths.ts';
 import { ShellSessionRegistry } from '../shell-session-state.ts';
 import {automaticSettlement} from '../skill-switch-settlement.ts';
 import { requestAutomationAncestry } from '../automation-ancestry.ts';
 import { foldCardChoices, foldCardQuestions } from '../../shared/questions.ts';
+import { pressOnly } from '../../shared/press-only.ts';
 export const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 export function wiring(names: string[], globals: Record<string, unknown> = {}) {
   const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -19,8 +24,8 @@ export function wiring(names: string[], globals: Record<string, unknown> = {}) {
     if (!node) throw new Error(`Missing production wiring: ${name}`);
     return node.getText(ast);
   }).join('\n');
-  const js = ts.transpileModule(`${bodies}\n;globalThis.result={${names.join(',')}};`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
-  const context = vm.createContext({ console, Date, Map, Set, Object, JSON, Promise, URL, automaticSettlement, autoAnsweredAsks: new Set<string>(),
+  const js = ts.transpileModule(`${bodies}\n;globalThis.result={${names.join(',')}};`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: globals.require ? ts.ModuleKind.CommonJS : ts.ModuleKind.None } }).outputText;
+  const context = vm.createContext({ console, Date, Map, Set, Object, JSON, Promise, URL, senderFields, requestChainSender, database, automaticSettlement, autoAnsweredAsks: new Set<string>(),
     internalTurnOwners: new Map(), decisionProvenance: new Map(), readApproval: () => undefined, setRuntimeCredentialRoot, randomUUID, realpathSync,
     shellSessions: new ShellSessionRegistry(),
     // The card-attention writer (approval-attention.ts) is a dependency too; a test that reaches it injects its own.
@@ -34,8 +39,10 @@ export function wiring(names: string[], globals: Record<string, unknown> = {}) {
     libraryProposalService: undefined,
     // cause22-E: the counted fold of a question card (shared/questions.ts), the real one, as index.ts imports it
     foldCardChoices, foldCardQuestions,
+    // the one list of cards that only a press answers, as index.ts imports it
+    pressOnly,
     highlevel: { host: { onLevelChange: async () => {} } }, requestAutomationAncestry, ...globals });
-  vm.runInContext(js, context);
+  vm.runInContext(js, context, { filename: fileURLToPath(new URL('../index.ts', import.meta.url)), importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
   return context.result as Record<string, (...args: any[]) => any>;
 }
 export const owner = { personId: 'workspace-owner', bindingId: 'local', revision: 1 };

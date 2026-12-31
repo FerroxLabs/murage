@@ -18,7 +18,7 @@ import type { MarkedTurnRow, OutsideMarkRow, OutsideSessionRow, OutsideStore, Se
 
 type Line =
   | ({ k: "open"; runId: string; threadId: string; instanceId: string; at: number } & Partial<SessionBinding>)
-  | { k: "seal"; runId: string }
+  | { k: "seal"; runId: string; alarmsV2?: string[] }
   | { k: "mark"; row: OutsideMarkRow }
   | { k: "clear"; threadId: string }
   | { k: "session"; row: OutsideSessionRow }
@@ -30,7 +30,7 @@ type Line =
 
 /** What the last replay saw on disk: the file's byte length, and how many trailing bytes follow its last "\n" (a torn write). */
 type TailMeta = { expectedBytes: number; tornTailBytes: number };
-type Replayed = ReturnType<OutsideStore["load"]> & { registry: RegistryEntry[]; meta: TailMeta };
+type Replayed = ReturnType<OutsideStore["load"]> & { alarmsV2?: string[]; registry: RegistryEntry[]; meta: TailMeta };
 
 /** Test-only seams (defaults are the real calls). */
 export type OutsideStoreSeams = {
@@ -91,7 +91,8 @@ function replay(path: string): Replayed {
   const meta: TailMeta = { expectedBytes: buffer.length, tornTailBytes: buffer.length - complete };
   const lines = buffer.subarray(0, complete).toString("utf8").split("\n");
   lines.pop();
-  lines.forEach((text) => {
+  let alarmsV2: string[] | undefined;
+  lines.forEach((text, index) => {
     let line: Line;
     try {
       line = JSON.parse(text) as Line;
@@ -113,6 +114,7 @@ function replay(path: string): Replayed {
         break;
       }
       case "seal": {
+        if (index === lines.length - 1 && !meta.tornTailBytes && Array.isArray(line.alarmsV2) && line.alarmsV2.every(s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s))) alarmsV2 = line.alarmsV2;
         for (const slot of openIndex.get(line.runId) ?? []) openSlots[slot] = undefined;
         openIndex.delete(line.runId);
         break;
@@ -148,11 +150,11 @@ function replay(path: string): Replayed {
     if (row) sessions.set(key, { ...row, edits: [...set] });
   }
   const opens = openSlots.filter((open): open is NonNullable<typeof open> => open !== undefined);
-  return { marks: [...marks.values()], sessions: [...sessions.values()], markedTurns, opens, registry: [...registry.values()], ownWrites: [...ownWrites], meta, ...(outsideSince !== undefined ? { outsideSince } : {}) };
+  return { ...(alarmsV2 ? { alarmsV2 } : {}), marks: [...marks.values()], sessions: [...sessions.values()], markedTurns, opens, registry: [...registry.values()], ownWrites: [...ownWrites], meta, ...(outsideSince !== undefined ? { outsideSince } : {}) };
 }
 
 /** The store over one file. Writes throw on a disk error; external-marks.ts keeps the in-memory state then (over-marks only). */
-export function fileOutsideStore(path: string, seams: OutsideStoreSeams = {}): OutsideStore {
+export function fileOutsideStore(path: string, seams: OutsideStoreSeams = {}, alarms?: { load(proof?: string[]): void; seal(): string[] | undefined }): OutsideStore {
   const fsyncFd = seams.fsync ?? fsyncSync;
   const dirSync = seams.dirSync ?? ((target: string) => syncParentDirectoryStatus(target));
   const platform = seams.platform ?? process.platform;
@@ -273,18 +275,19 @@ export function fileOutsideStore(path: string, seams: OutsideStoreSeams = {}): O
       published = false;
       const before = statOf(path);
       const replayed = readJournal();
-      const { registry: _registry, meta: _meta, ...rest } = replayed;
+      const { registry: _registry, meta: _meta, alarmsV2, ...rest } = replayed;
       if (isReadOnly()) return rest;
       // barrier #1: mend the tail, fsync, and PROBE the directory sync (it decides whether a rename may ever happen)
       try { barrier(); } catch (error) { regCache = undefined; noteStoreFailure(); throw error; }
       compact(replayed, before);
+      alarms?.load(alarmsV2);
       return rest;
     },
     openTurn: (threadId, instanceId, at, runId, binding) => {
       noteOutsideStoreWrite();
       flush((fd) => appendFileSync(fd, `${JSON.stringify({ k: "open", runId, threadId, instanceId, at, ...binding })}\n`));
     },
-    seal: (runId) => { noteOutsideStoreWrite(true); flush(); append({ k: "seal", runId }); },
+    seal: (runId) => { noteOutsideStoreWrite(true); flush(); append({ k: "seal", runId, alarmsV2: alarms?.seal() }); },
     loadRegistry: () => {
       if (!regCache) readJournal();
       return structuredClone([...regCache!.values()]);

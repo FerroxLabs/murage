@@ -211,11 +211,13 @@ it("checks mentions only visible on the final serialized JSON line and preserves
 });
 
 it("only an attachment with a real path is protected from Forget", () => {
-  const mask = (line: string) => messageDb.forgetInLine(line, text => wordSpans(text, ["West"]), [{ name: "Atlas" }]);
+  const peers = [{ name: "Atlas" }];
+  const mask = (line: string) => messageDb.forgetInLine(line, text => wordSpans(text, ["West"]), peers);
   const path = '<attached-image name="sample" path="West @Atlas.png" />';
-  const text = 'West <attached-file note="West @Atlas_West" />\n<attached-image path="" note="West" />\n' + path;
-  const masked = '[forgotten] <attached-file note="[forgotten] ＠Atlas_[forgotten]" />\n<attached-image path="" note="[forgotten]" />\n' + path;
+  const text = '@Atlas_West West <attached-file note="West @Atlas_West" />\n<attached-image path="" note="West" />\n' + path;
+  const masked = '＠Atlas_[forgotten] [forgotten] <attached-file note="[forgotten] @Atlas_[forgotten]" />\n<attached-image path="" note="[forgotten]" />\n' + path;
   expect(mask(text)).toBe(masked);
+  expect(mentionedPeers(masked, peers)).toEqual([]);
   expect(mask(masked)).toBe(masked);
 });
 

@@ -532,6 +532,8 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
       "try { const db = openSqlite(workerData.file, { readOnly: true }); try { const row = db.prepare(${JSON.stringify(LOOKUP)}).get(workerData.path); parentPort.postMessage({ source: row && typeof row.source_repo === \"string\" && row.source_repo ? row.source_repo : null }); } finally { try { db.close(); } catch {} } }",
     ],
     "wal-transform.node-test.mjs": ["const db = new DatabaseSync(file); db.exec(\"PRAGMA journal_mode=WAL; CREATE TABLE t(x)\");"],
+    "brief-tracker.ts": ["this.db = openSqlite(join(dir, \"morning-brief.db\"));"],
+    "installation-owner-files.ts": ["const db = openSqlite(path);", "const reader = openSqlite(path,{readOnly:true});", "const db = openSqlite(join(directory,\"paths.sqlite\"), { readOnly: true });"],
     "web-document-budget.ts": ["this.db = openSqlite(path);"],
   };
   // MAIN-RULING :35287 (3), one reason each. Another file: index.ts (phone-calls.db), channels/delivery-ledger-store.ts (delivery-ledger.db),
@@ -539,7 +541,8 @@ it("R2-06: every connection that opens messages.db for writing installs the revi
   // memcore/legacy-v14.ts (memory-index.db; its messages.db purge runs on the caller's connection: database() with the triggers at door.ts, or
   // step-back.ts with the triggers), memory/set-aside.ts (the set-aside place file; messages.db read-only; the rows it moves are deleted on the caller's connection, database() with the triggers), skill-first-seen.ts (skill-first-seen.db),
   // web-document-budget.ts (its reservations file), project-updates.ts (the new projects.db of the pre-1.0.26 project copy, audited above).
-  for (const file of ["index.ts", "channels/delivery-ledger-store.ts", "drivers/acp/kiro.ts", "drivers/scoped-cli-home.ts", "memcore/index.ts",
+  // The morning brief has its own database. Archive inventory and paths use scratch databases in the private stage.
+  for (const file of ["brief-tracker.ts", "installation-owner-files.ts", "index.ts", "channels/delivery-ledger-store.ts", "drivers/acp/kiro.ts", "drivers/scoped-cli-home.ts", "memcore/index.ts",
     "memcore/legacy-v14.ts", "memory/set-aside.ts", "project-updates.ts", "skill-first-seen.ts", "web-document-budget.ts"]) otherFiles.add(file);
   // In memory only (":memory:"): io-meter.ts, sentinel/io-meter.ts, read-only-start.ts, memory/checkpoint-schema.ts, memory/recall-view-schema.ts,
   // memory/session-proof-schema.ts, memcore/membench/hard-gate.ts, decision-wiring/round3-fixture.ts, channels/delivery-kill-child.fixture.ts.

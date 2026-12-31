@@ -115,7 +115,7 @@ describe("phone authority wiring in server/index.ts", () => {
     // q1026-busyresendfix 12fab26744: a busyFirst flag, from the same owner proof and never on a via line, sits between them; the pick stays last of the
     // owner-proof fields. fenceg1 09b961e78c (busy resend Forget check, MAIN-RULING :34022/:34051): the resend's Forget guard follows the pick; it is a
     // server-made check and carries no ownerActs or typedStop.
-    expect(source).toContain("...(viaStanding ? { ownerActs: false, ...viaStanding } : { typedStop: body.noSteer !== true && body.typedStop !== false, ownerActs: mayApprove(req, url) }),\n        ...(!ownerResend && !viaStanding && isOwnerOrigin(origin) && mayApprove(req, url) ? { busyFirst: true } : {}), ...(!ownerResend && isOwnerOrigin(origin) ? { signInFirst: true } : {}), ...(pick ?? {}), ...(resendGuard ? { guard: resendGuard } : {}) });");
+    expect(source).toContain("...(viaStanding ? { ownerActs: false, ...viaStanding } : { typedStop: body.noSteer !== true && body.typedStop !== false, ownerActs: mayApprove(req, url) }),\n        ...(!ownerResend && !viaStanding && isOwnerOrigin(origin) && mayApprove(req, url) ? { busyFirst: true } : {}), ...(!ownerResend && isOwnerOrigin(origin) ? { signInFirst: true } : {}), ...(pick ?? {}), ...(resendGuard ? { guard: resendGuard } : {}), press });");
     expect(source).toContain("resendGuard = resendNoteGuard(threadId, body.resendNote, bot.id, found.source.id, viewer);");
     expect(source).toContain("function parsePostPick(raw: unknown, quote: unknown): { postTo: PostTo; quoteMessageId?: string } | undefined {");
     expect(countOf("...(pick ?? {})")).toBe(1);
@@ -131,15 +131,16 @@ describe("phone authority wiring in server/index.ts", () => {
     expect(begin).toBeGreaterThan(-1);
     expect(start.indexOf('turn.phoneLocalPick = !providerRoute && (instance.customEndpoint === true || phoneLocalPick(instance.driverKind, model, instance.models));')).toBeGreaterThan(begin);
     expect(source).toContain("internalOwner.generation !== internalClaim.generation");
-    const provider = "aiProviderName(engine.driverKind, { model: engine.model, localPick: internalOwner.phoneLocalPick })";
+    expect(bodyOf("function phoneProviderForTurn(")).toContain("aiProviderName(engine.driverKind, { model: engine.model, localPick: turn.phoneLocalPick, nativeProvider })");
+    const provider = "phoneProviderForTurn(engine, internalOwner)";
     expect(source).toContain(`provider: JSON.stringify(${provider})`);
     expect(source).toContain(`provider: ${provider}`);
   });
 
   it("uses the original local pick for both quiet alarm checks", () => {
-    expect.soft(bodyOf("const phoneJobs: PhoneJobs")).toContain("localPick: turn.phoneLocalPick");
-    expect.soft(source).toContain("quietAlarmReview(ownTool, internalClaim, internalOwner.phoneLocalPick)");
-    expect.soft(bodyOf("function quietAlarmReview(")).toContain("aiProviderName(engine.driverKind, { model: engine.model, localPick })");
+    expect.soft(bodyOf("const phoneJobs: PhoneJobs")).toContain("providerId: phoneProviderForTurn(engine, turn).id");
+    expect.soft(source).toContain("quietAlarmReview(ownTool, internalClaim, internalOwner)");
+    expect.soft(bodyOf("function quietAlarmReview(")).toContain("provider: phoneProviderForTurn(engine, turn)");
   });
 
   it("S13: integrations.phoneJobs is assigned once, from phoneJobsIntegration, which first requires a live authority for the generation", () => {

@@ -10,11 +10,11 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFailed } from "vitest";
 
-import { registerPhoneFixture, PHONE_A, PHONE_B, LAPTOP, PHONE_C, ASKING_LINE, fixture, desktop, askDir, api, askEnv, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, offeredTo, finish, sendLine, TWO, typedParts, nextSendNumber, setDesktopSecret } from "./testing/phone-asking-device-fixture.ts";
+import { registerAskingDeviceFixture, PHONE_A, PHONE_B, LAPTOP, PHONE_C, ASKING_LINE, fixture, desktop, askDir, api, askEnv, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, offeredTo, finish, sendLine, TWO, typedParts, nextSendNumber, setDesktopSecret } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", () => {
-  registerPhoneFixture();
+  registerAskingDeviceFixture();
 
   it("a line sent from phone A: its phone tool runs on phone A, not on the newer phone B, and its context says my phone is the asking phone", async () => {
     const bot = await createBot("Asked from A");

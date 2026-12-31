@@ -879,12 +879,11 @@ export class ConversationDeletions {
     // an earlier build's index still holds the deleted words until the removal has erased it (search-removal.ts): the in-file table, and
     // search.db with its log when the start could not unlink them (a failed unlink is only logged there), so the delete runs the removal
     // again and names the leftover until the files are gone (q1026-ftskeys W-SDB1, MAIN-RULER r173)
-    const retiredSearch = searchLeftoversPresent(this.options.database(), this.options.dataDir);
+    const recordsOwed = this.recordsOwed.has(entry.id);
+    const { memory, search: retiredSearch } = this.cleanupStatus(recordsOwed);
     // ...and this delete drives that erase now, in process, instead of leaving it to a restart (MAIN-RULING n4:12699 H4)
     if (retiredSearch) void runSearchRemoval().catch(error => console.warn("[search-removal] earlier search index not erased yet:", error instanceof Error ? error.message : String(error)));
-    // ...and so does a chat window purge of the core this process still owes (its words may still be in memcore.db until the retry)
-    const recordsOwed = this.recordsOwed.has(entry.id);
-    if (recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed()) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
+    if (memory) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
     if (retiredSearch) leftovers.push({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
     // the homes left for Murage's next update are still owed, for the same reason
     const engines = ran && deferred.length ? {
@@ -1915,6 +1914,14 @@ export class ConversationDeletions {
     const wanted = name.toLowerCase();
     for (const names of this.pendingFiles.values()) if (names.has(wanted)) return true;
     return false;
+  }
+
+  /** A status read observes the same debts as DELETE, without starting another deletion. */
+  cleanupStatus(recordsOwed = this.recordsOwed.size > 0) {
+    return {
+      memory: recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed(),
+      search: searchLeftoversPresent(this.options.database(), this.options.dataDir),
+    };
   }
 
   private memoryCleanupPending(): boolean {

@@ -13,7 +13,7 @@
 // G4 guard: nothing outside tests writes an owed row, and the Forget answer has one caller (no bot tool forget exists on v6a).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -33,6 +33,8 @@ import { bringInToProject } from "./bring-in.ts";
 import { captureSource } from "./capture.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { stopMemoryRevocation } from "./memory-revocation.ts";
+import { projectUpdateCopyDir } from "../project-update-copy.ts";
+import { FORGET_OWED, FORGET_OWED_KEY, hasForgetRows } from "./forgotten-phrases.ts";
 import { initializeNotebookForgetOwed } from "./notebook-forget-owed.ts";
 import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { insertMemoryRecord } from "./record-write.ts";
@@ -154,6 +156,81 @@ async function forgetCutOff() {
   expect({ notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ notebook: NOTEBOOK, marks: ["notebook-pending"] });
 }
 
+it("W1h a stopped project update leaves only its own cleanup before the notebook recovery", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  expect(existsSync(projectUpdateCopyDir(DATA_DIR))).toBe(true);
+  expect(look(db => hasForgetRows(db, FORGET_OWED, "bot_id='' AND digest='rescue-copy'"))).toBe(true);
+  expect(look(db => hasForgetRows(db, FORGET_OWED, "bot_id<>'' OR digest<>'rescue-copy'") || hasForgetRows(db, "forgotten_phrases"))).toBe(false);
+});
+
+it("W1i the next start settles the project update and notebook together", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  await onServer(async () => expect(notebookBytes()).toBe(WITHOUT));
+  expect(existsSync(projectUpdateCopyDir(DATA_DIR))).toBe(false);
+  expect(look(db => hasForgetRows(db, FORGET_OWED, "bot_id='' AND digest='rescue-copy'"))).toBe(false);
+});
+
+it.each(["current", "earlier"])("W1k an unlocked project copy can be finished separately (%s)", { timeout: 600_000 }, async version => {
+  await forgetCutOff();
+  if (version === "earlier") {
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    try {
+      // The old inventory is the only evidence. Its name must survive until the removal is committed.
+      db.prepare("UPDATE transcript_index_state SET done=0 WHERE name=?||json_array('','rescue-copy')").run(FORGET_OWED_KEY);
+      db.exec(`CREATE TRIGGER keep_inventory BEFORE DELETE ON transcript_index_state
+        WHEN OLD.done=0 AND OLD.name='${FORGET_OWED_KEY}'||json_array('','rescue-copy') BEGIN SELECT RAISE(ABORT,'busy'); END`);
+    } finally { db.close(); }
+  }
+  const copy = projectUpdateCopyDir(DATA_DIR), lock = join(DATA_DIR, "copy.lock"), hook = join(DATA_DIR, "copy.mjs");
+  writeFileSync(lock, "");
+  writeFileSync(hook, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (from === ${JSON.stringify(copy)} && fs.existsSync(${JSON.stringify(lock)})) throw Object.assign(Error("busy"), { code: "EBUSY" });
+  return rename(from, to);
+};
+syncBuiltinESMExports();`);
+  await onServer(async action => {
+    expect([notebookBytes(), existsSync(copy)]).toEqual([WITHOUT, true]);
+    const retry = async () => (await action({ action: "forget-retry" })).body.forget;
+    expect(await retry()).toMatchObject({ finished: false });
+    rmSync(lock);
+    await retry();
+    expect(existsSync(copy)).toBe(false);
+  }, { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` });
+  expect(look(db => hasForgetRows(db, FORGET_OWED, "bot_id='' AND digest='rescue-copy'"))).toBe(false);
+});
+
+it("W1l first press with an empty workspace mount waits for the disk", { timeout: 300_000 }, async () => {
+  fact("fixture-juniper", "Juniper is the spare-room code.", say("m-juniper", "Juniper is the spare-room code."), 0, 31);
+  const link = join(DATA_DIR, "workspaces"), disk = join(dirname(DATA_DIR), "fixture-empty-disk");
+  mkdirSync(disk);
+  symlinkSync(disk, link, "junction");
+  try {
+    await onServer(async action => {
+      expect(readdirSync(disk)).toEqual([]);
+      const press = () => action({ action: "forget", kind: "record", id: "fixture-juniper" });
+      expect((await press()).status).toBe(503);
+      mkdirSync(join(disk, "finch"), { recursive: true });
+      writeFileSync(join(disk, "finch", "MEMORY.md"), NOTEBOOK);
+      expect((await press()).status).toBe(200);
+      expect(notebookBytes()).toBe(WITHOUT);
+    });
+  } finally { rmSync(link, { force: true }); removeTempDirSync(disk); }
+});
+
+it("W1j an independent safety copy still stops the step back after an interrupted press", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  const copy = join(DATA_DIR, "memcore.db.corrupt-garden");
+  writeFileSync(copy, "Garden copy");
+  const ran = spawnSync(process.execPath, [join(SERVER, "..", "scripts", "installation-recovery.ts"), "memory-downgrade", "--data-dir", DATA_DIR, "--to", "13"], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain("DOWNGRADE_PRESERVATION_FAILED");
+  expect(readFileSync(copy, "utf8")).toBe("Garden copy");
+  expect(notebookBytes()).toBe(NOTEBOOK);
+  expect([...new Set(marks())]).toEqual(["notebook-pending"]);
+});
+
 it("W1c a Forget killed right after its commit: the next start takes the forgotten line out of the notebook, once (FORGETNOTEKILL, MAIN r356 (1))", { timeout: 600_000 }, async () => {
   await forgetCutOff();
   // the behavioural assertion: at the first health answer the line is gone, every other byte kept
@@ -185,7 +262,13 @@ it.skipIf(process.platform === "win32")("W1f the step back --to 16 refuses while
   const step = () => spawnSync(process.execPath, [join(SERVER, "..", "scripts", "installation-recovery.ts"), "memory-downgrade", "--data-dir", DATA_DIR, "--to", "16"], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
   chmodSync(notebookRoot("finch"), 0o500);
   let refused: ReturnType<typeof step>;
-  try { refused = step(); } finally { chmodSync(notebookRoot("finch"), 0o700); }
+  try {
+    // Check the actual restriction before relying on a failed child process as evidence.
+    if (process.platform === "linux") expect(process.geteuid!()).not.toBe(0);
+    expect(() => accessSync(notebookRoot("finch"), constants.W_OK)).toThrow(expect.objectContaining({ code: "EACCES" }));
+    refused = step();
+    expect(refused.error).toBeUndefined();
+  } finally { chmodSync(notebookRoot("finch"), 0o700); }
   expect({ status: refused.status, code: /MEMORY_FORGET_UNFINISHED/.test(refused.stderr), notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ status: 1, code: true, notebook: NOTEBOOK, marks: ["notebook-pending"] });
   expect({ status: step().status, notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ status: 0, notebook: WITHOUT, marks: ["notebook-complete"] });
 });
@@ -315,7 +398,8 @@ it("G4 guard: only the authorized paths sweep notebooks, with no owed rows or dr
   expect(callers("restore\\.ts")).toEqual(["memory/forget.ts"]);
   // MAIN :32584 and :32777 authorize the Settings press and the one post-backup pass on the restore candidate.
   // 1.0.27: kept-passes.ts runs, for a step back while the app is closed, the passes a start of this version runs (a kept turn's, a cut-off Forget's)
-  expect(callers("workspace\\.ts")).toEqual(["memory/forget-one.ts", "memory/kept-passes.ts", "memory/restore.ts", "memory/routes.ts", "memory/settings.ts"]);
+  // Settings also removes the notebook rows the owner checked after Forget.
+  expect(callers("workspace\\.ts")).toEqual(["memory/forget-one.ts", "memory/forget-similar.ts", "memory/kept-passes.ts", "memory/restore.ts", "memory/routes.ts", "memory/settings.ts"]);
   // every other call of a forgetNotebookLines is restore.ts's own (the restore and the start pass); no file defines a third one
   expect(sources.filter(file => /export function forgetNotebookLines\(/.test(file.text)).map(file => file.path).sort()).toEqual(["memory/restore.ts", "workspace.ts"]);
   expect(sources.filter(file => /\bapplyStoredLineKeysAtStart\(/.test(file.text) && !file.text.includes("export function applyStoredLineKeysAtStart(")).map(file => file.path).sort()).toEqual(["database.ts"]);
@@ -366,4 +450,54 @@ it("R3 Try again shows a rescue file after a failed notebook pass", async () => 
     const draw = (held: unknown) => renderToStaticMarkup(createElement(ForgetHeldCard, { held: held as never, busy: false, onRetry() {} }));
     expect([retry.status, draw(retry.body.forget).includes(copy), draw((await status()).forget).includes(copy), notebookBytes()]).toEqual([200, true, true, WITHOUT]);
   });
+});
+it("R1 overlapping citations stay out of the offer", async () => {
+  const shared = say("overlap", "Willowfield 73194 uses the main gate and the side gate.");
+  fact("gate-one", "Willowfield 73194 uses the main gate.", shared, 0, 34);
+  fact("gate-two", "Willowfield 73194 uses the side gate.", shared, 18, 53);
+  const own = "Willowfield 73194 has a garden.";
+  fact("seed", "Willowfield 73194 has moved.", say("seed", "Willowfield 73194 has moved."), 0, 28);
+  fact("alone", own, say("alone", own), 0, own.length);
+  writeMemoryFile("finch", Array.from({ length: 60 }, (_, i) => "Other flowers " + i).join("\n"));
+  await onServer(async action => {
+    const { body, status } = await action({ action: "forget", kind: "record", id: "seed", revision: 1 });
+    expect(status).toBe(200);
+    expect((body.similar as { text: string }[] | undefined)?.map(row => row.text)).toEqual([own]);
+  });
+});
+
+it("notebook lines 6", { timeout: 240_000 }, async () => {
+  const section = "# Garden\nThe fern is green.\nno\nThe path is narrow.\n";
+  const chat = say("m-garden", section);
+  fact("fixture-garden", section, chat, 0, Buffer.byteLength(section));
+  fact("fixture-short", "no", say("m-short", "no"), 0, 2);
+  writeMemoryFile("finch", section);
+  const answer = await onServer(action => action({ action: "forget", kind: "record", id: "fixture-short" }));
+  expect(answer.status).toBe(200);
+  expect(notebookBytes()).toBe("# Garden\nThe fern is green.\nThe path is narrow.\n");
+  expect(look(db => db.prepare("SELECT text FROM memory_records WHERE id='fixture-garden' AND state='active'").all()))
+    .toEqual([{ text: "# Garden\nThe fern is green.\nThe path is narrow.\n" }]);
+  expect(look(db => db.prepare("SELECT text FROM messages WHERE id='m-garden'").get()?.text)).toBe(section);
+});
+
+it.each(["", "Lake\\n", '{"text":"Lake\\n'])("notebook lines 7 with checkpoint prefix %j", { timeout: 240_000 }, async prefix => {
+  const suffix = prefix.startsWith("{") ? '"}' : "";
+  const line = "no", rest = "snow notebook piano no2", text = line + " " + rest;
+  const source = say("m-edge", text);
+  fact("fixture-first", line, source, 0, line.length);
+  fact("fixture-last", rest, source, 3, text.length);
+  const db = database(), row = db.prepare("SELECT scope_id,revision FROM memory_sources WHERE id=?").get(source)!;
+  insertMemoryRecord(db, { id: "fixture-summary", version: 1, scopeId: String(row.scope_id), kind: "checkpoint", text: prefix + text + suffix, assertion: "assistant-inference", state: "active", validFrom: NOW, createdAt: NOW });
+  db.prepare("INSERT INTO memory_evidence VALUES('fixture-summary',1,?,?,0,?)").run(source, Number(row.revision), text.length);
+  writeMemoryFile("finch", line + "\n" + text + "\n" + rest);
+  const answer = await onServer(action => action({ action: "forget", kind: "record", id: "fixture-first" }));
+  if (prefix && !suffix) {
+    expect(answer.status).toBe(503);
+    expect(notebookBytes()).toBe(line + "\n" + text + "\n" + rest);
+    expect(look(reader => reader.prepare("SELECT text FROM memory_records WHERE id='fixture-summary'").get()?.text)).toBe(prefix + text);
+    return;
+  }
+  expect(answer.status).toBe(200);
+  expect(notebookBytes()).toBe(text + "\n" + rest);
+  expect(look(reader => reader.prepare("SELECT text FROM memory_records WHERE id='fixture-summary'").get()?.text)).toBe(prefix + "   " + rest + suffix);
 });

@@ -78,15 +78,17 @@ for (const skin of ["light", "dark"]) test(`library art in the bot and team libr
   await page.goto(`${origin}/__library?skin=${skin}`);
   const tabs = page.getByRole("tablist", { name: "Library view" });
 
+  const teams = catalog.teams.filter(entry => entry.members > 1).length;
+  const bots = catalog.teams.filter(entry => entry.members === 1).length + 1; // includes withoutArt
   // Teams: art on every visible card, and it actually loaded.
-  await expect(tabs.getByRole("tab", { name: "Teams", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab", { name: `Teams ${teams}`, exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { name: team.name, exact: true }).first()).toBeVisible();
   await expect.poll(() => page.locator("article img").evaluateAll((images) => (images as HTMLImageElement[]).filter((image) => image.complete && image.naturalWidth > 0).length)).toBeGreaterThan(0);
   expect(await page.locator("article img[alt^='Illustration of the']").count()).toBeGreaterThan(0);
   if (shots) await page.screenshot({ path: join(shots, `team-library-${skin}.png`) });
 
   // Bots: the placeholder stays for a template with no art.
-  await tabs.getByRole("tab", { name: "Bots", exact: true }).click();
+  await tabs.getByRole("tab", { name: `Bots ${bots}`, exact: true }).click();
   await expect.poll(() => page.locator("article img[alt^='Illustration of ']").count()).toBeGreaterThan(0);
   if (shots) await page.screenshot({ path: join(shots, `bot-library-${skin}.png`) });
   const bare = page.locator("article", { has: page.getByRole("heading", { name: "Template without art" }) });
@@ -94,7 +96,7 @@ for (const skin of ["light", "dark"]) test(`library art in the bot and team libr
   await expect(bare.locator("img")).toHaveCount(0);
 
   // Detail: the large image leads the team preview.
-  await tabs.getByRole("tab", { name: "Teams", exact: true }).click();
+  await tabs.getByRole("tab", { name: `Teams ${teams}`, exact: true }).click();
   await page.locator("article", { has: page.getByRole("heading", { name: team.name, exact: true }) }).first().getByRole("button", { name: "Preview", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Purpose", exact: true })).toBeVisible();
   const hero = page.locator(`img[src='/library-art/${team.slug}-512.webp']`);

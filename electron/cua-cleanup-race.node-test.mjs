@@ -179,7 +179,7 @@ test("W3 recovery 'Prepare and quit' on win32 (runDesktopRecovery): its harness 
   const r = await readyRuntime();
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const start = source.indexOf("async function runDesktopRecovery(");
-  const end = source.indexOf("function initializeBackgroundLifecycle()", start);
+  const end = source.indexOf("\nfunction ", start);
   assert.ok(start > 0 && end > start, "setup: runDesktopRecovery found in main.mjs");
   let forks = 0;
   const scope = {

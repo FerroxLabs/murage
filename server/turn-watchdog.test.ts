@@ -593,3 +593,21 @@ describe("a clock set back while a reply is stuck", () => {
     expect(stalls.map((turn) => turn.threadId)).toEqual(["t1"]);
   });
 });
+
+it("a full disk in one stall handler does not interrupt the sweep or hide unrelated faults", () => {
+  let now = 0;
+  const seen: string[] = [];
+  const dog = new TurnWatchdog({ stallMs: STALL, checkMs: STALL, now: () => now, onStall: turn => {
+    seen.push(turn.threadId);
+    if (turn.threadId === "full") throw Object.assign(new Error("storage"), { errcode: 13 });
+    if (turn.threadId === "broken") throw new Error("unrelated");
+  } });
+  dog.watch("full", "a");
+  dog.watch("next", "b");
+  now += STALL;
+  expect(() => dog.sweep()).not.toThrow();
+  expect(seen).toEqual(["full", "next"]);
+  dog.watch("broken", "c");
+  now += STALL;
+  expect(() => dog.sweep()).toThrow("unrelated");
+});

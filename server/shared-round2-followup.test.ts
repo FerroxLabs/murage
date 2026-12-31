@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { join } from "node:path";
 import ts from "typescript";
 import { beforeEach, expect, it, vi } from "vitest";
+import { briefRoot } from "./morning-brief.ts";
 import { DATA_DIR, loadConfig } from "./config.ts";
 import { resetDataRootsForTest } from "./data-roots.ts";
 import { closeDatabase, database } from "./database.ts";
@@ -75,7 +76,7 @@ function fixture() {
   const room = store.createGroup("Sales", [iris.id, sam.id], false, "Sales");
   return { store, iris, sam, sales, work, room };
 }
-function scopes(store: Store) { return seam("artifactScopes", { store, DATA_DIR, database, selectFileWorkspace, managedImageOutputPath, managedAudioOutputPath, retainedSourceRoots })(); }
+function scopes(store: Store) { return seam("artifactScopes", { store, briefRoot, DATA_DIR, database, selectFileWorkspace, managedImageOutputPath, managedAudioOutputPath, retainedSourceRoots })(); }
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
 it("R2.1/R2.7 publishImage and index artifactScopes use the Sales partition", async () => {
   const f = fixture(), root = partitionRoots(f.iris, threadPartition(f.iris, f.work.threadId))[0];

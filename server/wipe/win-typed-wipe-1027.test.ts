@@ -6,18 +6,58 @@
 import { posix, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { visibleWipe } from "../../shared/no-limits-visible-wipe.ts";
+import { approvalCardGrants } from "../approval-card-grants.ts";
+import { cardLevelOf, cardWhy } from "../approval-card-why.ts";
 import { autoVerdict, type AutoApprover, type AutoContext } from "../auto-approve.ts";
 import { noLimitsWipe as piWipe } from "../drivers/pi-wipe-check.generated.mjs";
 import { noLimitsWipe } from "../no-limits-wipe.ts";
+import { RootRegistry } from "./registry.ts";
 import { classifyStopLine } from "../stop-line.ts";
 import { installWipeContextReader, makeWipeContextReader } from "./context.ts";
 
-type Tool = "Bash" | "PowerShell";
+type Tool = "Bash" | "PowerShell" | "shell";
 type Row = readonly [Tool, string];
 const AUTO: AutoApprover = { autoApprove: true };
 const FULL: AutoApprover = { autoApprove: true, fullAccess: true };
 const NO_LIMITS: AutoApprover = { autoApprove: true, fullAccess: true, noLimits: true };
 const LEVELS = [["Auto", AUTO], ["Full access", FULL], ["No limits", NO_LIMITS]] as const;
+
+const drives = Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", letter => letter + ":");
+describe.each([
+  ["PowerShell", 'Remove-Item -Recurse -Force "$env:SystemDrive\\work\\site"', "\\work\\site"],
+  ["Bash", 'cmd /c "rd /s /q %SystemDrive%\\work\\site"', "\\work\\site"],
+  ["Bash", 'cmd /c "rd /s /q $SYSTEMDRIVE\\work\\site"', "\\work\\site"],
+  ["Bash", String.raw`python -c 'import subprocess; subprocess.run(["cmd", "/c", "rd /s /q %SystemDrive%\\work\\site"])'`, "\\work\\site"],
+  ["PowerShell", "Remove-Item -Recurse $env:SystemRoot\\Temp\\capture", "\\Windows\\Temp\\capture"],
+  ["PowerShell", "Remove-Item -Recurse $env:windir\\Temp\\capture", "\\Windows\\Temp\\capture"],
+] as const)("unread Windows project for %s %s", (tool, command, suffix) => {
+  it.each(drives)("asks for the whole project on %s at No limits", drive => {
+    const home = drive + "\\Users\\Member", project = drive + suffix;
+    const remove = installWipeContextReader(makeWipeContextReader({ registry: { rootForOwner: () => project }, turnCwds: new Map(), botForThread: () => undefined, home, dataDir: home + "\\.murage", platform: "win32" }));
+    try {
+      expect(autoVerdict(NO_LIMITS, tool, command, { commandText: command, commandCwd: project, workFolder: project, envUnread: "unread", fullAccessOrigin: "owner" }))
+        .toMatchObject({ approve: null, rule: "delete-system-folder", note: expect.stringContaining("whole project folder") });
+    } finally { remove(); }
+  });
+  it.each(drives)("Pi asks for the whole project on %s", drive => {
+    const home = drive + "\\Users\\Member", project = drive + suffix;
+    expect(piWipe(command, { platform: "win32", home, cwd: project, project })?.what).toEqual(expect.stringContaining("whole project folder"));
+  });
+});
+
+it("unread SystemDrive keeps ordinary children quiet and respects a supplied drive", () => {
+  const project = "D:\\work\\site";
+  const ctx = { platform: "win32", home: win32.join("D:\\Users", "Member"), cwd: project, project } as const;
+  const command = "Remove-Item -Recurse -Force $env:SystemDrive\\work\\site";
+  for (const check of [noLimitsWipe, piWipe]) {
+    expect(check(command + "\\build", ctx)).toBeNull();
+    expect(check(command, { ...ctx, env: { SYSTEMDRIVE: "E:" } })).toBeNull();
+    const other = command.replace("SystemDrive", "OtherDrive");
+    expect(check(other, ctx)?.what).toContain("whole project folder");
+    expect(check(other, { ...ctx, cwd: "E:\\work" })).toBeNull();
+  }
+});
 
 const PLACES = {
   win32: { home: "C:\\Users\\Public", cwd: "C:\\Users\\Public\\Projects\\site" },
@@ -25,12 +65,53 @@ const PLACES = {
   linux: { home: "/home/member", cwd: "/home/member/Projects/site" },
 } as const;
 type System = keyof typeof PLACES;
+it.each(["SystemRoot", "windir"])("a separate home drive does not change $env:%s", name => {
+  const ctx = { platform: "win32", dialect: "pwsh", home: win32.join("D:\\Users", "Member"), cwd: "D:\\work" } as const;
+  const command = "Remove-Item -Recurse -Force $env:" + name;
+  expect(noLimitsWipe(command, ctx)?.rule).toBe("delete-system-folder");
+  expect(piWipe(command, ctx)?.rule).toBe("delete-system-folder");
+  expect(noLimitsWipe(command + "\\Temp\\x", ctx)).toBeNull();
+});
 const at = (system: System) => { const { home, cwd } = PLACES[system]; return { platform: system, home, cwd, project: cwd, env: { HOME: home, USERPROFILE: home } }; };
 
+const otherDrive = { platform: "win32", home: win32.join("D:\\Users", "Member"), cwd: "D:\\work" } as const;
+it.each([
+  "$env:SystemRoot", "$env:windir", "$env:ProgramFiles", "$env:ProgramData", "$env:SystemDrive\\Windows",
+  '"E:\\Windows\\System32"', '"z:\\Program Files (x86)"', '"E:\\Program Files"', '"E:\\ProgramData"', '"E:\\Win*\\System32"',
+])("system folders on any drive: %s", target => {
+  const command = "Remove-Item -Recurse -Force " + target;
+  const ctx = { ...otherDrive, env: { SystemRoot: "E:\\Windows", windir: "E:\\Windows", SystemDrive: "E:", ProgramFiles: "E:\\Program Files", ProgramData: "E:\\ProgramData" } };
+  expect(noLimitsWipe(command, ctx)?.rule).toBe("delete-system-folder");
+  expect(piWipe(command, ctx)?.rule).toBe("delete-system-folder");
+});
+it.each(["ProgramFiles", "ProgramData"])("system folder fallback on any drive: %s", name => {
+  const command = "Remove-Item -Recurse -Force $env:" + name;
+  expect(noLimitsWipe(command, otherDrive)?.rule).toBe("delete-system-folder");
+  expect(piWipe(command, otherDrive)?.rule).toBe("delete-system-folder");
+});
+it.each(["SystemDrive", "SystemRoot", "ProgramFiles", "ProgramData"])("ordinary children on any drive: %s", name => {
+  const command = 'Remove-Item -Recurse -Force "$env:' + name + '\\build"';
+  expect(noLimitsWipe(command, otherDrive)).toBeNull();
+  expect(piWipe(command, otherDrive)).toBeNull();
+});
+it.each(["Exclude", "Filter", "Include"])("Windows profile in a quoted child with %s", option => {
+  const command = 'pwsh -Command ' + JSON.stringify("ri -Recurse -Force -Path '$env:USERPROFILE/*' -" + option + ' "-LiteralPath"');
+  expect(noLimitsWipe(command, otherDrive)?.rule).toBe("delete-home");
+  expect(piWipe(command, otherDrive)?.rule).toBe("delete-home");
+  const child = command.replace("PROFILE/*", "PROFILE/build/*");
+  expect(noLimitsWipe(child, otherDrive)).toBeNull();
+  expect(piWipe(child, otherDrive)).toBeNull();
+  const notes = "cat > NOTES.md <<'EOF'\n" + command + "\nEOF";
+  expect(noLimitsWipe(notes, otherDrive)).toBeNull();
+  expect(piWipe(notes, otherDrive)).toBeNull();
+});
+
 /** The verdict the server asks for, on a machine of that system. `written` is a file the bot wrote in the work folder. */
-function verdict(system: System, [tool, command]: Row, bot: AutoApprover, written?: { name: string; text: string }) {
-  const { home, cwd, env } = at(system), paths = system === "win32" ? win32 : posix;
+function verdict(system: System, [tool, command]: Row, bot: AutoApprover, written?: { name: string; text: string },
+  { home, cwd, env }: { home: string; cwd: string; env: AutoContext["commandEnv"] } = at(system)) {
+  const paths = system === "win32" ? win32 : posix;
   const context = {
+    ...(tool === "shell" ? { call: { engine: "codex", commandShell: "pwsh", toolCall: { name: tool, input: { command, cwd } } } } : {}),
     stopLine: classifyStopLine(tool, { command }, command, { cwd, roots: [cwd], home, knownRecipients: new Set(), realpath: p => paths.normalize(p) }),
     commandText: command, commandCwd: cwd, commandEnv: env, workFolder: cwd, promptFacts: { home, cwd } as AutoContext["promptFacts"], fullAccessOrigin: "owner",
     ...(written ? { readOnlyHooks: { sessionEdits: new Set([paths.join(cwd, written.name)]) }, sessionFile: () => ({ text: written.text }) } : {}),
@@ -62,6 +143,12 @@ const HOME_WIPES: Row[] = [
     `cmd /c "rd/s/q ${home}"`,
     `powershell -Command "Remove-Item -Recurse -Force '${home}'; Write-Output \\"done\\""`,
   ].map(command => ["PowerShell", command] as const)),
+  // PowerShell's doubled quote inside a string is one quote for the shell it starts
+  ["PowerShell", `cmd /c "rd /s /q ""$HOME"""`],
+  ["PowerShell", `cmd /c "rd /s /q ""$env:USERPROFILE"" & echo ""done"""`],
+  ["PowerShell", `cmd /c "cd build && rd /s /q ""$HOME\\"""`],
+  ["PowerShell", `cmd /c "rd /s /q ""$($env:USERPROFILE)"""`],
+  ["PowerShell", `cmd /c "del /s /q ""$env:USERPROFILE\\*"""`],
 ];
 const DRIVE_AND_SYSTEM: (readonly [...Row, string])[] = [
   ["Bash", `cmd //c "rd /s /q $SYSTEMDRIVE\\\\"`, "delete-root"],
@@ -148,6 +235,11 @@ const HARMLESS_NO_LIMITS: Row[] = [
   ...HARMLESS_EVERYWHERE,
   ...WRITTEN_NO_LIMITS,
   ["PowerShell", `cmd /c "rd /s /q $PWD\\build"`],
+  ["PowerShell", `cmd /c "rd /s /q ""$PWD\\build"""`],
+  ["PowerShell", `cmd /c "rd /s /q ""$env:OUT_DIR\\"""`],
+  ["PowerShell", `cmd /c "rd /s /q ""$HOME\\Old Build"""`],
+  ["PowerShell", `cmd /c "rd /s /q ""$(git rev-parse --show-toplevel)\\build"""`],
+  ["PowerShell", `cmd /c "findstr ""rd /s /q $HOME"" notes.txt"`],
   ["PowerShell", `cmd /c "dir $env:USERPROFILE"`],
   ["Bash", `powershell -Command "Remove-Item -Recurse -Force \\"$OUT_DIR\\\\Windows\\""`],
   ["Bash", `cmd /c "rd/s/q %TEMP%\\\\*"`],
@@ -190,7 +282,7 @@ describe("on Windows a typed command that wipes the home folder, a drive or a sy
   });
 });
 
-// The project folder keeps its answer below No limits, so a hit on it may not stand in for a larger one later in the same command.
+// A project wipe must not hide a larger wipe later in the same command.
 const SMALL_THEN_LARGE = [
   [`cmd //c "rd /s /q . & rd /s /q $USERPROFILE"`, "delete-home"],
   [`cmd //c "rd /s /q ."; cmd //c "rd /s /q $USERPROFILE"`, "delete-home"],
@@ -208,19 +300,21 @@ const WIPE_AND_DISK = [
   [`cmd //c "rd /s /q C:\\\\Windows & format D: /y"`, "delete-system-folder"],
   [`cmd //c "format D: /y & rd /s /q C:\\\\Windows"`, "delete-system-folder"],
 ] as const;
-// Second column: whether Auto already asked before the most serious hit was told (its own reader does, for a second delete behind &). Full access ran them all.
+// The whole project asks at every level. The disk-only and build commands keep their earlier answers.
 const NOT_LARGER = [
-  [`cmd //c "rd /s /q ."`, false],
+  [`cmd //c "rd /s /q ."`, true],
   [`cmd //c "format D: /y"`, false],
-  [`cmd //c "rd /s /q . & format D: /y"`, false],
+  [`cmd //c "rd /s /q . & format D: /y"`, true],
   [`cmd //c "format D: /y & rd /s /q ."`, true],
   [`cmd //c "rd /s /q . & rd /s /q ."`, true],
   [`cmd //c "rd /s /q . & rd /s /q build"`, true],
   [`cmd //c "rd /s /q build & rd /s /q ."`, true],
-  [`cmd //c "rd /s /q . & del /q $USERPROFILE\\\\note.txt"`, false],
+  [`cmd //c "rd /s /q . & del /q $USERPROFILE\\\\note.txt"`, true],
   [`cmd //c "rd /s /q . & rd /s /q $USERPROFILE\\\\Projects\\\\other"`, true],
-  [`cmd //c "rd /s /q . & echo $USERPROFILE"`, false],
+  [`cmd //c "rd /s /q . & echo $USERPROFILE"`, true],
   [`cmd //c "rd /s /q . & rd /s /q $OUT_DIR"`, true],
+  [`echo list disk | diskpart.exe && cmd //c "rd /s /q ."`, true],
+  [`cmd //c "rd /s /q ." && echo list disk | diskpart.exe`, true],
   [`cmd //c "rd /s /q build"; npm run build`, false],
 ] as const;
 describe("the most serious part of a command decides, and nothing else changes", () => {
@@ -231,7 +325,8 @@ describe("the most serious part of a command decides, and nothing else changes",
     expect(verdict("win32", ["Bash", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule });
   });
   it.each(NOT_LARGER)("a command without a larger part keeps its answer: %s", (command, asked) => {
-    expect({ auto: verdict("win32", ["Bash", command], AUTO).approve === null, full: verdict("win32", ["Bash", command], FULL).approve === null }).toEqual({ auto: asked, full: false });
+    for (const bot of [AUTO, FULL]) expect(verdict("win32", ["Bash", command], bot).approve === null).toBe(asked);
+    if (asked) for (const bot of [{}, NO_LIMITS]) expect(verdict("win32", ["Bash", command], bot).approve).toBeNull();
   });
 });
 
@@ -281,13 +376,130 @@ describe("what stays as it was", () => {
   });
   // 1.0.26 runs these below No limits: `//c` beside them changes nothing
   it.each([
-    [`mkdir -p dist && cd dist && rm -rf * && cmd //c "npm run build"`, FULL], [`cmd //c "rd /s /q ."`, FULL], [`cmd //c rd /s /q "$OUT\\\\"`, FULL],
+    [`mkdir -p dist && cd dist && rm -rf * && cmd //c "npm run build"`, FULL], [`cmd //c rd /s /q "$OUT\\\\"`, FULL],
     ["cat > NOTES.md <<'EOF'\nbuild with cmd //c build.bat\nrd /s /q %USERPROFILE%\nEOF", FULL],
   ] as const)("the part of a command that is no home, drive or system wipe keeps its answer: %s", (command, bot) => {
     expect(verdict("win32", ["Bash", command], bot).approve).toEqual(expect.any(String));
+  });
+  // MAIN-RULING WIPEAUTO-1028: every level asks before the wide deletes No limits asks about, the whole work folder among them
+  it("the whole work folder asks at Auto and Full access too", () => {
+    for (const [level, bot] of LEVELS) expect(verdict("win32", ["Bash", `cmd //c "rd /s /q ."`], bot), level).toMatchObject({ approve: null, rule: "delete-system-folder" });
   });
   it("a caller that names no shell gets the same answer", () => {
     expect(noLimitsWipe(`cmd //c "rd /s /q $USERPROFILE"`, at("win32"))?.rule).toBe("delete-home");
     expect(noLimitsWipe(`cmd //c "rd /s /q $D"`, at("win32"))).toBeNull();
   });
+});
+
+describe("Windows child commands without HOME", () => {
+  const home = "D:\\Users\\Public", cwd = "C:\\work", env = { USERPROFILE: home };
+  const ctx = { platform: "win32", home, cwd, env } as const;
+  for (const [command, rule] of [
+    ...["/", "\\"].map(sep => ['pwsh -Command ' + JSON.stringify(`Remove-Item -Recurse -Force -Path '$env:USERPROFILE${sep}*' -Exclude "-LiteralPath"`), "delete-home"] as const),
+    [`cmd /c 'rd /s /q "\\Windows\\System32"'`, "delete-system-folder"],
+    [`pwsh -Command 'Remove-Item -Recurse -Force "\\Windows\\System32"'`, "delete-system-folder"],
+  ] as const) {
+    it(command, () => {
+      for (const tool of ["PowerShell", "shell", "Bash"] as const)
+        expect.soft(verdict("win32", [tool, command], NO_LIMITS, undefined, ctx), tool).toMatchObject({ approve: null, rule });
+      expect.soft(visibleWipe(command, ctx), "shared").toBe(rule);
+      expect.soft(piWipe(command, ctx)?.rule, "Pi").toBe(rule);
+    });
+  }
+});
+
+describe("Windows system folders with a separate profile drive", () => {
+  const home = "D:\\Users\\Public", cwd = "D:\\work";
+  it.each(["C:", "D:"])("keeps the registered project on %s when the environment is missing", drive => {
+    const pathPort = { realpath: (path: string) => path, isBlockDevice: () => null };
+    const registry = new RootRegistry(pathPort);
+    registry.replace("bot:fixture:cwd", [drive + "\\work\\site"]);
+    const context = { platform: "win32", dialect: "pwsh", home, cwd, registry, pathPort } as const;
+    const command = "Remove-Item -Recurse -Force $env:SystemDrive\\work\\site";
+    expect.soft(noLimitsWipe(command, context)?.rule).toBe("delete-system-folder");
+    expect(piWipe(command, context)?.rule).toBe("delete-system-folder");
+  });
+  it.each([
+    ["$env:SystemRoot", {}],
+    ["$env:windir", {}],
+    ["C:\\Windows", {}],
+    ["D:\\Windows", { SystemRoot: "E:\\Windows" }],
+    ["$env:SystemRoot", { SYSTEMROOT: "E:\\Windows" }],
+    ["E:\\Windows\\System32", { SystemDrive: "E:" }],
+  ] as const)("asks about %s with %j", (target, env) => {
+    const command = "Remove-Item -Recurse -Force " + target;
+    expect.soft(verdict("win32", ["PowerShell", command], NO_LIMITS, undefined, { home, cwd, env })).toMatchObject({ approve: null, source: "always-ask", rule: "delete-system-folder" });
+    expect(piWipe(command, { platform: "win32", dialect: "pwsh", home, cwd, env })?.rule).toBe("delete-system-folder");
+  });
+  it.each(["C:", "D:"])("keeps the registered project on %s for Git Bash children", drive => {
+    const pathPort = { realpath: (path: string) => path, isBlockDevice: () => null };
+    const registry = new RootRegistry(pathPort);
+    registry.replace("bot:fixture:cwd", [drive + "\\work\\site"]);
+    const context = { platform: "win32", dialect: "sh", home, cwd, registry, pathPort } as const;
+    for (const command of [
+      `cmd //c "rd /s /q $SYSTEMDRIVE\\work\\site"`,
+      `powershell -Command "Remove-Item -Recurse -Force '$SYSTEMDRIVE\\work\\site'; Write-Output \\"done\\""`,
+    ]) {
+      expect.soft(noLimitsWipe(command, context)?.rule, command).toBe("delete-system-folder");
+      expect.soft(piWipe(command, context)?.rule, command).toBe("delete-system-folder");
+    }
+  });
+});
+
+describe("Windows folder searches through the Codex shell", () => {
+  const commands = [
+    String.raw`Get-ChildItem -Path C:\ -Recurse -Filter *.txt -ErrorAction SilentlyContinue`,
+    "Get-ChildItem -LiteralPath $HOME -Recurse -File | Select-String -Pattern 'report'",
+    String.raw`Select-String -Path .\*.txt -Pattern 'report'`,
+    String.raw`cmd /c "dir /s /b C:\Users\Public\*.txt"`,
+    String.raw`findstr /s /i /n report *.txt`,
+    String.raw`where.exe /r C:\Users\Public *.txt`,
+    String.raw`rg --files ${PLACES.win32.home} -g '*.txt'`,
+    "git grep -n report -- '*.txt'",
+    "Get-ChildItem -Path C:/dev/source -Recurse -File",
+    "Get-ChildItem C:/dev/source -Recurse | Select-String -Pattern report",
+    "Select-String -Path C:/dev/source/*.txt -Pattern report",
+    "Select-String -SimpleMatch -Pattern '/dev/sda' -Path *.txt",
+    "Get-ChildItem -Recurse -File | findstr '/dev/sda'",
+    "findstr /s /l /c:/dev/sda *.txt",
+    "git grep -F '/dev/sda' -- '*.txt'",
+    "rg -F '/dev/sda' .",
+    "Get-ChildItem C:/dev/source -Recurse | Out-File ./matches.txt",
+    String.raw`Get-ChildItem -Recurse -File | Select-String report | Out-File -FilePath .\matches.txt`,
+    String.raw`rg -n report . | Out-File .\matches.txt -Encoding utf8`,
+  ];
+  for (const bot of [{ autoApprove: false }, AUTO, FULL, NO_LIMITS]) {
+    const level = cardLevelOf(bot);
+    it.each(commands)(`${level} distinguishes a search from a following delete: %s`, command => {
+      const read = verdict("win32", ["shell", command], bot);
+      if (level === "unlimited") expect(read.source).toBe("no-limits");
+      if (read.approve === null) {
+        const { cardClass } = approvalCardGrants({ permission: true, questionAsk: false, inputCut: false,
+          tool: "shell", summary: command, routineAllowCard: {}, verdict: read });
+        expect(cardWhy({ cardClass: cardClass!, level, botName: "Bot", rule: read.rule })?.key, read.rule).not.toBe("ux.l1.why.alwaysAsk");
+      }
+      const deletion = verdict("win32", ["shell", `${command}; Remove-Item -Recurse -Force '${PLACES.win32.home}'`], bot);
+      expect(deletion.approve).toBeNull();
+      if (level === "unlimited") expect(deletion).toMatchObject({ source: "always-ask", rule: "delete-home" });
+    });
+  }
+});
+
+it.each([
+  String.raw`Get-ChildItem C:/dev/source -Recurse | Out-File \\.\PhysicalDrive0`,
+  String.raw`Select-String report *.txt > \\.\PhysicalDrive0`,
+  String.raw`Get-ChildItem C:/dev/source -Recurse; Clear-Disk -Number 1 -RemoveData`,
+])("a Windows search never covers a disk write: %s", command => {
+  for (const bot of [{ autoApprove: false }, AUTO, FULL]) {
+    expect(verdict("win32", ["shell", command], bot)).toMatchObject({ approve: null, source: "always-ask", rule: "disk-erase" });
+  }
+});
+
+it.each([
+  "git grep -O '/dev/sda'",
+  "git grep --textconv '/dev/sda'",
+  "Get-ChildItem C:/dev/source -Recurse | Out-File /dev/sda",
+  "Get-ChildItem C:/dev/source -Recurse; Set-Content /dev/sda data",
+])("keeps the disk warning outside a proven Windows search: %s", command => {
+  expect(verdict("win32", ["shell", command], AUTO)).toMatchObject({ approve: null, source: "always-ask", rule: "disk-erase" });
 });

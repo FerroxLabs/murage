@@ -32,11 +32,9 @@ export function onCallChange(fn: () => void): () => void {
   return () => { watchers.delete(fn); };
 }
 
-/** Tells native a call session opened or closed, if it listens at all
- * (Android only today — callbar-rereview.md M4). Fire-and-forget: an
- * unsupported or absent bridge (iOS, desktop, an older app) throws
- * "native-unavailable", which every call here swallows. */
+/** Desktop needs only the live bit when replacing a window. Android owns the native session. */
 function notifyNativeCallSession(open: boolean) {
+  window.muragebox?.reportCallActive?.(open);
   void callNative(open ? "callSessionOpen" : "callSessionClose").catch(() => {});
 }
 

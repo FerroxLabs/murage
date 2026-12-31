@@ -71,3 +71,14 @@ it("H18 sibling path: a Settings address that flipped Simple to Advanced, with n
   expect(reopened?.intent?.section).toBe("access");
   resetSettingsModeForTest();
 });
+
+vi.mock("./BotProfileAvatarCard", () => ({ BotProfileAvatarCard: () => null }));
+it("the instructions box admits the Chief's full brief and displays a longer existing one intact", async () => {
+  const { IdentityPart } = await import("./bot-pages/BotIdentityPage");
+  const description = "Read the whole brief. ".repeat(410);
+  const ctx = { bot: { ...fixture.bots[0], description }, patch: vi.fn(), persona: "", section: "identity" };
+  const { container } = mount(h(IdentityPart, { ctx: ctx as never }));
+  const box = container.querySelector<HTMLTextAreaElement>("#bot-setting-instructions textarea")!;
+  expect(box.value).toBe(description);
+  expect(box.maxLength).toBe(8000);
+});

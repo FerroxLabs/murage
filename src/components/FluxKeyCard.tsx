@@ -7,5 +7,5 @@ export function FluxKeyCardBody({ onOpen }: { onOpen: () => void }) {
 
 export function FluxKeyCard() {
   const { dispatch } = useStore();
-  return <FluxKeyCardBody onOpen={() => dispatch({ type: "toggleAppSettings", open: true, section: "models" })} />;
+  return <FluxKeyCardBody onOpen={() => dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "flux-router-key" })} />;
 }

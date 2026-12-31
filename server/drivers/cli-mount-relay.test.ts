@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
@@ -83,6 +84,31 @@ describe("S1 admitted relay", () => {
     x.children[0]!.stdout!.emit("data", Buffer.from(frame + "\n"));
     expect((await output)[0].toString()).toBe(frame + "\n");
     expect(x.f.refusals).toBe(0);
+  });
+  it("a late shim for a retired mount stops after one refusal without sending a tool request", async () => {
+    const x = fixture();
+    const relay = await x.create({ browser: { command: process.execPath, args: [SPAWNED_PROXIES.browser] } });
+    const spec = relay.servers.browser as { command: string; args: string[]; env: Record<string, string> };
+    expect(relay.retireSettledMount("browser", "failed")).toBe(true);
+    const sockets = channel("net.server.socket");
+    let attempts = 0;
+    const observe = (message: unknown) => {
+      const { socket } = message as { socket: Socket };
+      if (!socket.remoteAddress) socket.prependOnceListener("data", (chunk: Buffer) => {
+        if (chunk.includes('"server":"browser"')) attempts++;
+      });
+    };
+    sockets.subscribe(observe);
+    try {
+      const shim = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const write = vi.spyOn(x.children[0]!.stdin!, "write");
+      shim.stdin.write(request(1) + "\n");
+      await once(shim, "close");
+      expect(attempts).toBe(1);
+      expect(shim.stdout.read()).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      expect(shim.exitCode).toBe(1);
+    } finally { sockets.unsubscribe(observe); }
   });
   it("T-S1-SERVER-SPAWN: the admitted default spawn requests server MCP ownership and IPC", async () => {
     const x = fixture();
@@ -170,6 +196,70 @@ describe("S1 admitted relay", () => {
     const socket = await socketFor(second); const output: Buffer[] = []; socket.on("data", chunk => output.push(chunk as Buffer));
     x.children[0]!.stdout!.emit("data", Buffer.from(request(5) + "\n"));
     expect(output).toEqual([]); expect(x.f.refusals).toBe(0); expect(y.f.refusals).toBe(0);
+  });
+  it.each(["late", "early", "pair", "ticket", "running", "repeat", "outside"])("channel sequence %s", async scenario => {
+    const x = fixture();
+    const names = scenario === "pair" ? ["one", "two"] : ["one"];
+    const relay = await x.create(Object.fromEntries(names.map(name => [name, custom])));
+    const engine = spawn(process.execPath, ["-e", `
+      const peers = {};
+      process.on("message", ({key, spec, text}) => {
+        if (spec) {
+          const child = peers[key] = require("node:child_process").spawn(spec.command, spec.args, {env: {...process.env, ...spec.env}});
+          child.stdin.on("error", () => {});
+          require("node:readline").createInterface({input: child.stdout}).on("line", line => process.send({key, line}));
+          child.on("close", () => process.send({key, closed: true}));
+        }
+        text ? peers[key].stdin.write(text) : peers[key].stdin.end();
+      });
+    `], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const stopped = once(engine, "exit");
+    cleanups.push(async () => { await relay.finish(); engine.disconnect(); await stopped; });
+    relay.attach(engine, () => {});
+    const received: string[] = [], closed: string[] = [], inputs: string[][] = [];
+    engine.on("message", ({ key, line, closed: gone }: any) => gone ? closed.push(key) : received.push(key + ":" + JSON.parse(line).id));
+    const running = scenario === "running";
+    const first = request(1, running || scenario === "repeat" ? "tools/call" : "initialize");
+    for (const [i, name] of names.entries()) {
+      inputs.push([]);
+      x.children[i]!.stdin!.on("data", data => inputs[i]!.push(String(data).trim()));
+      engine.send({ key: name, spec: relay.servers[name], text: first + "\n" });
+    }
+    await expect.poll(() => inputs).toEqual(names.map(() => [first]));
+    if (scenario === "ticket") {
+      const wrong = await socketFor(relay, "one", "other");
+      await once(wrong, "close");
+      expect(x.f.refusals).toBe(0);
+    }
+    if (scenario === "outside") {
+      const spec = relay.servers.one as { command: string; args: string[]; env: Record<string, string> };
+      const peer = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env } });
+      peer.stdin.write(request(2) + "\n");
+      await Promise.race([once(peer, "close"), once(x.children[0]!.stdin!, "data")]);
+      peer.stdin.end();
+      expect(inputs).toEqual([[first]]);
+      return;
+    }
+    for (const name of names) engine.send({ key: name + "2", spec: relay.servers[name], text: (running ? "" : first + "\n") + request(2, "ping") + "\n" });
+    await expect.poll(() => inputs.every(lines => lines.length >= 2) || closed.length > 0).toBe(true);
+    expect(inputs).toEqual(names.map(() => [first, request(2, "ping")]));
+    const early = scenario === "early" || scenario === "repeat";
+    if (early) {
+      engine.send({ key: "one" });
+      await expect.poll(() => closed).toContain("one");
+    }
+    for (const child of x.children) child.stdout!.emit("data", Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}\n{"jsonrpc":"2.0","id":2,"result":{}}\n'));
+    await expect.poll(() => received.length >= 2 * names.length || closed.some(key => key.endsWith("2"))).toBe(true);
+    expect(received.sort()).toEqual(names.flatMap(name => [(running ? name : name + "2") + ":1", name + "2:2"]).sort());
+    if (!early) {
+      for (const name of names) engine.send({ key: name, text: request(4, "tools/call") + "\n" });
+      for (const name of names) engine.send({ key: name });
+      await expect.poll(() => closed.sort()).toEqual(names);
+    }
+    for (const name of names) engine.send({ key: name + "2", text: request(3) + "\n" });
+    await expect.poll(() => inputs.every(lines => lines.length >= 3) || closed.some(key => key.endsWith("2"))).toBe(true);
+    expect(inputs).toEqual(names.map(() => [first, request(2, "ping"), request(3)]));
+    expect(x.f.refusals).toBe(0);
   });
   it("T-CLOUD-RELAY: strangers cannot refuse; authenticated duplicates seal", async () => {
     const x = fixture(); const relay = await x.create();
@@ -566,4 +656,42 @@ it("LLM a relay sealed before attach replays the refusal error to the late consu
   expect(failed).toHaveBeenCalledOnce();
   expect(failed.mock.calls[0]![0]).toBeUndefined();
   expect(isMemoryRefusal(failed.mock.calls[0]![1]), "late attach receives the sealed refusal").toBe(true);
+});
+
+it("the relay never passes inherited connector values to a child or its file", async () => {
+  const x = fixture();
+  const inherited = Object.create({ constructor: { FIXTURE_VALUE: "other" } });
+  const relay = await relayApi().CliMountRelay.create(x.turn, { constructor: custom }, inherited, x.cred, x.spawn);
+  cleanups.push(() => relay.finish());
+  expect(x.envs).toHaveLength(1);
+  expect.soft(x.envs[0]).not.toHaveProperty("FIXTURE_VALUE");
+  expect(JSON.parse(readFileSync(x.cred.path, "utf8")).constructor).not.toHaveProperty("FIXTURE_VALUE");
+});
+
+it("parallel replies let queued work run between tool launches", async () => {
+  const turns = [fixture(), fixture()];
+  let pending = false;
+  const order: string[] = [];
+  await Promise.all(turns.map(async x => {
+    const relay = await relayApi().CliMountRelay.create(x.turn, { one: custom, two: custom }, {}, x.cred, (command, args, env) => {
+      order.push(pending ? "blocked" : "ready");
+      pending = true;
+      setImmediate(() => { pending = false; });
+      return x.spawn(command, args, env);
+    });
+    cleanups.push(() => relay.finish());
+    expect([...relay.mounts.keys()]).toEqual(["one", "two"]);
+  }));
+  expect(order).toEqual(["ready", "ready", "ready", "ready"]);
+});
+
+it.each(["replace", "retire"])("a queued %s prevents the next tool from starting", async action => {
+  const x = fixture();
+  let retire: () => void;
+  const built = await relayApi().CliMountRelay.create(x.turn, { one: custom, two: custom }, {}, x.cred, (command, args, env) => {
+    if (!x.children.length) setImmediate(() => action === "replace" ? x.f.replace() : retire());
+    return x.spawn(command, args, env);
+  }, relay => { retire = () => relay.retire(); cleanups.push(() => relay.finish()); })
+    .then(() => "ready", (error: Error) => error.message);
+  expect([built, x.children.length]).toEqual(["MEMORY_CONTEXT_REVOKED", 1]);
 });

@@ -82,7 +82,7 @@ function instance(engine: (typeof ENGINES)[number], script: Script) {
   });
   list.push(then({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done." } } }), then({ result: { stopReason: "end_turn" } }));
   return { driver: engine === "fuigo" ? "fuigoAgent" : "grokAgent", config: { cli: fake("fake-acp-cli.ts"), fullAuto: false },
-    environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_MCP_READY: "1", FAKE_ACP_SCRIPT: JSON.stringify(list), ...(engine === "grok" ? { FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" } : {}) } };
+    environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_MCP_READY: "1", FAKE_ACP_SCRIPT: JSON.stringify(list), ...(engine === "grok" ? { FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" } : { FAKE_ACP_MCP_LIST: "all:ready" }) } };
 }
 
 /** A made-up name in every place of a turn that can hold one, each with its own ending: a file read, what a command printed, a refused step
@@ -126,7 +126,7 @@ function everywhere(engine: (typeof EVERYWHERE)[number], open = false) {
   const meta = { backend: true, streamStartMs: 1 }, words = (said: string) => [{ type: "content", content: { type: "text", text: said } }];
   const start = (toolCallId: string, kind: string, rawInput: object, more = {}) => ({ update: { sessionUpdate: "tool_call", toolCallId, kind, title: "Working on it", rawInput }, ...more });
   const end = (toolCallId: string, said: string, status = "completed") => ({ update: { sessionUpdate: "tool_call_update", toolCallId, status, content: words(said) } });
-  return { model, driver: engine === "fuigo" ? "fuigoAgent" : "grokAgent", config: { cli: fake("fake-acp-cli.ts"), fullAuto: false }, environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_MCP_READY: "1", FAKE_ACP_RETRY_DISCARD: "1", ...(engine === "grok" ? { FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" } : {}), FAKE_ACP_SCRIPT: text([
+  return { model, driver: engine === "fuigo" ? "fuigoAgent" : "grokAgent", config: { cli: fake("fake-acp-cli.ts"), fullAuto: false }, environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_MCP_READY: "1", FAKE_ACP_RETRY_DISCARD: "1", ...(engine === "grok" ? { FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" } : { FAKE_ACP_MCP_LIST: "all:ready" }), FAKE_ACP_SCRIPT: text([
     start("a1", "read", { path: file("input") }), end("a1", "nothing here"), start("a2", "execute", { command: "ls" }), end("a2", "wren-output.md"), start("a3", "edit", { path: file("refused") }), end("a3", "it was not allowed", "failed"),
     start("a4", "search", { pattern: "wren-words", path: file("held") }), end("a4", HELD), ...(open || engine === "fuigo" ? [start("a5", "search", { query: "wren-search", path: file("hosted") }, { meta })] : []),
     // the engine throws this attempt away: its own search ends as interrupted
@@ -335,6 +335,38 @@ describe("while a turn runs", () => {
     expect(await pages(bot.threadId)).toEqual(each(looked));
   }, 120_000);
 
+  it.each(["past the first scrub", "while the app was killed and started again"])("finishes removing old step names after a reader held the log %s", async (held) => {
+    const bot = await newBot("claude", "folder");
+    open(bot.instanceId, "end");
+    await send(bot);
+    await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
+    await kill();
+    const file = new DatabaseSync(db());
+    try {
+      // Keep old frames beyond the reach of a few ordinary startup writes.
+      file.exec("PRAGMA wal_autocheckpoint=0");
+      const update = file.prepare("UPDATE messages SET json=json_set(json,'$.tool.step.folder',?) WHERE thread_id=? AND json_type(json,'$.tool.step')='object'");
+      for (let i = 0; i < 128; i++) update.run(FOLDER + i, bot.threadId);
+      file.exec("DELETE FROM transcript_index_state WHERE name='step_names_gone'; BEGIN");
+      const names = "SELECT json_extract(json,'$.tool.step.folder') AS name FROM messages WHERE thread_id=? AND json_type(json,'$.tool.step')='object'";
+      expect(file.prepare(names).get(bot.threadId)?.name).toBe(FOLDER + 127);
+      await boot();
+      await expect.poll(() => {
+        const reader = new DatabaseSync(db(), { readOnly: true });
+        try { return reader.prepare("SELECT done FROM transcript_index_state WHERE name='step_names_gone'").get()?.done; }
+        finally { reader.close(); }
+      }, { timeout: 20_000 }).toBe(1);
+      const killed = held !== "past the first scrub";
+      if (killed) await kill();
+      else await new Promise(resolve => setTimeout(resolve, 6000));
+      expect(onDisk(FOLDER)).toBe(true);
+      file.exec("ROLLBACK");
+      expect(file.prepare(names).get(bot.threadId)?.name).toBeNull();
+      if (killed) await boot();
+    } finally { file.close(); }
+    await expect.poll(() => onDisk(FOLDER), { timeout: 20_000 }).toBe(false);
+  }, 120_000);
+
   it("a step whose own result shows that its name is a password: the server is killed before its end, then before the turn's end", async () => {
     const lists = async (bots: Bot[]) => Object.fromEntries(await Promise.all(bots.map(async (bot, i) => [ENGINES[i], await pages(bot.threadId)] as const)));
     const all = (rows: (engine: string) => object[]) => Object.fromEntries(ENGINES.map((engine) => [engine, each(rows(engine))]));
@@ -391,6 +423,8 @@ const unzip = (archive: string, to: string) => new Promise<void>((done, fail) =>
 }));
 
 describe("after the turn", () => {
+  // A preceding crash case can leave engines held behind closed gates. Preserve the database.
+  beforeAll(async () => { if (child) await kill(); await boot(); });
   const bots: Bot[] = [];
   it.each(EVERYWHERE)("%s: the name of a step's file, and its words, are in no database file, log or row", async (engine) => {
     for (const open of ["all", "open"]) {
@@ -407,11 +441,17 @@ describe("after the turn", () => {
         live.never();
         if (engine === "fuigo") expect((await steps(bot)).map((m) => m.tool.errorDetails)).toContain("Interrupted when the reply restarted.");
       } finally { live.close(); }
-      const data = join(home, ".murage"), files = filesIn(data);
-      // Windows locks live database bytes. Keep every path and stop without a clean shutdown before reading.
-      if (process.platform === "win32") await kill();
-      try { left(data, files); }
-      finally { if (process.platform === "win32") await boot(); }
+      const data = join(home, ".murage");
+      if (process.platform === "win32") {
+        // Windows locks live database bytes. Keep every path and stop without a clean shutdown before reading.
+        const files = filesIn(data);
+        await kill();
+        try { left(data, files); } finally { await boot(); }
+      } else {
+        // Freeze the writer so even a temporary index journal survives from enumeration through the byte scan.
+        expect(child!.kill("SIGSTOP")).toBe(true);
+        try { left(data); } finally { child!.kill("SIGCONT"); }
+      }
     }
   }, 200_000);
 

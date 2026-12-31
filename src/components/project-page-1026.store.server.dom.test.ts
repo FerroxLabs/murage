@@ -93,7 +93,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
     server = await launchVerificationServer(process.env, undefined, { separateHome: true, instrumentationSource: `
       const fs=await import('node:fs');const path=await import('node:path');
       const {Store}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/store.ts")).href)});
-      const store=new Store(()=>({instanceId:'verification',model:'sonnet'}));
+      const store=new Store(()=>({instanceId:'verification',model:'claude-sonnet-5'}));
       const {database}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/database.ts")).href)});
       const {createProjectRows}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/project-new.ts")).href)});
       const {materializeProjectCreation}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/project-migration.ts")).href)});
@@ -410,6 +410,68 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       bodies: [{ defaultResponder: { kind: "everyone" } }, { defaultResponder: lead }],
       stored: lead, settled: "Lead: Lead fixture", reloaded: initial,
     });
+  });
+
+  it.each(["lead", "everyone"])("keeps the pending %s on a message replayed after reload", async choice => {
+    BrowserEvents.offline = true;
+    const { a, b, group, saved } = await editRoutingRoom(1440, false, new Promise<void>(() => {}));
+    await press(radio(choice === "lead" ? "everyone" : "member:" + b));
+    expect((await saved()).defaultResponder.kind).toBe(choice === "lead" ? "everyone" : "member");
+    await press(radio(choice === "lead" ? "member:" + a : "everyone"));
+    await sendPlain("Where is the harbour?");
+    await settle(() => Boolean(document.querySelector("[data-queued-row] [role=status]")));
+    expect(document.querySelector("[data-queued-row] [role=status]")).not.toBeNull();
+    cleanup();
+    connectStore();
+    mount(h(StoreProvider, null, h(Page, { id: group.id })));
+    await speakersOf(group.threadId, choice === "lead" ? a : b);
+    await settle(async () => !(await roomOf(group.id)).working);
+    expect(await speakersOf(group.threadId, choice === "lead" ? a : b)).toEqual(choice === "lead" ? [a] : [a, b]);
+  });
+
+  it.each([true, false])("keeps a send's choice through a busy room (roomsQueue %s)", async roomsQueue => {
+    BrowserEvents.offline = true;
+    const { a, b, group, saved } = await editRoutingRoom();
+    if (!roomsQueue) await remote("PATCH", "/api/config", { features: { roomsQueue } });
+    try {
+      const path = `/api/groups/${group.id}/messages`;
+      await remote("POST", path, { text: "Read the timetable" });
+      const second = await remote("POST", path, { text: "When is the ferry?", sendId: crypto.randomUUID(), defaultResponder: { kind: "member", botId: b } });
+      expect(second.queued).toBe(true);
+      await settle(async () => (await speakersOf(group.threadId, a)).length >= 2);
+      expect(await speakersOf(group.threadId, a)).toEqual([a, b]);
+      expect((await saved()).defaultResponder).toEqual({ kind: "member", botId: a });
+    } finally {
+      if (!roomsQueue) await remote("PATCH", "/api/config", { features: { roomsQueue: true } });
+    }
+  });
+
+  it("keeps the pick at Send when another pick follows before the save finishes", async () => {
+    BrowserEvents.offline = true;
+    const reply = Promise.withResolvers<void>();
+    const { a, group, saved } = await editRoutingRoom(1440, false, reply.promise);
+    await press(radio("everyone"));
+    await saved();
+    await press(radio("member:" + a));
+    await sendPlain("Where is the harbour?");
+    await settle(() => Boolean(document.querySelector("[data-queued-row] [role=status]")));
+    await press(radio("everyone"));
+    await act(async () => reply.resolve());
+    await speakersOf(group.threadId, a);
+    await settle(async () => !(await roomOf(group.id)).working);
+    expect(await speakersOf(group.threadId, a)).toEqual([a]);
+    expect((await saved()).defaultResponder).toEqual({ kind: "everyone" });
+  });
+
+  it("rejects a pending nonmember and lets an explicit address override the pick", async () => {
+    BrowserEvents.offline = true;
+    const { a, b, c, group } = await editRoutingRoom();
+    const send = (botId: string) => remote("POST", `/api/groups/${group.id}/messages`, {
+      text: "Current fixture, check the tide", sendId: crypto.randomUUID(), defaultResponder: { kind: "member", botId },
+    });
+    expect(await send(c)).toMatchObject({ error: "invalid default responder" });
+    await send(a);
+    expect(await speakersOf(group.threadId, b)).toEqual([b]);
   });
 
   it("Archive and Undo during a slow responder reply show Everyone and run both bots", async () => {

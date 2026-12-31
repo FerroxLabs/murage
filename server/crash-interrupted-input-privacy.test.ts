@@ -103,7 +103,7 @@ it.each(['before', 'after', 'queued', 'batch', 'prebind'])('a server killed whil
     if (timing === 'before') expect(recovered()).toBe(false);
     if (timing === 'queued') {
       await expect.poll(async () => {
-        const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=10`);
+        const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=200`);
         const index = page.messages.findIndex((m: { text?: string }) => m.text === next);
         return index >= 0 && page.messages.slice(index + 1).some((m: { role: string; kind: string }) => m.role === 'bot' && m.kind === 'text');
       }, { timeout: 45_000 }).toBe(true);
@@ -114,7 +114,9 @@ it.each(['before', 'after', 'queued', 'batch', 'prebind'])('a server killed whil
     expect(after.filter(prompt => inputs.some(text => prompt.includes(text)))).toEqual([]);
     // An isolated queued send can reset its native session at boot and replay the transcript.
     if (timing !== 'queued') expect(w.session(bot.threadId)).toBe(old);
-    const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=10`);
+    // The whole chat: every engine start adds its own row, so a short newest page can end after the first typed line.
+    const page = await w.api('GET', `/api/threads/${bot.threadId}/messages?limit=200`);
+    expect(page.hasMore).toBeFalsy();
     for (const text of inputs) {
       const original = page.messages.find((m: { text?: string }) => m.text === text);
       expect(original).toBeTruthy();
@@ -441,10 +443,7 @@ it('a turn given back before its failure line gets no marker after a restart and
   } finally { await w.fixture.close(); }
 }, 240_000);
 
-// Settled control: a steer joins a held turn whose engine then rejects the prompt (FAKE_ACP_MODE gated-result:error); Murage writes the
-// failure line and runs the steered line again as its own turn, which fails the same way. Both runs are given back. A later restart is no crash
-// of either: no marker, and neither line is withheld. (Not a witness of the live-steer input fix, index.ts directRunInputs: these fixture
-// engines always run a steer again after a failed prompt, so the steer's own run ends its tracking; that fix has no runtime witness yet.)
+// A failed prompt without a refusal ends in review. Neither input was interrupted.
 it('a turn joined by a live steer that ended on its failure line gets no marker after a restart', async () => {
   const w = await proofWorld('fuigo', 'none', `
     const steerPath=(await import('node:path')).join;
@@ -486,19 +485,15 @@ it('a turn joined by a live steer that ended on its failure line gets no marker 
   } finally { await w.fixture.close(); }
 }, 240_000);
 
-// arb-h223-r3 (MAIN 16:07:34Z): a steer the engine refused late is queued again on its own line (steer-late.ts reconcileLateSteer -> requeue) and a
-// drain runs that line again as a new turn without writing a new one (steer-queue.ts drain, existingMessageId). The fixture parks that turn's
-// start (index.ts drainSteeredMessages start, the one drained line is the reused steer) and the server is killed there, before any output. The
-// restart must mark it once and withhold that line from replay and recall: by the after-listen sweep (sweep), or by a send that reaches the thread
-// before the sweep runs (early send: the sweep is held for the whole restart). After output: the held turn showed a running tool once the steer
-// was on the page, so the engine's line stands between the reused steer and the end of the thread and the head walk (message-db.ts
-// inflightDirectTurn) finds no input: only the tracked row of the reused line (store.ts reconcileInterruptedDirectTurn) is left to see it.
+// Crash the reused line first before delivery and then while the engine holds it. Only the second crash
+// withholds the input. Cover both the sweep and a send that beats it, including intervening tool output.
 it.each(['sweep', 'early send', 'early send after output'])('a server killed while a late-refused steer runs again as its own turn excludes that line after a restart (%s)', async when => {
   const w = await proofWorld('fuigo', 'none', `
     const lateFs=await import('node:fs'), lateJoin=(await import('node:path')).join;
     process.env.FAKE_ACP_MODE='gated-result:error';
     process.env.FAKE_ACP_PROMPT_GATE=lateJoin(process.env.MURAGE_DATA_DIR,'fixture-reply-gate');
-    process.env.FAKE_ACP_INTERJECT='fallback';
+    process.env.FAKE_ACP_INTERJECT='late-error';
+    process.env.FAKE_ACP_LATE_ECHO_MS='9500';
     if (${JSON.stringify(when)} === 'early send after output') process.env.FAKE_ACP_GATED_TOOL='1';
     const park=lateJoin(process.env.MURAGE_DATA_DIR,'fixture-park-reused'), holdSweep=lateJoin(process.env.MURAGE_DATA_DIR,'fixture-hold-sweep');
     globalThis.__fixtureParkReused=(text)=>{ if(text!=='Late refused fixture input.'||!lateFs.existsSync(park))return null; console.log('fixture parked the reused line'); return new Promise(()=>{}); };
@@ -527,9 +522,10 @@ it.each(['sweep', 'early send', 'early send after output'])('a server killed whi
     writeFileSync(park, 'park');
     await send(original);
     await expect.poll(() => prompts().at(-1), { timeout: 30_000 }).toContain(original);
-    expect((await send(late)).steered).toBe(true);
-    // the engine rejects the held prompt: Murage writes the failure line, the steer it never took is refused late and queued again on its line,
-    // and the drain runs that line as its own turn, parked before the engine is handed anything
+    const sent = await send(late);
+    expect(sent.steered).toBe(true);
+    // A failed prompt alone cannot rule out tool effects. Wait for the engine's explicit refusal of this steer.
+    await expect.poll(() => w.read(db => db.prepare("SELECT existing_message_id AS id FROM owner_sends WHERE thread_id=? AND status='queued'").get(bot.threadId)), { timeout: 45_000 }).toEqual({ id: sent.message.id });
     writeFileSync(gate, 'released');
     await expect.poll(() => w.log(), { timeout: 45_000 }).toContain('fixture parked the reused line');
     const before = await page(bot.threadId), line = before.find(row => row.text === late)!;
@@ -542,10 +538,19 @@ it.each(['sweep', 'early send', 'early send after output'])('a server killed whi
         JSON.stringify(before.slice(-4))).toBe(true);
     }
     unlinkSync(park);
+    unlinkSync(gate);
+    // The receipt proves this start never reached the engine. Recovery hands it back once.
+    w.fixture.child.kill('SIGKILL');
+    await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');
+    await w.fixture.restart(); await w.login();
+    await expect.poll(() => prompts().filter(prompt => prompt.includes(late)).length, { timeout: 45_000 }).toBe(1);
+    expect((await page(bot.threadId)).filter(row => row.text === late).map(row => row.id)).toEqual([line.id]);
+    // Now the engine holds the same line. A crash here must withhold it and never retry it.
     if (when !== 'sweep') writeFileSync(join(dir, 'fixture-hold-sweep'), 'hold');
     w.fixture.child.kill('SIGKILL');
     await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');
     await w.fixture.restart(); await w.login();
+    writeFileSync(gate, 'released');
     const marks = async () => (await page(bot.threadId)).filter(row => row.tool?.name === TURN_INTERRUPTED_NOTE);
     if (when !== 'sweep') {
       // the sweep is held: only the send's own check (index.ts drain busy check -> store.ts reconcileInterruptedDirectTurn) can see the line
@@ -561,6 +566,7 @@ it.each(['sweep', 'early send', 'early send after output'])('a server killed whi
     await w.fixture.restart(); await w.login();
     await new Promise(resolve => setTimeout(resolve, 3_000));
     expect(await marks()).toHaveLength(1);
+    expect(prompts().filter(prompt => prompt.includes(late))).toHaveLength(1);
     // the same line stays withheld after the second start (nothing restores it)
     expect(w.read(db => replyHiddenFromBots(db, bot.threadId, line.id))).toBe(true);
   } finally { await w.fixture.close(); }
@@ -570,7 +576,7 @@ it.each(['sweep', 'early send', 'early send after output'])('a server killed whi
 // -> project-card-executor.ts steerBusyDesk onLate -> steer-late.ts requeue) while the turn it joined is still held, so the steer waits in the
 // queue on its own line. The server is killed there. That queued line is no kept turn: the restart must mark the interrupted turn once and
 // withhold the input the engine was handed, before the boot drain runs the queued line (index.ts drain busy check, store.ts sweep).
-// (before requeue: Astra r32 High, the crash lands inside the refusal itself, after the cleared steer mark commits and before the requeue,
+// (before requeue: Astra r32 High, the crash lands inside the refusal itself, after clearing the steer mark but before requeue commits with it,
 // steer-late.ts; the server kills itself there.)
 it.each(['queued', 'before requeue'])('a server killed while a late-refused steer waits in the queue behind its held turn excludes the interrupted input after a restart (%s)', async when => {
   const w = await proofWorld('fuigo', 'none', `
@@ -604,7 +610,7 @@ it.each(['queued', 'before requeue'])('a server killed while a late-refused stee
       expect(existsSync(join(w.fixture.info.dataDir, 'fixture-crash-before-requeue'))).toBe(false);
       const read = w.read(db => db.prepare("SELECT id, json_extract(json,'$.steered') AS steered FROM messages WHERE thread_id=? AND json_extract(json,'$.text') IN (?, ?) ORDER BY seq").all(bot.threadId, original, late) as Array<{ id: string; steered: number | null }>);
       expect(read).toHaveLength(2);
-      expect(read[1]!.steered, 'the refusal cleared the steer mark before the crash').not.toBe(1);
+      expect(read[1]!.steered, 'the crash rolled back the steer patch together with the requeue').toBe(1);
       expect(w.read(db => db.prepare("SELECT 1 FROM owner_sends WHERE thread_id=? AND status='queued' AND existing_message_id=?").get(bot.threadId, read[1]!.id))).toBeUndefined();
       await w.fixture.restart(); await w.login();
       const marks = async () => (await page(bot.threadId)).filter(row => row.tool?.name === TURN_INTERRUPTED_NOTE);
@@ -618,6 +624,8 @@ it.each(['queued', 'before requeue'])('a server killed while a late-refused stee
     const before = await page(bot.threadId);
     const held = before.find(row => row.text === original)!, line = before.find(row => row.text === late)!;
     expect(queued()?.id).toBe(line.id);
+    expect(w.read(db => db.prepare("SELECT json_extract(json,'$.steered') AS steered FROM messages WHERE thread_id=? AND id=?").get(bot.threadId, line.id)?.steered),
+      'the refusal cleared the steer mark when the requeue committed').toBe(0);
     expect(prompts().filter(prompt => prompt.includes(late))).toEqual([]);
     w.fixture.child.kill('SIGKILL');
     await expect.poll(() => w.fixture.child.signalCode, { timeout: 15_000 }).toBe('SIGKILL');
@@ -626,6 +634,7 @@ it.each(['queued', 'before requeue'])('a server killed while a late-refused stee
     await expect.poll(async () => (await marks()).length, { timeout: 30_000 }).toBe(1);
     expect(w.read(db => replyHiddenFromBots(db, bot.threadId, held.id))).toBe(true);
     // the queued line still runs on its own after the restart, and its prompt never carries the interrupted input
+    expect(w.read(db => replyHiddenFromBots(db, bot.threadId, line.id)), "queued line was never interrupted").toBe(false);
     await expect.poll(() => prompts().some(prompt => prompt.includes(late)), { timeout: 45_000 }).toBe(true);
     expect(prompts().filter(prompt => prompt.includes(late) && prompt.includes(original))).toEqual([]);
   } finally { await w.fixture.close(); }

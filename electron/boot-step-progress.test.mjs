@@ -138,8 +138,12 @@ test.each(["write", "blocked install", "remove", "commands"])("packaged launch f
       const command = resolveCliSpawn(${JSON.stringify(tool)}, []).command;
       let removed, written = false;
       if (${mode === "remove"}) {
-        // Seed the owner's absolute path so only removal depends on the launch directory.
-        ensureOpenCodeInjectModel("unsloth::fixture", { ...process.env, OPENCODE_CONFIG_DIR: ${JSON.stringify(join(home, config))}, UNSLOTH_STUDIO_AUTH_TOKEN: crypto.randomUUID() });
+        // Ownership includes the relative path. Only removal should depend on the launch directory.
+        const launchDir = process.cwd();
+        process.chdir(${JSON.stringify(home)});
+        ensureOpenCodeInjectModel("unsloth::fixture", { ...process.env, UNSLOTH_STUDIO_AUTH_TOKEN: crypto.randomUUID() });
+        process.chdir(launchDir);
+        written = !!JSON.parse(readFileSync(${JSON.stringify(join(home, file))}, "utf8")).provider.unsloth;
         removed = removeOpenCodeLocalHost(localHost("unsloth"));
       } else if (${mode !== "commands"}) {
         const value = crypto.randomUUID();
@@ -154,6 +158,7 @@ test.each(["write", "blocked install", "remove", "commands"])("packaged launch f
       ...options, encoding: "utf8", windowsHide: true,
     }));
     if (mode === "remove") {
+      assert.equal(result.written, true);
       assert.equal(result.removed, "removed");
       assert.deepEqual(JSON.parse(readFileSync(join(home, file), "utf8")).provider, {});
     } else if (mode === "commands") {

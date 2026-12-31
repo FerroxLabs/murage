@@ -58,7 +58,7 @@ function captureOver(over: Partial<FluxCaptureDeps> = {}): FluxMemoryCapture {
 
 /** One captured turn end to end (dispatch, reply, end), so the ledger holds the proof a real capture 2xx leaves. */
 async function captureOneTurn(capture: FluxMemoryCapture, threadId: string): Promise<void> {
-  capture.begin({ threadId, warmIdentity: OWNER });
+  capture.begin({ threadId, warmIdentity: OWNER, ownerMessageId: "owner-line" });
   capture.observe({ type: "turn.started", threadId, turnId: "u1", provider: "openai-compat" } as never);
   capture.observe({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Noted: your sister is Ana.", threadId, turnId: "u1", provider: "openai-compat" } as never);
   capture.observe({ type: "turn.completed", ok: true, threadId, turnId: "u1", provider: "openai-compat" } as never);
@@ -157,6 +157,46 @@ describe("the wire: read header, envelope, one block", () => {
     return { request, prompt: JSON.stringify(request.body.messages), metadata: (request.body.metadata ?? {}) as { flux_memory?: { enabled: boolean; request_id: string; new_message_indices: number[]; required: boolean } } };
   };
 
+  it("one switch recalls the saved sentence on a fresh runtime given the same bot space", async () => {
+    setFluxMemorySettings({});
+    const store = new Map<string, string>();
+    const capture = captureOver({
+      userText: () => "The paint was amaranth.",
+      fetch: async (url, init) => {
+        const space = decodeURIComponent(new URL(String(url)).pathname.split("/")[4]!);
+        const headers = new Headers(init?.headers);
+        const event = JSON.parse(String(init?.body));
+        if (headers.get("idempotency-key") !== event.client_event_id) return new Response(null, { status: 400 });
+        store.set(headers.get("authorization") + "/" + space, event.text);
+        return Response.json({ source_id: "src-1" }, { status: 202 });
+      },
+    });
+    await captureOneTurn(capture, "first");
+    const space = capture.readSpace({ threadId: "first", warmIdentity: OWNER })!;
+    expect(space).toMatch(/^bot:[0-9a-f]{64}$/);
+    db.close();
+    db = new DatabaseSync(":memory:");
+    initializeFluxSpaces(db);
+    expect(fluxBotSpace(db, "b1")).not.toBe(space);
+    expect(captureOver().readSpace({ threadId: "second", warmIdentity: OWNER })).toBeUndefined();
+
+    const model: string[] = [];
+    const router = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      const saved = store.get(headers.get("authorization") + "/" + headers.get("x-flux-memory-read"));
+      if (saved && body.metadata?.flux_memory?.enabled && headers.get("x-flux-memory-inject") !== "off")
+        body.messages.unshift({ role: "system", content: saved });
+      model.push(JSON.stringify(body.messages));
+      return router(url, init);
+    };
+    await send({ memoryContext: undefined, text: "Which colour?" }, "second");
+    const { prompt } = await send({ memoryContext: undefined, text: "Which colour?", fluxReadSpaces: [space] }, "bound");
+    expect(prompt).not.toContain("amaranth");
+    expect(model).toEqual([expect.not.stringContaining("amaranth"), expect.stringContaining("The paint was amaranth.")]);
+  });
+
   it("an owner turn with a stamped space sends x-flux-memory-read = the capture's bot space and the live envelope; with no receipt yet Murage's recall stays", async () => {
     const capture = captureOver();
     await captureOneTurn(capture, "t1");
@@ -201,11 +241,17 @@ describe("CLI engines and the breaker", () => {
     expect(decision.headers["x-flux-memory-inject"]).toBe("off");
     expect(decision.headers["x-flux-memory-read"]).toBeUndefined();
   });
-  it("read-back is OFF by default until FluxMain confirms the envelope contract; the env and config switches turn it on", () => {
+  it("read-back follows the owner switch and respects config and environment overrides", () => {
     setFluxMemorySettings({});
+    expect(fluxMemorySettings({}).spaces).toBe(true);
+    setFluxExternalMemory(false);
+    expect(fluxMemorySettings({}).spaces).toBe(false);
+    setFluxExternalMemory(true);
+    setFluxMemoryConfig({ spaces: false });
     expect(fluxMemorySettings({}).spaces).toBe(false);
     expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY_SPACES: "1" }).spaces).toBe(true);
     setFluxMemoryConfig({ spaces: true });
+    expect(fluxMemorySettings({ MURAGE_FLUX_MEMORY_SPACES: "off" }).spaces).toBe(false);
     expect(fluxMemorySettings({}).spaces).toBe(true);
   });
 });
@@ -266,3 +312,64 @@ describe("the registry's memory adapter decides who reads back", () => {
 });
 
 useOutsideStoreFixture();
+
+it.each(["codex", "pi", "antigravity"])("a recalled turn checks serialized bytes on %s", async kind => {
+  const { bindEngineWireFence } = await import("./drivers/engine-wire.ts");
+  const serialize = kind === "codex" ? (await import("./drivers/codex.ts")).serializeCodexInput :
+    kind === "pi" ? (await import("./drivers/pi.ts")).serializePiInput : (await import("./drivers/antigravity.ts")).serializeAntigravityInput;
+  db.exec("CREATE TABLE messages(thread_id,id,role,text); INSERT INTO messages VALUES('first','owner-line','user','my sister is called Ana')");
+  await captureOneTurn(captureOver(), "first");
+  const capture = captureOver({
+    recalled: () => true, pairAnswer: (pair, request) => pair.botId === OWNER.botId && pair.threadId === "first" && pair.messageId === "owner-line" && pair.turnId === "u1" && request === "second" ? "allowed" : "refused",
+    fetch: async () => Response.json({ results: [{ source_id: "src-1", text: "Archived shade 界" }] }),
+  });
+  let bytes = 0;
+  const beforeSubmit = () => {};
+  bindEngineWireFence(beforeSubmit, n => { bytes = n; }, (_wire, write) => write());
+  const memoryContext = { bundleId: "b1", text: "", policyRevision: 1, deletionEpoch: 0, tokenCount: 0, recordVersions: [], sourceVersions: [] };
+  const input = { threadId: "second", text: "Which shade?", warmIdentity: OWNER, memoryContext, beforeSubmit };
+  expect(capture.begin(input)).toBe(true);
+  const turn = { ...input, ...await capture.prepareRecall(input, 20480, db) };
+  expect(turn.memoryContext.text).toContain("Archived shade");
+  const message = turn.memoryContext.text + turn.text;
+  const frame = kind === "codex" ? { method: "turn/start", params: { input: [{ type: "text", text: message }] } } :
+    kind === "pi" ? { type: "prompt", message } : { event: "user", message: { content: message } };
+  const wire = serialize(frame, turn.beforeSubmit);
+  expect(bytes).toBe(Buffer.byteLength(wire));
+});
+
+it("what Flux remembers joins the chat's own history of the turn, in the one frame", async () => {
+  db.exec("CREATE TABLE messages(thread_id,id,role,text); INSERT INTO messages VALUES('first','owner-line','user','my sister is called Ana')");
+  await captureOneTurn(captureOver(), "first");
+  const capture = captureOver({
+    pairAnswer: () => "allowed", recalled: () => true,
+    // the test runs before and after this chat's history was kept
+    ...{ privateSource: () => true },
+    fetch: async () => Response.json({ results: [{ source_id: "src-1", text: "Archived shade" }] }),
+  });
+  const evidence = [{ kind: "source", pinned: false, evidence: [{ sourceId: "message:second:early" }] }];
+  const memoryContext = { bundleId: "b1", text: recall, policyRevision: 1, deletionEpoch: 0, tokenCount: 1, sourceVersions: [],
+    recordVersions: [{ id: "r1", version: 1 }], evidence, pinned: [], identity: [] } as unknown as MemoryBundle;
+  const input = { threadId: "second", text: "Which shade?", warmIdentity: OWNER, memoryContext };
+  expect(capture.begin(input)).toBe(true);
+  const { text } = { ...input, ...await capture.prepareRecall(input, 20480, db) }.memoryContext;
+  expect({ history: text.includes(item(1)), flux: text.includes("Archived shade"), frames: countBlocks(text), closed: text.endsWith("\n" + MEMORY_REFERENCE_CLOSE) })
+    .toEqual({ history: true, flux: true, frames: 1, closed: true });
+});
+
+it("only a line that fits the prompt becomes a source of the turn", async () => {
+  db.exec("CREATE TABLE messages(thread_id,id,role,text)");
+  await captureOneTurn(captureOver(), "first");
+  const space = fluxBotSpace(db, OWNER.botId);
+  noteFluxCaptureAccepted(db, { threadId: "first", botId: OWNER.botId, keyFp: fluxKeyFingerprint(KEY), space, tag: "", sourceId: "src-long", messageId: "long-line", turnId: "u2" });
+  const sources: string[] = [];
+  const capture = captureOver({
+    pairAnswer: () => "allowed", recalled: (_thread, lines) => { sources.push(...lines.map(line => line.messageId)); return true; },
+    fetch: async () => Response.json({ results: [{ source_id: "src-long", text: "Long shade " + "x".repeat(30_000) }, { source_id: "src-1", text: "Archived shade" }] }),
+  });
+  const memoryContext = { bundleId: "b1", text: "", policyRevision: 1, deletionEpoch: 0, tokenCount: 0, recordVersions: [], sourceVersions: [] };
+  const input = { threadId: "second", text: "Which shade?", warmIdentity: OWNER, memoryContext };
+  expect(capture.begin(input)).toBe(true);
+  const { text } = { ...input, ...await capture.prepareRecall(input, 20480, db) }.memoryContext;
+  expect({ short: text.includes("Archived shade"), long: text.includes("Long shade"), sources }).toEqual({ short: true, long: false, sources: ["owner-line"] });
+});

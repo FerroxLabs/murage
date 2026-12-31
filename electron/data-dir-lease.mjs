@@ -396,7 +396,7 @@ function normalizedCanonicalPath(path) {
 
 /** Resolve existing symlink/junction aliases without creating DATA_DIR. A
  * dangling link or a file in the ancestor chain is not a missing directory. */
-function canonicalDataDir(dataDir) {
+function canonicalDataDir(dataDir, missingCode) {
   if (typeof dataDir !== "string" || !dataDir.trim() || /[\r\n\0]/.test(dataDir) || Buffer.byteLength(dataDir) > 32768) throw fail("INVALID_DATA_DIR");
   if (process.platform === "win32" && /^[a-z]:[^\\/]/i.test(dataDir)) throw fail("INVALID_DATA_DIR");
   // Native root resolution can reject the extended drive spelling even when
@@ -415,9 +415,10 @@ function canonicalDataDir(dataDir) {
   // the link's physical target, not necessarily the link's lexical parent.
   const absolute = isAbsolute(dataDir) ? dataDir : `${process.cwd()}${sep}${dataDir}`;
   const root = parse(absolute).root;
+  const resolutionError = error => fail(absent(error) || error?.code === "ENODEV" ? missingCode : "INVALID_DATA_DIR");
   let current;
   try { current = realpathSync.native(root); }
-  catch { throw fail("INVALID_DATA_DIR"); }
+  catch (error) { throw resolutionError(error); }
   const suffix = [];
   for (const component of absolute.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/)) {
     if (!component || component === ".") continue;
@@ -442,7 +443,7 @@ function canonicalDataDir(dataDir) {
       if (!lstatSync(existing).isDirectory()) throw fail("INVALID_DATA_DIR");
       if (!stat.isDirectory() && !stat.isSymbolicLink()) throw fail("INVALID_DATA_DIR");
       current = existing;
-    } catch { throw fail("INVALID_DATA_DIR"); }
+    } catch (error) { throw resolutionError(error); }
   }
   const canonical = normalizedCanonicalPath(resolve(current, ...suffix));
   if (canonical === normalizedCanonicalPath(parse(canonical).root)) throw fail("INVALID_DATA_DIR");
@@ -457,8 +458,8 @@ export function dataDirIdentity(canonical, platform = process.platform) {
   return createHash("sha256").update(identity).digest("hex");
 }
 
-export function dataDirLeasePaths(dataDir) {
-  const canonical = canonicalDataDir(dataDir);
+export function dataDirLeasePaths(dataDir, missingCode = "INVALID_DATA_DIR") {
+  const canonical = canonicalDataDir(dataDir, missingCode);
   // Darwin commonly uses a case-insensitive volume. Before a missing leaf
   // exists, realpath cannot normalize that leaf's case. Fold its identity
   // conservatively, while preserving the physical parent path for I/O.

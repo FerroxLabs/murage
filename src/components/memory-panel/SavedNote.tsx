@@ -12,13 +12,14 @@ import { noteReadback, forgetLines, forgetNotes, forgetSentence, linesResult, ty
 import { whenWords } from "@/lib/memory-panel";
 import { forgotten, memoryRevision } from "@/lib/memory-rows";
 import { errorText } from "./ask-memory";
+import type { OfferSimilar } from "../ForgetSimilar";
 import type { Notice } from "./MemoryDetail";
 import { ForgetSimilar } from "../ForgetSimilar";
 import { lineButton, quietButton, strongButton } from "./parts";
 
 const pill = "inline-flex min-h-6 items-center gap-1.5 rounded-full bg-raised px-2.5 text-[12.5px] font-medium text-ink-secondary";
 export type Also = { lines: AlsoLine[]; said: string };
-export function SavedNote({ note, place, name, onLeave, onAlso, onResult }: { note: CoreNote & { also?: Also }; place: string; name: string; onLeave: (notice?: Notice) => void; onAlso: (also: Also, change: ReturnType<typeof forgotten>) => void; onResult: (notice: Notice) => void }) {
+export function SavedNote({ onSimilar, note, place, name, onLeave, onAlso, onResult }: { onSimilar: OfferSimilar; note: CoreNote & { also?: Also }; place: string; name: string; onLeave: (notice?: Notice) => void; onAlso: (also: Also, change: ReturnType<typeof forgotten>) => void; onResult: (notice: Notice) => void }) {
   const [asking, setAsking] = useState(false), [busy, setBusy] = useState(false);
   const { also } = note;
   const title = useRef<HTMLHeadingElement>(null), cancel = useRef<HTMLButtonElement>(null), opener = useRef<HTMLButtonElement>(null), live = useRef(true), id = useId();
@@ -45,6 +46,7 @@ export function SavedNote({ note, place, name, onLeave, onAlso, onResult }: { no
     if (!live.current) return;
     const said = forgetSentence(answer);
     setAsking(false);
+    if (fresh) onSimilar(answer, note.text, change);
     if (fresh && answer.also?.length) onAlso({ lines: answer.also, said }, change); else onLeave({ text: said, stay: said !== t("memoryNotes.forgotten") });
   });
   const forgetToo = (lines: AlsoLine[]) => run(async () => {

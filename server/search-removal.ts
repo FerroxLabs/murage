@@ -21,6 +21,8 @@ export function inheritedSearchIndexPresent(db: DatabaseSync): boolean {
 }
 
 export function searchLeftoversPresent(db: DatabaseSync, dir: string): boolean {
+  // The job can yield after the final DROP, before its WAL scrub is registered.
+  if (running && target?.db === db) return true;
   return SEARCH_FILES.some(name => existsSync(join(dir, name))) || inheritedSearchIndexPresent(db);
 }
 

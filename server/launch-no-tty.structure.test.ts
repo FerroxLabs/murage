@@ -60,6 +60,8 @@ const ALLOWLIST: Record<string, string> = {
   "static-ui-setup-page.ts": "bounded Windows tasklist probe of installer presence, never an engine",
 
   "procs.ts": "the shared launcher itself (spawnCli, execCli) and its taskkill stop route",
+  "drivers/cli-mount-shim.ts": "hidden proof process with a stdin pipe and ignored outputs",
+  "screen-lock.ts": "read the mount table and lock an inherited file descriptor, no terminal",
   "engine-writers.ts": "macOS open-file writer lookup in a Node child with ignored stdio",
   "memory/open-set-aside.ts": "copy-on-write clone in a Node child to preserve database locks, ignored stdio",
   "job-launcher.ts": "the Windows job launcher procs.ts starts (U24): it starts the engine CLI itself, inside the engine's job, with the stdio pipes it inherited from spawnCli",
@@ -73,6 +75,7 @@ const ALLOWLIST: Record<string, string> = {
   "drivers/acp/opencode-go.ts": "git of OpenCode's own one-shot scratch folder (U12/U13): GIT_* variables, system and global config cut off, 10 s timeout, hidden window; not an engine",
   "drivers/headless-text-only.ts": "macOS `security find-generic-password` attributes-only lookup (no -w, no -g: it prints no secret and opens no prompt, stdout discarded, 2 s timeout), asking whether the owner's default Keychain item exists; not an engine",
   "drivers/pi-mcp-extension.ts": "runs inside the Pi process and inherits its session",
+  "host-button.ts": "a Windows desktop input observer running only the packaged helper",
   "drivers/headless-browser-proxy.ts": "the browser automation engine child the harness drives for its browser tool, not an engine",
   "drivers/phone-proxy.ts": "adb for the phone tool, not an engine",
   "browser-engine.ts": "the browser binary Murage starts for its browser tool, not an engine",
@@ -213,6 +216,8 @@ describe("engine processes have no controlling terminal (Rule 74c launch clause)
       const name = relative(server, file).split("\\").join("/");
       seen.add(name);
       if (name === "engine-writers.ts" || name === "memory/open-set-aside.ts") expect(uses, name).toEqual(["spawnSync"]);
+      if (name === "drivers/cli-mount-shim.ts") expect(uses, name).toEqual(["spawn"]);
+      if (name === "screen-lock.ts") expect(uses, name).toEqual(["execFileSync", "spawnSync"]);
       if (!(name in ALLOWLIST)) strays.push(`${name}: ${uses.join(", ")}`);
     }
     expect(strays).toEqual([]);

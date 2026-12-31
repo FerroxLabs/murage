@@ -48,9 +48,9 @@ import { rowsShown, type Viewer } from "./bot-read.ts";
 import { attachmentReferencesIn, messageJsonReferences } from "./attachment-access.ts";
 import { attachmentTagSpans } from "../src/lib/composer-attachments.ts";
 import { imagePathsOf, tagImagePaths } from "./message-image-paths.ts";
-import { wordSpans } from "./memory/forget-match.ts";
+import { readForForget, spansInNewText, wordSpans } from "./memory/forget-match.ts";
 import { inertMaskedLine, type MentionPeers } from "./memory/forgotten-phrases.ts";
-import { WORDS_FORGET_PLACES } from "./memory/forget-words-places.ts";
+import { type ForgetLine, WORDS_FORGET_PLACES } from "./memory/forget-words-places.ts";
 import { purgeRecordedLearning, type RecordedTool } from "./memory/evolution-forgetting.ts";
 import { ANSWERS_JSON_PREFIX, answersJsonPairs, maskQuestionAnswer } from "../shared/questions.ts";
 import { captureMessage, captureBranchChange, captureThreadDeletion, exportPasteNoted, saidWithoutMemory } from "./memory/capture.ts";
@@ -1822,23 +1822,28 @@ export const FORGOTTEN_MARK = "[forgotten]";
 /** Byte spans (UTF-8) of a text that a forget replaces: memory/forget-match.ts wordSpans for the asked words, or
  *  memory/forgotten-phrases.ts forgottenPhraseSpans for a bot's forgotten list. One matcher (DESIGN-FORGETONE-1026 section 3). */
 export type ForgetSpans = (text: string) => ReadonlyArray<readonly [number, number]>;
+/** `literal`: the words stand in the text as it is, only not where they can be taken out. */
+type LeftInText = (literal: boolean) => void;
 /** Where `spansOf` matches in `text`, as UTF-16 [start, end) pairs, left to right, never overlapping, never inside an attachment tag or an
  *  earlier "[forgotten]" (a word of the mark itself is never matched again, so a retry does not grow it). */
-function forgottenAt(text: string, spansOf: ForgetSpans): Array<[number, number]> {
-  const bytes = spansOf(text);
-  if (!bytes.length) return [];
+function forgottenAt(text: string, spansOf: ForgetSpans, left?: LeftInText, newText = false, roomPayload = false): Array<[number, number]> {
+  const { erase, doubt } = readForForget(text, spansOf, false, roomPayload), bytes = newText ? spansInNewText(text, spansOf) : erase;
+  if (!bytes.length && !doubt.length) return [];
   const unit: number[] = []; // byte offset -> UTF-16 offset, at every code point start and at the end
   let byte = 0, index = 0;
   for (const point of text) { unit[byte] = index; byte += Buffer.byteLength(point); index += point.length; }
   unit[byte] = index;
   const kept = attachmentTagSpans(text);
   for (let i = text.indexOf(FORGOTTEN_MARK); i >= 0; i = text.indexOf(FORGOTTEN_MARK, i + FORGOTTEN_MARK.length)) kept.push([i, i + FORGOTTEN_MARK.length]);
+  const unsaid = left ? doubt.filter(([start, end]) => !kept.some(([a, b]) => unit[start]! < b && unit[end]! > a)) : [];
+  if (left && unsaid.length) { const raw = spansOf(text); left(unsaid.some(([start, end]) => raw.some(([a, b]) => a === start && b === end))); }
   const out: Array<[number, number]> = [];
   for (const [startByte, endByte] of bytes) {
     const start = unit[startByte], end = unit[endByte];
     if (start === undefined || end === undefined || end <= start) continue;
     if (kept.some(([a, b]) => start < b && end > a)) continue;
-    if (out.length && start < out[out.length - 1]![1]) continue;
+    const last = out[out.length - 1];
+    if (last && start < last[1]) { last[1] = Math.max(last[1], end); continue; } // two phrases that share a word go as one
     out.push([start, end]);
   }
   return out;
@@ -1858,11 +1863,14 @@ function finishProse(text: string, masked: string, peers: MentionPeers): string 
 }
 /** A said line with the matched words replaced. A line stored in the JSON layout of 1.0.25 and before ("Answers (JSON):" and a list of
  *  [question, answer] pairs, shared/questions.ts ANSWERS_JSON_PREFIX) is matched on its decoded words, never on the raw JSON (where a
- *  line break is a backslash and an "n" glued to the next word), and written back as the same valid JSON (MC63 H103 v4). */
-export function forgetInLine(text: string, spansOf: ForgetSpans, peers: MentionPeers = []): string {
-  const prose = (value: string) => forgetInProse(value, forgottenAt(value, spansOf));
+ *  line break is a backslash and an "n" glued to the next word), and written back as the same valid JSON (MC63 H103 v4). `newText`: the
+ *  line is written after the Forget (forget-match.ts spansInNewText). `roomPayload`: it is a room request's stored payload (readForForget). */
+export function forgetInLine(text: string, spansOf: ForgetSpans, peers: MentionPeers = [], left?: LeftInText, newText = false, roomPayload = false): string {
   const original = answersJsonPairs(text);
+  const prose = (value: string) => forgetInProse(value, forgottenAt(value, spansOf, left, newText, roomPayload));
   if (original) {
+    // words that take in the JSON's own quotes or brackets cannot go without breaking the line
+    if (left && readForForget(text.slice(ANSWERS_JSON_PREFIX.length), spansOf, true).doubt.length) left(false);
     const next = original.map(pair => pair.map(prose));
     if (JSON.stringify(next) === JSON.stringify(original)) return text;
     // Decoded readers see real line breaks. Routing sees the serialized line, where even an unchanged escape can become @.
@@ -1898,10 +1906,12 @@ function forgetInQuestionAnswer(answer: unknown, line: (text: string) => string)
   return out;
 }
 
+const answerHolds = (answer: unknown, read: (text: string) => string): boolean => JSON.stringify(forgetInQuestionAnswer(answer, read)) !== JSON.stringify(answer);
+
 /** The queue keeps the words until a transcript line has them. Its replacements keep the same answer. A sending row still
  *  waiting for admission goes through the ordinary owner-send hold so its callback cannot put the old answer back. Returns the rows it
  *  read (the owner-sends place leaves them to this rule). */
-function forgetInQuestionSends(database: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null, changed: Set<number> = new Set()): Set<number> {
+function forgetInQuestionSends(database: DatabaseSync, line: ForgetLine, threadIds: readonly string[] | null, changed: Set<number> = new Set()): Set<number> {
   const table = database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
   if (!table.get("owner_sends")) return new Set();
   const parents = table.get("send_actions") && table.get("send_attempts") ? `
@@ -1927,9 +1937,11 @@ function forgetInQuestionSends(database: DatabaseSync, line: (text: string) => s
   )`).all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<{ seq: number; text: string | null; prompt: string | null }>;
   const write = database.prepare("UPDATE owner_sends SET text=?, prompt=? WHERE seq=?");
   for (const row of sends) {
-    const text = row.text === null ? null : line(row.text);
-    const prompt = row.prompt === null ? null : line(row.prompt);
-    if (text !== row.text || prompt !== row.prompt) { write.run(text, prompt, row.seq); changed.add(row.seq); }
+    let left = false;
+    const doubt = () => { left = true; };
+    const text = row.text === null ? null : line(row.text, doubt);
+    const prompt = row.prompt === null ? null : line(row.prompt, doubt);
+    if (left || text !== row.text || prompt !== row.prompt) { write.run(text, prompt, row.seq); changed.add(row.seq); }
   }
   return new Set(sends.map(row => row.seq));
 }
@@ -1963,6 +1975,11 @@ function forgetInActionCheck(message: Record<string, unknown>, threadId: string,
   });
   return { ...message, actionCheck: { ...check, claims } };
 }
+/** Whether a reply's action check points into one of these lines (chat and message id). */
+function checksInto(message: unknown, row: { thread_id: string; id: string }, lines: ReadonlySet<string>): boolean {
+  const claims = (message as { actionCheck?: { claims?: unknown } } | null)?.actionCheck?.claims;
+  return Array.isArray(claims) && claims.some(claim => lines.has(`${row.thread_id}\n${typeof claim?.pieceId === "string" ? claim.pieceId : row.id}`));
+}
 /** The stored message with the matched words replaced in its said words only (see above); the same object when nothing said holds them. */
 function forgetInSaid(message: unknown, prose: (text: string) => string): unknown {
   if (!message || typeof message !== "object" || Array.isArray(message)) return message;
@@ -1988,10 +2005,16 @@ function forgetInSaid(message: unknown, prose: (text: string) => string): unknow
  *  card whose title holds them (`titles`) is recorded by id instead, in this transaction (forget-refs.ts), and every engine reader leaves
  *  them out (forgottenForEngine). Engine-bound copies are still scrubbed here: a waiting send, its prompt and fingerprint (owner-sends),
  *  a waiting question send, and a question answer's next prompt. `threads`: the chats with a new ref (their memory windows are re-cut). */
-export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly string[] | null, peers: MentionPeers = [], titles: readonly { kind: "chat" | "card"; threadId: string; id: string; title: string }[] = [], botId: string | null = null): { messages: number; changedMessages: boolean; threads: string[]; records: string[] } {
-  const line = (text: string) => forgetInLine(text, spansOf, peers);
+export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly string[] | null, peers: MentionPeers = [], titles: readonly { kind: "chat" | "card"; threadId: string; id: string; title: string }[] = [], botId: string | null = null): { messages: number; changedMessages: boolean; threads: string[]; records: string[]; messagesLeft: boolean } {
+  let messagesLeft = false;
+  const line = (text: string, left?: LeftInText, roomPayload = false) => forgetInLine(text, spansOf, peers, literal => { messagesLeft = true; left?.(literal); }, false, roomPayload);
+  // What a text says differs when the Forget concerns it. `found`: the words in any reading. Everything recorded below asks it, so a line in
+  // doubt is kept from every engine exactly as a match is (MAIN r1731), and stays as it is for the owner. `stands`: the words can be taken out
+  // or stand there literally. What can only be kept from an engine by destroying it (what was learned, project notes and cards) asks that.
+  const differs = (any: boolean) => (text: string) => { let left = false; const next = line(text, literal => { left ||= any || literal; }); return left ? next + FORGOTTEN_MARK : next; };
+  const found = differs(true), stands = differs(false);
   const done = transaction(database => {
-    noteProjectForget(database, threadIds === null ? text => forgottenAt(text, spansOf).length > 0 : undefined);
+    noteProjectForget(database, threadIds === null ? text => stands(text) !== text : undefined);
     // Read the three overlapping message categories in one pass so Settings Forget scans large stored JSON bodies only once.
     const isText = "json_extract(json,'$.kind')='text'";
     const hasAnswers = "json_type(json,'$.card.answers')='array'";
@@ -2007,30 +2030,38 @@ export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly 
         position: number; thread_id: string; id: string; text: string | null; isText: number | null;
         hasAnswers: number | null; json: string; tool: string | null; turn: unknown;
       }>;
-    const found = candidates.filter(row => row.isText && ((row.text !== null && line(row.text) !== row.text)
-      || JSON.stringify(forgetInSaid(storedRowBytes(row.json), line)) !== JSON.stringify(storedRowBytes(row.json))));
+    const doubted = new Set<string>(); // the lines that hold the words where they cannot be taken out: said left, and no waiting item runs from one
+    const lineOf = (row: { thread_id: string; id: string }) => `${row.thread_id}\n${row.id}`;
+    const holds = (row: { text: string | null; json: string }, read: (text: string) => string) => (row.text !== null && read(row.text) !== row.text)
+      || JSON.stringify(forgetInSaid(storedRowBytes(row.json), read)) !== JSON.stringify(storedRowBytes(row.json));
+    const concerned = candidates.filter(row => row.isText && (holds(row, text => line(text, () => { doubted.add(lineOf(row)); })) || doubted.has(lineOf(row))));
+    const certain = concerned.filter(row => !doubted.has(lineOf(row)) || holds(row, stands)); // what may lose what was made from it
     // the said text of each piece before and after, by chat and message id, for the action checks that point into it and for the waiting
     // sends of those lines (owner-sends carry); computed only, never written to the owner's rows
     const before = new Map<string, string>(), after = new Map<string, string>();
-    for (const row of found) {
+    for (const row of concerned) {
       const parsed = storedRowBytes(row.json) as { id?: unknown; text?: unknown };
       const said = forgetInSaid(parsed, line) as { text?: unknown };
       if (typeof parsed.id === "string" && typeof parsed.text === "string" && said.text !== parsed.text) { before.set(`${row.thread_id}\n${parsed.id}`, parsed.text); after.set(`${row.thread_id}\n${parsed.id}`, said.text as string); }
     }
     // a reply whose own words lack the words still holds a check into a forgotten piece of its turn: it is read too
-    const seen = new Set(found.map(row => row.position));
-    const checks = before.size === 0 ? [] : (database.prepare("SELECT rowid AS position, thread_id, id, text, json FROM messages WHERE thread_id IN (SELECT value FROM json_each(?)) AND json_valid(json) AND json_type(json,'$.actionCheck.claims')='array'")
-      .all(JSON.stringify([...new Set(found.map(row => row.thread_id))])) as Array<{ position: number; thread_id: string; id: string; text: string | null; json: string }>).filter(row => !seen.has(row.position));
-    markProjectDerivedStale(database, found.map(row => row.id));
+    const seen = new Set(concerned.map(row => row.position));
+    const checks = concerned.length === 0 ? [] : (database.prepare("SELECT rowid AS position, thread_id, id, text, json FROM messages WHERE thread_id IN (SELECT value FROM json_each(?)) AND json_valid(json) AND json_type(json,'$.actionCheck.claims')='array'")
+      .all(JSON.stringify([...new Set(concerned.map(row => row.thread_id))])) as Array<{ position: number; thread_id: string; id: string; text: string | null; json: string }>).filter(row => !seen.has(row.position));
+    markProjectDerivedStale(database, certain.map(row => row.id));
     const refs: ForgetRef[] = [];
+    const learnedFrom = new Set(certain.map(row => row.id)); // the recorded messages that lose what was learned from them
     const replyTurns = new Map<string, Set<string>>();
-    for (const row of [...found, ...checks]) {
+    for (const row of [...concerned, ...checks]) {
       const parsed: unknown = storedRowBytes(row.json), rewritten = forgetInSaid(parsed, line);
       const redacted = JSON.stringify(rewritten && typeof rewritten === "object" && !Array.isArray(rewritten) ? forgetInActionCheck(rewritten as Record<string, unknown>, row.thread_id, spansOf, peers, before, after) : rewritten);
       const prose = (parsed as { kind?: unknown; sealed?: unknown } | null)?.kind === "text" && (parsed as { sealed?: unknown }).sealed !== true;
       // the words only outside said words (a key, a reference, a card) are nothing said: such a row is not recorded, as it was not rewritten
-      if (redacted === JSON.stringify(parsed) && (row.text === null || !prose || line(row.text) === row.text)) continue;
+      const changed = redacted !== JSON.stringify(parsed) || (row.text !== null && prose && line(row.text) !== row.text);
+      if (!changed && !(prose && (doubted.has(lineOf(row)) || checksInto(parsed, row, doubted)))) continue;
       refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
+      if (changed) learnedFrom.add(row.id);
+      if (!learnedFrom.has(row.id)) continue;
       const { role, turnId } = parsed as { role?: unknown; turnId?: unknown };
       if (prose && role === "bot" && typeof turnId === "string" && turnId) {
         const turns = replyTurns.get(row.thread_id) ?? new Set<string>();
@@ -2043,8 +2074,10 @@ export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly 
     for (const row of candidates) {
       if (!row.hasAnswers) continue;
       const parsed = storedRowBytes(row.json) as { card: Record<string, unknown> };
-      const answers = (forgetInQuestionAnswer({ answers: parsed.card.answers }, line) as { answers: unknown }).answers;
-      if (JSON.stringify(answers) !== JSON.stringify(parsed.card.answers)) refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
+      const given = { answers: parsed.card.answers };
+      if (!answerHolds(given, found)) continue;
+      refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
+      if (answerHolds(given, stands)) learnedFrom.add(row.id);
     }
     // the answers waiting in a question (open, or settled and read again) are said words too (MC63 H103 v4 rule 3): the question's message
     // is recorded; only the answer's next prompt (engine input, never shown to the owner) is scrubbed
@@ -2059,11 +2092,14 @@ export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly 
       const rewrite = database.prepare("UPDATE approval_records SET answer=? WHERE id=?");
       for (const row of answered) {
         const answer = storedRecordAnswer(row);
-        if (JSON.stringify(forgetInQuestionAnswer(answer, line)) === JSON.stringify(answer)) continue;
-        if (row.chat_message_id) refs.push({ kind: "message", threadId: row.thread_id, id: row.chat_message_id });
+        if (!answerHolds(answer, found)) continue;
+        if (row.chat_message_id) {
+          refs.push({ kind: "message", threadId: row.thread_id, id: row.chat_message_id });
+          if (answerHolds(answer, stands)) learnedFrom.add(row.chat_message_id);
+        }
         const held = answer as { nextPrompt?: unknown } | null;
-        if (held && typeof held === "object" && typeof held.nextPrompt === "string" && line(held.nextPrompt) !== held.nextPrompt) {
-          rewrite.run(JSON.stringify({ ...held, nextPrompt: line(held.nextPrompt) }), row.id);
+        if (held && typeof held === "object" && typeof held.nextPrompt === "string" && found(held.nextPrompt) !== held.nextPrompt) {
+          rewrite.run(JSON.stringify({ ...held, nextPrompt: forgetInLine(held.nextPrompt, spansOf, peers, undefined, true) }), row.id);
           records.push(row.id);
         }
       }
@@ -2076,25 +2112,27 @@ export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly 
       if (row.tool === null) continue;
       const tool = JSON.parse(row.tool) as Record<string, unknown>;
       const said = [tool.name, tool.summary, tool.spoken, tool.errorDetails, tool.doneWhen, tool.notRunFile, ...(Array.isArray(tool.steps) ? tool.steps : [])].filter((text): text is string => typeof text === "string");
-      if (!said.some(text => line(text) !== text)) continue;
+      if (!said.some(text => found(text) !== text)) continue;
       refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
+      if (!said.some(text => stands(text) !== text)) continue;
+      learnedFrom.add(row.id);
       if (typeof row.turn === "string" && row.turn) recordedTools.push({ threadId: row.thread_id, turnId: row.turn });
-      if (typeof tool.name === "string" && line(tool.name) !== tool.name) recordedTools.push({ threadId: row.thread_id, legacyLabel: tool.name });
+      if (typeof tool.name === "string" && stands(tool.name) !== tool.name) recordedTools.push({ threadId: row.thread_id, legacyLabel: tool.name });
     }
     const at = Date.now(), messageRefs = refs.length;
     const changedMessages = recordForgetRefs(database, refs, at) > 0 || records.length > 0 || questionChanged.size > 0;
     // the chats and cards whose title holds the words (the chat-names place's MATCH, ADDENDUM 4 item 2): recorded, never renamed
-    for (const named of titles) if ((threadIds === null || threadIds.includes(named.threadId)) && line(named.title) !== named.title) refs.push({ kind: named.kind, threadId: named.threadId, id: named.id });
+    for (const named of titles) if ((threadIds === null || threadIds.includes(named.threadId)) && found(named.title) !== named.title) refs.push({ kind: named.kind, threadId: named.threadId, id: named.id });
     recordForgetRefs(database, refs.slice(messageRefs), at);
     // R22-1 (MAIN-RULING :35718): what was learned from a recorded line goes in this same transaction, so it is done (and survives a stop)
     // before the Forget answers; the learning tables live in this database (memory/evolution-forgetting.ts purgeRecordedLearning)
-    purgeRecordedLearning(database, refs.filter(ref => ref.kind === "message").map(ref => ref.id), recordedTools,
+    purgeRecordedLearning(database, [...learnedFrom], recordedTools,
       (threadId, id) => replyTurns.get(threadId)?.has(storedMessage(threadId, id)?.turnId ?? "") === true);
     const threads = new Set(refs.map(ref => ref.threadId));
     // the other places beside the lines (memory/forget-words-places.ts), in this transaction with the same `line`: a line waiting in
     // owner_sends, its prompt and its fingerprint (DESIGN-liveforget.md place 2)
-    for (const place of WORDS_FORGET_PLACES) if (place.scope === "messages-db" && place.carry) place.carry(database, line, threadIds, { lines: after, questionSends, questionChanged, spansOf, botId });
-    return { messages: new Set(refs.filter(ref => ref.kind === "message").map(ref => `${ref.threadId}\n${ref.id}`)).size, changedMessages, threads: [...threads], records };
+    for (const place of WORDS_FORGET_PLACES) if (place.scope === "messages-db" && place.carry) place.carry(database, line, threadIds, { lines: after, doubted, questionSends, questionChanged, spansOf, botId });
+    return { messages: new Set(refs.filter(ref => ref.kind === "message").map(ref => `${ref.threadId}\n${ref.id}`)).size, changedMessages, threads: [...threads], records, messagesLeft };
   });
   // 1.0.26 capture: every window of a chat the forget named goes (secure-delete + truncate), then is re-cut through the read filter; after the
   // outermost messages.db COMMIT, so the win_fts rewrite never runs under its write lock (r158 (b))

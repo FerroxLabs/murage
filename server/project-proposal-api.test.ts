@@ -76,7 +76,7 @@ posixOnly("R6 the Chief proposal on every engine that can call Murage tools", ()
       // N2: Claude's one-shot answers with the block, the nonce read from its prompt
       cfg.instances.verification.environment={FAKE_CLAUDE_ONE_SHOT_TEXT:'Draft below.\\n<murage-project-proposal nonce="{{PROPOSAL_NONCE}}">\\n'+JSON.stringify({members:[],leadBotId:null,mode:'chat',brief:{summary:'Claude one-shot',doneMeans:'',rules:''},budget:{minutes:60,tokens:1000},planOutline:[]})+'\\n</murage-project-proposal>'};
       // N2: every ACP engine kind answering with the block; Fuigo's tool path above stays too
-      for (const kind of ${JSON.stringify(ACP_BLOCK_ENGINES)}) cfg.instances['block-'+kind]={driver:kind,displayName:'Block '+kind,environment:{FAKE_ACP_MODE:'text-propose',FAKE_ACP_MCP_READY:'1',FAKE_PROPOSE_LOG:log,FAKE_PROPOSE_ENGINE:kind,GEMINI_API_KEY:'fixture',FAKE_ACP_AUTH:'1',...(kind==='hermesAgent'?{FAKE_ACP_PROPOSE_NO_UNASKED:'1'}:{}),...(kind==='opencodeGo'?{FAKE_ACP_MODELS:'opencode/x-preview-f-free'}:{})},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
+      for (const kind of ${JSON.stringify(ACP_BLOCK_ENGINES)}) cfg.instances['block-'+kind]={driver:kind,displayName:'Block '+kind,environment:{FAKE_ACP_MODE:'text-propose',FAKE_ACP_MCP_READY:'1',FAKE_PROPOSE_LOG:log,FAKE_PROPOSE_ENGINE:kind,...(kind==='fuigoAgent'?{FAKE_ACP_MCP_LIST:'all:ready'}:{}),GEMINI_API_KEY:'fixture',FAKE_ACP_AUTH:'1',...(kind==='hermesAgent'?{FAKE_ACP_PROPOSE_NO_UNASKED:'1'}:{}),...(kind==='opencodeGo'?{FAKE_ACP_MODELS:'opencode/x-preview-f-free'}:{})},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       cfg.instances.hermesUnasked={...cfg.instances['block-hermesAgent'],environment:{...cfg.instances['block-hermesAgent'].environment,FAKE_ACP_PROPOSE_NO_UNASKED:'0'}};
       cfg.instances['block-codex']={driver:'codex',displayName:'Block Codex',environment:{FAKE_CODEX_MODE:'text-propose',FAKE_PROPOSE_LOG:log,FAKE_CODEX_DUMP:path.join(process.env.MURAGE_DATA_DIR,'codex-block-dump.json')},config:{cli:${JSON.stringify(FAKE_CODEX)},fullAuto:true}};
       cfg.instances['block-piAgent']={driver:'piAgent',displayName:'Block pi',environment:{FAKE_PI_MODE:'text-propose',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_PI)},fullAuto:true}};
@@ -86,8 +86,8 @@ posixOnly("R6 the Chief proposal on every engine that can call Murage tools", ()
       cfg.instances['api-minimax']={driver:'minimax',environment:{MINIMAX_API_KEY:'fixture-key'},config:{url:'http://127.0.0.1:9/v1'}};
       cfg.instances['api-boxAgent']={driver:'boxAgent'};
       cfg.instances['block-antigravityAgent']={driver:'antigravityAgent',displayName:'Block Antigravity',environment:{FAKE_AGY_MODE:'text-propose',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_AGY)},fullAuto:true}};
-      cfg.instances.fuigo={driver:'fuigoAgent',displayName:'Fuigo fixture',environment:{FAKE_ACP_MODE:'project-propose',FAKE_ACP_MCP_READY:'1',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_ACP)}}};
-      cfg.instances.fuigoUnasked={driver:'fuigoAgent',displayName:'Fuigo unasked fixture',environment:{FAKE_ACP_MODE:'project-propose',FAKE_ACP_MCP_READY:'1',FAKE_ACP_PROPOSE_UNASKED:'1',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_ACP)}}};
+      cfg.instances.fuigo={driver:'fuigoAgent',displayName:'Fuigo fixture',environment:{FAKE_ACP_MODE:'project-propose',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_ACP)}}};
+      cfg.instances.fuigoUnasked={driver:'fuigoAgent',displayName:'Fuigo unasked fixture',environment:{FAKE_ACP_MODE:'project-propose',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_PROPOSE_UNASKED:'1',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_ACP)}}};
       cfg.instances.grokBuild={driver:'grokAgent',displayName:'Grok Build fixture',environment:{FAKE_ACP_MODE:'project-propose',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_PROPOSE_LOG:log},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       const dir=process.env.MURAGE_DATA_DIR;
       cfg.instances.piFixture={driver:'piAgent',displayName:'Pi fixture',environment:{FAKE_PI_MODE:'project-propose',FAKE_PROPOSE_LOG:log,FAKE_PI_DUMP:path.join(dir,'pi-dump.jsonl')},config:{cli:${JSON.stringify(FAKE_PI)},fullAuto:true}};
@@ -121,7 +121,7 @@ posixOnly("R6 the Chief proposal on every engine that can call Murage tools", ()
     ` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
-    for (const engine of (await api("GET", "/api/instances")).body.instances) models.set(engine.instanceId, engine.models.options[0]?.id || engine.models.default || "fixture-model");
+    for (const engine of (await api("GET", "/api/instances")).body.instances) models.set(engine.instanceId, engine.models.options[0]?.id || engine.models.default || (engine.driverKind === "hermesAgent" ? "hermes-default" : "fixture-model"));
     const bot = async (name: string) => {
       const made = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model: models.get("verification") } });
       expect(made.status, JSON.stringify(made.body)).toBe(201);

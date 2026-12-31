@@ -118,13 +118,13 @@ export class MemoryApprovalQueue {
     return executeService(request.handle, operation);
   }
   /** This Forget's rewrite of this queue (forget-queues.ts): every row's words masked, a changed call held. Rewrites the changed open cards (rewriteCards) before its own write. */
-  forgetWords(words: readonly string[], botId: string | null, rewriteCards: (approvalIds: string[]) => void): void {
+  forgetWords(words: readonly string[], botId: string | null, left: () => void, rewriteCards: (approvalIds: string[]) => void): void {
     this.openForgets.forget(words, botId);
     const next = new Map<string, QueueEntry>(), opened: string[] = []; let changed = false;
     for (const [ref, entry] of this.entries) {
       const open = entry.state !== 'accepted' && entry.state !== 'cancelled';
       const flying = this.flights.has(ref) || this.syncFlights.has(ref) || entry.state === 'pending';
-      const reached = !flying && forgetReaches(entry.item, botId), masked = reached ? forgetRow(entry, words, open) : undefined;
+      const reached = !flying && forgetReaches(entry.item, botId), masked = reached ? forgetRow(entry, words, open, left) : undefined;
       next.set(ref, masked ? {...masked, item:frozen(masked.item)} : entry);
       if (masked) changed = true;
       // every open card this Forget reaches, also one an earlier Forget masked whose card rewrite was rolled back after this file was

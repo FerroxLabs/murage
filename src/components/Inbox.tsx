@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import { windowTools } from "./SidebarWindow";
+import { canRecommendModel } from "../../shared/local-models.ts";
 import { imeComposing } from "@/lib/composer-enter";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent as ReactFormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Clock, Funnel, Inbox as InboxIcon, RefreshCw, Search } from "lucide-react";
@@ -589,7 +590,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // Ready means the setup view counts it as an engine that can answer now
   // (a key or a login, and a catalogue), checked per candidate.
   const fuigo = instances.find(instance => instance.driverKind === "fuigoAgent" && instance.enabled !== false && instance.models.default.trim()
-    && Boolean(setupView?.agents.some(agent => agent.id === instance.instanceId)));
+    && canRecommendModel(instance.models) && Boolean(setupView?.agents.some(agent => agent.id === instance.instanceId)));
   const fuigoReady = Boolean(fuigo);
   // Every write is awaited, so a refused one (a busy chat, say) reaches act's
   // catch and the row comes back; the setup view is re-read after all land.

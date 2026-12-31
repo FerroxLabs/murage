@@ -533,17 +533,17 @@ function parseVersion(stdout) {
   return match?.[1] ?? null;
 }
 
-function validateManifest(manifest, binaryPath) {
+function validateManifest(manifest, binaryPath, version = CERTIFIED_DRIVER_VERSION) {
   if (manifest.schema_version !== CERTIFIED_MANIFEST_SCHEMA) {
     throw commandFailure(
       "unsupported-manifest",
       `Cua Driver manifest schema ${String(manifest.schema_version)} is not supported.`,
     );
   }
-  if (manifest.binary_version !== CERTIFIED_DRIVER_VERSION) {
+  if (manifest.binary_version !== version) {
     throw commandFailure(
       "unsupported-driver-version",
-      `Cua Driver ${String(manifest.binary_version)} is not supported; install ${CERTIFIED_DRIVER_VERSION}.`,
+      `Cua Driver ${String(manifest.binary_version)} is not supported; install ${version}.`,
     );
   }
   const invocation = manifest.mcp_invocation;
@@ -552,7 +552,7 @@ function validateManifest(manifest, binaryPath) {
     typeof invocation.command !== "string" ||
     !Array.isArray(invocation.args) ||
     // What the pinned release answers for a full tool list. Murage starts its own `mcp --embedded --socket`, which lists every tool.
-    JSON.stringify(invocation.args) !== '["mcp","--legacy-mcp"]'
+    JSON.stringify(invocation.args) !== (version === "0.73.7" ? '["mcp"]' : '["mcp","--legacy-mcp"]')
   ) {
     throw commandFailure("unsupported-manifest", "Cua Driver returned an unsupported MCP contract.");
   }
@@ -629,6 +629,7 @@ async function inspectLinuxCuaDriver({
   currentGid,
   currentUsername,
   lookupPrivateGroup,
+  x11Bundle = false,
   run = runCuaCommand,
 } = {}) {
   const declaredSession = String(env.XDG_SESSION_TYPE ?? "").toLowerCase();
@@ -689,12 +690,27 @@ async function inspectLinuxCuaDriver({
   );
 
   try {
+    let expectedVersion = CERTIFIED_DRIVER_VERSION;
+    if (x11Bundle) {
+      const { X11_FILES } = require("./cua-linux-bundle.cjs");
+      const { createHash } = require("node:crypto");
+      const name = path.basename(discovered.path);
+      if (session !== "x11" || discovered.source !== "bundled" || discovered.path !== bundledDriverPath ||
+          !["cua-driver", "cua-driver-previous"].includes(name)) return unavailable("bundled-driver-invalid", "Unexpected X11 driver.");
+      for (const [member, digest] of Object.entries(X11_FILES)) {
+        const file = path.join(path.dirname(discovered.path), member);
+        if (!fs.lstatSync(file).isFile() || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) {
+          return unavailable("bundled-driver-invalid", "The bundled Cua Driver failed integrity validation.");
+        }
+      }
+      expectedVersion = name === "cua-driver" ? "0.87.0" : "0.73.7";
+    }
     const versionResult = await run(discovered.path, ["--version"], { env: commandEnv });
     const driverVersion = parseVersion(versionResult.stdout || versionResult.stderr);
-    if (versionResult.exitCode !== 0 || driverVersion !== CERTIFIED_DRIVER_VERSION) {
+    if (versionResult.exitCode !== 0 || driverVersion !== expectedVersion) {
       return unavailable(
         "unsupported-driver-version",
-        `Cua Driver ${driverVersion ?? "unknown"} is not supported; install ${CERTIFIED_DRIVER_VERSION}.`,
+        `Cua Driver ${driverVersion ?? "unknown"} is not supported; install ${expectedVersion}.`,
         { path: discovered.path, source: discovered.source, driverVersion },
       );
     }
@@ -707,7 +723,7 @@ async function inspectLinuxCuaDriver({
       });
     }
     const manifest = parseJsonObject(manifestResult.stdout, "Cua Driver manifest");
-    const mcp = validateManifest(manifest, discovered.path);
+    const mcp = validateManifest(manifest, discovered.path, expectedVersion);
 
     const doctorResult = await run(discovered.path, ["doctor", "--json"], { env: commandEnv });
     const doctorReport = parseJsonObject(doctorResult.stdout, "Cua Driver doctor");

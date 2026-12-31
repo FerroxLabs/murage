@@ -76,7 +76,7 @@ export const MATRIX: readonly MatrixRow[] = [
     server: { scenario: "supersession", covers: "owner correction supersedes a pinned fact before dispatch", uncovered: "historical chronology answer from a named model" } },
   { id: "Q05", scenario: "Completed, failed and uncertain actions", required: ["isolated-server", "named-model"], deterministic: [`${M}experience.test.ts`],
     server: { scenario: "turn-outcomes", covers: "completed and failed turn outcomes captured distinctly", uncovered: "tool-level uncertain outcome (launcher cannot select a fake tool failure mode)" } },
-  { id: "Q06", scenario: "Old episodic evidence with unrelated recent context", required: ["isolated-server", "named-model"], deterministic: [`${M}relevance.test.ts`, `${M}fresh-recall.test.ts`, `${M}p00.test.ts`],
+  { id: "Q06", scenario: "Old episodic evidence with unrelated recent context", required: ["isolated-server", "named-model"], deterministic: [`${M}testing/b34-index-readiness-adapter.test.ts`, `${M}fresh-recall.test.ts`, `${M}p00.test.ts`],
     server: { adapter: { row: "Q06", module: `${M}testing/b34-index-readiness-adapter.ts`, export: "b34Q06Adapter" },
       covers: "actual capture job and index readiness before recall; the intended old source is processed and supplied to a later task past unrelated recent context; bot and room isolation preserved",
       uncovered: "semantic paraphrase retrieval through a named embedding or model route; person (human principal) isolation: human bindings exist only through channel services" } },

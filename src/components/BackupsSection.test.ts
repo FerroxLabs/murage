@@ -130,6 +130,7 @@ describe("backup summary", () => {
       [{ remote: { ...r, lastUpload: { state: "needs-review", jobId: "a".repeat(64) } } }, /last off-site upload needs review/],
       [{ remote: { ...r, lastUpload: { state: "verified", jobId: "a".repeat(64), lockRelease: "unconfirmed" } } }, /lock was released/],
       [{ remote: { ...r, automaticUpload: { enabled: true, state: "needs-review" } } }, /paused for review/],
+      [{ remote: { ...r, automaticUpload: { enabled: true, state: "waiting" } } }, /off-site copy.*try again/i],
       [{ remote: { ...r, retention: { state: "pruning" } } }, /Cleaning up old off-site copies/],
       [{ schedule: { ...s, phase: "skipped" } }, /^Backup skipped\. Murage was busy/],
     ];

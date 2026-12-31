@@ -168,7 +168,11 @@ describe.skipIf(process.platform !== "linux")("bot email on, against a loopback 
     expect(fluxLog().some(entry => entry.path.endsWith("/messages"))).toBe(false);
     // The displayed handle can only send from the owner's surface.
     const action = { requestHandle: message.card.requestHandle, emailAction: "send", emailRevision: card.emailSend.revision };
-    expect((await call(f, "POST", `/api/threads/${bot.threadId}/respond`, action, {})).status).toBe(403);
+    // An unsigned caller is not shown the card, so its answer is the one a missing card gives, and nothing leaves.
+    expect(await call(f, "POST", `/api/threads/${bot.threadId}/respond`, action, {})).toEqual({ status: 409, body: { error: "request_unavailable" } });
+    const untouched = (await rows()).find(row => row.id === message.id);
+    expect((untouched?.emailDisplay ?? untouched?.card)?.emailSend).toMatchObject({ phase: "open", state: "awaiting_owner" });
+    expect(fluxLog().some(entry => entry.path.endsWith("/messages"))).toBe(false);
     const answered = await call(f, "POST", `/api/threads/${bot.threadId}/respond`, action);
     expect(answered.status, JSON.stringify(answered.body)).toBe(200);
     await expect.poll(async () => {

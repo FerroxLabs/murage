@@ -1,16 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  CRASH_DUMP_QUESTION,
   createCrashDumpLinker,
   crashDumpNamesInLog,
   freshCrashDump,
-  includeCrashDumpOnRequest,
   listCrashDumps,
   pruneCrashDumps,
   unnamedCrashDumps,
@@ -20,10 +18,6 @@ import { formatDesktopCrashRecord } from "./diagnostics.mjs";
 const withDir = (fn) => {
   const dir = mkdtempSync(join(tmpdir(), "murage-crash-dumps-"));
   try { return fn(dir); } finally { rmSync(dir, { force: true, recursive: true }); }
-};
-const withDirAsync = async (fn) => {
-  const dir = mkdtempSync(join(tmpdir(), "murage-crash-dumps-"));
-  try { return await fn(dir); } finally { rmSync(dir, { force: true, recursive: true }); }
 };
 const T0 = Date.UTC(2026, 9, 23, 12, 0, 0);
 function dump(dir, name, { at = T0, bytes = 16, sub = "completed" } = {}) {
@@ -151,43 +145,4 @@ describe("crash line names the dump", () => {
     expect(unnamedCrashDumps(dir, claimed)).toEqual(["b.dmp"]);
     expect(freshCrashDump(dir, { sinceMs: T0 + 9000, claimed: new Set(["b.dmp"]) })).toBeNull();
   }));
-});
-
-describe("includeCrashDumpOnRequest", () => {
-  it("never adds a dump unless the person chooses it", () => withDirAsync(async (dir) => {
-    const dumps = join(dir, "Crashpad");
-    dump(dumps, "only.dmp");
-    const report = join(dir, "murage-diagnostics-20261023-120000.txt");
-    writeFileSync(report, "report");
-    const ask = vi.fn(async () => false);
-    expect(await includeCrashDumpOnRequest({ reportPath: report, directory: dumps, ask })).toBeNull();
-    expect(ask).toHaveBeenCalledWith(CRASH_DUMP_QUESTION);
-    expect(existsSync(join(dir, "murage-diagnostics-20261023-120000-crash.dmp"))).toBe(false);
-    // A closed dialog is not a yes either.
-    expect(await includeCrashDumpOnRequest({ reportPath: report, directory: dumps, ask: async () => undefined })).toBeNull();
-  }));
-
-  it("does not ask when there is no dump", () => withDirAsync(async (dir) => {
-    const ask = vi.fn(async () => true);
-    expect(await includeCrashDumpOnRequest({ reportPath: join(dir, "r.txt"), directory: join(dir, "none"), ask })).toBeNull();
-    expect(ask).not.toHaveBeenCalled();
-  }));
-
-  it("copies the newest dump beside the report when chosen, private to the user", () => withDirAsync(async (dir) => {
-    const dumps = join(dir, "Crashpad");
-    dump(dumps, "old.dmp", { at: T0, bytes: 4 });
-    dump(dumps, "new.dmp", { at: T0 + 1000, bytes: 8 });
-    const report = join(dir, "murage-diagnostics-20261023-120000.txt");
-    const target = await includeCrashDumpOnRequest({ reportPath: report, directory: dumps, ask: async () => true });
-    expect(target).toBe(join(dir, "murage-diagnostics-20261023-120000-crash.dmp"));
-    expect(statSync(target).size).toBe(8);
-    if (process.platform !== "win32") expect(statSync(target).mode & 0o777).toBe(0o600);
-    await expect(includeCrashDumpOnRequest({ reportPath: report, directory: dumps, ask: async () => true })).rejects.toThrow();
-  }));
-
-  it("asks in plain words", () => {
-    for (const text of [CRASH_DUMP_QUESTION.message, CRASH_DUMP_QUESTION.detail, ...CRASH_DUMP_QUESTION.buttons]) {
-      expect(text).not.toMatch(/—|\b(?:safe|safely|safety|unsafe)\b/i);
-    }
-  });
 });

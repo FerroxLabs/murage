@@ -1,6 +1,15 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useSyncExternalStore } from "react";
+import type { PressedStart } from "@/state/send-delivery";
+import { createContext, useSyncExternalStore, type RefObject } from "react";
+
+/** A card in this chat can press its composer's Send and observe acknowledgement. */
+export const ChatComposer = createContext<{
+  /** `pressed`: the server sends it only on this way and account; `held` when it did not. */
+  send: RefObject<((originalStamp?: string, pressed?: PressedStart, held?: () => void) => void) | null>;
+  waitForNetwork: (waiting: boolean) => void;
+  sent: RefObject<(() => void) | null>;
+} | null>(null);
 
 /** Composer.tsx listens for this and focuses the draft once it is on screen.
  *  `detail.botId` limits it to that bot's chat; `detail.slash` also opens the

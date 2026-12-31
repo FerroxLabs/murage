@@ -58,7 +58,8 @@ beforeAll(async () => {
       // The preload runs only in the fixture's server process.
       import { join } from 'node:path';
       process.env.FAKE_TELEGRAM_DIR = join(process.env.MURAGE_DATA_DIR, 'telegram-fixture');
-      const data = process.env.MURAGE_DATA_DIR;
+      const { dataDirLeasePaths } = await import(${JSON.stringify(new URL("../electron/data-dir-lease.mjs", import.meta.url).href)});
+      const data = dataDirLeasePaths(process.env.MURAGE_DATA_DIR).canonicalDataDir;
       fs.mkdirSync(process.env.FAKE_TELEGRAM_DIR, { recursive: true });
       process.env.FAKE_CLAUDE_MODE = 'slow';
       process.env.FAKE_CLAUDE_HOLD_MARKER = 'fixture-old-turn';
@@ -310,12 +311,10 @@ it.each([
     const roster = json("bots.json") as Array<{ id: string; chiefScope?: string; chiefEpoch: number }>;
     const savedChief = roster.find(bot => bot.chiefScope === "workspace");
     expect(savedChief?.id).toBe(move.to);
-    if (pending) {
-      expect(pending).toMatchObject({ state: "role-saved", from: move.from, to: move.to, move: channels });
-      expect(savedChief?.chiefEpoch).toBe(pending.epochAfter);
-      expect(json("telegram/connection.json").targetBotId).toBe(slack ? move.to : move.from);
-      if (slack) expect(json("channels/slack/connection.json").binding.chiefBotId).toBe(move.from);
-    }
+    expect(pending).toMatchObject({ state: "role-saved", from: move.from, to: move.to, move: channels });
+    expect(savedChief?.chiefEpoch).toBe(pending.epochAfter);
+    expect(json("telegram/connection.json").targetBotId).toBe(slack ? move.to : move.from);
+    if (slack) expect(json("channels/slack/connection.json").binding.chiefBotId).toBe(move.from);
     const writesBefore = readFileSync(writes, "utf8");
 
     unlinkSync(marker);
@@ -413,6 +412,7 @@ it("W10b holds the live Telegram move behind a real Slack transport stop and per
   const marker = dataFile("hold-slack-stop");
   const entered = dataFile("slack-stop-entered");
   const writes = dataFile("transfer-writes.jsonl");
+  expect(existsSync(writes), "live Telegram writes were observed").toBe(true);
   const before = readFileSync(writes, "utf8");
   writeFileSync(marker, "");
   const request = transfer(plan, ["slack", "telegram"]);
@@ -495,6 +495,7 @@ async function crashTransfer(plan: Awaited<ReturnType<typeof currentMove>>, phas
     const request = transfer(plan, channels).catch(error => error);
     const exit = await Promise.race([exited, request.then(result => result instanceof Error ? exited : null)]);
     expect(hardExit(exit)).toBe(true);
+    expect(json("chief-transfer.json")).toMatchObject({ state: phase, from: plan.from, to: plan.to });
     await request;
   } finally {
     unlinkSync(marker);

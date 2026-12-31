@@ -1,8 +1,4 @@
-// 1.0.23 queuedsend: a line typed into a running Claude turn ("Enter sends this into the running turn") must reach the engine
-// whichever way that turn ends before the engine answered it: a Stop, the background wait cap (ok:true, Murage's own note), an
-// error result, the CLI dying. One row per end path, each through POST /api/bots/:id/messages on a real server with the fake
-// Claude CLI. A line counts as sent when a Claude turn of its own carries it (the dump log's per-turn `prompt`), or the turn that
-// was running read it (the log's `steer`) and answered it (the control row).
+// A steer can already be in the CLI even when its last read was not observed. Only the owner may repeat it.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +23,7 @@ const ROWS: Array<{ id: string; how: "answered" | "stop" | "cap" | "fail-result"
   { id: "fail-exit", how: "fail-exit", first: "first", env: { FAKE_CLAUDE_FAIL_KIND: "exit" } },
 ];
 
-posixOnly("a line steered into a Claude turn is sent however the turn ends", () => {
+posixOnly("a line steered into a Claude turn stays single however the turn ends", () => {
   let child: ChildProcess;
   let home = "";
   let stderr = "";
@@ -91,8 +87,8 @@ posixOnly("a line steered into a Claude turn is sent however the turn ends", () 
     removeTempDirSync(home);
   });
 
-  for (const row of ROWS) it(`${row.id}: the steered words are sent once, and the thread ends idle`, async () => {
-    const modelSelection = { instanceId: `claude_${row.id.replaceAll("-", "_")}`, model: "claude-fake" };
+  for (const row of ROWS) it(`${row.id}: the steered words are never sent a second time, and the thread ends idle`, async () => {
+    const modelSelection = { instanceId: `claude_${row.id.replaceAll("-", "_")}`, model: "claude-sonnet-5-5" };
     const typed = `typed into the running turn ${row.id}`;
     const created = await api("POST", "/api/bots", { modelSelection });
     expect(created.status).toBe(201);
@@ -111,23 +107,13 @@ posixOnly("a line steered into a Claude turn is sent however the turn ends", () 
     else if (row.how === "fail-result" || row.how === "fail-exit") writeFileSync(failGate(row.id), "fail");
     else if (row.how === "answered") writeFileSync(gate(row.id), "reply");
     else if (row.how === "cap") writeFileSync(bgGate(row.id), "go"); // the first result comes, the helpers never finish, and the cap ends the turn with Murage's note
-    // the words reach a turn of the engine's: a next turn carries them, or (control) the running turn read and answered them
     const asTurn = () => turns(row.id).filter((turn) => (turn.prompt ?? "").includes(typed));
     const asSteer = () => turns(row.id).filter((turn) => (turn.steer ?? "").includes(typed));
-    if (row.how === "answered") {
-      await waitFor(async () => (await getBot(id)).busy === false, "the turn to end");
-      expect(asSteer()).toHaveLength(1);
-      expect(asTurn()).toHaveLength(0);
-    } else {
-      for (const deadline = Date.now() + 25_000; asTurn().length === 0 && Date.now() < deadline;) await new Promise((r) => setTimeout(r, 150));
-      expect(asTurn(), `no turn carried the line. turns: ${JSON.stringify(turns(row.id).map((t) => ({ prompt: (t.prompt ?? "").slice(-70), steer: t.steer }))).slice(0, 800)} stderr: ${stderr.slice(-1200)}`).toHaveLength(1);
-      // the next turn (held at the same reply gate) is let go, and the thread ends idle with the words sent once
-      writeFileSync(gate(row.id), "reply");
-      await waitFor(async () => (await getBot(id)).busy === false, "the next turn to end");
-    }
+    await waitFor(async () => (await getBot(id)).busy === false, "the turn to end");
     await new Promise((r) => setTimeout(r, 1_500));
-    expect(asTurn().length + (row.how === "answered" ? asSteer().length : 0)).toBe(1);
+    expect(asTurn()).toHaveLength(0);
+    if (row.how === "answered") expect(asSteer()).toHaveLength(1);
     const lines = (await getBot(id)).messages.filter((m: any) => m.role === "user" && m.text === typed);
-    expect(lines).toHaveLength(1);
+    expect(lines.map((m: any) => m.steerUnconfirmed === true)).toEqual([row.how !== "answered" && row.how !== "stop"]);
   }, 90_000);
 });

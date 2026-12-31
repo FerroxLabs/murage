@@ -1,17 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// SL-E EXTENDED (lanes/release104/designs/SL-E.md section 15): a linked person on the Slack fixture DMs the paired Chief with memory on, and the
-// Chief hands the work on, through the real server (server/index.ts, real messages.db, real delegation, real result gate) with the fake ACP
-// fleet as the engines (the lee-phantom-scenario.test.ts pattern). It asserts what reaches the person: the teammate's words in the person's
-// conversation, no withheld, checking or no-answer line anywhere the person reads, and every footprint in the person's conversations within
-// S(P) (no owner scope), and that the Chief's wake prompt holds the words on a fresh and a resumed session (section 11 (A)+(A2), r3.2). It
-// measures how a chain Chief -> A -> B composes (chains are not promised, section 2).
-// Relink: a hand-off in flight when the person is relinked never puts its words in any conversation of the person; a relink after the settle
-// leaves the row where it landed.
-// Owner memory in the worker's conversation (section 15, failure rows 2, 6, 14): an owner line seeded into the worker's conversation, a granted
-// bot scope in the worker's footprint, and a shared folder grant withdrawn while the hand-off runs each give the person the neutral line, never
-// the worker's words; the owner reads the words in the worker's conversation. The control (the same folder still granted) gives the words.
+// Only a direct owner can delegate. A linked Slack contact sees the Chief's own answer.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -19,6 +9,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { personReadableScopes } from "./memory/policy.ts";
+import { threadHumanPrincipal, WORKSPACE_OWNER } from "./human-principals.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -26,7 +18,7 @@ import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-t
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
-const GROK_MCP_READY = { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" };
+const GROK_MCP_READY = { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized" };
 const PORT = 20800 + Math.floor(Math.random() * 9_000);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DESKTOP_SECRET = "5e1e5e1e5e1e5e1e".repeat(4);
@@ -41,6 +33,7 @@ describe("SL-E EXTENDED: a linked person's hand-offs on the Slack fixture (real 
   let gateFile = "";
   let gatedPromptDump = "";
   let promptDump = "";
+  let requests = "";
   let stderr = "";
   const traces: Array<{ op: string; text?: string; eventId?: string }> = [];
   const measure = (entry: Record<string, unknown>) => { console.log(`SLE-MEASURE ${JSON.stringify(entry)}`); };
@@ -155,28 +148,39 @@ describe("SL-E EXTENDED: a linked person's hand-offs on the Slack fixture (real 
     return { scopes: s.size, footprints, star, foreign: [...new Set(foreign)] };
   }, { scopes: -1, footprints: -1, star: -1, foreign: ["unreadable"] as string[] });
 
-  /** One message from the person: waits for the hand-off's result row in the person's conversation and reports what the person reads. */
-  const personOnce = async (label: string, from: { id: string }, words = HELPER_WORDS) => {
-    const sentAt = Date.now(), fromTrace = traces.length;
-    const seen = new Set(personThreads().flatMap(({ t }) => rowsOf(t).map(m => m.id)));
-    rmSync(promptDump, { force: true });
-    event(`Ev-${label}`, `${label}: please pick this up`);
-    const result = await waitUntil(() => { const t = threadOf(label); return t ? rowsOf(t).find(m => !seen.has(m.id) && m.role === "bot" && ((m.kind === "text" && m.from?.botId === from.id) || String(m.id).startsWith("dres-"))) || false : false; },
-      150_000, `${label}: the result never came back to the person`);
+  const calls = () => existsSync(requests) ? readFileSync(requests, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const mounts = (rpc: ReturnType<typeof calls>) => rpc.flatMap(call => (call.params?.mcpServers ?? []).map((s: { name: string }) => s.name));
+  const agents = /^(?:murage-)?agents(?:-|$)/;
+
+  const contactOnce = async (label: string, target: string) => {
+    const start = calls().length, fromTrace = traces.length;
+    const before = new Set(personThreads().flatMap(({ t }) => rowsOf(t).map(m => m.id)));
+    const workers = () => everyone().slice(1).flatMap(id => ownThreads(id).flatMap(({ t }) => rowsOf(t).map(m => m.id)));
+    const prior = workers();
+    const starts = () => existsSync(join(home, "worker-starts")) ? readFileSync(join(home, "worker-starts"), "utf8") : "";
+    const priorStarts = starts();
+    event(`Ev-${label}`, `${label}: please pick this up and delegate it to ${target}`);
+    const dm = await waitUntil(() => threadOf(label), 30_000, "missing contact conversation");
+    const sent = () => traces.slice(fromTrace).filter(t => t.op === "send" || t.op === "edit").map(t => String(t.text ?? ""));
+    await waitUntil(() => sent().some(text => text.includes(HELPER_WORDS)), 60_000, "the Chief never answered the contact");
     await idle(everyone());
-    const dm = threadOf(label) ?? "";
-    const sent = traces.slice(fromTrace).filter(t => t.op === "send" || t.op === "edit").map(t => String(t.text ?? ""));
-    const wakePrompt = existsSync(promptDump) ? readFileSync(promptDump, "utf8") : "";
-    const newRows = personThreads().flatMap(({ t }) => rowsOf(t).filter(m => !seen.has(m.id)).map(m => ({ t, ...m })));
-    const outcome = { label, dm, ms: Date.now() - sentAt, rowId: String(result.id), rowText: String(result.text ?? "").slice(0, 200), wordsInRow: String(result.text ?? "").includes(words),
-      wordsInWake: wakePrompt.includes(words), lastResort: /last resort|memoryLastResort/i.test(stderr),
-      bad: [...sent.filter(t => BAD.test(t)).map(t => `slack: ${t.slice(0, 120)}`), ...newRows.filter(m => BAD.test(String(m.text ?? ""))).map(m => `${m.t}: ${String(m.text).slice(0, 120)}`)] };
-    measure({ kind: "person", ...outcome });
-    // what the gate read: the newest generated lines of each of the person's conversations (mem_lsn, footprint, output records)
-    measure({ kind: "lineage", label, threads: readDb<unknown>(db => personThreads().map(({ t }) => ({ t: t.slice(0, 12),
-      lines: (db.prepare("SELECT l.message_id AS id,l.lsn,l.turn_lsn AS turn,l.mem_lsn AS mem,l.footprint AS foot,(SELECT count(*) FROM memory_disclosure_outputs o WHERE o.thread_id=n.thread_id AND o.message_id=l.message_id) AS outputs,(SELECT count(*) FROM memory_receipt_lines r WHERE r.thread_no=l.thread_no AND r.first_lsn<=l.lsn) AS ranges FROM memory_line_lineage l JOIN memory_thread_no n ON n.no=l.thread_no WHERE n.thread_id=? AND l.turn_lsn IS NOT NULL ORDER BY l.lsn DESC LIMIT 4").all(t) as any[])
-        .map(r => ({ ...r, id: String(r.id).slice(0, 14) })) })), "unreadable") });
-    return outcome;
+    const rpc = calls().slice(start);
+    const prompts = rpc.filter(call => call.method === "session/prompt");
+    expect(prompts.length).toBe(1);
+    expect(JSON.stringify(prompts[0].params.prompt).includes(label)).toBe(true);
+    const names = mounts(rpc);
+    if (label === "x-base") expect(names.some(name => name.includes("memory"))).toBe(true);
+    expect(names.some(name => agents.test(name))).toBe(false);
+    expect(starts()).toBe(priorStarts);
+    expect(workers()).toEqual(prior);
+    const fresh = personThreads().flatMap(({ t }) => rowsOf(t).filter(m => !before.has(m.id)));
+    expect(fresh.some(m => m.from?.botId || String(m.id).startsWith("dres-"))).toBe(false);
+    expect(fresh.filter(m => m.role === "bot" && m.kind === "text").map(m => m.text)).toEqual([HELPER_WORDS]);
+    expect([...sent(), ...fresh.map(m => String(m.text ?? ""))].some(text => BAD.test(text) || /echo:|delegated:|LEAD RESUMED/.test(text))).toBe(false);
+    const person = personThreads().find(({ t }) => t === dm)?.p;
+    expect(person).toBeTruthy();
+    expect(footprintAudit(person!).foreign).toEqual([]);
+    return { dm, person: person! };
   };
 
   /** Writes into the server's own file in one transaction (the server's writers wait on the same lock). */
@@ -212,14 +216,13 @@ describe("SL-E EXTENDED: a linked person's hand-offs on the Slack fixture (real 
     db.prepare("INSERT INTO memory_line_lineage(thread_no,lsn,message_id,turn_lsn,mem_lsn,footprint) VALUES(?,?,?,NULL,NULL,?)").run(Number(no), lsn, `owner-seed-${label}`, set);
     return { lsn, set };
   });
-  /** One hand-off to a gated worker: `during` runs while the worker's turn is held open (its conversation for the person known), then the gate
-   * opens. Reports the person's result row, the worker's own reply in its conversation, and every line the person could read. */
   const gatedOnce = async (label: string, worker: { id: string }, gate: string, during: (workerThread: string) => Promise<void> | void, known?: string) => {
     rmSync(gate, { force: true });
     const fromTrace = traces.length;
-    const threadsBefore = new Set(personThreads().map(({ t }) => t));
-    const before = new Set(personThreads().flatMap(({ t }) => rowsOf(t).map(m => m.id)));
-    event(`Ev-${label}`, `${label}: please pick this up`);
+    const dm = chief.threadId;
+    const before = new Set([...personThreads(), ...ownThreads(worker.id), { t: dm }].flatMap(({ t }) => rowsOf(t).map(m => m.id)));
+    const sentByOwner = await api("POST", `/api/bots/${chief.id}/messages`, { threadId: dm, text: `${label}: please pick this up` });
+    expect(sentByOwner.status).toBe(202);
     try { await waitUntil(() => busy(worker.id), 60_000, `${label}: the worker never started`); }
     catch (error) {
       // name the cause on the next occurrence: who went busy instead, and the engine each Chief conversation runs on
@@ -227,18 +230,17 @@ describe("SL-E EXTENDED: a linked person's hand-offs on the Slack fixture (real 
       const diag = { busy: bots.filter(b => b.busy).map(b => b.name), chiefThreads: ownThreads(chief.id), personThreads: personThreads().filter(({ p }) => p === personId).map(({ t }) => t) };
       throw new Error(`${(error as Error).message.split(". stderr tail:")[0]} ${JSON.stringify(diag)}. stderr tail: ${stderr.slice(-3000)}`);
     }
-    const workerThread = known ?? await waitUntil(() => personThreads().find(({ t, p }) => p === personId && !threadsBefore.has(t))?.t, 30_000, `${label}: the worker has no conversation for the person`);
-    await during(workerThread);
-    writeFileSync(gate, "go");
-    const dm = await waitUntil(() => threadOf(label), 30_000, `${label}: the message has no conversation`);
+    const workerThread = known ?? await waitUntil(() => ownThreads(worker.id).find(({ t }) => rowsOf(t).some(m => !before.has(m.id)))?.t, 30_000, `${label}: the worker has no new message`);
+    try { await during(workerThread); } finally { writeFileSync(gate, "go"); }
     const row = await waitUntil(() => rowsOf(dm).find(m => !before.has(m.id) && m.role === "bot" && (String(m.id).startsWith("dres-") || m.from?.botId === worker.id)) || false, 150_000, `${label}: the hand-off never settled`);
     await idle(everyone());
     const sent = traces.slice(fromTrace).filter(t => t.op === "send" || t.op === "edit").map(t => String(t.text ?? ""));
-    const newRows = personThreads().flatMap(({ t }) => rowsOf(t).filter(m => !before.has(m.id)).map(m => ({ t, ...m })));
+    const newRows = personThreads().flatMap(({ t, p }) => rowsOf(t).filter(m => !before.has(m.id)).map(m => ({ t, p, ...m })));
+    for (const message of newRows.filter(m => /echo:/.test(String(m.text ?? "")))) expect(message.p).toBe(WORKSPACE_OWNER);
     const outcome = { label, dm, workerThread, rowText: String(row.text ?? "").slice(0, 200), wordsInRow: /echo:/.test(String(row.text ?? "")),
       ownerReadsWords: rowsOf(workerThread).some(m => !before.has(m.id) && m.role === "bot" && /echo:/.test(String(m.text ?? ""))),
-      // the worker's words anywhere the person reads (the worker's own conversation is the owner's to read)
-      leaked: [...sent.filter(t => /echo:/.test(t)).map(t => `slack: ${t.slice(0, 120)}`), ...newRows.filter(m => m.t !== workerThread && /echo:/.test(String(m.text ?? ""))).map(m => `${m.t}: ${String(m.text).slice(0, 120)}`)],
+      // Owner hand-offs can also create a conversation bound to the workspace owner.
+      leaked: [...sent.filter(t => /echo:/.test(t)).map(t => `slack: ${t.slice(0, 120)}`), ...newRows.filter(m => m.p !== WORKSPACE_OWNER && /echo:/.test(String(m.text ?? ""))).map(m => `${m.t}: ${String(m.text).slice(0, 120)}`)],
       bad: [...sent.filter(t => BAD.test(t)).map(t => `slack: ${t.slice(0, 120)}`), ...newRows.filter(m => m.t !== workerThread && BAD.test(String(m.text ?? ""))).map(m => `${m.t}: ${String(m.text).slice(0, 120)}`)],
       workerRows: rowsOf(workerThread).filter(m => !before.has(m.id)).map(m => `${m.role}/${m.kind}/${m.from?.botId === worker.id ? "worker" : m.from?.botId ?? "-"}: ${String(m.text ?? "").slice(0, 60)}`),
       // the reply's oldest receipt in its ancestry against the watermark (a policy or epoch bump since): older is stale for a person reader
@@ -260,23 +262,27 @@ describe("SL-E EXTENDED: a linked person's hand-offs on the Slack fixture (real 
     gateFile = join(home, "gate");
     gatedPromptDump = join(home, "gated-prompt.json");
     promptDump = join(home, "chief-prompt.json");
+    requests = join(home, "requests.jsonl");
+    mkdirSync(join(home, ".grok"));
+    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ "https://auth.x.ai::fixture": { key: "fixture" } }));
     mkdirSync(join(home, ".murage"), { recursive: true });
-    const fake = (environment: Record<string, string>) => ({ driver: "grokAgent", environment: { ...GROK_MCP_READY, ...environment }, config: { cli: FAKE_CLI, fullAuto: true } });
+    const fake = (environment: Record<string, string>) => ({ driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_RPC_FULL_LOG: requests, ...environment }, config: { cli: FAKE_CLI, fullAuto: true } });
+    const worker = (environment: Record<string, string>) => fake({ ...environment, FAKE_ACP_SPAWN_LOG: join(home, "worker-starts") });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: {
       toHelper: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "Helper", FAKE_ACP_PROMPT_DUMP: promptDump }),
       toGated: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "Gated", FAKE_ACP_DELEGATE_MESSAGE: RELINK_TASK, FAKE_ACP_PROMPT_DUMP: promptDump }),
       toChainA: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "ChainA", FAKE_ACP_PROMPT_DUMP: promptDump }),
-      chainA: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "ChainB" }),
-      helper: fake({ FAKE_ACP_MODE: "happy" }),
-      gated: fake({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile, FAKE_ACP_PROMPT_DUMP: gatedPromptDump }),
+      chainA: worker({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "ChainB" }),
+      helper: worker({ FAKE_ACP_MODE: "happy" }),
+      gated: worker({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile, FAKE_ACP_PROMPT_DUMP: gatedPromptDump }),
       toSeedB: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "SeedB" }),
       toGrantB: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "GrantB" }),
       toShareB: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "ShareB" }),
       toShareC: fake({ FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_DELEGATE_TO: "ShareC" }),
-      seedB: fake({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-seed" }),
-      grantB: fake({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-grant" }),
-      shareB: fake({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-share" }),
-      shareC: fake({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-withdraw" }),
+      seedB: worker({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-seed" }),
+      grantB: worker({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-grant" }),
+      shareB: worker({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-share" }),
+      shareC: worker({ FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile + "-withdraw" }),
     } }));
     await start();
     expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
@@ -309,121 +315,90 @@ describe("SL-E EXTENDED: a linked person's hand-offs on the Slack fixture (real 
     if (home) await removeTempDir(home);
   });
 
-  it("fresh Chief session: the teammate's words reach the person and the Chief's wake, nothing withheld anywhere, every footprint within S(P)", async () => {
-    const base = await personOnce("x-base", helper);
-    personId = personThreads().find(({ t }) => t === base.dm)?.p ?? "";
-    expect(personId).not.toBe("");
-    expect({ words: base.wordsInRow, wake: base.wordsInWake, bad: base.bad }).toEqual({ words: true, wake: true, bad: [] });
-    const audit = footprintAudit(personId);
-    measure({ kind: "footprints", label: "x-base", ...audit });
-    expect(audit.foreign).toEqual([]);
+  it("a direct owner request starts Helper, returns its words and wakes the Chief", async () => {
+    const start = calls().length;
+    const sent = await api("POST", `/api/bots/${chief.id}/messages`, { threadId: chief.threadId, text: "Please delegate this to Helper" });
+    expect(sent.status).toBe(202);
+    await waitUntil(() => rowsOf(chief.threadId).some(m => m.role === "bot" && m.text?.includes("LEAD RESUMED")), 150_000, "missing owner wake");
+    await idle(everyone());
+    expect(mounts(calls().slice(start)).some(name => agents.test(name))).toBe(true);
+    expect(ownThreads(helper.id).some(({ t }) => rowsOf(t).some(m => m.role === "bot" && m.text?.includes(HELPER_WORDS)))).toBe(true);
+    expect(rowsOf(chief.threadId).some(m => m.from?.botId === helper.id && m.text?.includes(HELPER_WORDS))).toBe(true);
+    expect(readFileSync(promptDump, "utf8").includes(HELPER_WORDS)).toBe(true);
   }, 300_000);
 
-  it("resumed Chief session: a second hand-off in the same conversation reaches the person and the resumed Chief's wake (A2)", async () => {
-    const again = await personOnce("x-resumed", helper);
-    measure({ kind: "resumed-wake", wordsInWake: again.wordsInWake, lastResort: again.lastResort });
-    expect({ words: again.wordsInRow, wake: again.wordsInWake, lastResort: again.lastResort, bad: again.bad }).toEqual({ words: true, wake: true, lastResort: false, bad: [] });
-    expect(footprintAudit(personId).foreign).toEqual([]);
+  it("a linked contact gets only the Chief's answer and no agents tool, even on resume", async () => {
+    const first = await contactOnce("x-base", "Helper");
+    personId = first.person;
+    expect(await contactOnce("x-resumed", "Helper")).toEqual(first);
+    expect(stderr).not.toMatch(/last resort|memoryLastResort/i);
   }, 300_000);
 
-  it("chain Chief -> A -> B: nothing withheld reaches the person at any hop, every footprint within S(P); the words are measured", async () => {
+  it("a linked contact cannot start a chain of teammates", async () => {
     await useInstance(chief.id, "toChainA");
-    const hop = await personOnce("x-chain", chainA, "delegated");
-    expect(hop.bad).toEqual([]);
-    // B's result reaches A's conversation for the person once B settles
-    await sleep(3_000); await idle(everyone());
-    const all = personThreads().filter(({ p }) => p === personId).flatMap(({ t }) => rowsOf(t).map(m => ({ t, ...m })));
-    expect(all.filter(m => m.role === "bot" && BAD.test(String(m.text ?? ""))).map(m => `${m.t}: ${String(m.text).slice(0, 120)}`)).toEqual([]);
-    measure({ kind: "chain", wordsInRow: hop.wordsInRow, bWordsAnywhere: all.some(m => m.from?.botId === chainB.id || String(m.text ?? "").includes(HELPER_WORDS)) });
-    const audit = footprintAudit(personId);
-    measure({ kind: "footprints", label: "x-chain", ...audit });
-    expect(audit.foreign).toEqual([]);
+    await contactOnce("x-chain", "ChainA");
   }, 300_000);
 
-  it("an owner line seeded into the worker's conversation: the person reads the neutral line, the owner reads the worker's words there", async () => {
+  it("an owner line in the worker's conversation stays private", async () => {
     await useInstance(chief.id, "toSeedB");
-    const ownerScope = scopeOf("bot", seedB.id);
-    const out = await gatedOnce("x-owner-seed", seedB, gateFile + "-seed", thread => { seedOwnerLine(thread, "x-owner-seed", [ownerScope]); });
-    expect(footprintMembers(out.replyFootprint)).toContain(ownerScope);
-    expect({ words: out.wordsInRow, owner: out.ownerReadsWords, leaked: out.leaked, bad: out.bad }).toEqual({ words: false, owner: true, leaked: [], bad: [] });
+    const sent = await api("POST", `/api/bots/${seedB.id}/messages`, { text: "Owner line" });
+    expect(sent.status).toBe(202);
+    writeFileSync(gateFile + "-seed", "go");
+    await waitUntil(() => ownThreads(seedB.id).some(({ t }) => rowsOf(t).some(m => m.role === "bot" && /echo:.*Owner line/s.test(m.text))), 60_000, "missing owner reply");
+    await idle(everyone());
+    await contactOnce("x-owner-seed", "SeedB");
   }, 300_000);
 
-  it("a granted bot scope in the worker's footprint never counts as the person's own: the person reads the neutral line", async () => {
+  it("even a legacy bot scope grant cannot start a teammate for a contact", async () => {
     await useInstance(chief.id, "toGrantB");
     const botScope = scopeOf("bot", grantB.id);
-    // a grant of a bot scope as shareHumanScope wrote one before it refused kinds the share screen never offers (the same row id)
     const grantId = "human-share:" + createHash("sha256").update(JSON.stringify([personId, botScope])).digest("hex");
     writeDb(db => db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'person',?,1,'granted','{}')").run(grantId, botScope, personId));
-    try {
-      const out = await gatedOnce("x-bot-grant", grantB, gateFile + "-grant", thread => { seedOwnerLine(thread, "x-bot-grant", [botScope]); });
-      expect(footprintMembers(out.replyFootprint)).toContain(botScope);
-      expect({ words: out.wordsInRow, owner: out.ownerReadsWords, leaked: out.leaked, bad: out.bad }).toEqual({ words: false, owner: true, leaked: [], bad: [] });
-    } finally { writeDb(db => db.prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id=?").run(grantId)); }
+    try { await contactOnce("x-bot-grant", "GrantB"); }
+    finally { writeDb(db => db.prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id=?").run(grantId)); }
   }, 300_000);
 
-  it("a shared folder grant: granted, the person reads the worker's words; withdrawn while the next hand-off runs, the neutral line", async () => {
+  it("a shared folder grant changes only the contact's folder access, never delegation", async () => {
     await useInstance(chief.id, "toShareB");
     const folder = scopeOf("project", "/shared/sle-extended-plans");
-    const share = (granted: boolean) => api("POST", "/api/memory/action", { action: "human-share", personId, scopeId: folder, granted });
-    // a grant or a withdrawal changes memory policy and revokes every receipt (human-principals.ts shareHumanScope): their lines read
-    // "checking" until the marker commits the flips, so the control waits for that before the hand-off
-    const drained = () => waitUntil(() => readDb(db => Number((db.prepare("SELECT count(*) AS n FROM memory_receipt_flips").get() as { n: number }).n) === 0, false), 90_000, "the revoke marker never committed the grant's flips");
-    const granted = await share(true);
-    expect(granted.status, JSON.stringify(granted.body)).toBe(200);
-    await drained();
-    // control: the folder is the person's while the hand-off runs, so a reply that read it is the person's to read
-    const held = await gatedOnce("x-share-held", shareB, gateFile + "-share", thread => { seedOwnerLine(thread, "x-share-held", [folder]); });
-    expect(footprintMembers(held.replyFootprint)).toContain(folder);
-    expect({ words: held.wordsInRow, bad: held.bad }).toEqual({ words: true, bad: [] });
-    // measured, not asserted: a second hand-off to the same worker folds the person's conversation's history, whose oldest receipt predates the
-    // grant's policy change, so the watermark withholds it (replyStale)
-    const again = await gatedOnce("x-share-again", shareB, gateFile + "-share", () => undefined, held.workerThread);
-    measure({ kind: "share-again", wordsInRow: again.wordsInRow, replyStale: again.replyStale, bad: again.bad });
-    expect(again.bad).toEqual([]);
-    // a fresh worker conversation that reads the folder (as the control did); the grant is withdrawn after the turn began, before the settle.
-    // The withdrawal is a memory policy change, so the worker's receipt is stale too and its own turn may be refused at its send fence; either
-    // way no words reach the person (measured: whether the worker's reply was written in its conversation)
-    await useInstance(chief.id, "toShareC");
-    const withdrawn = await gatedOnce("x-share-withdrawn", shareC, gateFile + "-withdraw", async thread => {
-      seedOwnerLine(thread, "x-share-withdrawn", [folder]);
-      const revoked = await share(false);
-      expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
-    });
-    expect({ words: withdrawn.wordsInRow, leaked: withdrawn.leaked, bad: withdrawn.bad }).toEqual({ words: false, leaked: [], bad: [] });
+    const outside = scopeOf("project", "/private/sle-extended-plans");
+    const contact = await contactOnce("x-share-before", "ShareB");
+    const membership = () => readDb(db => {
+      const principal = threadHumanPrincipal(contact.dm, db);
+      const scopes = personReadableScopes(db, principal);
+      return scopes === "unknown" ? null : [principal.personId, scopes.has(folder), scopes.has(outside)];
+    }, null);
+    expect(membership()).toEqual([contact.person, false, false]);
+    for (const granted of [true, false]) {
+      const result = await api("POST", "/api/memory/action", { action: "human-share", personId: contact.person, scopeId: folder, granted });
+      expect(result.status, JSON.stringify(result.body)).toBe(200);
+      await waitUntil(() => readDb(db => !db.prepare("SELECT 1 FROM memory_receipt_flips LIMIT 1").get(), false), 90_000, "the revoke marker never committed");
+      expect(await contactOnce(granted ? "x-share-held" : "x-share-withdrawn", "ShareB")).toEqual(contact);
+      expect(membership()).toEqual([contact.person, granted, false]);
+    }
   }, 400_000);
 
-  it("relink mid hand-off: the in-flight result reaches no conversation of the person; a relink after the settle leaves the row where it landed", async () => {
+  it("a shared folder in an owner hand-off stays on the worker reply and outside the contact's chat", async () => {
+    await useInstance(chief.id, "toShareB");
+    const folder = scopeOf("project", "/shared/sle-extended-plans");
+    const held = await gatedOnce("x-owner-held", shareB, gateFile + "-share", thread => { seedOwnerLine(thread, "x-owner-held", [folder]); });
+    expect(footprintMembers(held.replyFootprint)).toContain(folder);
+    expect({ words: held.wordsInRow, owner: held.ownerReadsWords, leaked: held.leaked, bad: held.bad }).toEqual({ words: true, owner: true, leaked: [], bad: [] });
+    const again = await gatedOnce("x-owner-again", shareB, gateFile + "-share", () => undefined, held.workerThread);
+    expect({ leaked: again.leaked, bad: again.bad }).toEqual({ leaked: [], bad: [] });
+    await useInstance(chief.id, "toShareC");
+    const fresh = await gatedOnce("x-owner-fresh", shareC, gateFile + "-withdraw", thread => { seedOwnerLine(thread, "x-owner-fresh", [folder]); });
+    expect(footprintMembers(fresh.replyFootprint)).toContain(folder);
+    expect({ leaked: fresh.leaked, bad: fresh.bad }).toEqual({ leaked: [], bad: [] });
+  }, 400_000);
+
+  it("relinking a contact cannot grant delegation or expose a worker reply", async () => {
     await useInstance(chief.id, "toGated");
-    rmSync(gateFile, { force: true });
-    const before = new Set(personThreads().flatMap(({ t }) => rowsOf(t).map(m => m.id)));
-    event("Ev-x-relink", "x-relink: please pick this up");
-    await waitUntil(() => busy(gated.id), 60_000, "the gated teammate never started");
-    // MAIN RULING INT-CONFLICT-DEFAULT: detached setup owns busy before any
-    // provider write. Relink this in-flight case only after the fake has the
-    // actual delegated prompt, preserving the separate admission boundary.
-    await waitUntil(() => {
-      try { return readFileSync(gatedPromptDump, "utf8").includes(RELINK_TASK); }
-      catch { return false; }
-    }, 60_000, "the gated teammate never received its delegated prompt");
-    const binding = (await api("POST", "/api/memory/action", { action: "humans" })).body.bindings?.[0];
+    const first = await contactOnce("x-relink", "Gated");
+    const binding = (await api("POST", "/api/memory/action", { action: "humans" })).body.bindings[0];
     expect((await api("POST", "/api/memory/action", { action: "human-link", bindingId: binding.id, expectedRevision: binding.revision, as: "person" })).status).toBe(200);
-    writeFileSync(gateFile, "go");
-    const dm = await waitUntil(() => threadOf("x-relink"), 30_000, "the relink message has no conversation");
-    await waitUntil(() => rowsOf(dm).find(m => !before.has(m.id) && String(m.id).startsWith("dres-")) || false, 150_000, "the in-flight hand-off never settled");
-    await idle(everyone());
-    const gatedWork = new Set(personThreads().filter(({ t }) => rowsOf(t).some(m => m.from?.botId === gated.id || /^echo:/.test(String(m.text ?? "")) && m.role === "bot")).map(({ t }) => t));
-    const leaked = personThreads().flatMap(({ t }) => rowsOf(t).filter(m => !before.has(m.id) && m.role === "bot" && /echo:/.test(String(m.text ?? "")) && !gatedWork.has(t)).map(m => `${t}: ${String(m.text).slice(0, 120)}`));
-    const row = rowsOf(dm).find(m => !before.has(m.id) && String(m.id).startsWith("dres-"));
-    measure({ kind: "relink", row: String(row?.text ?? "").slice(0, 200), leaked });
-    expect(leaked).toEqual([]);
-    expect(String(row?.text ?? "")).not.toMatch(/echo:/);
-    expect(String(row?.text ?? "")).not.toMatch(BAD);
-    // after the settle: a clean hand-off lands, then the person is relinked; the row stays in the conversation it landed in
-    await useInstance(chief.id, "toHelper");
-    const landed = await personOnce("x-relink-after", helper);
-    expect(landed.wordsInRow).toBe(true);
-    const again = (await api("POST", "/api/memory/action", { action: "humans" })).body.bindings?.[0];
-    expect((await api("POST", "/api/memory/action", { action: "human-link", bindingId: again.id, expectedRevision: again.revision, as: "person" })).status).toBe(200);
-    expect(rowsOf(landed.dm).find(m => m.id === landed.rowId)?.text).toContain(HELPER_WORDS);
+    await contactOnce("x-relink-after", "Gated");
+    expect(existsSync(gatedPromptDump)).toBe(false);
+    expect(rowsOf(first.dm).some(m => m.role === "bot" && m.text === HELPER_WORDS)).toBe(true);
   }, 400_000);
 });

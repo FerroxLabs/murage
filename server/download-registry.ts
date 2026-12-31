@@ -415,6 +415,12 @@ export class DownloadRegistry {
     return this.matchPath(resolveWord(options.cwd, w, options.home), options);
   }
 
+  /** A folder window can cover an extracted script. A named download, tree or clone always wins. */
+  projectWindow(dir: string, file?: string): boolean {
+    const { label, window } = this.byEntries(registryKey(file ?? dir), false);
+    return !label && !!window && !window.cloned && isUnder(window.path, registryKey(dir));
+  }
+
   /** Step 2 (and 2b, 2c) for an absolute path P in its original case. */
   matchPath(p: string, options: MatchOptions): DlLabel | null {
     if (this.empty()) return null;

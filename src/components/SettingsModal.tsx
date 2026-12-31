@@ -13,7 +13,7 @@ import { openInstallerPage } from "@/lib/open-external";
 import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "./LazyBoundary";
 import { t } from "@/lib/settings-words-pack";
 import { flushSync } from "react-dom";
-import { DISCARD_SETTINGS_CHANGES, FrameDrafts, SettingsChat, settingsDrafts, useFrameDraft } from "@/lib/settings-drafts";
+import { DISCARD_SETTINGS_CHANGES, FrameDrafts, SettingsChat, settingsDrafts, useFrameDraft, useFrameDrafts } from "@/lib/settings-drafts";
 import { waitForAnchor } from "@/lib/anchor-wait";
 import { landOnSetting, type LandingElement } from "@/lib/settings-landing";
 import { Fragment, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -26,6 +26,7 @@ import { botSettingsLocation, hasBotSettingsReturn, restoreBotSettingsReturn } f
 import type { BackWords } from "@/lib/settings-return";
 import { settingsRoster } from "@/lib/settings-roster";
 import { loadSectionOrder } from "@/lib/sidebar-preferences";
+import { LeaveDialog } from "./settings/LeaveDialog";
 import { FRAME_ICONS, PageSelectArrow, SettingsPageFrame } from "./settings/SettingsPageFrame";
 import { builtInBrowserEnabled, skillRecorderEnabled } from "@/lib/feature-flags";
 import { useUpdaterState, type UpdaterState } from "@/lib/updater";
@@ -463,7 +464,7 @@ export function BrowserProfilesRow() {
 const SETTINGS_NAV_STOPS = "[data-settings-section], [data-settings-bots-toggle], [data-settings-bot]";
 /** Up/Down (Left/Right on the phone strip) move between sections, Home and
  *  End jump to the ends. Group headings are not stops. */
-function moveBetweenSections(event: ReactKeyboardEvent<HTMLElement>) {
+export function moveBetweenSections(event: ReactKeyboardEvent<HTMLElement>) {
   const keys: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
   if (!(event.target instanceof HTMLElement) || !event.target.matches(SETTINGS_NAV_STOPS)) return;
   const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(SETTINGS_NAV_STOPS));
@@ -533,7 +534,7 @@ const paneRef = useRef<HTMLDivElement>(null);
 const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
-  const q = query.trim();
+  const q = frame && bot ? "" : query.trim();
   const { desktop, confirmed } = useSurfaceState();
   // Browse bots (`browsing`, above) is a route of the Each bot group, not one of the 13 pages (settings-pages.ts BROWSE_BOTS_ROUTE).
   // Simple lists the pages marked `simple` and nothing else; Advanced lists all 13. An opener that lands on a page Simple
@@ -613,8 +614,8 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
   // Shared text survives page changes. An editor’s local values only survive while it is mounted.
   const [question, setQuestion] = useState<(() => void) | null>(null);
   const viewDrafts = useContext(FrameDrafts);
-  const [localDrafts] = useState(() => new Set<() => boolean>());
   const framed = Boolean(frame);
+  const localDrafts = useFrameDrafts(framed);
   const latestFrame = useRef(frame);
   latestFrame.current = frame;
   useLayoutEffect(() => {
@@ -752,13 +753,20 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
             </div>
   );
   const botBody = bot && (
-            <div data-settings-bot-body hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
+            <div hidden={q ? true : undefined} className={q ? "hidden" : "contents"}>
             <LazyBoundary inline onRetry={BotPane.retry} {...LOAD_FAILURE}>
               <Suspense fallback={<p role="status" className="px-5 text-[13px] text-ink-secondary">Loading {bot.name}'s settings</p>}>
                 <Fragment key={bot.id}><Pane bot={bot} onClose={closeBot} leaveRef={botLeave} /></Fragment>
               </Suspense>
             </LazyBoundary>
             </div>
+  );
+
+  if (frame && bot && settingsLayerOwner?.options.kind === "page") return (
+    <FrameDrafts.Provider value={localDrafts}>
+      {botBody}
+      {question && <LeaveDialog onKeep={() => setQuestion(null)} onLeave={() => { flushSync(() => setQuestion(null)); question(); }} />}
+    </FrameDrafts.Provider>
   );
 
   if (frame) {
@@ -797,11 +805,12 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               return (
                 <button key={id} type="button" data-settings-section={id} aria-current={here ? "page" : undefined} tabIndex={id === stop ? 0 : -1} onClick={() => openPage(id)} title={label}
                   className={cn(
-                    "flex h-[33px] w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
+                    id === "webSearch" ? "min-h-[33px]" : "h-[33px]",
+                    "flex w-full items-center gap-2.5 rounded-[10px] border px-2.5 text-start [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
                     here && !q ? "border-hairline bg-raised text-ink" : "border-transparent text-ink-secondary hover:bg-raised/60 hover:text-ink",
                   )}>
                   <Icon aria-hidden="true" className="size-4 shrink-0" />
-                  <span className="min-w-0 truncate">{label}</span>
+                  <span className={id === "webSearch" ? "min-w-0 leading-4 md:whitespace-normal" : "min-w-0 truncate"}>{label}</span>
                 </button>
               );
             })}
@@ -809,10 +818,10 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
         ))}
         listFoot={mode === "simple"
           ? <div className="px-1"><SetInAdvancedLine count={SECTION_PAGES.length - visiblePages.length} /></div>
-          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")}. ${sw("settings.mode.footerChange")}`}
+          : <button type="button" data-settings-mode-footer="" aria-label={`${t("settings.title")}: ${sw("settings.mode.footer")} ${sw("settings.mode.footerChange")}`}
               onClick={() => { setQuery(""); dispatch({ type: "toggleAppSettings", open: true, section: "general", anchor: ADVANCED_MODE_ANCHOR }); }}
               className="flex min-h-8 w-full items-center justify-between gap-2 rounded-lg px-2 text-start text-ink-secondary [font:var(--lk-t-meta)] hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-              <span>{sw("settings.mode.footer")}</span><span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
+              <span>{sw("settings.mode.footer")}</span>{" "}<span className="font-medium text-ink underline underline-offset-2">{sw("settings.mode.footerChange")}</span>
             </button>}
         pageSelect={<>{pageSelect("h-11 w-full appearance-none truncate rounded-[10px] border border-hairline/60 bg-transparent ps-3 pe-8 text-ink [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus")}<PageSelectArrow /></>}
         title={title}
@@ -962,14 +971,15 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                     aria-current={!bot && navPage === id ? "page" : undefined}
                     title={settingsPageLabel(id)}
                     className={cn(
-                      "flex h-7 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px]",
+                      id === "webSearch" ? "min-h-7" : "h-7",
+                      "flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px]",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                       "max-md:h-11 max-md:whitespace-nowrap max-md:rounded-full max-md:px-3.5",
                       !bot && !q && navPage === id ? "bg-control font-medium text-ink" : "text-ink-secondary hover:bg-control/50 hover:text-ink",
                     )}
                   >
                     <Icon size={15} className="shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{settingsPageLabel(id)}</span>
+                    <span className={id === "webSearch" ? "min-w-0 leading-4 md:whitespace-normal" : "min-w-0 truncate"}>{settingsPageLabel(id)}</span>
                   </button>
                 ))}
                 {group === BOT_ROWS_GROUP && botRows.total === 0 && state.hydrated && <p data-settings-no-bots className="px-2.5 py-1 text-[12.5px] leading-snug text-ink-secondary max-md:hidden">{sw("settings.browse.noBots")}</p>}

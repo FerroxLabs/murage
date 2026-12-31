@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
+import { readPersistedJson } from "./persisted-state.ts";
 import { PROJECT_PRUNE_PARTIAL_NAME } from "./data-dir-inventory.ts";
 import { removeCopy, SettleCopySpaceError, settledCopyKept, settleFtsCopy } from "./settle-copy.ts";
 import { noteWrittenFile } from "./io-written.ts";
@@ -123,8 +124,7 @@ export function materializeProjectCreation(store: Store, groupId: string): void 
   noteProjectCloseRecords(db);
 }
 
-/** A consistent copy of messages.db beside it, taken before a boot-time bulk
- * delete. Returns false when the copy could not be made. The copy settles
+/** Legacy pre-prune writer for settlement and recovery fixtures. Returns false when the copy could not be made. The copy settles
  * itself before it gets its final name (SMOOTH-FTS-MERGE R6 section 3): a
  * `.partial` from VACUUM INTO, then settleFtsCopy, then the rename. A file
  * already under the final name is kept only when it proves settled and has no
@@ -175,7 +175,7 @@ export function sweepPrePruneLeftovers(dir: string = DATA_DIR): string[] {
 
 /** Boot repair for half-done cross-store operations (SPEC-P section 2):
  *  - a settings row with `ended_at IS NULL` whose group lacks channelProject
- *    gets the block back; if the group is gone, the rows are deleted;
+ *    gets the block back; a confirmed deletion prunes its rows;
  *  - a group with channelProject and no settings row gets default rows;
  *  - a desk task whose project rows are gone is archived (never removed). */
 export function reconcileProjectRecords(store: Store): void {
@@ -183,33 +183,23 @@ export function reconcileProjectRecords(store: Store): void {
   const db = database();
   const now = Date.now();
   const rows = db.prepare("SELECT * FROM project_settings").all() as Array<Record<string, unknown>>;
-  // A roster of zero groups next to project rows means groups.json is missing or
-  // was lost (partial copy, sync tool, interrupted restore): the roster is
-  // UNKNOWN, not empty, so no row may be deleted on its say-so (audit C-1).
-  const rosterUnknown = store.groups.length === 0 && rows.length > 0;
-  let snapshotted = false;
+  // Store loads both a missing roster and a saved [] as empty. Check before materializing any pending creation.
+  let rosterUnknown = false;
+  if (!store.groups.length && rows.length) {
+    const saved = readPersistedJson(join(DATA_DIR, "groups.json"));
+    rosterUnknown = !Array.isArray(saved) || saved.length !== 0;
+  }
   for (const row of rows) {
     const settings = projectSettingsFromRow(row);
     materializeProjectCreation(store,settings.groupId);
     const group = store.group(settings.groupId);
     if (!group) {
-      // Absence from groups.json is not a deletion (the file may be partial or lost): only the owner's recorded deletion of
-      // this channel (store.deleteGroup writes it before the registry forgets it) lets its rows go. That record is honoured
-      // FIRST: deleting the last group leaves an empty roster, which must not hide a confirmed deletion.
-      if (!ownerDeletedThread(db, groupDeletionKey(settings.groupId))) {
+      // Replay the owner's committed deletion in place. A pre-prune copy would keep the deleted words.
+      if (rosterUnknown || !ownerDeletedThread(db, groupDeletionKey(settings.groupId))) {
         console.warn(rosterUnknown
-          ? "[project-migration] groups.json lists no groups; project rows kept"
+          ? "[project-migration] cannot confirm the saved group roster; project rows kept"
           : "[project-migration] a channel is missing from groups.json with no recorded deletion; its project rows are kept");
         continue;
-      }
-      // Crash repair for a deleted group. Hard deletes are permanent, so the
-      // database is copied first; if the copy cannot be made, nothing is deleted.
-      if (!snapshotted) {
-        if (!snapshotProjectRows(db, now)) {
-          console.warn("[project-migration] snapshot failed; project rows of removed groups kept");
-          continue;
-        }
-        snapshotted = true;
       }
       transaction((tx) => deleteProjectRows(tx, settings.groupId, now));
       continue;

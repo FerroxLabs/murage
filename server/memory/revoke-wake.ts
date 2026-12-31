@@ -31,7 +31,9 @@
 // no longer move P, so the call answers a new number and the next call outside a transaction installs again (DROP + CREATE).
 // data_version is read by the PRAGMA statement: the table-valued pragma_data_version resolves to a TEMP table or view of that name first
 // (and main.pragma_data_version to a main one), which could answer a constant and hide every foreign commit.
-// A memo hit costs THREE statements here (PRAGMA data_version, the shadow probe, temp.schema_version). On lane W's memoVersion it costs none.
+// A memo hit costs THREE statements here (PRAGMA data_version, temp.schema_version, main.schema_version). On lane W's memoVersion it costs none.
+// The shadow probe reads only temp.sqlite_master, so it runs again only when a schema cookie moved: every TEMP CREATE or DROP moves
+// temp.schema_version, and an ALTER TABLE of a main table (which rewrites the text of a TEMP trigger on it) moves main.schema_version only.
 // Where the triggers cannot be installed (a query_only handle, an open transaction at first use, db.function refused, a missing table)
 // there is NO memo: every call answers a new number and the caller's exact read runs as before.
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -129,7 +131,9 @@ function pump(): void {
 const MEMO_TABLES: Readonly<Record<string, readonly string[]>> = {
   windows: ["memory_deny_pending", "memory_deny_pending_scope", "memory_receipt_flips", "memory_revoke_jobs", "memory_revoke_audience"],
 };
-interface MemoState { read: StatementSync; versionRead: StatementSync | null; tempSchema: StatementSync; triggers: number; lastKey: string; lastId: number; dataVersion: number }
+interface MemoState { read: StatementSync; versionRead: StatementSync | null; tempSchema: StatementSync; mainSchema: StatementSync; triggers: number; lastKey: string; lastId: number; dataVersion: number;
+  /** The schema cookies the last shadow probe ran at, and what it found. */
+  probedAt: string; probed: { shadowed?: unknown; armed?: unknown } | undefined }
 type HandleState = Map<string, MemoState | "failed">;
 const handles = new WeakMap<DatabaseSync, HandleState>();
 /** P: bumped by every watched write of every handle, undone or not. Never decreases. */
@@ -173,7 +177,8 @@ function install(db: DatabaseSync, name: string): MemoState | "failed" | null {
           : `(name, sql) IN (VALUES ${pinned.map(t => `(${quote(t.name)},${quote(t.sql)})`).join(",")})`}) AS armed`),
       triggers: made.length,
       versionRead: tableValued ? null : db.prepare("PRAGMA data_version"),
-      tempSchema: db.prepare("PRAGMA temp.schema_version"), lastKey: "", lastId: 0, dataVersion: -1,
+      tempSchema: db.prepare("PRAGMA temp.schema_version"), mainSchema: db.prepare("PRAGMA main.schema_version"), lastKey: "", lastId: 0, dataVersion: -1,
+      probedAt: "", probed: undefined,
     };
   } catch { stats.failed++; return "failed"; }
 }
@@ -198,9 +203,17 @@ export function memoVersion(name: string, db?: DatabaseSync): number {
   try {
     stats.versionReads++;
     version = state.versionRead ? (state.versionRead.get() as { data_version?: unknown } | undefined)?.data_version : undefined;
-    row = state.read.get() as typeof row;
+    const temp = Number((state.tempSchema.get() as { schema_version?: unknown } | undefined)?.schema_version);
+    const main = Number((state.mainSchema.get() as { schema_version?: unknown } | undefined)?.schema_version);
+    const at = Number.isFinite(temp) && Number.isFinite(main) ? `${temp}:${main}` : "";
+    // the probe runs again when a cookie moved (see the header), and always where it is what reads data_version (mutants k and o). Only a
+    // probe made outside a transaction is kept: a cookie a rolled-back transaction moved can come back later with other schema rows behind it.
+    if (!at || at !== state.probedAt || !state.versionRead) {
+      row = state.read.get() as typeof row;
+      if (at && (db as { isTransaction?: boolean }).isTransaction === false) { state.probed = row; state.probedAt = at; }
+    } else row = state.probed;
     if (!state.versionRead) version = row?.data_version;
-    tempSchema = revokeWakeTestHooks.noTempSchemaVersion ? 0 : Number((state.tempSchema.get() as { schema_version?: unknown } | undefined)?.schema_version);
+    tempSchema = revokeWakeTestHooks.noTempSchemaVersion ? 0 : temp;
   } catch { byName.delete(name); stats.fresh++; return ++issued; }
   const dataVersion = Number(version);
   if (!Number.isFinite(dataVersion) || !Number.isFinite(tempSchema)) { byName.set(name, "failed"); stats.fresh++; return ++issued; }

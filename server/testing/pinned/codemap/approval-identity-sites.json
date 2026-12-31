@@ -2477,9 +2477,9 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 5156,
-      "source": "                const prior = id !== undefined && (askedFirst || support.toolTripwire) ? callFacts.get(id) : undefined;",
-      "hash": "91d45dd9000ce717866c494d0709e38ea13200c19e1f74c5c5b0a59967bf51bb",
+      "line": 4380,
+      "source": "            const prior = id !== undefined && (askedFirst || support.toolTripwire) ? callFacts.get(id) : undefined;",
+      "hash": "da3f12219c44b83e260b992d025d21d918d121d7627048894f7982ed27a1dff1",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
     },
     {
@@ -3245,10 +3245,10 @@
     {
       "tag": "P11",
       "file": "server/auto-approve.ts",
-      "line": 1513,
-      "source": "  const innerCommand = commandArgument(resolved.kind === \"engine\" || resolved.kind === \"mcp\" ? resolved.input : context?.call?.toolCall?.input);",
-      "hash": "0c77c86d98a296050d235be9853d3aa12946e3d7364352bb8c62ae7c3c6c57c7",
-      "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
+      "line": 1757,
+      "source": "  const innerCommand = commandArgument(commandInput);",
+      "hash": "6b227b48a1a898c70adc4d0575c684c19727b31d28000b9edf597159cddae4f9",
+      "disposition": "Inspect the command argument of the resolved call input, including a wrapped command."
     },
     {
       "tag": "P11",
@@ -3568,14 +3568,6 @@
       "line": 674,
       "source": " * `configureSession` sends no `session/set_model` and Hermes falls through to",
       "hash": "9fd4c097e3d12201cf27ff6d9ac5341a47bb73141b9cda5fbbc827bae2205f77",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
-      "file": "server/drivers/acp/hermes.ts",
-      "line": 963,
-      "source": "   * sends no `session/set_model` and hermes takes `model.default` out of this",
-      "hash": "c95b2fe42b504ef8d4c5ec2816e3b32b428a8e4074fbf46624d17f79de0db1fe",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
     },
     {
@@ -3973,10 +3965,18 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 8394,
-      "source": "                      pick && method === \"session/set_model\" ? () => { changeAtReply = pick.modelChange; } : undefined)),",
-      "hash": "732455074f1bf1c9a2130efa78af2b8584d51418641ed1b3059ca3027ff7489f",
-      "disposition": "Borrow audit q1026-gg3 (no non-owner use of an owner approval): notes the picked model change when its own set_model is answered (dd37217e7a5). Model selection, no tool identity or approval"
+      "line": 8812,
+      "source": "                      method === \"session/set_model\" ? answer => {",
+      "hash": "8c494733c523ec13fe5963142443c4fa0aaac8038ecc8f2e8a7d9ffcd10894b5",
+      "disposition": "ENGINEOTHERS-1029 (no non-owner use of an owner approval): reads whether set_model took the picked model, and notes a model change. Model selection, no tool identity or approval"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 2402,
+      "source": "  await NotModelRequest(\"ACP session model selection; no prompt is submitted\", request(\"session/set_model\", { sessionId, modelId: turn.model }));",
+      "hash": "ba13fe1222d08223e0b7777977ca0e9bfd2be6b3f23096b7021a9488e4b0a1e6",
+      "disposition": "ENGINEOTHERS-1029 (no non-owner use of an owner approval): sets the model the owner picked before a prompt is sent. Model selection, no tool identity or approval"
     },
     {
       "tag": "P15",
@@ -4233,6 +4233,30 @@
       "source": "              stepReturned({ threadId, turnId, itemId: item.id }, item.type === \"commandExecution\" ? item.aggregatedOutput : item.result);",
       "hash": "8d118a9c45a74af887d2bed3ffbc264aabd721622a3ba3a88322fef638b1439c",
       "disposition": "Choose the reported command output or tool result for the completed step detail only."
+    },
+    {
+      "tag": "P1",
+      "file": "server/drivers/acp/core.ts",
+      "line": 7121,
+      "source": "                const identity = resolveToolIdentity(facts?.title, facts?.rawInput);",
+      "hash": "0e5ad2f5dfb8d56c7f548f1ab74b87d75c1ffa9afad6dca0e9dfb28d52b53823",
+      "disposition": "Resolve stored call facts before extracting images. Unknown tools and screen tools cannot supply an image here."
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/codex.ts",
+      "line": 2131,
+      "source": "                  connectorCalls.set(delivery.tool_use_id, { input: rewritten ?? delivery.tool_input, state: \"approved\" });",
+      "hash": "ec45df20e02a83dfbc3e1f6910246650c9a25302e5f36429b2059e8d37d5fd7f",
+      "disposition": "Remember the approved connector input, including any rewrite, under the delivered tool id."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2643,
+      "source": "              if (call?.state === \"approved\" && item.type === \"mcpToolCall\" && item.server === \"murage_connectors\" &&",
+      "hash": "de2aa17ed3e7556ef21bbe22a419954c7ebc97a492b24bd5ae6fb6084ea85a92",
+      "disposition": "Accept a started connector call only on the matching server, tool and approved argument value."
     }
   ]
 }

@@ -21,6 +21,7 @@ export interface AcpSetupRecord {
   readonly failedServers: string[] | null;
   /** Required servers the engine's list did not name: their readiness is unknown (labels). */
   readonly absentServers: string[];
+  readonly browserLoading?: boolean;
   /** How the last MCP-ready wait ended, null when none ran. */
   readonly mcpOutcome: AcpMcpOutcome | null;
 }
@@ -37,5 +38,6 @@ const SETUP_RECORD_KEYS = ["nativeSessionId", "reused", "promptRewritten", "mode
 export function acpSetupRecord(fields: AcpSetupRecord): AcpSetupRecord {
   const record: Record<string, unknown> = {};
   for (const key of SETUP_RECORD_KEYS) record[key] = fields[key];
+  if (fields.browserLoading) record.browserLoading = true;
   return Object.freeze(record) as unknown as AcpSetupRecord;
 }

@@ -16,6 +16,7 @@ import { InternalCapabilities } from "./internal-capabilities.ts";
 import { threadHumanPrincipal } from "./human-principals.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
+import { refreshRecallBearing, startRecallBearing } from "./memory/recall-bearing.ts";
 
 const selection = () => ({ instanceId: "fixture", model: "model" });
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); database(); });
@@ -80,12 +81,18 @@ function access(roster: MemoryRoster, botId: string, threadId: string) {
   expect(issued.scopeIds).toEqual(oracle);
   return issued;
 }
-function memoryWorld(count = 3) {
+function seedBearingScopes() {
+  database().prepare(`INSERT OR IGNORE INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at)
+    SELECT 'fixture-bearing-'||id,1,id,'constraint','Fixture note','owner-statement','active',1,1 FROM memory_scopes WHERE kind='conversation'`).run();
+}
+async function memoryWorld(count = 3) {
   setMemoryMode("active");
   const store = new Store(selection), bot = store.createBot({ name: "Speaker" }, { seedMessages: false });
   const template = bot.tasks![0]!;
   store.patchBot(bot.id, { tasks: Array.from({ length: count }, (_, n) => ({ ...template, threadId: n ? `own-${n}` : bot.threadId })) });
   store.finishSharingBoot();
+  seedBearingScopes();
+  await startRecallBearing(database(), store);
   const get = () => access(store, bot.id, bot.threadId).scopeIds;
   return { store, bot, get };
 }
@@ -93,8 +100,8 @@ function binding(id: string, type: string, subject: string, intent: unknown, sco
   db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,?,?,1,'granted',?) ON CONFLICT(id) DO UPDATE SET intent=excluded.intent,state='granted'").run(id, scope, type, subject, JSON.stringify(intent));
 }
 // These guards test the changed authorization answer, not merely a revision counter.
-it("A7.1/2/3: owner exclusions, human-thread bindings and room grants invalidate eligibility", () => {
-  const { store, bot, get } = memoryWorld(), own = ensureScope("conversation", "own-1"), own2 = ensureScope("conversation", "own-2");
+it("A7.1/2/3: owner exclusions, human-thread bindings and room grants invalidate eligibility", async () => {
+  const { store, bot, get } = await memoryWorld(), own = ensureScope("conversation", "own-1"), own2 = ensureScope("conversation", "own-2");
   get(); expect(get()).toContain(own);
   binding("memory-owner-settings", "system", "owner", { excludedThreadIds: ["own-1"] });
   expect(get()).not.toContain(own);
@@ -107,10 +114,11 @@ it("A7.1/2/3: owner exclusions, human-thread bindings and room grants invalidate
   database().prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id='fixture-room-grant'").run();
   expect(roomGet()).not.toContain(granted);
 });
-it("A7.4/5/6: structural task changes, aliases and room membership invalidate eligibility", () => {
-  const { store, bot, get } = memoryWorld(), old = bot.tasks![1]!;
+it("A7.4/5/6: structural task changes, aliases and room membership invalidate eligibility", async () => {
+  const { store, bot, get } = await memoryWorld(), old = bot.tasks![1]!;
   get(); get();
   const added = store.createTask(bot.id, "Added")!, addedScope = ensureScope("conversation", added.threadId);
+  seedBearingScopes(); refreshRecallBearing(database(), store);
   expect(get()).toContain(addedScope);
   store.deleteTask(bot.id, added.threadId);
   expect(get()).not.toContain(addedScope);
@@ -128,29 +136,29 @@ it("A7.4/5/6: structural task changes, aliases and room membership invalidate el
   expect(get()).not.toContain(ensureScope("conversation", "own-2"));
   store.patchGroup(room.id, { memberIds: [] }); expect(get()).not.toContain(roomScope);
 });
-it("A7.7: another connection's binding commit invalidates eligibility", () => {
-  const { get } = memoryWorld(), scope = ensureScope("conversation", "own-1"), workspace = ensureScope("workspace", "fixture");
+it("A7.7: another connection's binding commit invalidates eligibility", async () => {
+  const { get } = await memoryWorld(), scope = ensureScope("conversation", "own-1"), workspace = ensureScope("workspace", "fixture");
   get(); expect(get()).toContain(scope);
   const other = new DatabaseSync(join(DATA_DIR, "messages.db"));
   try { binding("memory-owner-settings", "system", "owner", { excludedThreadIds: ["own-1"] }, workspace, other); } finally { other.close(); }
   expect(get()).not.toContain(scope);
 });
-it("A7.8: first access in a transaction stores no answer and rollback stays fresh", () => {
-  const { get } = memoryWorld(), db = database(), scope = ensureScope("conversation", "own-1");
+it("A7.8: first access in a transaction stores no answer and rollback stays fresh", async () => {
+  const { get } = await memoryWorld(), db = database(), scope = ensureScope("conversation", "own-1");
   db.exec("BEGIN");
   try { binding("memory-owner-settings", "system", "owner", { excludedThreadIds: ["own-1"] }); expect(get()).not.toContain(scope); } finally { db.exec("ROLLBACK"); }
   expect(get()).toContain(scope);
 });
-it("A7 compute-write: scopes created during computation are not cached under the new stamp", () => {
-  const { store, bot } = memoryWorld();
+it("A7 compute-write: scopes created during computation are not cached under the new stamp", async () => {
+  const { store, bot } = await memoryWorld();
   // A controlled indexed lookup writes exactly while eligibleScopes computes.
   const original = store.threadIdsForBot.bind(store); let once = true;
   const spy = vi.spyOn(store, "threadIdsForBot").mockImplementation(id => { if (once) { once = false; ensureScope("project", "created-during-compute"); } return original(id); });
   access(store, bot.id, bot.threadId); const calls = spy.mock.calls.length;
   access(store, bot.id, bot.threadId); expect(spy.mock.calls.length).toBe(calls + 1);
 });
-it("A8: unread and coalesced usage retain the frozen answer across accesses and passes", () => {
-  const { store, bot, get } = memoryWorld(); get();
+it("A8: unread and coalesced usage retain the frozen answer across accesses and passes", async () => {
+  const { store, bot, get } = await memoryWorld(); get();
   // ONEINDEX (699677b5ec) issues a fresh scope vector per capability. The background eligibility answer still shares its frozen cache.
   const cachedScopes = () => backgroundMemoryScopes(bot.id, bot.threadId, store);
   const accessScopes = get(), first = cachedScopes(), spy = vi.spyOn(store, "threadIdsForBot");
@@ -163,18 +171,19 @@ it("A8: unread and coalesced usage retain the frozen answer across accesses and 
   inMemoryAccessPass(() => { expect(cachedScopes()).toBe(first); expect(cachedScopes()).toBe(first); });
   expect(spy).not.toHaveBeenCalled();
 });
-it("A6: one eligibility miss does not rescan 1,000 room tasks per own thread", () => {
-  const samples = [50, 5_000].map(count => {
+it("A6: one eligibility miss does not rescan 1,000 room tasks per own thread", async () => {
+  const samples: number[] = [];
+  for (const count of [50, 5_000]) {
     closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
-    const { store, bot } = memoryWorld(count), room = store.createGroup("Unrelated", []);
+    const { store, bot } = await memoryWorld(count), room = store.createGroup("Unrelated", []);
     room.tasks = Array.from({ length: 1_000 }, (_, n) => ({ ...room.tasks![0]!, threadId: `room-${n}` }));
     store.patchGroup(room.id, { name: "Unrelated updated" });
     store.groupByThread(room.threadId); (store as any).threadHolder?.(bot.threadId);
     let reads = 0; room.tasks = new Proxy(room.tasks!, { get(target, key, receiver) { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver); } });
     // Warm structural indexes after wrapping; this initialization is per change.
     store.groupByThread(room.threadId); (store as any).threadHolder?.(bot.threadId); reads = 0;
-    access(store, bot.id, bot.threadId); return reads;
-  });
+    access(store, bot.id, bot.threadId); samples.push(reads);
+  }
   expect(samples[1]).toBe(samples[0]); expect(samples[1]).toBeLessThanOrEqual(2_000);
 });
 it.each([7, 8, 9, 10, 11, 12, 13] as const)("A9: downgrade target %s folds matching turn state, strips bases and removes the sidecar idempotently", async target => {
@@ -211,8 +220,8 @@ it("A7 roster-stamp: adding/removing already-scoped tasks and aliases invalidate
   expect(get()).not.toContain(old);
 });
 
-it("A7.3 person: revoking a linked person's grant removes it from the next access", () => {
-  const { store, bot } = memoryWorld(), db = database();
+it("A7.3 person: revoking a linked person's grant removes it from the next access", async () => {
+  const { store, bot } = await memoryWorld(), db = database();
   const principal = { personId: "fixture-person", bindingId: "fixture-human", revision: 1 };
   const preferences = ensureScope("preferences", "person:fixture-person"), project = ensureScope("project", "fixture-person-project");
   binding(principal.bindingId, "human-binding", principal.bindingId, { id: principal.bindingId, personId: principal.personId, revision: 1, active: true,
@@ -227,8 +236,8 @@ it("A7.3 person: revoking a linked person's grant removes it from the next acces
   db.prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id='fixture-person-grant'").run();
   expect(get()).not.toContain(project);
 });
-it("A7 read-set update: moving a binding out of the watched subject types invalidates the old audience", () => {
-  const { get } = memoryWorld(), own = ensureScope("conversation", "own-1");
+it("A7 read-set update: moving a binding out of the watched subject types invalidates the old audience", async () => {
+  const { get } = await memoryWorld(), own = ensureScope("conversation", "own-1");
   binding("human-thread:own-1", "human-thread", "own-1", { personId: "fixture-person" });
   get(); expect(get()).not.toContain(own);
   database().prepare("UPDATE memory_scope_bindings SET subject_type='system' WHERE id='human-thread:own-1'").run();

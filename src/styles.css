@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+[data-approval-panel]:has(~ [data-request-actions]:not([hidden]) [data-script-stale]) {
+  display: none;
+}
+
 /* Chat header chip fold (U0-T1). The header decides from what it measures
    whether its chips (task, model, folder, usage, Stop, Memory) show a label
    or only their icon, and stamps `data-chat-header-chips` on itself:
@@ -1756,7 +1760,6 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 /* Header: SidebarSectionHeader.tsx */
 .sb-head { position: relative; display: flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 4px; border-radius: 9px; }
 .sb-head:hover, .sb-head:focus-within { background: var(--tile); }
-.sb-head[data-here] { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
 .sb-head__toggle { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; height: 32px; padding: 0 4px;
   background: none; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: 6px; }
 .sb-head__chev { flex: none; width: 14px; height: 14px; color: var(--color-ink-secondary);
@@ -1844,12 +1847,33 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 .sb-view:is(:hover, [aria-expanded="true"]) { background: var(--tile); color: var(--color-ink); }
 .sb-view::before { content: ""; position: absolute; inset: -3px; }
 /* The Chief's card. */
-.sb-chief { flex: none; margin: 0 var(--sb-edge) 8px; padding: 10px; border-radius: 14px; background: var(--tile); box-shadow: inset 0 0 0 1px var(--lk-line-soft); }
-.sb-chief:is([data-here], [aria-current]) { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+.sb-chief { flex: none; margin: 0 var(--sb-edge) 14px; padding: 10px; border-radius: 14px; background: var(--tile); }
+.sb-gold { --sb-role: var(--color-warning); --sb-strength: 45%; }
+.sb-lead { --sb-role: var(--color-team-lead); --sb-strength: 40%; }
+[data-skin="light"] .sb-gold { --sb-strength: 70%; }
+[data-skin="light"] .sb-lead { --sb-strength: 55%; }
+:is(.sb-gold, .sb-lead) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sb-role) var(--sb-strength), transparent); }
+.sb-gold .lucide-crown, .sb-lead .lucide-users { color: var(--sb-role); }
+.sb-current, .sb-head[data-here], .sb-place[aria-current] .sb-place__ico {
+  background: var(--sel);
+  box-shadow: inset 0 0 0 1.5px var(--sb-role, color-mix(in srgb, var(--color-ink) 60%, transparent));
+}
+.sb-current:is(.sb-gold, .sb-lead) { background: color-mix(in srgb, var(--sb-role) 14%, transparent); }
+@media (forced-colors: active) {
+  .sb-chief { position: relative; }
+  :is(.sb-current, .sb-head[data-here], .sb-place[aria-current] .sb-place__ico)::before {
+    content: ""; position: absolute; inset: 0; border: 2px solid Highlight; border-radius: inherit; pointer-events: none;
+  }
+  .sb-new { background: ButtonText; forced-color-adjust: none; }
+  .sb-status .sb-status__spin, .sb-mk .sb-status__spin { border-top-color: Canvas; }
+}
 .sb-chief[data-tip] { position: relative; display: grid; place-items: center; align-self: center; width: 52px; height: 48px; margin: 0 0 6px; padding: 0; border-radius: 13px; }
 .sb-chief__more { flex: none; }
 @media (hover: hover) and (width >= 48rem) { .sb-chief:not(:hover, :focus-within) .sb-chief__more { width: 0; overflow: hidden; opacity: 0; } }
 .sb-line { display: flex; align-items: center; height: 32px; margin-top: 8px; border-radius: 9px; background: var(--tile); color: var(--color-ink-secondary); font-size: 13px; font-weight: 500; }
+.sb-line[data-summary] { height: auto; min-height: 32px; align-items: stretch; }
+.sb-line[data-summary] > button { height: auto; min-height: inherit; }
+.sb-line[data-summary] > button:first-child span { white-space: normal; overflow-wrap: anywhere; line-height: 18px; padding-block: 4px; }
 .sb-line:hover { background: var(--tile-h); }
 .sb-line[data-line="work"] { color: var(--color-ink); }
 .sb-line[data-line="need"] { background: var(--need); box-shadow: inset 0 0 0 1px var(--need-line); color: var(--color-accent-text); font-weight: 600; }
@@ -1864,7 +1888,6 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 .sb-place__label::after { content: attr(data-label); height: 0; visibility: hidden; font-weight: 600; }
 .sb-place:hover .sb-place__ico { background: var(--tile); }
 .sb-place[aria-current] { color: var(--color-ink); font-weight: 600; }
-.sb-place[aria-current] .sb-place__ico { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
 .sb-place__ico > .sb-num { top: -3px; right: auto; left: 26px; padding: 0 4.5px; font-size: 10.5px; box-shadow: 0 0 0 2px var(--color-panel); }
 .sb-place__ico [data-routines-attention] { top: 2px; left: 29px; }
 .sb-places[data-rail] { flex-direction: column; align-items: center; gap: 0; }
@@ -1893,7 +1916,7 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 /* A focus ring for the keyboard, a small press for the pointer. */
 :is(.sb-ib, .sb-phone, .sb-view, .sb-place, .sb-row, .sb-line > button, .sb-chief[data-tip], .sb-chief button):focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) { :is(.sb-ib, .sb-view, .sb-place, .sb-line > button):active { transform: scale(0.98); } }
-@media (hover: none), (width < 48rem) { .sb-ib { width: 40px; height: 44px; } .sb-search, .sb-line, .sb-view, .sb-phone { height: 44px; } }
+@media (hover: none), (width < 48rem) { .sb-ib { width: 40px; height: 44px; } .sb-search, .sb-line, .sb-view, .sb-phone { height: 44px; } .sb-line[data-summary] { min-height: 44px; } }
 .mac-bands > :first-child { padding-left: 84px; }   /* a notice at the very top of a Mac window clears the window buttons */
 .sb-head__act { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 0; background: none;
   color: var(--color-ink-secondary); opacity: 0; transition: opacity var(--ui-fast); position: relative; }
@@ -1946,7 +1969,7 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 /* After a drop or Alt+Up/Down: what moved is marked for a moment. */
 .sb-section[data-landed="true"], .sb-item[data-landed="true"] { border-radius: 10px; background: var(--tile-h); box-shadow: inset 0 0 0 1px var(--sel-line); }
 /* The bar at the foot of the list: what a move or a file drop did. */
-.sb-bars { position: relative; z-index: 7; height: 0; }
+.sb-bars { position: relative; z-index: 21; height: 0; }
 .sb-bars > div { position: absolute; right: 8px; bottom: 8px; left: 8px; display: flex; flex-direction: column; gap: 6px; }
 .sb-bars[data-rail] > div { position: fixed; right: auto; width: min(320px, calc(100vw - 16px)); }
 .sb-bar { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 5px 6px 5px 12px; border: 1px solid var(--lk-line); border-radius: 12px; background: var(--color-raised);
@@ -1963,23 +1986,35 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 /* Rows: GroupListItem and BotListItem. .sb-item is the wrapper; it holds the row (.sb-row) and the action buttons as
    SIBLINGS, so hover and focus-within are read on the wrapper and pointing at ⋯ keeps the swap. */
 .sb-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--sb-edge) 6px; }
+/* Tips take only the blank space below the list. A full list keeps its entire scroll area. */
+.sb-list:has(~ [data-tip-space]) { flex: 0 1 auto; }
 .sb-list[data-rail] { padding: 4px 14px; }
 .sb-row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 8px; border-radius: 9px; text-align: start; transition: background-color var(--ui-fast); }
-.sb-row:is([data-density="compact"], [data-density="comfortable"]) { min-height: 52px; }
+.sb-row:is([data-density="compact"], [data-density="comfortable"]) { min-height: 56px; gap: 12px; }
 .sb-row[data-density="icons"] { justify-content: center; min-height: 40px; padding: 0; }
 .sb-new-bot { font-size: 13px; font-weight: 500; color: var(--color-ink-secondary); }
 .sb-new-bot:hover { background: var(--tile); color: var(--color-ink); }
-.sb-row__body { flex: 1; min-width: 0; }
+.sb-row__body { flex: 1; min-width: 0; container-type: inline-size; }
+@container (width < 140px) {
+  .sb-row__heading .sb-row__time { display: none; }
+  .sb-row__heading .sb-need { max-width: 46cqi; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
 .sb-row__heading { display: flex; align-items: center; gap: 8px; }
 .sb-row__heading > :last-child { gap: 0; }
 .sb-pin { display: none; flex: none; color: var(--color-ink-secondary); }
 .sb-item:is(:hover, :focus-within) .sb-pin { display: block; }
 .sb-row__name { margin-right: auto; display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; line-height: 20px; }
+@container (width < 100px) {
+  .sb-lead .sb-row__heading:has([data-question-badge]) { column-gap: 2px; flex-wrap: wrap; }
+  .sb-lead .sb-row__heading:has([data-question-badge]) .sb-row__name { flex: 1 0 44px; gap: 4px; }
+  .sb-lead .sb-row__marks:has([data-question-badge]) + .sb-status:empty { display: none; }
+}
 .sb-row__line { display: block; overflow: hidden; font-size: 12.5px; line-height: 18px; color: var(--color-ink-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .sb-row__time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--color-ink-secondary); }
 @media (hover: none), (width < 48rem) { .sb-row { min-height: 44px; } }
 .sb-stack > * { border-radius: 50%; box-shadow: 0 0 0 2px var(--color-panel); }
 .sb-stack > * + * { margin-left: -9px; }
+.sb-row:is([data-density="compact"], [data-density="comfortable"]) .sb-stack > * + * { margin-left: -12px; }
 .sb-status { flex: none; min-width: 16px; min-height: 16px; display: grid; place-items: center; }
 .sb-status__spin { display: block; width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--color-accent) 25%, transparent); border-top-color: var(--color-accent); }
@@ -2000,6 +2035,7 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
    cluster) for ⋯ and Archive; a project/channel row's body gives back its one button. */
 @media (hover: hover) and (width >= 48rem) {
   .sb-item:is(:hover, :focus-within) :is(.sb-row__time, .sb-row__marks, .sb-status) { display: none; }
+  .sb-item:focus-within .sb-lead .sb-status[data-sb-status="working"] { display: grid; }
   .sb-item:hover .sb-act, .sb-item:focus-within .sb-act { pointer-events: auto; }
   .sb-item:not(.sb-item--bot):hover .sb-row__body, .sb-item:not(.sb-item--bot):focus-within .sb-row__body { padding-right: calc(var(--sb-acts-w) - 10px); }
   .sb-item--bot:hover .sb-row:not(.sb-tip), .sb-item--bot:focus-within .sb-row:not(.sb-tip) { padding-right: 84px; } /* a picture in the strip has no buttons */
@@ -2031,9 +2067,11 @@ body:has([data-testid="memory-pane"]):not(:has(.fixed.inset-0:not(dialog))) [dat
 .sb-proj .sb-row { gap: 6px; min-height: 40px; border-radius: 10px; }
 .sb-proj__chev { flex: none; width: 14px; height: 14px; color: var(--color-ink-secondary); transition: transform var(--ui-fast) var(--ui-ease); }
 [aria-expanded="false"] > .sb-proj__chev { transform: rotate(-90deg); }
-.sb-proj__glyph { display: grid; flex: none; place-items: center; width: var(--sb-face); height: var(--sb-face); border-radius: 8px; background: var(--tile-h); }
+.sb-proj__glyph { display: grid; flex: none; place-items: center; width: var(--sb-glyph); height: var(--sb-glyph); border-radius: 8px; background: var(--tile-h); }
 .sb-proj__glyph, .sb-proj__name { order: -1; }
 .sb-proj__name { margin-left: 4px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Align the two-line view's names without enlarging the folder tile. */
+@container style(--sb-glyph: 36px) { .sb-proj__glyph { margin-right: 10px; } }
 .sb-proj .sb-proj__name { font-size: 13.5px; font-weight: 600; line-height: 20px; }
 .sb-proj__end { display: flex; flex: none; align-items: center; gap: 6px; }
 .sb-proj__n { padding-right: 2px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--color-ink-secondary); }

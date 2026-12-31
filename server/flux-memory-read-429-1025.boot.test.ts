@@ -54,6 +54,7 @@ beforeAll(async () => {
       const req = typeof input === 'string' || input instanceof URL ? null : input;
       const url = new URL(req ? req.url : String(input));
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        if (url.pathname === '/v1/memory/status') return Response.json({ status: 'on', account: 'a'.repeat(16) });
         const hdrs = Object.fromEntries(new Headers(init?.headers ?? req?.headers).entries());
         const text = init?.body ? String(init.body) : '';
         if (url.pathname === '/v1/chat/completions') {
@@ -83,6 +84,14 @@ beforeAll(async () => {
       }
       if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return original(input, init);
       throw new Error('external fetch refused by the isolated read-back fixture');
+    };
+    // Exercise the driver contract with an explicitly stamped turn through the registry.
+    const { FluxMemoryCapture } = await import(${JSON.stringify(new URL("./flux-memory-capture.ts", import.meta.url).href)});
+    const prepare = FluxMemoryCapture.prototype.prepareRecall;
+    FluxMemoryCapture.prototype.prepareRecall = async function (turn, ...args) {
+      if (process.env.MURAGE_FLUX_MEMORY_INJECT === 'off') return prepare.call(this, turn, ...args);
+      const space = this.readSpace(turn);
+      return space ? { fluxReadSpaces: [space] } : {};
     };
   ` });
   const proof = await api("GET", "/api/desktop-secret", undefined);
@@ -248,6 +257,7 @@ it("W12: memory off for the whole turn: a memory_rate_limit 429 is waited out an
     await expect.poll(() => turnChats().length - before, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
     disarm();
     const [refused, resent] = turnChats().slice(before, before + 2);
+    expect([refused, resent].map(row => row!.headers["x-flux-memory-read"])).toEqual([undefined, undefined]);
     expect(refused!.body.metadata?.flux_memory?.enabled, "the refused request carried no envelope").not.toBe(true);
     expect(resent!.body.metadata?.flux_memory?.enabled, "the resend carries none either").not.toBe(true);
     await expect.poll(answered, { timeout: 30_000 }).toBe(answersBefore + 1);

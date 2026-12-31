@@ -97,8 +97,8 @@ describe("what the menu item opens", () => {
     expect(whatsNewTarget("1.0.5")).toMatchObject({ kind: "page", version: "1.0.2" });
     expect(whatsNewTarget("1.0.7")).toMatchObject({ kind: "page", version: "1.0.6" });
     expect(whatsNewTarget("1.0.13")).toMatchObject({ kind: "page", version: "1.0.6" });
-    // MAIN RULING: a later minor resolves to the newest page on its major line, now 1.0.28.
-    expect(whatsNewTarget("1.1.0")).toMatchObject({ kind: "page", version: "1.0.28" });
+    // MAIN RULING: a later minor resolves to the newest page on its major line, now 1.0.29.
+    expect(whatsNewTarget("1.1.0")).toMatchObject({ kind: "page", version: "1.0.29" });
     expect(whatsNewTarget("1.0.25")).toMatchObject({ kind: "page", version: "1.0.19" });
     expect(whatsNewTarget("0.1.62")).toMatchObject({ kind: "page", version: "0.1.61" });
   });

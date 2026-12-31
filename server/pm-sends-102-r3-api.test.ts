@@ -5,7 +5,7 @@
 //   B a restored room request is held: a lost-ack retry of its id is not admitted, only Send again with the current token
 //   C a Send again token from before a later restore is rejected with the held chip
 //   D Send again on a busy channel with roomsQueue off really releases the held chip
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -31,21 +31,37 @@ function harness(features: string) {
       const fs=await import('node:fs');const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       cfg.instances.hold={driver:'claudeAgent',displayName:'Hold fixture',config:{cli:${JSON.stringify(join(SERVER_DIR, "testing", "fake-claude-cli.ts"))}},environment:{FAKE_CLAUDE_MODE:'hang',FAKE_CLAUDE_DUMP_EACH_TURN:'1'}};
+      const { applyProviderBankFenceMessage } = await import(${JSON.stringify(new URL("./provider-bank-fence.ts", import.meta.url).href)});
+      let held = false;
+      setInterval(() => {
+        const next = fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, "pause"));
+        if (held === next) return;
+        applyProviderBankFenceMessage({ type: "murage:provider-bank-fence", held: next });
+        held = next;
+        fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, "ready"), String(held));
+      }, 20).unref();
+      cfg.instances.hold.environment.FAKE_CLAUDE_DUMP_LOG = path.join(process.env.MURAGE_DATA_DIR, "starts");
       cfg.features={...(cfg.features??{}),${features}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   };
-  const makeRoom = async () => {
+  const makeRoom = async (second = false) => {
     const models = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "hold").models.options;
     const created = await api("POST", "/api/bots", { name: "Heldlead", modelSelection: { instanceId: "hold", model: models[0].id } });
     expect(created.status).toBe(201);
     const bot = created.body.bot as { id: string };
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
-    const room = await api("POST", "/api/groups", { name: "Held room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+    const memberIds = [bot.id];
+    if (second) {
+      const other = await api("POST", "/api/bots", { name: "Garden", modelSelection: { instanceId: "hold", model: models[0].id } });
+      expect(other.status).toBe(201);
+      memberIds.push(other.body.bot.id);
+    }
+    const room = await api("POST", "/api/groups", { name: "Held room", memberIds, setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
     expect(room.status).toBe(201);
-    return room.body.group as { id: string; threadId: string };
+    return room.body.group as { id: string; threadId: string; memberIds: string[] };
   };
   const heldLead = (needle: string): number | undefined => {
     const dumpFile = join(fixture.info.dataDir, "fake-claude-dump.json");
@@ -53,10 +69,10 @@ function harness(features: string) {
     const dump = JSON.parse(readFileSync(dumpFile, "utf8")) as { pid: number; prompt: unknown; env: Record<string, string> };
     return dump.env.FAKE_CLAUDE_MODE === "hang" && JSON.stringify(dump.prompt).includes(needle) ? dump.pid : undefined;
   };
-  const busyRoom = async () => {
-    const room = await makeRoom();
-    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "lead holds the room" })).status).toBe(202);
-    await expect.poll(() => heldLead("lead holds the room"), { timeout: 20000 }).toEqual(expect.any(Number));
+  const busyRoom = async (label = "lead holds the room", second = false) => {
+    const room = await makeRoom(second);
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: label })).status).toBe(202);
+    await expect.poll(() => heldLead(label), { timeout: 20000 }).toEqual(expect.any(Number));
     return room;
   };
   /** What a restore does to the waiting work (project-tables.ts prepareProjectTablesForRestore + send-store neutralizeRestoredSends). */
@@ -89,7 +105,14 @@ function harness(features: string) {
   const chip = (sendId: string) => sql<{ status: string; restore_held: number; restore_gen: string | null }>("SELECT status, restore_held, restore_gen FROM owner_sends WHERE send_id=?", sendId)[0];
   const receipt = (sendId: string) => sql<{ attempt_id: string; revision: number; phase: string; terminal_outcome: string }>("SELECT attempt_id,revision,phase,terminal_outcome FROM send_attempts WHERE send_id=?", sendId)[0];
   const transcript = (threadId: string) => sql("SELECT id,json FROM messages WHERE thread_id=? ORDER BY rowid", threadId);
-  return { receipt, transcript, api, start, stop: async () => { await fixture?.close(); }, busyRoom, restore, failWithoutChipThenRestore, sql, chip };
+  const file = (name: string) => join(fixture.info.dataDir, name);
+  const pause = async (held: boolean) => {
+    if (held) writeFileSync(file("pause"), ""); else rmSync(file("pause"));
+    await expect.poll(() => existsSync(file("ready")) && readFileSync(file("ready"), "utf8")).toBe(String(held));
+  };
+  const waiting = (thread: string) => readFileSync(fixture.info.logPath, "utf8").includes("owner turn waits thread=" + thread);
+  const starts = (text: string) => readFileSync(file("starts"), "utf8").split("\n").filter(line => line.includes(text)).length;
+  return { heldLead, starts, pause, waiting, receipt, transcript, api, start, stop: async () => { await fixture?.close(); }, busyRoom, restore, failWithoutChipThenRestore, sql, chip };
 }
 
 posixOnly("B+C restored room requests (roomsQueue on)", () => {
@@ -246,5 +269,101 @@ posixOnly("r4 a terminal room send with no chip at backup time", () => {
     expect(held).toMatchObject({ status: "refused", restore_held: 1 });
     const again = await h.api("POST", `/api/groups/${room.id}/messages`, { ...body, resend: true, restoreGen: held.restore_gen });
     expect(again.body.held).toBeUndefined();
+  }, 120000);
+});
+
+posixOnly("Room presses", () => {
+  const h = harness("roomsQueue:true");
+  beforeAll(h.start, 60000);
+  afterAll(h.stop);
+
+  it.each(["action", "message", "idle"])("returns one result with %s first", async order => {
+    const label = "lead working " + order;
+    const room = await h.busyRoom(label);
+    const base = `/api/groups/${room.id}`;
+    const text = "read the planting plan " + order, sendId = "garden-plan-" + order;
+    const send = (body: object) => h.api("POST", base + "/messages", { text, sendId, ...body });
+    expect((await send({})).body.queued).toBe(true);
+    h.restore();
+    expect((await send({})).body.held).toBe(true);
+    const restoreGen = h.chip(sendId)!.restore_gen;
+    const old = h.sql<{ attempt_id: string; revision: number; binding_epoch: number }>("SELECT * FROM send_attempts WHERE send_id=?", sendId)[0]!;
+    const press = () => send({ resend: true, actionId: "garden-msg-" + order, restoreGen });
+    const action = (id = "garden-act-" + order) => h.api("POST", base + "/send-actions", { contract: 1, kind: "resend", actionId: id,
+      threadId: room.threadId, sendId, attemptId: old.attempt_id, receiptRevision: old.revision, bindingEpoch: old.binding_epoch,
+      replacementSendId: "r-" + id, restoreGen, confirmDuplicate: false });
+    const release = async () => {
+      process.kill(h.heldLead(label)!, "SIGKILL");
+      if (order === "idle") await expect.poll(async () => (await h.api("GET", "/api/bots?messages=0")).body.groups.find((g: any) => g.id === room.id).working, { timeout: 20000 }).toBe(false);
+    };
+    if (order === "idle") await release();
+    if (order === "action") await h.pause(true);
+    const pending = press();
+    if (order === "action") await expect.poll(() => h.waiting(room.threadId)).toBe(true);
+    const first = order === "action" ? await action() : await pending;
+    if (order === "action") await h.pause(false);
+    const second = order === "action" ? await pending : await action();
+    expect(first.status).toBe(202);
+    const winner = order === "action" ? h.sql<{queue_id: string}>("SELECT queue_id FROM owner_sends WHERE send_id=?", first.body.replacementSendId)[0]!.queue_id
+      : first.body.queueId ?? first.body.message.id;
+    expect(second.body.queueId ?? second.body.message?.id).toBe(winner);
+    expect(second.status).toBe(order === "action" ? 202 : 409);
+    const repeat = await action("garden-review-" + order);
+    expect(repeat.body.queueId ?? repeat.body.message?.id).toBe(winner);
+    const chips = (await h.api("GET", "/api/bots?messages=0")).body.pendingSends?.[room.threadId] ?? [];
+    expect(chips.map((chip: any) => chip.queueId)).toEqual(order === "idle" ? [] : [winner]);
+    if (order !== "idle") await release();
+    await expect.poll(() => h.starts(text), { timeout: 20000 }).toBe(1);
+    expect(h.sql("SELECT id FROM messages WHERE thread_id=? AND role='user' AND text=?", room.threadId, text)).toHaveLength(1);
+    expect(h.sql("SELECT id FROM room_requests WHERE group_id=? AND state='queued' AND payload_text=?", room.id, text)).toEqual([]);
+    expect(h.sql("SELECT seq FROM owner_sends WHERE thread_id=? AND status='queued' AND text=?", room.threadId, text)).toEqual([]);
+  }, 120000);
+  it.each(["messages", "send-actions"])("keeps the original recipient through %s", async route => {
+    const room = await h.busyRoom("lead reviewing " + route, true);
+    const responderId = room.memberIds[1]!, sendId = "garden-member-" + route, text = "read the planting map " + route;
+    const base = `/api/groups/${room.id}`;
+    const send = (body: object) => h.api("POST", base + "/messages", { text, sendId, responderId, ...body });
+    expect((await send({})).body.queued).toBe(true);
+    h.restore();
+    expect((await send({})).body.held).toBe(true);
+    const restoreGen = h.chip(sendId)!.restore_gen, actionId = "garden-recipient-" + route;
+    const old = h.sql<{ attempt_id: string; revision: number; binding_epoch: number }>("SELECT * FROM send_attempts WHERE send_id=?", sendId)[0]!;
+    if (route === "messages") await h.pause(true);
+    const pending = route === "messages" ? send({ resend: true, actionId, restoreGen }) : undefined;
+    try {
+      if (pending) await expect.poll(() => h.waiting(room.threadId)).toBe(true);
+      expect((await h.api("PATCH", `/api/bots/${responderId}`, { hidden: true })).status).toBe(200);
+    } finally { if (pending) await h.pause(false); }
+    const answer = await (pending ?? h.api("POST", base + "/send-actions", { contract: 1, kind: "resend", actionId,
+      threadId: room.threadId, sendId, attemptId: old.attempt_id, receiptRevision: old.revision, bindingEpoch: old.binding_epoch,
+      replacementSendId: "r-" + actionId, restoreGen, confirmDuplicate: false }));
+    expect(answer.status).toBe(409);
+    expect(h.chip(sendId)?.restore_gen).toBe(restoreGen);
+    expect(h.starts(text)).toBe(0);
+    expect(h.sql("SELECT id FROM room_requests WHERE group_id=? AND state='queued' AND payload_text=?", room.id, text)).toEqual([]);
+  }, 120000);
+  it("keeps a restored request waiting before the notice appears", async () => {
+    const room = await h.busyRoom("lead reviewing the plan");
+    const base = `/api/groups/${room.id}`, sendId = "garden-restore-check";
+    const first = await h.api("POST", base + "/messages", { text: "read the closing notes", sendId });
+    expect(first.body.queued).toBe(true);
+    h.restore();
+    expect(h.chip(sendId)).toBeUndefined();
+    const retry = await h.api("POST", base + "/requests/" + first.body.queueId + "/retry", {});
+    expect(retry.status).toBe(409);
+    expect(h.sql("SELECT id FROM room_requests WHERE group_id=? AND state='queued'", room.id)).toEqual([]);
+  }, 120000);
+  it("leaves another conversation running", async () => {
+    const first = await h.busyRoom("lead reviewing the first page");
+    const label = "lead reviewing the other page", text = "continue with the other page";
+    const other = await h.busyRoom(label);
+    const pid = h.heldLead(label)!;
+    const queued = await h.api("POST", `/api/groups/${other.id}/messages`, { text, sendId: "garden-other-page" });
+    expect(queued.body.queued).toBe(true);
+    const stop = await h.api("POST", `/api/bots/${first.memberIds[0]}/interrupt`, { all: true });
+    expect(stop.body).toMatchObject({ stopped: 1, unconfirmed: 0 });
+    expect(h.sql("SELECT state FROM room_requests WHERE id=?", queued.body.queueId)).toEqual([{ state: "queued" }]);
+    process.kill(pid, "SIGKILL");
+    await expect.poll(() => h.starts(text), { timeout: 20000 }).toBe(1);
   }, 120000);
 });

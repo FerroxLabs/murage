@@ -214,13 +214,13 @@ export const DRIVERS: Record<string, SiteDriver> = {
     commit: db => releaseTransaction(db, { validate: () => { insertScope(db, "w-site-release", "workspace", "owner-release"); }, emit: () => "sent" }),
   },
   "memory/replay-lineage.ts captureSendReplayProof#1": {
-    conn: "main",
+    conn: "main", sharedEnd: "memory/replay-lineage.ts readSendReplay#1",
     // a pre-F7 file: none of the three send-replay tables
     setup: db => { db.exec("DROP TABLE send_replay_exclusions; DROP TABLE send_replay_epochs; DROP TABLE send_attempts;"); },
     commit: db => captureSendReplayProof("t-site", [], new Map(), db),
     noMark: "a read-only snapshot transaction (BEGIN, reads, COMMIT): it writes no table",
   },
-  "memory/replay-lineage.ts captureSendReplayProof#2": {
+  "memory/replay-lineage.ts readSendReplay#1": {
     conn: "main",
     commit: db => captureSendReplayProof("t-site", [], new Map(), db),
     noMark: "a read-only snapshot transaction (BEGIN, reads, COMMIT): it writes no table",

@@ -20,7 +20,7 @@ import { botName, botNameOf, cardTitle, outboundWords, statusFromNote, statusFro
 import { database } from "./database.ts";
 import { projectCardById, projectSettingsFor, type ProjectCard } from "./project-records.ts";
 import { roomCardName } from "./project-prompt.ts";
-import { requestReplyTarget, roomRequest, roomRequestByKey } from "./room-requests.ts";
+import { requestChainSender, requestReplyTarget, roomRequest, roomRequestByKey } from "./room-requests.ts";
 import { isRetryLine } from "./failure-code.ts";
 import { requestDiagnostic, requestEnding } from "./room-request-status.ts";
 import { refusalDetails, replayableDiagnostic } from "./refused-start.ts";
@@ -97,6 +97,9 @@ export interface BoundaryStore {
   roomRequestByKey(key: string): RoomRequest | null;
   /** The message a request's result answers in a conversation (SPEC-P 10). */
   replyTarget(request: RoomRequest, inThread: (id: string) => boolean): string | undefined;
+  /** The sender a request answers for (room-requests.ts requestChainSender): a row it writes in a room is that sender's, not the context
+   * of whatever line is the room's leaf by then (store.ts withTurnSender). */
+  requestSender?(requestId: string): string | undefined;
   /** How a request ended, as Murage's own line, or undefined when none was kept. */
   requestEnding(request: RoomRequest): MurageStatus | undefined;
   /** C08: the start's own words kept beside how a request ended (scrubbed) and its Diagnostic ID (the request id), or undefined when none were kept. */
@@ -153,6 +156,7 @@ export function boundaryStore(store: Store): BoundaryStore {
     roomRequest: id => roomRequest(database(), id),
     roomRequestByKey: key => roomRequestByKey(database(), key),
     replyTarget: (request, inThread) => requestReplyTarget(database(), request, inThread),
+    requestSender: id => requestChainSender(database(), roomRequest(database(), id)),
     requestEnding: request => requestEnding(database(), request),
     // a diagnostic an earlier build cut BEFORE its scrub (a key cut in half no longer matches the scrubber) publishes nothing (fail closed)
     startRefusalDetails: request => { const why = replayableDiagnostic(requestDiagnostic(database(), request.id)); return why ? refusalDetails(why, request.id) : undefined; },

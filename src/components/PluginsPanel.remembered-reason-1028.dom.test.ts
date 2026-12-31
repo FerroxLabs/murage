@@ -90,6 +90,10 @@ it.each([[401, "didn't accept this computer's sign-in"], [429, "too many request
     await open(ready, Object.assign(new Error("private upstream detail"), { status }));
     expect(document.body.textContent).toContain(line);
     expect(document.body.textContent).not.toContain("private upstream detail");
+    if (status === 401) {
+      await press(en["connectedApps.flux.reconnect"]);
+      expect(stub.api).toHaveBeenCalledWith("/api/connectors/recovery/retry", { method: "POST" });
+    }
   });
 
 it("Try again sends an owner refresh for the list too", async () => {
@@ -140,4 +144,18 @@ it("A saved connection during an outage cannot be called verified", async () => 
   await press("Connected 1");
   expect(document.body.textContent).toContain("Couldn't check");
   expect(buttons().some(button => button.textContent === "Disconnect")).toBe(true);
+});
+
+it("desktop Reconnect refreshes the list after cleanup without another mint", async () => {
+  const reconnectConnectedApps = vi.fn().mockResolvedValue({ outcome: "completed", reason: "cleanup_completed", reconnected: false });
+  vi.stubGlobal("muragebox", { reconnectConnectedApps });
+  try {
+    await open({ fluxConfigured: true, migration: { state: "none", tokenError: "token_taken_over" } });
+    stub.api.mockClear();
+    await press(en["connectedApps.flux.reconnect"]);
+    expect(reconnectConnectedApps).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("couldn't reconnect");
+    expect(stub.api).toHaveBeenCalledWith("/api/connectors/catalog?retry=1");
+    expect(stub.api).toHaveBeenCalledWith("/api/connectors/connected?force=1");
+  } finally { vi.unstubAllGlobals(); }
 });

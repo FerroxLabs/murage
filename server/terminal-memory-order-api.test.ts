@@ -51,7 +51,7 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
       const {Store}=await import(${url('server/store.ts')});
       const {database}=await import(${url('server/database.ts')});
       const {ioGrantSnapshot}=await import(${url('server/io-meter.ts')});
-      let refusedBefore=0, slowClaim;
+      let refusedBefore=0, cacheSize, slowClaim;
       const {ioBudget}=await import(${url('server/io-budget.ts')});
       const {MEMORY_CLAIM_SQL}=await import(${url('server/memory/jobs.ts')});
       if (${JSON.stringify(engine)}==='duplicate') {
@@ -81,7 +81,12 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
           thrown.add(thread);trace({step:'marker',thread,turn,outcome,live,source:false});throw Error('fixture terminal persistence failed');
         }
         const result=mark.call(this,thread,turn,outcome,...rest);
-        if (${JSON.stringify(engine)}==='refused') refusedBefore=ioGrantSnapshot().refusedWrites;
+        if (${JSON.stringify(engine)}==='refused') {
+          // Force a WAL spill while the one-byte grant is live. Finished work commits outside the grant.
+          cacheSize=database().prepare('PRAGMA cache_size').get().cache_size;
+          database().exec('PRAGMA cache_size=1');
+          refusedBefore=ioGrantSnapshot().refusedWrites;
+        }
         const source=result?database().prepare('SELECT id,revision FROM memory_sources WHERE id=?').get('message:'+thread+':'+result.id):undefined;
         if (source && ${JSON.stringify(engine)}==='slow-claim') {
           const db=database(), prepare=db.prepare;
@@ -113,6 +118,7 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
         const db=database(),job=db.prepare("SELECT j.id,j.status,j.cursor,j.coverage FROM memory_sources s JOIN memory_jobs j ON j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.stage_version='1' WHERE s.thread_id=? AND s.turn_id=? AND s.kind='text' AND s.message_id IS NOT NULL AND s.speaker!='owner'").get(thread,turn);
         const publication=job&&db.prepare('SELECT record_id FROM memory_checkpoint_publications WHERE job_id=?').get(job.id);
         const refusals=${JSON.stringify(engine)}==='refused'?ioGrantSnapshot().refusedWrites-refusedBefore:0;
+        if (cacheSize!==undefined) db.exec('PRAGMA cache_size='+cacheSize);
         complete.call(this,thread,turn);trace({step:'revoke',thread,turn,live:Boolean(this.activeGeneration(thread)),capture:job?.status,coverage:job?.coverage,checkpoint:Boolean(publication),refusals,slowClaim});
       };
     ` });

@@ -152,6 +152,7 @@ export interface PhoneOwnerCard extends PhoneResultCard {
   limits: string;
   when?: string;
   held?: CallRow["held"];
+  state?: "held";
   transcript?: string;
   reference?: string;
   dashboard: string;

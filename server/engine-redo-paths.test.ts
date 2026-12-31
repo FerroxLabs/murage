@@ -24,7 +24,8 @@ it("S5 site 18 listRedo supplies reconstructed paths to real recovery and preser
   const directory=join(DATA_DIR,"engine-redo");configureRedo(directory);
   const { id: _id, v: _v, kind: _kind, ...body } = record;
   const id=writeRedo({...body,home:join(prior,"providers","account"),path:join(prior,"providers","account","history.jsonl")});
-  expect(listRedo()).toMatchObject([{id,home:join(DATA_DIR,"providers","account"),path:join(DATA_DIR,"providers","account","history.jsonl")}]);
+  const account=join(realpathSync.native(DATA_DIR),"providers","account");
+  expect(listRedo()).toMatchObject([{id,home:account,path:join(account,"history.jsonl")}]);
   expect(JSON.parse(readFileSync(join(directory,`${id}.json`),"utf8")).home).toBe(join(prior,"providers","account"));
 });
 

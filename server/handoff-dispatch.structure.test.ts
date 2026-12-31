@@ -223,7 +223,7 @@ function analyse(program: ts.Program, only?: string): Analysis {
       const symbol = checker.getShorthandAssignmentValueSymbol(p);
       return Boolean(symbol?.declarations?.some((d) => ts.isParameter(d) && d.name.getText() === "rebuildOf" && ts.isArrowFunction(d.parent)));
     };
-    // Literal flag spreads the rebuilds add, each `...(<condition> ? { <flag>: true as const } : {})` and never a run or a prompt: the pack suppression,
+    // Literal spreads the rebuilds add, never a run or a prompt: the wake initiator, pack suppression,
     // the message-only floor (076d139451), held recall and the one setup retry. Each comes after the prompt and `memoryRedispatch`, so none can put another prompt first.
     const lastCore = Math.max(literal.properties.indexOf(prompt), literal.properties.indexOf(flag));
     const flagSpread = (p: ts.ObjectLiteralElementLike): boolean => ts.isSpreadAssignment(p) && FLAG_SPREADS.has(p.getText()) && literal.properties.indexOf(p) > lastCore;
@@ -234,7 +234,7 @@ function analyse(program: ts.Program, only?: string): Analysis {
         || key === "threadId" || key === "userMessage" || key === "memoryRedispatch" || (key === "rebuildOf" && heldGeneration(p));
     });
   };
-  const FLAG_SPREADS = new Set(["...(packRefusedHere ? { packSuppressed: true as const } : {})", '...("floor" in rebuild ? { memoryFloor: true as const } : {})',
+  const FLAG_SPREADS = new Set(["...(wakeInitiator ? { wakeInitiator } : {})", "...(packRefusedHere ? { packSuppressed: true as const } : {})", '...("floor" in rebuild ? { memoryFloor: true as const } : {})',
     "...(heldRecall ? {recallHeld:true as const} : {})", '...("setupRetry" in rebuild ? { setupRetried: true as const } : {})']);
   /** Whether the node sits anywhere inside a function declaration with one of these names (an arrow or a closure nested in it counts: it is its code). */
   const insideFunction = (node: ts.Node, names: ReadonlySet<string>): boolean => { for (let at: ts.Node | undefined = node; at; at = at.parent) if (ts.isFunctionDeclaration(at) && at.name && names.has(at.name.text)) return true; return false; };
@@ -559,10 +559,11 @@ export const probe = () => relay(host[key]);
     const helper = analyseIndex(`${real}\nexport function relayStart(botId: string, options: Parameters<typeof startTurn>[2]) { return startTurn(botId, "x", options); }\n`);
     expect(helper.join("\n")).toMatch(/R8 forward/);
     // the real re-dispatch carries retrySteer (d9582218e8), the setup-retry flag (winfuigolink C02 10bb3c5042) and the floor flag (076d139451)
-    const redispatch = '{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...("setupRetry" in rebuild ? { setupRetried: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}), ...("floor" in rebuild ? { memoryFloor: true as const } : {}) }';
+    const redispatch = '{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...(wakeInitiator ? { wakeInitiator } : {}), ...("setupRetry" in rebuild ? { setupRetried: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}), ...("floor" in rebuild ? { memoryFloor: true as const } : {}) }';
     expect(real).toContain(redispatch);
     for (const [label, from, to] of [
       ["steering that is not the turn's own", redispatch, redispatch.replace("retrySteer,", "retrySteer: userMessage,")],
+      ["a wake initiator that smuggles a prompt", redispatch, redispatch.replace("{ wakeInitiator }", "{ wakeInitiator, userMessage: undefined }")],
       ["a floor flag that smuggles a prompt", redispatch, redispatch.replace("memoryFloor: true as const", "memoryFloor: true as const, userMessage: undefined")],
       ["a floor flag before the prompt", redispatch, redispatch.replace(', ...("floor" in rebuild ? { memoryFloor: true as const } : {})', "").replace("{ ...opts, retrySteer,", '{ ...opts, ...("floor" in rebuild ? { memoryFloor: true as const } : {}), retrySteer,')],
     ] as const) expect(analyseIndex(real.replace(from, to)).join("\n"), label).toMatch(/R2 spread/);

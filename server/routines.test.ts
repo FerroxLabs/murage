@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { historyInside } from "./testing/routine-history-fixture.ts";
 import { ASK_STOP_NOTE } from "./drivers/ask-stop.ts";
 import { foldRoutineStateForDowngrade, readRoutinesWithRuns } from "./routine-runs-journal.ts";
 import { tmpdir } from "node:os";
@@ -2155,6 +2156,19 @@ describe("RoutineManager", () => {
     expect(h.manager.markAllSeen()).toHaveLength(1);
   });
 
+  it.each(["rpc_error", "flux_refusal", "provider message"])("Flux credit routine ends on the fixed line for %s", async stopReason => {
+    const h = harness();
+    const routine = h.manager.create({ name: "Example", prompt: "Write it", botId: "ember-a", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 1).getTime() } });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    const base = { provider: "fake", threadId: "thread-1", createdAt: new Date().toISOString() } as const;
+    const message = "Your credit balance could not be verified. Please retry shortly. Top up at https://fluxrouter.ai/home/billing";
+    h.manager.handleRuntimeEvent({ ...base, eventId: "detail", type: "runtime.error", message, fluxDecision: { reason: "unresolved", action: "STOP", wait: "-" } } as never);
+    h.manager.handleRuntimeEvent({ ...base, eventId: "end", type: "turn.completed", ok: false, stopReason: stopReason === "provider message" ? message : stopReason });
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: expect.stringMatching(/^Flux couldn't check your credit just now\./) });
+    expect(h.manager.listRuns()[0].error).not.toMatch(/top up|billing/i);
+  });
+
   it.each(["error", "max_tokens", "refusal", "incomplete"])("keeps the detailed runtime error when the turn ends with the bare stop reason %s", async (stopReason) => {
     const h = harness();
     const routine = h.manager.create({ name: "Detailed error", prompt: "Write it", botId: "ember-a", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 1).getTime() } });
@@ -2237,6 +2251,34 @@ describe("RoutineManager", () => {
 
     expect(h.manager.listRuns()).toHaveLength(1);
     expect(h.manager.listRoutines()[0]!.nextRunAt).toBeGreaterThan(routine.nextRunAt!);
+  });
+
+  it.each([true, false])("releases the Desk report when the turn ends (success %s)", async ok => {
+    const { manager } = harness();
+    const routine = manager.create({ name: "Brief", prompt: "Check mail", botId: "ember-5",
+      schedule: { type: "daily", time: "07:00", weekdays: [1] } }, undefined, { readyMade: "morning-brief" });
+    const run = manager.runNow(routine.id)!;
+    await manager.tick();
+    const threadId = manager.listRuns().find(item => item.id === run.id)!.threadId!;
+    const event = { provider: "fake", threadId, createdAt: new Date().toISOString() };
+    const text = 'Review. ```desk[{"title":"Invoice"}]```';
+    manager.handleRuntimeEvent({ ...event, eventId: "report", type: "item.completed", itemType: "assistant_text", text } as never);
+    const entry = historyInside(manager).liveDispatch.get(run.id);
+    expect(entry).toMatchObject({ report: text });
+    manager.handleRuntimeEvent({ ...event, eventId: "end", type: "turn.completed", ok } as never);
+    expect(entry).not.toHaveProperty("report");
+  });
+
+  it("a missed ready-made run offers catch-up without guessing why it was late", async () => {
+    const h = harness();
+    const routine = h.manager.create({ name: "Brief", prompt: "Check mail", botId: "ember-5",
+      schedule: { type: "daily", time: "07:00", weekdays: [0,1,2,3,4,5,6] } }, undefined, { readyMade: "morning-brief" } as never);
+    h.setNow(routine.nextRunAt! + 13 * 60 * 60_000);
+    await h.manager.tick();
+    const missed = h.manager.listRuns()[0]!;
+    expect(missed).toMatchObject({ status: "missed", outcome: "could-not", catchUp: true });
+    expect(missed.error).not.toMatch(/offline/i);
+    expect(h.started).toHaveLength(0);
   });
 
   it("records a missed receipt instead of launching very stale work", async () => {
@@ -2627,6 +2669,178 @@ describe("SL-L: a routine run waiting in line for a busy folder, computer or bro
     expect(run.status).toBe("running");
     return { routine, run };
   }
+
+  it.each([
+    ["two accounts", "second", false, { kind: "unknown", parts: [{ kind: "flux", name: "Flux", amount: 3 }] }],
+    ["same account", "first", false, { kind: "unknown", parts: [{ kind: "flux", name: "Flux", amount: 3 }] }],
+    ["partial", "first", true, { kind: "unknown", parts: [{ kind: "flux", name: "Flux", amount: 3 }] }],
+  ] as const)("routine payer survives a card and reload (%s)", async (_, account, partial, payer) => {
+    const h = harness();
+    const { run } = await running(h);
+    const threadId = run.threadId!;
+    const finish = (id: string, charge: number) => h.manager.handleRuntimeEvent({
+      eventId: String(charge), threadId, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+      type: "turn.completed", ok: true, cost: 5, charge, chargePartial: partial,
+    }, undefined, { runId: run.id, account: id, payer: { kind: "flux", name: "Flux" } });
+    expect(h.manager.cardOpened(threadId, "one", "Choose")).toBe(true);
+    finish("first", 1);
+    expect(h.manager.cardClosed(threadId, "one")).toBe(true);
+    finish(account, 2);
+    const saved = new RoutineManager(h.options).runById(run.id);
+    expect(saved?.payer).toEqual(payer);
+    expect(saved?.cost).toBe(account === "first" ? 10 : null);
+  });
+
+  it.each(["changed", "unproved"])("routine payment never combines %s accounts after a card", async mode => {
+    const h = harness();
+    const { run } = await running(h);
+    const threadId = run.threadId!;
+    const finish = (account: string) => h.manager.handleRuntimeEvent({
+      eventId: account || "unproved", threadId, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+      type: "turn.completed", ok: true, cost: 5, charge: 1,
+    }, undefined, { runId: run.id, account, payer: { kind: "own-key", name: "OpenRouter" } });
+    expect(h.manager.cardOpened(threadId, "one", "Choose")).toBe(true);
+    finish(mode === "changed" ? "first" : "");
+    expect(h.manager.cardClosed(threadId, "one")).toBe(true);
+    finish(mode === "changed" ? "second" : "");
+    expect(new RoutineManager(h.options).runById(run.id)).toMatchObject({ payer: { kind: "unknown" }, cost: null });
+  });
+
+  it.each([["first", 7], ["second", null]] as const)("routine payment adds an unnamed payer's turns only on one account (then %s)", async (next, cost) => {
+    const h = harness();
+    const { run } = await running(h);
+    const threadId = run.threadId!;
+    const finish = (account: string, spent: number) => h.manager.handleRuntimeEvent({
+      eventId: `${account}-${spent}`, threadId, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+      type: "turn.completed", ok: true, cost: spent,
+    }, undefined, { runId: run.id, account, payer: { kind: "unknown" } });
+    expect(h.manager.cardOpened(threadId, "one", "Choose")).toBe(true);
+    finish("first", 5);
+    expect(h.manager.cardClosed(threadId, "one")).toBe(true);
+    finish(next, 2);
+    const saved = new RoutineManager(h.options).runById(run.id);
+    expect(saved?.cost).toBe(cost);
+    expect(saved?.payer).toEqual({ kind: "unknown" });
+  });
+
+  const PLAN = { kind: "subscription", name: "Claude" } as const;
+  const FLUX = { kind: "flux", name: "Flux" } as const;
+  const ended = (h: ReturnType<typeof harness>, run: RoutineRun, payer: typeof PLAN | typeof FLUX, more: object = {}) => h.manager.handleRuntimeEvent({
+    eventId: `end-${h.nowValue()}`, threadId: run.threadId!, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+    type: "turn.completed", ok: true, cost: 5, charge: payer === FLUX ? 1 : undefined, ...more,
+  } as never, undefined, { runId: run.id, account: "first", payer });
+
+  it("routine payment is unknown from the start and named only at a clean end", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    expect(new RoutineManager({ ...h.options }).runById(run.id)?.payer).toEqual({ kind: "unknown" });
+    const again = harness();
+    const second = (await running(again)).run;
+    ended(again, second, PLAN);
+    expect(new RoutineManager(again.options).runById(second.id)).toMatchObject({ status: "completed", payer: PLAN });
+  });
+
+  it.each([
+    ["Stop", PLAN], ["Stop", FLUX], ["the time limit", PLAN], ["a restart", PLAN], ["a restart", FLUX],
+  ] as const)("routine payment stays unknown when a run on a card goes on and %s ends it (%j)", async (way, payer) => {
+    const h = harness();
+    const { run } = await running(h);
+    expect(h.manager.cardOpened(run.threadId!, "one", "Choose")).toBe(true);
+    ended(h, run, payer);
+    expect(h.manager.cardClosed(run.threadId!, "one")).toBe(true);
+    if (way === "Stop") await h.manager.cancelRun(run.id);
+    if (way === "the time limit") { h.setNow(h.nowValue() + 25 * 3_600_000); await h.manager.tick(); }
+    const saved = new RoutineManager(h.options).runById(run.id);
+    expect(saved?.status).toBe(way === "Stop" ? "cancelled" : "failed");
+    expect(saved?.payer).toEqual(payer === FLUX ? { kind: "unknown", parts: [{ ...FLUX, amount: 1 }] } : { kind: "unknown" });
+    expect(saved?.cost).toBe(5);
+  });
+
+  it("routine payment stays unknown for a failed run, with what it paid", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    ended(h, run, FLUX, { ok: false, stopReason: "error" });
+    expect(new RoutineManager(h.options).runById(run.id)).toMatchObject({ status: "failed", payer: { kind: "unknown", parts: [{ ...FLUX, amount: 1 }] } });
+  });
+
+  it("routine payment stays unknown for a run that waited in line", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    h.manager.runSeatWait(run.id, "working-folder");
+    h.manager.runSeatWait(run.id, null);
+    ended(h, run, PLAN);
+    expect(new RoutineManager(h.options).runById(run.id)).toMatchObject({ status: "completed", payer: { kind: "unknown" } });
+  });
+
+  it.each([
+    ["Flux", FLUX], ["an own key", { kind: "own-key", name: "OpenRouter" }],
+  ] as const)("routine payment keeps the proven part of one turn on %s", async (_, payer) => {
+    const h = harness();
+    const paidRun = async (charge: number, chargePartial?: true) => {
+      const { run } = await running(h);
+      h.manager.handleRuntimeEvent({ eventId: `end-${charge}`, threadId: run.threadId!, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+        type: "turn.completed", ok: true, cost: null, charge, chargePartial,
+      }, undefined, { runId: run.id, account: "first", payer });
+      return new RoutineManager(h.options).runById(run.id)!;
+    };
+    // An overloaded attempt reported nothing, its retry $0.20 (openai-chat.test.ts, "accounts for both issued attempts").
+    const partial = await paidRun(0.2, true);
+    const whole = await paidRun(1);
+    // SpendCard.dom.test.ts shows these two receipts as $1.20 today.
+    expect(partial).toMatchObject({ status: "completed", cost: null, payer: { kind: "unknown", parts: [{ ...payer, amount: 0.2 }] } });
+    expect(whole).toMatchObject(payer.kind === "flux" ? { payer: { ...payer, charge: 1 } } : { payer, cost: 1 });
+  });
+
+  it("routine payment keeps the payer of a run whose partial charge proves no amount", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    ended(h, run, FLUX, { cost: null, charge: 0, chargePartial: true });
+    expect(new RoutineManager(h.options).runById(run.id)?.payer).toEqual(FLUX);
+  });
+
+  it("routine payment of a run on its backup engine is not known, with what it paid", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    h.manager.handleRuntimeEvent({ eventId: "end", threadId: run.threadId!, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+      type: "turn.completed", ok: true, cost: 5, charge: 1 }, undefined, { runId: run.id, account: "first", payer: FLUX, backup: true });
+    expect(new RoutineManager(h.options).runById(run.id)?.payer).toEqual({ kind: "unknown", parts: [{ ...FLUX, amount: 1 }] });
+  });
+
+  it("routine payment stays unknown for a run that waited in line before a restart", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    h.manager.runSeatWait(run.id, "working-folder");
+    const reloaded = new RoutineManager(h.options);
+    await reloaded.tick();
+    const again = runOf(reloaded, run.id);
+    expect(again).toMatchObject({ status: "running" });
+    expect(again.seatGrantedAt).toBeUndefined();
+    ended({ ...h, manager: reloaded }, again, PLAN);
+    expect(new RoutineManager(h.options).runById(run.id)).toMatchObject({ status: "completed", payer: { kind: "unknown" } });
+  });
+
+  it("routine payment keeps a complete own-key charge without a cost", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    h.manager.handleRuntimeEvent({ eventId: "end", threadId: run.threadId!, provider: "fake", createdAt: new Date(h.nowValue()).toISOString(),
+      type: "turn.completed", ok: true, cost: null, charge: 1.14,
+    }, undefined, { runId: run.id, account: "first", payer: { kind: "own-key", name: "OpenRouter" } });
+    expect(new RoutineManager(h.options).runById(run.id)).toMatchObject({ payer: { kind: "own-key", name: "OpenRouter" }, cost: 1.14 });
+  });
+
+  it("routine payment keeps the same turn after late approval", async () => {
+    const h = harness();
+    const { run } = await running(h);
+    const base = { threadId: run.threadId!, provider: "fake", createdAt: new Date(h.nowValue()).toISOString() };
+    h.manager.handleRuntimeEvent({ ...base, eventId: "ask", type: "request.opened", requestId: "a", requestType: "permission", tool: "write", summary: "Approve" } as never);
+    h.setNow(h.nowValue() + 61 * 60_000);
+    await h.manager.tick();
+    expect(runOf(h.manager, run.id).status).toBe("needs-you");
+    h.manager.handleRuntimeEvent({ ...base, eventId: "answer", type: "request.resolved", requestId: "a", behavior: "allow", source: "user" } as never);
+    h.manager.handleRuntimeEvent({ ...base, eventId: "end", type: "turn.completed", ok: true, cost: 5, charge: 1 },
+      undefined, { runId: run.id, account: "first", payer: { kind: "flux", name: "Flux" } });
+    expect(new RoutineManager(h.options).runById(run.id)?.payer).toEqual({ kind: "flux", name: "Flux", charge: 1 });
+  });
 
   it("hands the scheduler's own run id to the turn it starts", async () => {
     const h = harness();

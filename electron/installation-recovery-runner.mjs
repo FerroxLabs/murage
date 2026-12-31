@@ -1,6 +1,5 @@
 import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
 import { captureFailureObject, captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
-import { awaitOwnedWork } from "./server-child-lifecycle.mjs";
 import { recoveryDesktopSummary } from "./installation-recovery-protocol.mjs";
 import { stepBackReason } from "./prepare-work-pending.mjs";
 import { BACKUP_PROGRESS_MESSAGE, normalizeBackupProgress } from "../shared/backup-progress.mjs";
@@ -12,6 +11,8 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
   const child = fork(entry, args, { env, stdio: ["ignore", "pipe", "pipe"] });
   const lifecycle = track(child);
   let bytes = 0, output = "", exitCode = null, invalidOutput = false;
+  const recovery = args[0] === "inspect-encrypted" || args[0] === "restore-encrypted-new";
+  let timer, lastStep, lastDone;
   let receivedPrivateResult = false;
   let inputUsed=false;
   child.once("exit", code => { exitCode = code; });
@@ -19,9 +20,16 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
   const drained = new Promise(resolve => {
     child.on("message", raw => {
       const message = raw?.data ?? raw;
-      // One-way and for the log and window only: never part of the result.
+      // Progress can extend the wait, never establish success.
       if(message?.type===BACKUP_PROGRESS_MESSAGE){
-        if(args[0]==="backup-encrypted"&&typeof onProgress==="function")try{const note=normalizeBackupProgress(message);if(note)onProgress(note);}catch{/* A progress note never changes the backup. */}
+        const note = normalizeBackupProgress(message);
+        if (!note || receivedPrivateResult || lifecycle.exited) return;
+        if (recovery && (note.step !== lastStep || note.done > (lastDone ?? 0))) {
+          lastStep = note.step;
+          lastDone = note.done;
+          timer?.refresh();
+        }
+        if (args[0] === "backup-encrypted") try { onProgress?.(note); } catch { /* Display only. */ }
         return;
       }
       if(message?.type==="murage:recovery-input-ready"){
@@ -62,13 +70,14 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
     child.stdout.once("end", resolve);
     child.stdout.once("error", () => { invalidOutput = true; resolve(); });
   });
-  try { await awaitOwnedWork(Promise.all([lifecycle.exit, drained]), "Recovery worker has not settled", timeoutMs); }
+  const stalled = new Promise((_, reject) => { timer = setTimeout(reject, timeoutMs); });
+  try { await Promise.race([Promise.all([lifecycle.exit, drained]), stalled]); }
   catch {
     invalidOutput = true;
     const observation = { workerExited: lifecycle.exited, outputBytes: bytes, workerExitCode: exitCode };
     await lifecycle.stop();
     throw Object.assign(fail("RECOVERY_WORKER_TIMEOUT"), observation);
-  }
+  } finally { clearTimeout(timer); }
   if (invalidOutput || lifecycle.failed) throw fail("INVALID_RECOVERY_RESULT");
   let result;
   try { result = JSON.parse(output); } catch { throw fail("INVALID_RECOVERY_RESULT"); }

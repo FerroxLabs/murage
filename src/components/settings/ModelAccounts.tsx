@@ -103,6 +103,7 @@ export function ModelAccounts({ mode, arrival }: { mode: SettingsMode; arrival: 
   const keyed = useModelsKeyConnections(state.instances), credit = creditFromHealth(useEngineHealthAnswer());
   const engines = state.instances.filter((each) => !engineNotInstalled(each)).map((instance) => ({ instance, route: routeState(null, instance, routeConnectionFor(instance, keyed), credit) }));
   const trouble = engines.some(({ instance, route }) => route.state === "repair" || (route.state === "install" && inUse(instance))) || shellEnvironmentLine(state.shellEnvironment) !== null || owedSettingsLines(state.owedNote).length > 0;
+  const allClear = settled && !trouble && !engines.some(({ route }) => route.state === "checking");
   const hidden = useHiddenCount(state.instances);
   const effort = state.config?.newBots?.effort;
   const placed = new Set(accounts.flatMap((each) => [...each.connections.map(({ id }) => id),  ...(each === openCode ? ["opencode"] : [])]));
@@ -120,7 +121,7 @@ export function ModelAccounts({ mode, arrival }: { mode: SettingsMode; arrival: 
               hint={first.signIn ? sw("settings.models.opensBrowser") : undefined} />
           ) : (
             <StateBlock icon={CircleCheck} title={ready > 0 ? accountCount("ready", ready) : sw(known ? "settings.models.noneReady" : "settings.models.unread")}
-              text={ready > 0 ? (settled ? sw("settings.models.readyText") : undefined) : known ? sw("settings.models.noneReadyText") : undefined}
+              text={ready > 0 ? (allClear ? sw("settings.models.readyText") : undefined) : known ? sw("settings.models.noneReadyText") : undefined}
               primary={ready === 0 ? <Button kind="primary" icon={Plus} onClick={() => setAdding(true)}>{sw("settings.models.addAccount")}</Button> : undefined} />
           )}
 

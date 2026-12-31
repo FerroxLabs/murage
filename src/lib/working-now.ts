@@ -35,6 +35,7 @@ type WorkingSource = Pick<Bot, "id" | "name" | "threadId" | "busy" | "activity" 
 
 /** Whether this bot or conversation runs a turn, by the rule above. */
 export function running(entry: { busy?: boolean; activity?: Bot["activity"] }): boolean {
+  if (entry.busy === false) return false;
   if (entry.activity) return entry.activity === "working";
   return entry.busy === true;
 }
@@ -43,6 +44,7 @@ export function running(entry: { busy?: boolean; activity?: Bot["activity"] }): 
 export function workingNow(bots: readonly WorkingSource[]): WorkingItem[] {
   const items: WorkingItem[] = [];
   for (const bot of bots) {
+    if (bot.busy === false) continue;
     const seen = new Set<string>();
     for (const task of bot.tasks ?? []) {
       if (!running(task)) continue;
@@ -57,6 +59,16 @@ export function workingNow(bots: readonly WorkingSource[]): WorkingItem[] {
     }
   }
   return items.sort((a, b) => (a.since ?? Number.POSITIVE_INFINITY) - (b.since ?? Number.POSITIVE_INFINITY));
+}
+
+/** The roster can still be on screen while the stream replaces or replays it. */
+export function displayRoster(bots: Bot[], live: boolean): Bot[] {
+  return live ? bots : bots.map(bot => ({ ...bot, busy: false, activity: bot.activity === "waiting-on-you" ? bot.activity : "no-signal" }));
+}
+
+/** A bot can have several conversations on the Working now card. */
+export function workingBotIds(items: readonly WorkingItem[]): Set<string> {
+  return new Set(items.map(item => item.botId));
 }
 
 function finite(value: number | null | undefined): number | null {

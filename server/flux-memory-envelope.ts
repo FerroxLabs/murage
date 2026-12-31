@@ -7,10 +7,7 @@
 // and nothing else (Flux answers 422 to mode / fallback_recall). required:false: a Flux memory failure never fails the turn.
 // Flux answers with a receipt (the x-flux-memory-receipt JSON header on a plain answer, a final flux_memory chunk on a stream);
 // there is no x-flux-memory response header. Flux injects ONE quoted-evidence message itself when it recalls: Murage never adds
-// a copy of it. Fallback, fail-closed: Murage's own recall stays in the prompt on every turn, because the receipt that says whether
-// Flux recalled arrives only with the answer (a turn sent without it could not be given it back); the receipt is recorded per turn.
-// Local memory itself is always on and has no switch. This file is pure: the wire (drivers) and the decision point
-// (harness/memory-adapter.ts) call into it.
+// a copy of it. The adapter chooses before dispatch because the receipt comes only with the answer.
 import { fluxExternalMemoryOn, isFluxUrl } from "./flux-memory-headers.ts";
 
 /** Flux's receipt on a non-streamed answer (JSON). A streamed answer carries it as a final chunk's `flux_memory` field. */
@@ -23,9 +20,9 @@ export interface FluxMemoryReport { source: FluxMemorySource; reason?: string }
 
 /** First-run disclosure line and privacy-policy line (copy rules: plain, true, no price talk, framed as what it does). */
 export const FLUX_MEMORY_DISCLOSURE =
-  "With Use Flux memory on, Murage saves what you tell bots that have memory on to Flux memory in your Flux account, in a space for each bot, whichever engine they use. Bots with memory off, and bots set to ask you before they change anything, send nothing to Flux memory. Bots with learning paused also send nothing. Long turns are saved as excerpts. When a bot chats through Flux Router, that bot's Flux memory is then used in its chats. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. You can switch it off any time in Memory settings.";
+  "Murage saves private chats to Flux only if you turn on memory in both Murage and your Flux account.";
 export const FLUX_MEMORY_PRIVACY_LINE =
-  "When Use Flux memory is on, Murage sends each finished turn of a bot that has memory on, on any engine, to Flux memory in your Flux account, in a space for each bot, only to Flux Router. Bots with memory off, bots set to ask you before they change anything, other people's messages and background work are never sent. Bots with learning paused also send nothing. Long turns are saved as excerpts. When a bot chats through Flux Router, that bot's Flux memory is then used in its chats. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. Switch it off in Memory settings and, from your next message, nothing new is saved to Flux memory.";
+  "With memory on here and in your Flux account, Murage sends your private messages and the bot's replies to your Flux account after each eligible turn, even on other engines.";
 
 /** The envelope of one turn: every request of the turn (tool rounds, retries) carries the same request_id. */
 export function buildFluxMemoryEnvelope(requestId: string): FluxMemoryEnvelope {

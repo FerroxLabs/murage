@@ -609,13 +609,16 @@ it("a Stop during the turn's setup, before it has any engine process, is confirm
   let fixture: Fixture | undefined;
   let stop: Promise<Answer> | undefined;
   try {
-    fixture = await startFixture(signal, {}, false, false, { holdProbe: true });
+    fixture = await startFixture(signal, {}, false, false, { holdProbe: true }, true);
     const { api, until, note, dump } = fixture;
     const bot = await fixture.create();
     writeFileSync(fixture.probe.hold, "hold");
     const turn = await api("POST", `/api/bots/${bot.id}/messages`, { text: "work on the notes" });
     expect(turn.status).toBe(202);
     const threadId: string = turn.body.threadId;
+    // The model list may ask the same probe first, and the turn joins it: the Stop below is for a turn its engine has already taken up.
+    await until("the engine to take up the turn", () => existsSync(fixture!.setupCalled));
+    writeFileSync(fixture.setupRelease, "continue");
     await until("the turn's setup to wait on the engine's version probe", () => existsSync(fixture!.probe.held));
     const opened = await fixture.openNote(bot.id, threadId);
     // The turn is in setup: it owns the folder and has spawned no engine.

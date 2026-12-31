@@ -12,11 +12,17 @@ Bots suggest next steps by default. To turn them off for a bot, open **Bot setti
 
 Use separate tasks when you want fresh context without duplicating the bot. Messages sent while a bot is busy are queued, and supported AI apps can take new directions while they work. A direct message sent while the bot is busy in a channel waits its turn instead of failing.
 
-**Stop** ends the current answer. While the AI app is closing the turn, you’ll see **Stopping…**. If the app can’t confirm the stop, check the chat before starting the work again. Messages still waiting in that conversation stay unsent until you send them again.
+If a turn fails or delivery is unclear, the bot may already have acted on your message. Check the result before you choose **Send again**. Choose **Leave it** to keep the message in the chat without sending it again. The card stays available after a restart.
+
+**Stop** or typing **stop** in a direct chat asks the bot to end the current answer. While the AI app is closing the turn, you’ll see **Stopping…**. If the app can’t confirm the stop, check the chat before starting the work again. Queued messages wait for **Send again**. If the bot took a follow-up but showed no answer or work on it, you can send it again or dismiss it.
 
 In a one-to-one chat, turn on **Suggest next steps** in the bot’s settings to see up to three answers under a reply. Tapping an answer sends its words to that bot. In a room, **Suggested next** appears above the message box when the replying bot has this setting on. Tapping a step sends it just as if you had typed it in the room.
 
 If your message waits because the bot never reported that its last run finished, a small card appears above the message box. You can press **Check and continue** on your computer, a paired phone or a paired browser. If the run has ended, your message is sent once and the bot starts on it. If it is still going, your message goes next by itself, or press **Stop the earlier run** to send it now. If a waiting message has already started, Stop leaves the new run alone. **Cancel message** saves your words in the message box before removing them from the queue.
+
+## When a reply is waiting to save
+
+If the database is busy, Murage waits to save the reply in your chat or room. You can still press **Stop**. You don’t need to send the message again. After a restart, check the conversation for the reply or an interruption notice. Restarting won’t send the request a second time.
 
 ## Rooms
 
@@ -25,6 +31,10 @@ Rooms (channels) bring several bots into one conversation. Make one from **+ →
 In a room's details, **Instructions** are followed by every bot in it, **Who answers** decides where a plain message goes, and **Folder** is where every bot in it runs file and shell tools. Who answers is Lead (one named bot), Everyone responds, or Only when mentioned. Naming a bot with @ always beats this setting.
 
 A room can have its own team heading in the sidebar, or none. Bots in a room can talk to each other, within the reach rules in Bots working together.
+
+## Inject now
+
+Use **Inject now** to interrupt the current reply and send a waiting message. If the turn can’t be interrupted, check the chat before sending again. The queued message may already have started.
 
 ## Delegation
 
@@ -70,6 +80,8 @@ Right-click a channel in the sidebar, or use the channel's More actions menu, an
 
 When you delete a conversation, Murage removes its words from the coding engines' files on this computer. If an engine is using one of those files, Murage leaves that file alone, tells you, and finishes later. Murage never changes another conversation's words, so what a bot repeated from the deleted one in another conversation stays there. Copies in backups or in an engine's online account are not removed by Murage.
 
-When an engine has a file open, Murage says so with the engine's name: "Claude Code is open on this computer. Murage will remove its copy when Claude Code is closed, and tries again each time Murage starts." Close that engine and choose Try again now to finish at once. When the copy is gone you see "Removed from Claude Code."
+If Murage is still clearing the conversation from memory or search, the notice goes away by itself when that work finishes. You can keep using Murage.
+
+If an engine has a file open or Murage cannot check a possible copy, look in Settings > Engines. Close the engine and choose **Try again now** to check again. Murage also retries at the next start.
 
 Editing a message and running it again starts the new run once.

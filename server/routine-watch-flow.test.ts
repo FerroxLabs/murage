@@ -53,8 +53,8 @@ function fixture() {
     validateTarget: (owner, target) => owner === "chief" && target.botId === "worker" ? null : "Wrong target",
     resolveWatchSource: (owner, bot, relativePath) => { const source = selectRoutineWatchFile(scope(), relativePath); validate(owner, bot, source); return source; },
   });
-  const propose = (maxChecks = 5, expiresAt = now + 86400000) => service().propose({ botId: "chief", threadId: "chief-thread", proposal: {
-    action: "create", forBot: { botId: "worker", name: "Worker" }, routine: { name: "File status", instructions: "Report changes", schedule: { type: "interval", everyMinutes: 5 },
+  const propose = (maxChecks = 5, expiresAt = now + 86400000, everyMinutes = 5) => service().propose({ botId: "chief", threadId: "chief-thread", proposal: {
+    action: "create", forBot: { botId: "worker", name: "Worker" }, routine: { name: "File status", instructions: "Report changes", schedule: { type: "interval", everyMinutes },
       watch: { relativePath: "status.txt", expiresAt: new Date(expiresAt).toISOString(), maxChecks } },
   } });
   const confirm = (requestId: string) => service().resolve({ botId: "chief", threadId: "chief-thread", requestId, behavior: "allow" });
@@ -80,6 +80,45 @@ it("requires confirmation and joins durable admission, real file changes, Chief 
   f.advance(); await f.manager.tick(); expect(f.manager.listRuns()[0].watch?.outcome).toBe("unchanged");
   expect(f.startTurn).not.toHaveBeenCalled(); expect(f.createTask).not.toHaveBeenCalled();
   expect(f.manager.listRuns().every(run => run.eventBudget?.closed === true)).toBe(true);
+});
+
+it("A10 checks an unchanged file on day seven with no turn or action and stops at expiry", async () => {
+  const f = fixture(), interval = 15 * 60_000;
+  const proposal = await f.propose(672, Date.parse("2026-09-17T00:00:00Z"), 15);
+  expect(f.confirm(proposal.requestId).state).toBe("applied");
+  f.advance(interval);
+  await f.manager.tick();
+  expect(f.manager.listRuns()[0].watch?.outcome).toBe("baseline");
+  for (let check = 2; check <= 101; check++) {
+    f.advance(interval);
+    await f.manager.tick();
+  }
+  expect(f.read).toHaveBeenCalledTimes(101);
+  f.restart();
+  f.advance(569 * interval);
+  await f.manager.tick();
+  f.advance(interval);
+  await f.manager.tick();
+  const last = f.manager.listRuns()[0];
+  expect(last.watch?.outcome).toBe("unchanged");
+  expect(last.scheduledFor).toBe(Date.parse("2026-09-16T23:45:00Z"));
+  expect(last.eventBudget).toMatchObject({ closed: true, closedReason: "watch", admissions: [] });
+  expect(f.startTurn).not.toHaveBeenCalled();
+  expect(f.createTask).not.toHaveBeenCalled();
+  const reads = f.read.mock.calls.length;
+  f.advance(interval);
+  await f.manager.tick();
+  expect(f.read).toHaveBeenCalledTimes(reads);
+  expect(f.manager.listRoutines()[0].enabled).toBe(false);
+});
+
+it("A10 a confirmed 100-check ceiling at 15 minutes for seven days survives restart", async () => {
+  const f = fixture();
+  const proposal = await f.propose(100, Date.parse("2026-09-17T00:00:00Z"), 15);
+  expect(proposal.detail).toContain("Maximum checks: 100");
+  expect(f.confirm(proposal.requestId).state).toBe("applied");
+  f.restart();
+  expect(f.manager.listRoutines()[0].watch?.state.definition.maxChecks).toBe(100);
 });
 
 it("retains usage/checkpoints across pause and restart, enforces caps on manual checks and refuses source reset", async () => {

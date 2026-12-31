@@ -1,6 +1,8 @@
 import { MURAGE_START_FAILURE_PREFIX } from "../shared/murage-start-failure.ts";
 import { NOT_ON_PLAN_LINE } from "../shared/flux-refusal-copy.ts";
 import en from "../src/locales/en.json" with { type: "json" };
+import { isFluxCheckReason } from "../shared/flux-refusal.ts";
+import { fluxCheckLine } from "../shared/flux-refusal-copy.ts";
 import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { INBOX_RAW_COLUMNS_V4, INBOX_RAW_VALID_V4 } from "./inbox-projection-v4.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
@@ -16,7 +18,7 @@ import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, storedRowReadMetada
 import { redactOwnerHistory, redactSecretsInText } from "./redact.ts";
 import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
 import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns, routineConnectionEligible } from "./inbox-rollup.ts";
-import { bumpMessagesVersion, messagesVersion, OWNER_SEND, SAME_REPLY } from "./inbox-version.ts";
+import { bumpMessagesVersion, messagesVersion, OWNER_SEND, replyMember, SAME_MEMBER, SAME_REPLY } from "./inbox-version.ts";
 import { routineNumberKey, type OrderedRoutineFact } from "./inbox-routine-aggregate.ts";
 import { rowToMessage } from "./transcript-seq.ts";
 import { DatabaseShutdownError, sealedForShutdown, trackFileWorker } from "./shutdown-seal.ts";
@@ -137,6 +139,9 @@ const tagged = (alias: string) => `(json_extract(${alias}.json,'$.tool.setup')=1
 // History is filled in slices, in either order. Only the head can introduce an unmarked failure.
 // Keep a specific error over its generic tail. A card has its own lifecycle.
 const newFailure = `(${failure} AND m.rowid=(SELECT max(rowid) FROM messages WHERE thread_id=m.thread_id))`;
+const answeredConnection = `EXISTS (
+    SELECT 1 FROM messages c WHERE c.thread_id=m.thread_id AND c.rowid>m.rowid AND c.role='bot' AND c.kind='text'
+    AND json_valid(c.json) AND json_extract(c.json,'$.turnSucceeded')=1 AND ${SAME_MEMBER})`;
 const replyFailure = `(json_extract(m.json,'$.tool.ok')=0 AND (${tagged("m")} OR ${newFailure})
   AND (json_extract(m.json,'$.turnId') IS NULL OR NOT EXISTS (
     SELECT 1 FROM messages c WHERE ${SAME_REPLY} AND c.role='bot' AND c.id<>m.id
@@ -250,6 +255,10 @@ const TERMINAL_SQL = "'resolved','completed','failed','cancelled','stopped','mis
 const projectedRows = (where: string, source = "messages m") => `SELECT p.*, CASE WHEN p.status IN (${TERMINAL_SQL}) THEN 1 ELSE 0 END, CASE WHEN p.status IN (${DECISION_SQL}) THEN 1 ELSE 0 END
   FROM (SELECT ${RAW_COLUMNS}
     FROM ${source} WHERE ${where} AND m.role='bot' AND m.kind IN (${PROJECTED_KINDS}) AND ${RAW_VALID}) p`;
+// A later turn can already be present during a history fill. Live answers settle via bumpForMessage.
+const rebuiltRows = (where: string, source?: string) => projectedRows(`${where} AND CASE WHEN m.kind='activity' AND json_valid(m.json)
+  THEN NOT ((json_extract(m.json,'$.tool.authRequired') IS 1 OR json_extract(m.json,'$.tool.setup') IS 1) AND ${answeredConnection})
+  ELSE 1 END`, source);
 const RAW_COLUMNS_LIST = "source_row,thread_id,message_id,at,kind,expired,run_id,routine_id,source_key,status,summary,title,kind_segment,terminal,decision";
 const RAW_INSERT = `INSERT INTO inbox_raw(${RAW_COLUMNS_LIST})`;
 
@@ -630,13 +639,13 @@ const NO_BUDGET = Number.MAX_SAFE_INTEGER;
  *  the content of a row the budget cannot admit: that row is deferred
  *  (inbox_fill_deferred) and projected off the main thread. */
 export const INBOX_FILL_SQL = {
-  raw: `${RAW_INSERT.replace("INSERT INTO", "INSERT OR IGNORE INTO")} ${projectedRows(`m.rowid>? AND m.rowid<=? AND ${ROW_WEIGHT_SQL}<=?`, "messages m NOT INDEXED")}`,
+  raw: `${RAW_INSERT.replace("INSERT INTO", "INSERT OR IGNORE INTO")} ${rebuiltRows(`m.rowid>? AND m.rowid<=? AND ${ROW_WEIGHT_SQL}<=?`, "messages m NOT INDEXED")}`,
   marks: `${MARK_INSERT.replace("INSERT INTO", "INSERT OR IGNORE INTO")} ${markRows(`m.rowid>? AND m.rowid<=? AND ${ROW_WEIGHT_SQL}<=?`, "messages m NOT INDEXED")}`,
 };
 /** The same projection for ONE conversation's rows in (after, up to], through messages_thread (the Chief's threads are completed first).
  *  Parameters: (thread, after, up to, budget). */
 export const INBOX_THREAD_FILL_SQL = {
-  raw: `${RAW_INSERT.replace("INSERT INTO", "INSERT OR IGNORE INTO")} ${projectedRows(`m.thread_id=? AND m.rowid>? AND m.rowid<=? AND ${ROW_WEIGHT_SQL}<=?`, "messages m INDEXED BY messages_thread")}`,
+  raw: `${RAW_INSERT.replace("INSERT INTO", "INSERT OR IGNORE INTO")} ${rebuiltRows(`m.thread_id=? AND m.rowid>? AND m.rowid<=? AND ${ROW_WEIGHT_SQL}<=?`, "messages m INDEXED BY messages_thread")}`,
   marks: `${MARK_INSERT.replace("INSERT INTO", "INSERT OR IGNORE INTO")} ${markRows(`m.thread_id=? AND m.rowid>? AND m.rowid<=? AND ${ROW_WEIGHT_SQL}<=?`, "messages m INDEXED BY messages_thread")}`,
 };
 /** The deferred rows' projection. The staging statements parse the row and run OUTSIDE the writer lock into connection-private temp tables;
@@ -645,7 +654,7 @@ export const INBOX_DEFERRED_SQL: InboxDeferredSql = {
   setup: `CREATE TEMP TABLE IF NOT EXISTS inbox_stage_raw AS SELECT ${RAW_COLUMNS_LIST} FROM main.inbox_raw WHERE 0;
     CREATE TEMP TABLE IF NOT EXISTS inbox_stage_marks AS SELECT ${MARK_COLUMNS_LIST} FROM main.setup_marks WHERE 0;`,
   clear: ["DELETE FROM temp.inbox_stage_raw", "DELETE FROM temp.inbox_stage_marks"],
-  stageRaw: `INSERT INTO temp.inbox_stage_raw(${RAW_COLUMNS_LIST}) ${projectedRows("m.rowid=?")}`,
+  stageRaw: `INSERT INTO temp.inbox_stage_raw(${RAW_COLUMNS_LIST}) ${rebuiltRows("m.rowid=?")}`,
   stageMarks: `INSERT INTO temp.inbox_stage_marks(${MARK_COLUMNS_LIST}) ${markRows("m.rowid=?")}`,
   applyRaw: `INSERT OR IGNORE INTO main.inbox_raw(${RAW_COLUMNS_LIST}) SELECT ${RAW_COLUMNS_LIST} FROM temp.inbox_stage_raw`,
   applyMarks: `INSERT OR IGNORE INTO main.setup_marks(${MARK_COLUMNS_LIST}) SELECT ${MARK_COLUMNS_LIST} FROM temp.inbox_stage_marks`,
@@ -1136,9 +1145,10 @@ function item(row: Row, access: InboxAccess): InboxItem {
   const nativeQuestion = message.card?.cardClass?.reason === "question";
   const segment = nativeQuestion ? "question" as const : onCard ? "routine" as const : (["approval", "question", "connection", "routine", "result"] as const)
     .find(value => value === row.segment) ?? "result";
+  const reason = row.kind === "activity" && message.tool?.providerError?.fluxDecision?.reason;
   const failedBy = row.kind === "activity" && row.status === "failed" && (message.from?.botId ?? message.roomReplyFailedBy);
   const member = failedBy && access.threads.find(thread => thread.botId === failedBy)?.label.split(" · ")[0];
-  const [title, summary, sourceLabel] = sanitizeDisplayTextUnit([nativeQuestion ? message.card.expired ? "Question expired" : "Question needs an answer" : row.title, row.summary, member ? `${member} · ${source.label}` : source.label]);
+  const [title, summary, sourceLabel] = sanitizeDisplayTextUnit([nativeQuestion ? message.card.expired ? "Question expired" : "Question needs an answer" : row.title, isFluxCheckReason(reason) ? fluxCheckLine(reason) : row.summary, member ? `${member} · ${source.label}` : source.label]);
   const botId = source.botId ?? (kind === "request" && typeof message.from?.botId === "string" ? message.from.botId : undefined);
   return { id: Buffer.from(row.source_key).toString("base64url"), version: revision, kind, segment, status: row.status,
     decision, toRead: row.to_read === 1, title: text(title, 120), summary: text(summary, row.status === "digest" ? 1000 : 280),
@@ -1417,16 +1427,19 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
     if (decisions) for (const row of nativeLive) questionThreads[row.thread_id] = (questionThreads[row.thread_id] ?? 0) + 1;
     const wake = (db.prepare(`SELECT MIN(snoozed_until) AS next FROM inbox_items INDEXED BY ${ix("inbox_items_snoozed")} WHERE snoozed_until IS NOT NULL AND snoozed_until>?`).get(now) as { next: number | null } | undefined)?.next;
     // Earlier builds retained provider notices in All. Only the current round belongs in Needs you.
-    // Without an owner send in the history, keep just the newest notice, even after dismissal.
+    // Scheduled runs can share one owner round. Pick the latest failure per member before applying dismissals.
     const failedReplies = decisions && !badge && !page && !after && !search
       ? db.prepare(`WITH rounds AS MATERIALIZED (
           SELECT thread_id, coalesce((SELECT c.rowid FROM messages c WHERE c.thread_id=inbox_items.thread_id AND ${OWNER_SEND}
             ORDER BY c.at DESC, c.rowid DESC LIMIT 1), source_row) AS start
           FROM inbox_items WHERE source_key IN (SELECT (SELECT source_key FROM inbox_items WHERE thread_id=value
             AND kind='activity' AND status='failed' ORDER BY source_row DESC LIMIT 1) FROM json_each(?)))
-          SELECT i.*, m.json FROM rounds r JOIN inbox_items i ON i.thread_id=r.thread_id AND i.source_row>=r.start
-          JOIN messages m ON m.thread_id=i.thread_id AND m.id=i.message_id
-          WHERE i.kind='activity' AND i.status='failed'`).all(allowed) as unknown as InboxData["failedReplies"] : [];
+          , latest AS (
+            SELECT i.source_key, row_number() OVER (PARTITION BY i.thread_id, ${replyMember("m")} ORDER BY i.source_row DESC) AS position
+            FROM rounds r JOIN inbox_items i ON i.thread_id=r.thread_id AND i.source_row>=r.start
+            JOIN messages m ON m.rowid=i.source_row WHERE i.kind='activity' AND i.status='failed')
+          SELECT i.*, m.json FROM latest l JOIN inbox_items i USING(source_key) JOIN messages m ON m.rowid=i.source_row
+          WHERE l.position=1 AND (i.kind_segment<>'connection' OR NOT ${answeredConnection})`).all(allowed) as unknown as InboxData["failedReplies"] : [];
     failedReplies.sort((a, b) => b.source_row - a.source_row);
     return { rows, failedReplies, ...(rows.length === pageSize ? { next: encodeCursor(rows[rows.length - 1]) } : {}), total,
       approvals: count("approvals"), questions: count("questions"), connections: count("connections"), decisions: count("decisions"), toRead: count("to_read"),

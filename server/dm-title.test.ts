@@ -53,13 +53,14 @@ describe("13a: speakerCorrection names no one", () => {
 
 describe("18d: stored name snapshots outside the owner's lines", () => {
   /** The owner-only lines that may read removedSpeaker: the cut's own write (the removal row for the owner) and speakerCorrection's scan,
-   * which asks only whether a cut happened. */
+   * which asks only whether a cut happened. Native continuation excludes cut rows without rendering a name. */
   const REMOVED_SPEAKER_ALLOW = [
+    /^\s*row\.provenance === "provider" && !row\.removedSpeaker && turnOfProvider\(threadId, row\.turnId\) === continuation\.prior\.turn;\s*$/,
     /message\.kind === "text" \|\| message\.removedSpeaker/,
     /const cut = reply\?\.removedSpeaker/,
     /if \(result\.removedSpeaker\) \{/,
     /cutSpeaker = result\.removedSpeaker;/,
-    /removedSpeaker: result\.removedSpeaker, removedText: result\.removedText, tool: \{ name: `Removed a line written as \$\{result\.removedSpeaker\}\.`/,
+    /removedSpeaker: result\.removedSpeaker, \.\.\.\(held \? \{\} : \{ removedText: result\.removedText \}\), tool: \{ name: `Removed a line written as \$\{result\.removedSpeaker\}\.`/,
     /cutSpeaker \? \{ removedSpeaker: cutSpeaker \}/,
   ];
   it("index.ts reads removedSpeaker only on the owner's lines", () => {

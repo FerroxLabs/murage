@@ -1,3 +1,4 @@
+import { matchesModel } from "../shared/model-selection.ts";
 import type { ModelCatalog, ModelSelection } from "./contracts.ts";
 import type { ScanReading } from "./harness/registry.ts";
 import { isFluxModel } from "./flux-surface.ts";
@@ -9,8 +10,9 @@ export const ENGINE_DEFAULT_PAID_ONLY = true;
 const native = (option: ModelCatalog["options"][number]) => !isFluxModel(option.id) && option.custom !== true && option.provider === undefined;
 
 export function nativeModel(models: ModelCatalog): string {
-  return models.options.find(option => option.id === models.default && native(option))?.id
-    ?? models.options.find(native)?.id ?? "";
+  const row = models.options.find(option => matchesModel(option, models.default) && native(option))
+    ?? models.options.find(native);
+  return row?.selectionId ?? row?.id ?? "";
 }
 
 export function birthCandidate(input: {
@@ -29,7 +31,7 @@ export function birthCandidate(input: {
       if (!fallback) continue;
       const source = input.source;
       const copy = source?.instanceId === row.instanceId && !source.connectionId && source.model !== ""
-        && live.models.options.some(option => option.id === source.model && native(option));
+        && live.models.options.some(option => matchesModel(option, source.model) && native(option));
       return { instanceId: row.instanceId, model: copy ? source!.model : fallback };
     }
   }

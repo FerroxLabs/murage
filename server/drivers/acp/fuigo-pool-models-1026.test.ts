@@ -60,6 +60,9 @@ it.skipIf(process.platform === "win32").each([
   ["current prompt switch stops the reused turn", "live-switch"],
   ["W21 a kept engine remembers the pick announced while idle when it loads another session", "transfer"],
   ["G23 a kept engine that changed its model must pin again", "changed"],
+  ["a parked engine is retired and the original pick confirmed again after an empty automatic switch", "auto-empty"],
+  ["a parked engine is retired and the original pick confirmed again after an automatic replacement", "auto-other"],
+  ["a refused warm prompt reports a blocked automatic switch even with an unscoped notice", "blocked"],
   ["W24 a model change revokes a kept pin before prompt submission", "late"],
   ["W25 an update following a fresh pin response in the same read revokes it", "fresh"],
   ["a bare picker id revokes the plan confirmation in the same read", "plan-fresh"],
@@ -69,11 +72,14 @@ it.skipIf(process.platform === "win32").each([
   ["W27 a promptless model change after a cold refusal on a reused process stops the second prompt", "cold-idle"],
   ["W28 a model change that names another prompt after a cold refusal on a reused process stops the second prompt", "cold-scoped"],
   ["W29 a model change while the engine is parked stops the second prompt on a cold refusal", "cold-parked"],
+  ["a later catalog does not switch a kept Flux Auto session", "cold-recovered"],
+  ["a late change revokes a kept Flux Auto answer before submission", "cold-late"],
 ] as const)("%s", async (_name, scenario) => {
   vi.stubEnv("MURAGE_ACP_CROSS_THREAD_SPARE", "1");
   const transfer = scenario === "transfer";
   // A warm-reuse Fuigo never moves between threads (c49ebd2c918): the opt-in cross-thread spare is reached only with the setting written off
-  if (transfer) setWarmAcpReuseSource(() => ({ warmAcpReuse: false }));
+  if (transfer || scenario === "cold-recovered") setWarmAcpReuseSource(() => ({ warmAcpReuse: false }));
+  const automatic = scenario.startsWith("auto-");
   const late = scenario === "late";
   const fresh = scenario === "fresh";
   const plan = scenario.startsWith("plan-");
@@ -82,7 +88,8 @@ it.skipIf(process.platform === "win32").each([
     vi.stubEnv("FLUX_API_KEY", ["sk", "flux", "F".repeat(43)].join("-"));
   }
   const cold = scenario.startsWith("cold");
-  const stopped = cold && scenario !== "cold";
+  const nativeAuto = scenario === "cold-recovered" || scenario === "cold-late";
+  const stopped = cold && scenario !== "cold" && scenario !== "cold-recovered";
   if (cold) vi.stubEnv("FLUX_API_KEY", `sk-flux-${"F".repeat(43)}`);
   const gate = join(home, "announce");
   const tap = join(home, "catalog.mjs");
@@ -100,8 +107,18 @@ const changed = (promptId) => ({ jsonrpc: "2.0", method: "_fuigo/session_notific
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "session/load") load = msg.id;
-  if (msg.method === "session/set_model") pin = msg.id;
+  if (msg.method === "session/set_model") {
+    if (${automatic} && msg.params.modelId !== pick) return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Wrong pick" } });
+    pin = msg.id;
+  }
   if (msg.method === "session/prompt") {
+    if (${scenario === "blocked"} && prompt) {
+      send({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: {
+        sessionId: prompt, _meta: { promptId: null, originPromptId: null },
+        update: { sessionUpdate: "model_auto_switched", previous_model_id: pick, new_model_id: "" },
+      } });
+      return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "List unavailable", data: { code: "model_list_unavailable" } } });
+    }
     prompt = msg.params.sessionId;
     const id = msg.params._meta?.promptId;
     if (firstPromptId && id && firstPromptId !== id && ${["stale-switch", "stale-change", "live-switch"].includes(scenario)}) {
@@ -124,7 +141,7 @@ createInterface({ input: child.stdout }).on("line", (line) => {
   try { msg = JSON.parse(line); } catch { process.stdout.write(line + "\\n"); return; }
   if (typeof msg.result?.sessionId === "string") session = msg.result.sessionId;
   if (${cold} && typeof msg.result?.sessionId === "string") msg.result.models = { currentModelId: pick, availableModels: [] };
-  if (load !== undefined && msg.id === load && msg.result) msg.result.models = { currentModelId: pick, availableModels: [] };
+  if (!${automatic} && load !== undefined && msg.id === load && msg.result) msg.result.models = { currentModelId: pick, availableModels: [] };
   if (${plan} && pin !== undefined && msg.id === pin && msg.result?._meta) msg.result._meta.model = "gpt-5";
   if (${fresh || scenario === "plan-fresh"} && pin !== undefined && msg.id === pin && msg.result?._meta) {
     const change = { jsonrpc: "2.0", method: "session/update", params: { sessionId: session, update: { sessionUpdate: "model_changed", model_id: ${plan ? '"gpt-5"' : '"other-pick"'} } } };
@@ -140,7 +157,11 @@ createInterface({ input: child.stdout }).on("line", (line) => {
 const timer = setInterval(() => {
   if (!existsSync(${JSON.stringify(gate)})) return;
   clearInterval(timer);
-  if (${scenario === "cold-parked"}) send(changed(null));
+  if (${scenario === "cold-parked" || scenario === "cold-late"}) send(changed(null));
+  else if (${automatic}) send({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: {
+      sessionId: prompt, _meta: { promptId: null, originPromptId: null },
+      update: { sessionUpdate: "model_auto_switched", previous_model_id: pick, new_model_id: ${scenario === "auto-empty" ? '""' : '"other-pick"'} },
+    } });
   else if (${scenario === "plan-late"}) send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: session, update: { sessionUpdate: "model_changed", model_id: "gpt-5" } } });
   else if (${late}) {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: prompt, update: { sessionUpdate: "model_changed", model_id: "other-pick" } } });
@@ -154,9 +175,10 @@ timer.unref();
   const trace = (id: string) => readFileSync(join(NATIVE_DIR, `${id}.ndjson`), "utf8");
   const outbound = (id: string) => trace(id).trim().split("\n").map((line) => JSON.parse(line))
     .filter((entry) => entry.dir === "out" && entry.source === "fuigo.acp" && entry.msg?.jsonrpc === "2.0");
-  const driver = scenario === "plan-late" ? createAcpDriver({
+  const driver = scenario === "plan-late" || scenario === "cold-late" ? createAcpDriver({
     ...fuigoAcpSupport,
     prePrompt: { notice: () => undefined, refusal: "The fixture model change did not arrive.", async apply({ turn }) {
+      if (scenario === "cold-late" && turn.text !== "reply-two") return;
       writeFileSync(gate, "");
       await vi.waitFor(() => expect(trace(turn.threadId)).toContain('"sessionUpdate":"model_changed"'), { timeout: 5000 });
     } },
@@ -179,7 +201,7 @@ timer.unref();
   }) : FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
   const instance = await driver.create({ instanceId: "fuigo-catalog-spare", displayName: "Fuigo", enabled: true,
     config: driver.decodeConfig({ cli: tap }),
-    environment: { HOME: home, USERPROFILE: home, FUIGO_API_BASE_URL: "http://127.0.0.1:9/v1", FAKE_ACP_MODE: "happy", FAKE_ACP_MCP_READY: "1",
+    environment: { HOME: home, USERPROFILE: home, ...(!nativeAuto && { FUIGO_API_BASE_URL: "http://127.0.0.1:9/v1" }), FAKE_ACP_MODE: "happy", FAKE_ACP_MCP_READY: "1",
       ...(plan ? { FUIGO_HOME: home, FAKE_ACP_MODELS: "* flux-auto,- chatgpt/gpt-5,- gpt-5", FAKE_ACP_SESSION_MODELS: "chatgpt/gpt-5,gpt-5" } : {}),
       // only a Fuigo that advertises prompt scope is kept after its turn (c49ebd2c918, core.ts pscopeEligible)
       FAKE_ACP_NAMED_UPDATES: "1", FAKE_ACP_PROMPT_SCOPE: "1" } });
@@ -198,20 +220,23 @@ timer.unref();
       return;
     }
     await vi.waitFor(() => expect(trace(donor)).toContain('"acpPool":"park"'), { timeout: 5000 });
-    if (transfer) {
+    if (transfer || scenario === "cold-recovered") {
       writeFileSync(gate, "");
       await vi.waitFor(() => {
         const parked = trace(donor).split('"acpPool":"park"')[1];
         expect(parked?.match(/"dir":"in","source":"fuigo\.acp","msg":\{"jsonrpc":"2\.0"\}/g)).toHaveLength(2);
       }, { timeout: 5000 });
     }
-    if (scenario === "cold-parked") {
+    if (scenario === "cold-parked" || automatic) {
       writeFileSync(gate, "");
-      await vi.waitFor(() => expect(trace(donor).split('"acpPool":"park"')[1]).toContain('"model_changed"'), { timeout: 5000 });
+      await vi.waitFor(() => expect(trace(donor).split('"acpPool":"park"')[1]).toContain(automatic ? '"model_auto_switched"' : '"model_changed"'), { timeout: 5000 });
     }
     const second = await instance.adapter.sendTurn({ ...turn, text: "reply-two", threadId: recipient, resumeCursor: transfer ? "fixture-session" : "fake-acp-session" });
     const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 30_000);
-    expect(trace(recipient)).toContain(transfer ? '"crossThread":true' : '"acpPool":"reuse"');
+    if (automatic) {
+      expect(trace(recipient)).not.toContain('"acpPool":"reuse"');
+      expect(outbound(recipient).filter(entry => entry.msg.method === "initialize")).toHaveLength(2);
+    } else expect(trace(recipient)).toContain(transfer ? '"crossThread":true' : '"acpPool":"reuse"');
     if (scenario === "live-switch") {
       expect(done).toMatchObject({ ok: false, stopReason: "model_auto_switched" });
       return;
@@ -224,11 +249,26 @@ timer.unref();
       expect(trace(recipient)).toContain('"acpPool":"frame-stale-prompt"');
       return;
     }
+    if (scenario === "blocked") {
+      expect(done).toMatchObject({ ok: false });
+      expect(recorder.events.filter(e => e.turnId === second.turnId && e.type === "runtime.error"))
+        .toMatchObject([{ message: expect.stringContaining(turn.model) }]);
+      return;
+    }
     expect(done).toMatchObject({ ok: !late && !stopped });
     const sent = outbound(recipient);
-    expect(sent.filter((entry) => entry.msg.method === "session/set_model")).toHaveLength(scenario === "changed" || cold || plan ? 2 : 1);
-    expect(sent.filter((entry) => entry.msg.method === "session/prompt")).toHaveLength(scenario === "changed" || scenario === "cold" || plan ? 2 : 1);
-    if (late || stopped) expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === second.turnId))
+    if (nativeAuto) {
+      expect(sent.filter(entry => entry.msg.method === "session/set_model")).toHaveLength(0);
+      expect(sent.filter(entry => entry.msg.method === "session/prompt")).toHaveLength(stopped ? 1 : 2);
+    } else {
+      expect(sent.filter((entry) => entry.msg.method === "session/set_model")).toHaveLength(scenario === "changed" || automatic || cold || plan ? 2 : 1);
+      expect(sent.filter((entry) => entry.msg.method === "session/prompt")).toHaveLength(scenario === "changed" || automatic || scenario === "cold" || plan ? 2 : 1);
+    }
+    if (scenario === "cold-parked") {
+      // The parked change already revoked the answer before the switch was refused.
+      expect(recorder.events.find(e => e.type === "runtime.error" && e.turnId === second.turnId))
+        .toMatchObject({ message: expect.stringContaining('Fuigo could not switch to the model "flux-auto" for this conversation (unknown model id). The turn was not sent, so no other model answered.') });
+    } else if (late || stopped) expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === second.turnId))
       .toMatchObject({ message: expect.stringContaining("changed model before the prompt") });
   } finally { recorder.stop(); await instance.dispose(); setWarmAcpReuseSource(() => undefined); vi.unstubAllEnvs(); }
 }, 60_000);

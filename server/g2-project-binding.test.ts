@@ -29,6 +29,7 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
     return { turnId: 'native-turn' };
   } } };
   const { sendProjectUsageTurn } = wiring(['sendProjectUsageTurn', 'spawnFolder', 'dispatchSpendTurn', 'claimOwnerLimitDispatch', 'validateOwnerLimitDispatch', 'retainInternalResponseBinding', 'fluxDispatchScope'], {
+    phoneJobs: { alarms: { folder: vi.fn() } }, alarmPhoneAvailable: () => false,
     limitTurns: new LimitTurns(), limitActiveDispatches: new Map(),
     // H145 I1 (planpickfix b1b30d469d): the dispatch notes its Flux scope (index.ts fluxDispatchScope); a native engine with no saved Flux
     // connection has none, so nothing is noted and the order under test is unchanged
@@ -61,7 +62,7 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
     turnIsBackground: () => false, engineLimitText: () => null, engineLimitLine: () => '',
     fluxFirstTokenProbe: { begin: () => {} }, fluxMemoryCapture: { begin: () => {}, readSpace: () => undefined },
     randomUUID, shellSessions: new ShellSessionRegistry(),
-    projectGroupForThread: () => null, sharedOwnerUsageTurn: () => null, store: {},
+    projectGroupForThread: () => null, sharedOwnerUsageTurn: () => null, store: { taskByThread: () => undefined },
   });
   if (mode === 'admitted' || mode === 'resumed') {
     expect(await sendProjectUsageTurn(instance, built, fence)).toEqual({ turnId: 'native-turn' });

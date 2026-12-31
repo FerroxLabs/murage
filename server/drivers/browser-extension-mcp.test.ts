@@ -25,6 +25,12 @@ describe("paired browser MCP stdio",()=>{
  it("filters server tool lists to existing restricted contract",async()=>{const result=await run([{id:1,method:"tools/list"}],{tools:[{name:"agent_browser_snapshot"},{name:"agent_browser_evaluate"},{name:"approve"}]});expect(result.replies[0].result.tools.map((tool:{name:string})=>tool.name)).toEqual(["agent_browser_snapshot"]);});
  it("forwards only validated tool arguments with paired credentials",async()=>{const result=await run([{id:1,method:"tools/call",params:{name:"agent_browser_snapshot",arguments:{}}}]);expect(result.calls).toHaveLength(1);const init=result.calls[0][1] as RequestInit;expect(init.redirect).toBe("error");expect(init.headers).toMatchObject({authorization:`Bearer ${config.token}`,"x-murage-browser-client":config.clientId});expect(JSON.parse(init.body as string)).toEqual({method:"tools/call",params:{name:"agent_browser_snapshot",arguments:{}}});expect(result.replies[0].result.content[0].text).toBe("fixture observation");});
  it.each([{name:"agent_browser_evaluate",arguments:{script:"1"}},{name:"agent_browser_snapshot",arguments:{extraArgs:["--cdp=x"]}},{name:"agent_browser_snapshot",arguments:{},botId:"other"}])("refuses malformed or privileged call %j",async params=>{const result=await run([{id:1,method:"tools/call",params}]);expect(result.calls).toHaveLength(0);expect(result.replies[0].result.isError).toBe(true);});
+ it("does not send a null snapshot request to the paired browser", async () => {
+   const { calls, replies } = await run([{ id: 1, method: "tools/call", params: { name: "agent_browser_snapshot", arguments: null } }]);
+   expect(calls).toHaveLength(0);
+   expect(replies[0].result.isError).toBe(true);
+   expect(replies[0].result.content[0].text).toMatch(/object/i);
+ });
  it("does not forward approval or identity methods",async()=>{const result=await run([{id:1,method:"approvals/allow",params:{requestId:"x"}}]);expect(result.calls).toHaveLength(0);expect(result.replies[0].error.code).toBe(-32601);});
  it("malformed input emits a protocol error without leaking input",async()=>{let output="";releaseSink.write=frame=>{output+=frame;};await runBrowserExtensionMcp({config,input:Readable.from(["not-json-secret\n"]),output:new Writable({write(chunk,_encoding,cb){output+=chunk.toString();cb();}})});expect(JSON.parse(output).error.code).toBe(-32700);expect(output).not.toContain("secret");});
  // red-at-4df086541: an unreadable host failure must seal instead of returning recoverable tool content.

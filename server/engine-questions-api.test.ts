@@ -24,6 +24,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
@@ -92,6 +93,7 @@ posixOnly("engine questions through the harness", () => {
           fuigoish: { driver: "grokAgent", environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MODE: "fuigo-question", FAKE_ACP_DUMP: join(dumps, "fuigo.json") }, config: { cli: FAKE_ACP, fullAuto: false } },
           elicit: { driver: "grokAgent", environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MODE: "elicitation-form", FAKE_ACP_DUMP: join(dumps, "elicit.json") }, config: { cli: FAKE_ACP, fullAuto: false } },
           codex: { driver: "codex", environment: { FAKE_CODEX_MODE: "user-input", FAKE_CODEX_DUMP: join(dumps, "codex.json") }, config: { cli: FAKE_CODEX, fullAuto: true } },
+          secretFirst: { driver: "codex", environment: { FAKE_CODEX_MODE: "secret-first", FAKE_CODEX_DUMP: join(dumps, "secret.json") }, config: { cli: FAKE_CODEX, fullAuto: true } },
           pi: { driver: "piAgent", environment: { FAKE_PI_MODE: "permission", FAKE_PI_DUMP: join(dumps, "pi.jsonl") }, config: { cli: FAKE_PI, fullAuto: false } },
         },
       }),
@@ -171,10 +173,52 @@ posixOnly("engine questions through the harness", () => {
     // the card keeps the answers read-only, minus the secret one
     const after = (await messages(bot.threadId)).find((m) => m.id === card.id);
     expect(after.card.answered).toBe("answer");
+    expect(after.card.settledOutcome).toBe("answered");
     // MAIN RULING INT-CONFLICT-DEFAULT 3ad2b8f428 c70d4d533c: original answer ids stay execution-only; the exact engine receipt above still proves every answer.
-    expect(after.card.answers).toBeUndefined();
+    expect(after.card.answers).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.1"] }]);
     expect(JSON.stringify(await messages(bot.threadId))).not.toContain("tok_secret_9");
     expect(JSON.stringify(decisions())).not.toContain("tok_secret_9");
+  }, 60_000);
+
+  it.each(["auto", "no limits"])("a code typed while a secret and an ordinary question are open is sent nowhere (%s)", async (level) => {
+    const bot = await makeBot(`Secret asker ${level}`, "secretFirst", "gpt-fake-default");
+    if (level === "no limits") expect((await raiseLevel(request, bot.id, { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "go" })).status).toBe(202);
+    const open = async () => (await messages(bot.threadId)).filter((m) => m.card?.questions?.length && !m.card.answered);
+    await expect.poll(async () => (await open()).length, { timeout: 20000 }).toBe(2);
+    const cards = await open();
+    const secret = cards.find((m) => m.card.questions[0].secret)!.card.requestHandle, ordinary = cards.find((m) => !m.card.questions[0].secret)!.card.requestHandle;
+    let n = 0;
+    const send = async (questionHandle: string | undefined, text = "tok_secret_9") => {
+      const { status, body } = await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: `unclear-answer-${level.replace(" ", "-")}-${n++}`, questionHandle });
+      return [status, body.noticeCode ?? (body.questionAnswered ? "answered" : "sent")];
+    };
+    for (const handle of ["", "none", "secret", undefined]) {
+      expect(await send(handle)).toEqual([409, "questionsOpen"]);
+      expect(await send(handle, "1")).toEqual([409, "questionsOpen"]);
+    }
+    expect(await open()).toHaveLength(2);
+    // the ordinary one is answered on its card: the secret one is now alone
+    expect((await request("POST", `/api/bots/${bot.id}/respond`, { requestHandle: ordinary, action: "answer", answers: [{ questionHandle: "q.0", optionHandles: ["o.0.1"] }] })).status).toBe(200);
+    for (const handle of ["", "none", "secret", ordinary]) expect(await send(handle)).toEqual([409, "answerNotUsed"]);
+    if (level === "no limits") expect(await send(secret)).toEqual([202, "answered"]);
+    else {
+      expect(await send(secret)).toEqual([409, "answerNotUsed"]);
+      expect((await request("POST", `/api/bots/${bot.id}/respond`, { requestHandle: secret, action: "answer", answers: [{ questionHandle: "q.0", optionHandles: [], other: "tok_secret_9" }] })).status).toBe(200);
+    }
+    await settled(bot);
+    expect(JSON.parse(readFileSync(join(dumps, "secret.json"), "utf8")).decision).toEqual({ answers: { code: { answers: ["tok_secret_9"] }, region: { answers: ["us-east"] } } });
+    // it closed while the code was being typed
+    for (const handle of [secret, "secret"]) expect(await send(handle)).toEqual([409, "answerNotUsed"]);
+    expect(JSON.stringify(await messages(bot.threadId))).not.toContain("tok_secret_9");
+  }, 60_000);
+
+  it("a plain stop still stops the work while two questions are open", async () => {
+    const bot = await makeBot("Stopped asker", "secretFirst", "gpt-fake-default");
+    expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "go" })).status).toBe(202);
+    await expect.poll(async () => (await messages(bot.threadId)).filter((m) => m.card?.questions?.length && !m.card.answered).length, { timeout: 20000 }).toBe(2);
+    expect((await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "stop", sendId: "stop-with-two-open", questionHandle: "" })).body).toMatchObject({ stopped: true });
+    await settled(bot);
   }, 60_000);
 
   it("Fuigo ask_user_question over ACP: text-keyed answers with Other plus notes; a skip is a cancelled outcome", async () => {
@@ -208,6 +252,7 @@ posixOnly("engine questions through the harness", () => {
     await expect.poll(() => decisions().filter((row) => row.decision === "question-skipped" && row.botId === bot.id)).toHaveLength(1);
     const after = (await messages(bot.threadId)).find((m) => m.id === again.id);
     expect(after.card.answered).toBe("skipped");
+    expect(after.card.settledOutcome).toBe("skipped");
   }, 60_000);
 
   it("ACP elicitation form: schema fields become questions and the accept carries typed content", async () => {
