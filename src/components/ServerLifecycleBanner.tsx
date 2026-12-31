@@ -61,11 +61,13 @@ export function serverLifecycleNotice(
   return { tone: restarting ? "working" : "stopped", title, detail, path, text: [title, detail, path && `${path}.`].filter(Boolean).join(" ") };
 }
 
-export function ServerLifecycleBanner() {
+export function ServerLifecycleBanner({ tempUnavailable }: { tempUnavailable?: boolean }) {
   const notice = serverLifecycleNotice(useServerLifecycle());
   const [logError, setLogError] = useState(false);
   useEffect(() => setLogError(false), [notice?.path]);
-  if (!notice) return null;
+  if (!notice) return tempUnavailable
+    ? <Band priority="server" tone="warn" icon={CircleAlert} title={t("startup.tempUnavailable")} text={t("startup.restoreTemp")} />
+    : null;
   const { title, detail, path } = notice;
   return <Band priority="server" tone={path ? "bad" : "warn"} icon={path ? CircleAlert : Loader2} spin={!path}
     title={title} text={path && logError ? `${detail} ${t("ux.face-g6c.band.server.error", { path })}` : detail}

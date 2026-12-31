@@ -113,6 +113,18 @@ for (const where of ["bot", "room"] as const) {
   });
 }
 
+it.each([
+  [true, "Murage couldn’t check what you asked it to forget. Only you can see this message. It won’t be sent."],
+  [false, "You asked Murage to forget something in this conversation. Your reply is saved here and won’t be sent."],
+] as const)("restored reply stays visible and held (read failed %s)", async (forgetUnreadable, notice) => {
+  chips = [{ ...chips[0], text: "My unsent reply", restoreGen: "restored", forgetUnreadable }];
+  await start();
+  expect(chip()?.textContent).toContain(notice);
+  expect(chip()?.textContent).toContain("My unsent reply");
+  expect(chip()?.textContent).not.toContain(SEND_NOTICE_ENGLISH.forgotten);
+  expect([!!sendAgain(), !!dismiss(), posts.length]).toEqual([false, true, 0]);
+});
+
 const CONTROLS: Array<[string, Record<string, unknown>]> = [
   ["an ordinary refusal", { notice: "refused" }],
   ["a Stop chip", { notice: "refused", stopGen: "stop-held" }],

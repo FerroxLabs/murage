@@ -521,7 +521,7 @@ async function callSpeechServer(page: Page, spoken: string[], allowed: (route: R
   return { hostStream };
 }
 
-async function harness(page: Page, os: "mac" | "linux" | "ios" = "mac", options: { query?: string; ready?: boolean } = {}) {
+async function harness(page: Page, os: "mac" | "linux" | "ios" = "mac", options: { query?: string; ready?: boolean; hangUp?: string } = {}) {
   const spoken: string[] = [];
   const cues: string[] = [];
   const hostBodies: any[] = [];
@@ -566,7 +566,7 @@ async function harness(page: Page, os: "mac" | "linux" | "ios" = "mac", options:
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ text: heard.shift() ?? "" }) });
   });
   await page.goto(`${origin}/__call?os=${os}${options.query ?? ""}`);
-  await expect(page.locator('button[aria-label="Hang up"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: options.hangUp ?? "Hang up", exact: true })).toBeVisible();
   // the microphone opens asynchronously; a Mac call is ready once the
   // recognizer has been started
   if (os === "mac") await expect.poll(() => page.evaluate(() => (window as any).__speech.starts)).toBeGreaterThan(0);
@@ -756,7 +756,7 @@ for (const [locale, sentence] of [
 ]) {
   test(`SR11c tells the owner how to continue when a chat stays busy (${locale})`, async ({ page }) => {
     await page.addInitScript(language => localStorage.setItem("murage-ui-language", language), locale);
-    const h = await harness(page);
+    const h = await harness(page, "mac", { hangUp: locale === "de" ? "Auflegen" : "Hang up" });
     await expect.poll(() => page.locator("html").getAttribute("lang")).toBe(locale);
     h.replies.push([{ type: "sentence", text: "Let me look into that." }, { type: "hand_down", request: "Check the project" }, { type: "done" }]);
     await page.evaluate(() => (window as any).__say("Check the project"));
@@ -1126,9 +1126,7 @@ test("on Windows and Linux the app finds the end of the utterance and Flux trans
 // call-fixes-brief.md: the owner's own words stay on screen, and a reply
 // clip that fails, stalls or stops answering "ended" never strands the call
 // on "speaking". Fake-mic-plus-DOM behavioral coverage, review round 1
-// (call-fixes-review.md Important #1): src/components/CallView.test.ts pins
-// the fixed source shape as a fast secondary guard, but these are the real
-// proof — they run the actual tellReply/hostReply control flow end to end.
+// (call-fixes-review.md Important #1) Exercise tellReply and hostReply end to end.
 
 test("the Flux path keeps the owner's words on screen through One moment and the reply", async ({ page }) => {
   const h = await harness(page, "linux");
@@ -1613,9 +1611,12 @@ test("a browser call whose microphone cannot open still asks an approval open at
   }, approvalCard);
   const h = await harness(page, "linux", { ready: false });
   await expect.poll(() => h.spoken).toEqual([APPROVAL_PROMPT]);
-  await expect(page.getByText("The microphone couldn't start. Check Microphone access for Murage.", { exact: true })).toBeVisible();
+  const note = page.getByRole("status");
+  await expect(note.getByText("The microphone couldn't start.", { exact: true })).toBeVisible();
+  await expect(note.getByText("Check Microphone access for Murage.", { exact: true })).toBeVisible();
   await page.waitForTimeout(800);
-  await expect(page.getByText("The microphone couldn't start. Check Microphone access for Murage.", { exact: true })).toBeVisible();
+  await expect(note.getByText("The microphone couldn't start.", { exact: true })).toBeVisible();
+  await expect(note.getByText("Check Microphone access for Murage.", { exact: true })).toBeVisible();
   expect(h.spoken).toEqual([APPROVAL_PROMPT]);
 });
 
@@ -2306,28 +2307,29 @@ export const useFixtureRoom = () => useSyncExternalStore(subscribe, () => window
       server: { host: "127.0.0.1", watch: null, hmr: false },
       plugins: [tailwindcss(), {
         name: "room-call-fixture", enforce: "pre",
-        resolveId(id, importer) {
-          const map: Record<string, string> = { "@/state/store": "store", "@/lib/call": "call", "@/lib/push-to-talk": "push" };
+        resolveId(id) {
+          const map: Record<string, string> = { "@/state/store": "store", "@/lib/push-to-talk": "push" };
           for (const [alias, key] of Object.entries(map)) if (id === alias || id.endsWith("/src/" + alias.slice(2))) return "\0room-" + key;
-          if (id === "./call" && importer?.includes("/src/lib/")) return "\0room-call";
           if (id === "/__room.js") return "\0room-entry";
         },
         load(id) {
           if (id.endsWith("/src/styles.css")) return readFileSync(id, "utf8").replace('@import "tailwindcss";', '@import "tailwindcss" source(none);\n@source "./components";');
           if (id === "\0room-store") return ROOM_STORE;
           if (id === "\0room-push") return `export const usePushToTalk=()=>false;`;
-          if (id === "\0room-call") return `export const useOnCall=()=>"room1";export const currentCall=()=>"room1";export const onCallChange=()=>()=>{};export const deferCallCleanup=()=>{};export const endCall=()=>{};export const startCall=()=>{};export const takeCallRequest=()=>false;export const useCallRequest=()=>null;`;
           if (id !== "\0room-entry") return;
           return `
 import React from "react"; import { createRoot } from "react-dom/client";
 import { useFixtureRoom } from "@/state/store"; import { GroupCall } from "/src/components/GroupCallView.tsx"; import { registerCallSlot } from "/src/lib/call-slot.ts"; import "/src/styles.css";
+import { startCall, useOnCall } from "@/lib/call";
+startCall("room1");
 function Fixture() {
+  const active = useOnCall();
   const room = useFixtureRoom();
   const slotRef = React.useRef(null);
   React.useEffect(() => { registerCallSlot(slotRef.current); return () => registerCallSlot(null); }, []);
   return React.createElement(React.Fragment, null,
     React.createElement("div", { ref: slotRef, style: { position: "fixed", inset: 0, pointerEvents: "none" } }),
-    React.createElement(GroupCall, { group: room.group, members: room.members }));
+    active === room.group.id && React.createElement(GroupCall, { group: room.group, members: room.members }));
 }
 createRoot(document.getElementById("root")).render(React.createElement(Fixture));`;
         },
@@ -2398,6 +2400,10 @@ createRoot(document.getElementById("root")).render(React.createElement(Fixture))
     expect(h.hostBodies[0]).toMatchObject({ text: "what's left this week?", groupId: "room1", threadId: "room1-thread", history: [], handDowns: [], roomHeard: [] });
     expect(await sends(page)).toEqual([]);
     await expect.poll(() => listening(page)).toBe(true);
+    const hangUp = page.getByRole("button", { name: "Hang up", exact: true });
+    await hangUp.click();
+    await expect(hangUp).toBeHidden();
+    await expect.poll(() => listening(page)).toBe(false);
   });
 
   test("a line for nobody in particular goes to the lead's voice", async ({ page }) => {

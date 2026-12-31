@@ -4,8 +4,9 @@
 // the DESTINATION only ever receives one file, the finished archive copied as `.murage-backup-<run id>.partial`, then renamed.
 // The age calls carry no deadline and no byte cap (A2): the server's watch is the only clock.
 import "../shared/win-hide-child-process.mjs";
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { createHash } from "node:crypto";
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { type FileHandle, access, link, lstat, open, readdir, realpath, rename, stat, statfs, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -22,7 +23,7 @@ import { dropRetiredSearchTables } from "./settle-copy.ts";
 export interface BackupChildJob { id: string; dataDir: string; scratch: string; folder: string; ageExecutable: string; recipient: string; keyFile: string; reason: string; keyName: string; startedAt: number; statusFile: string;
   /** S2 key file back: ONLY the proof is run on this NOT PROVEN file of the folder; nothing new is written. */
   prove?: string }
-export interface BackupProof { bytes: number; mtimeMs: number; edges: string }
+export interface BackupProof { complete?: boolean; bytes: number; mtimeMs: number; edges: string; sha256?: string }
 export type BackupChildMessage =
   /** `total` on 'copying': the finished archive's size, so the server can say the amount and the time left (S1b). */
   | { type: "step"; step: string; total?: number }
@@ -33,6 +34,7 @@ export type BackupChildMessage =
   /** S1b: quick_check moves no bytes, so before each one the server is told the database's size and gives it 2 minutes per GB;
    *  bytes 0 when it is over, so the allowance never outlasts its check. */
   | { type: "check"; bytes: number }
+  | { type: "partial"; fileId: string }
   /** MAIN-RULING :13902: the run-id name this run holds with its own empty file until the rename fills it (kept in `running`), and
    *  that file's identity as created (MAIN-RULING :14805: the end's cleanup removes only that very file). */
   | { type: "claim"; file: string; fileId: string }
@@ -66,17 +68,23 @@ async function edgeHash(file: FileHandle, size: number) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
-async function matchesProof(name: string, proof?: BackupProof) {
+export async function matchesProof(name: string, proof?: BackupProof, full?: AbortSignal, progress?: () => void) {
   const st = await lstat(name);
-  if (!proof || !st.isFile() || !st.size || st.size !== proof.bytes || st.mtimeMs !== proof.mtimeMs) return false;
+  if (!proof || !st.isFile() || !st.size || st.size !== proof.bytes || (!full && st.mtimeMs !== proof.mtimeMs)) return false;
   const file = await open(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const got = await file.stat();
-    if (!got.isFile() || got.dev !== st.dev || got.ino !== st.ino || await edgeHash(file, st.size) !== proof.edges) return false;
+    if (!got.isFile() || got.dev !== st.dev || got.ino !== st.ino) return false;
+    if (full) {
+      if (!proof.sha256 || got.nlink !== 1) return false;
+      const hash = createHash("sha256");
+      for await (const bytes of file.createReadStream({ autoClose: false, signal: full })) { hash.update(bytes); progress?.(); }
+      if (hash.digest("hex") !== proof.sha256) return false;
+    } else if (await edgeHash(file, st.size) !== proof.edges) return false;
   } finally { await file.close(); }
   // The read was by handle, but unlink will use the name.
   const now = await lstat(name);
-  return now.isFile() && now.dev === st.dev && now.ino === st.ino && now.size === st.size && now.mtimeMs === st.mtimeMs;
+  return now.isFile() && now.dev === st.dev && now.ino === st.ino && now.size === st.size && now.mtimeMs === st.mtimeMs && (!full || now.ctimeMs === st.ctimeMs);
 }
 
 /** Only matching proofs compete for the seven daily and four weekly places. */
@@ -97,7 +105,7 @@ export function backupPruneNames(entries: string[], keyName: string, own?: strin
 
 /** `partial` / `claim`: the ended run's own partial and its empty run-id name (`claimId`: the identity it was created with), removed
  *  first by bare name (the server's end record). No `keyName`: those only, nothing pruned (a master's folder, S7b). */
-export interface BackupPruneJob { id: string; dataDir: string; folder: string; statusFile: string; keyName?: string; own?: string; partial?: string; claim?: string; claimId?: string;
+export interface BackupPruneJob { id: string; dataDir: string; folder: string; statusFile: string; keyName?: string; own?: string; partial?: { fileId: string; total?: number }; claim?: string; claimId?: string;
   /** The run's process may still be there (a server that just died): its empty name goes only once that process is gone, within CHILD_GONE_MS. */
   waitPid?: number; pruneFailed?: boolean }
 /** A file's identity (device + file id + birth time) as text: bigint, as an NTFS file id does not fit a double. The birth time tells a file from one
@@ -106,7 +114,7 @@ const fileId = (s: { dev: bigint; ino: bigint; birthtimeNs: bigint }) => s.birth
 /** Whether two looks saw the same file, by device and file number (1.0.27's rule; a birth time is not needed for it). A drive that gives no file number
  * cannot tell, and that counts as another file. */
 const sameFile = (a: { dev: bigint; ino: bigint }, b: { dev: bigint; ino: bigint }) => a.ino > 0n && a.dev === b.dev && a.ino === b.ino;
-export type BackupPruneMessage = { type: "hold" } | { type: "removed"; day: string } | { type: "done"; removed: number; why?: "refused" | "running" | "listing"; deleted?: string[] } | { type: "kept" };
+export type BackupPruneMessage = { type: "cleared" } | { type: "hold" } | { type: "removed"; day: string } | { type: "done"; removed: number; why?: "refused" | "running" | "listing"; deleted?: string[] } | { type: "kept" };
 /** The backup process ends itself within a second of losing its server; one held by a frozen drive may take far longer, and its name is left. */
 const CHILD_GONE_MS = 10_000;
 async function processGone(pid: number): Promise<boolean> {
@@ -120,11 +128,23 @@ async function processGone(pid: number): Promise<boolean> {
  *  (for a link into the data folder) is never followed (Node has no unlinkat; this is the same). An incomplete listing cannot authorize any removal. */
 export async function runBackupPrune(job: BackupPruneJob, say: (m: BackupPruneMessage) => void) {
   process.chdir(job.folder);
+  const gone = !(job.partial || job.claim) || !job.waitPid || await processGone(job.waitPid);
+  if (gone && job.partial?.fileId && /^[0-9a-f]{8}$/.test(job.id)) {
+    const name = partialName(job.id);
+    try {
+      const st = lstatSync(name, { bigint: true });
+      // A late retry must also prove the copy stopped short of the archive size.
+      if (st.isFile() && st.nlink === 1n && st.ino > 0n && fileId(st) === job.partial.fileId &&
+          (job.partial.total === undefined || st.size < job.partial.total)) unlinkSync(name);
+      say({ type: "cleared" });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") say({ type: "cleared" });
+    }
+  }
   // ASTRA :14787 + MAIN-RULING :14805: the run-id name is removed only while it is the very empty file the run created (same device and
   // file id and birth), looked at and removed in this one bound folder; any other file at that name (another folder's, a replaced entry, a filled
   // or linked one) is left and said. Never by the name alone: a name the server did not hear of from the run is not looked for, its empty file stays.
-  if (job.partial) await unlink(job.partial).catch(() => { /* gone already, or the drive is away */ });
-  if (job.claim && job.claimId && (!job.waitPid || await processGone(job.waitPid))) {
+  if (job.claim && job.claimId && gone) {
     const st = await lstat(job.claim, { bigint: true }).catch(() => null);
     if (st?.isFile() && st.size === 0n && fileId(st) === job.claimId) await unlink(job.claim).catch(() => say({ type: "kept" }));
     else if (st) say({ type: "kept" });
@@ -148,6 +168,13 @@ export async function runBackupPrune(job: BackupPruneJob, say: (m: BackupPruneMe
     for (const name of names) if (await matchesProof(name, cur.pruneProofs?.[name])) entries.push(name);
   } catch { return failed(); }
   const { remove, kept } = backupPruneNames(entries, job.keyName, job.own, cur.lastProven.file);
+  // Check this survivor too before each unlink, including a low-space prune.
+  if (!kept.some(item => cur.pruneProofs?.[item.name]?.complete)) {
+    const last = remove.findIndex(item => cur.pruneProofs?.[item.name]?.complete);
+    if (last >= 0) kept.push(...remove.splice(last,1));
+  }
+  // Older proofs cannot distinguish a complete backup from a partial one.
+  const protectLegacy = !kept.some(item => cur.pruneProofs?.[item.name]?.complete);
   if (!kept.length || !remove.length) return say({ type: "done", removed: 0 });
   const hold = process.env.NODE_ENV === "test" && Number(process.env.MURAGE_TEST_BACKUP_PRUNE_HOLD_MS);
   if (hold) { say({ type: "hold" }); await new Promise(r => setTimeout(r, hold)); }
@@ -159,6 +186,7 @@ export async function runBackupPrune(job: BackupPruneJob, say: (m: BackupPruneMe
   const matches = (name: string) => matchesProof(name, current.pruneProofs?.[name]).catch(() => false);
   const deleted: string[] = [];
   for (const { name } of remove) {
+    if (protectLegacy && cur.pruneProofs?.[name]?.complete === undefined) continue;
     // A replacement since the listing must neither take a retention place nor be removed.
     for (const survivor of kept) if (!await matches(survivor.name)) return say({ type: "done", removed: deleted.length, deleted, why: "listing" });
     if (!await matches(name)) continue;
@@ -169,7 +197,7 @@ export async function runBackupPrune(job: BackupPruneJob, say: (m: BackupPruneMe
 
 /** One partial name per run: a run only ever removes its own (the server's end record, also for a run of a server that died), so a
  *  late cleanup never removes the next run's file, and another install's partial in a shared folder is never touched. */
-export const partialName = (id: string) => `.murage-backup-${id}.partial`;
+const partialName = (id: string) => `.murage-backup-${id}.partial`;
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
 /** S1.3 H1: the search index is rebuilt from messages.db after restore (data-dir-inventory.ts:191); a backup never reads it. */
 const LEFT_OUT_BY_NAME = new Set(["memory-index.db"]);
@@ -179,7 +207,9 @@ const INCLUDED = new Set(["record", "owner-file", "owner-folder", "database", "r
 
 const send = (m: BackupChildMessage) => { try { process.send?.(m); } catch { /* the server is gone: the disconnect handler ends us */ } };
 let step = "check";
-const at = (s: string, total?: number) => { step = s; send({ type: "step", step: s, ...(total ? { total } : {}) }); };
+let quitting = false;
+function checkQuit() { if (quitting) throw new StepError("SERVER_CLOSED"); }
+const at = (s: string, total?: number) => { if (s !== "naming") checkQuit(); step = s; send({ type: "step", step: s, ...(total ? { total } : {}) }); };
 class StepError extends Error { readonly code: string; constructor(code: string) { super(code); this.code = code; } }
 
 function isDatabase(file: string): boolean {
@@ -197,7 +227,12 @@ function isSidecar(dir: string, name: string): boolean {
 // A complete import can fit between the listing and the roster read, leaving no journal at either end.
 function packageImports(): Promise<number> {
   return new Promise(resolve => {
-    process.once("message", resolve);
+    const receive = (value: unknown) => {
+      if (typeof value !== "number") return;
+      process.off("message", receive);
+      resolve(value);
+    };
+    process.on("message", receive);
     send({ type: "package-imports" });
   });
 }
@@ -290,6 +325,7 @@ async function* tarStream(sources: Map<string, string>, entries: Array<{ name: s
       yield* paxFor(e.name, size); yield tarHeader(e.name, size, "0");
       let done = 0;
       while (done < size) {
+        checkQuit();
         const buf = Buffer.alloc(Math.min(PIECE, size - done));
         const n = readSync(fd, buf, 0, buf.length, done);
         if (n === 0) throw new StepError("SOURCE_CHANGED");
@@ -311,6 +347,7 @@ class StreamReader {
   private it: AsyncIterator<Buffer>; private left: Buffer = Buffer.alloc(0); total = 0; private slow = slowSeam().proof;
   constructor(src: AsyncIterable<Buffer>) { this.it = src[Symbol.asyncIterator](); }
   private async more(): Promise<boolean> {
+    checkQuit();
     const r = await this.it.next(); if (r.done) return false;
     if (this.slow) await new Promise(res => setTimeout(res, this.slow * r.value.length / 1048576));
     this.left = this.left.length ? Buffer.concat([this.left, r.value]) : r.value; this.total += r.value.length; send({ type: "bytes", bytes: this.total }); return true;
@@ -499,8 +536,11 @@ async function copyToDrive(from: string, to: string): Promise<number> {
   const src = await open(from, "r"), dst = await onDrive(() => open(to, "wx", 0o600)); const buf = Buffer.alloc(1024 * 1024);
   let total = 0, sinceSync = 0;
   try {
+    const created = await onDrive(() => dst.stat({ bigint: true }));
+    send({ type: "partial", fileId: fileId(created) });
     blockFor(slow.stall);
     for (;;) {
+      checkQuit();
       blockFor(slow.busy);
       const { bytesRead: n } = await src.read(buf, 0, buf.length, null); if (n === 0) break;
       await onDrive(async () => {
@@ -522,6 +562,8 @@ async function readBackFromDrive(from: string, to: string | null): Promise<{ sha
   try {
     const { dev, ino, size, mtimeMs } = await onDrive(() => src.stat());
     for (;;) {
+      // A reproof must still authenticate the published name before reporting success.
+      if (to !== null) checkQuit();
       const n = await onDrive(async () => (await src.read(buf, 0, buf.length, null)).bytesRead); if (n === 0) break;
       hash.update(buf.subarray(0, n));
       let w = 0; while (dst && w < n) w += (await dst.write(buf, w, n - w)).bytesWritten;
@@ -546,13 +588,13 @@ async function proveFile(job: BackupChildJob, file: string, keep?: string, read?
     if (read) {
       read.sha = sha;
       const copy = await open(back, "r");
-      try { read.fingerprint = { bytes: size, mtimeMs, edges: await edgeHash(copy, size) }; }
+      try { read.fingerprint = { bytes: size, mtimeMs, sha256: sha, edges: await edgeHash(copy, size) }; }
       finally { await copy.close(); }
     }
     try {
       await decryptBackupFile(job.ageExecutable, identity, back, plain, { maxBytes: Number.MAX_SAFE_INTEGER, timeoutMs: null }); if (!keep) rmSync(back, { force: true });
       const why = await proveTar(plain, proofDir); proven = why === null; return why;
-    } catch { return "the backup does not open with your key"; }
+    } catch (error) { if (error instanceof StepError) throw error; return "the backup does not open with your key"; }
   } finally { if (!(keep && proven)) rmSync(back, { force: true }); rmSync(plain, { force: true }); rmSync(proofDir, { recursive: true, force: true }); }
 }
 
@@ -697,7 +739,7 @@ export async function runBackupChild(job: BackupChildJob): Promise<BackupChildMe
       // an earlier build's search index that is still being emptied fails the proof's quick_check; no copy keeps it (settle-copy.ts)
       dropRetiredSearchTables(db);
       if (dropSqliteRecoveryTables(db, { anyName: true }).length) leftOut.push(RECOVERED_ROWS_NOTICE);
-      sanitizeStagedEmailRows(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); db.exec("VACUUM");
+      sanitizeStagedEmailRows(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); clearAlarmConsent(db); db.exec("VACUUM");
     }
     catch { throw new StepError("CLEANING_FAILED"); } finally { db.close(); }
   }
@@ -733,6 +775,7 @@ export async function runBackupChild(job: BackupChildJob): Promise<BackupChildMe
   at("proof");
   const read: { fingerprint?: BackupProof } = {};
   const notProven = await proveFile(job, partial, undefined, job.reason === "master" ? undefined : read);
+  if (notProven) checkQuit();
   at("naming");
   const name = await publish(folder, partial, `Murage ${job.reason === "master" ? "master " : ""}backup ${stamp(job.startedAt)} (key ${job.keyName})${notProven ? " NOT PROVEN" : ""}`, job.id);
   return notProven ? { type: "end", outcome: "not-proven", step: "proof", code: notProven, file: name, bytes, leftOut } : { type: "end", outcome: "proven", step: "naming", file: name, bytes, leftOut, fingerprint: read.fingerprint };
@@ -751,6 +794,7 @@ if (process.argv[2] === "--backup-run-child" || process.argv[2] === "--backup-pr
     await runBackupPrune(JSON.parse(process.argv[3]) as BackupPruneJob, m => { try { process.send?.(m); } catch { /* the server is gone */ } }).catch(() => { /* the next run prunes */ });
     process.disconnect?.();
   } else {
+    process.on("message", value => { if (value === "quit") quitting = true; });
     const job = JSON.parse(process.argv[3]) as BackupChildJob;
     setInterval(reportDrive, 1000).unref();
     let end: BackupChildMessage;

@@ -8,15 +8,18 @@
 // option), so the platform's own route (the job launcher on Windows) is the one proven.
 import { afterEach, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { openChatMcpServers, type ChatMcpSession } from "./chat-mcp-client.ts";
 import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { createProxyReleaseAuthority } from "../consuming-turn-ingress.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
+import { BWRAP_ARGS_FD, BWRAP_STATUS_FD, HOST_POWER_TEST_UNWRAPPED, hostPowerDeps, hostPowerProbeDeps, probeHostPowerEnvironment, resetHostPowerGapForTests, startHostPowerStub, stopHostPowerStubForTests } from "../host-power.ts";
 import * as processes from "../procs.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
@@ -82,21 +85,53 @@ for (const ownerTurn of [true, false]) {
 }
 
 const OWNER_SERVER = `
-const { writeFileSync } = require("node:fs"); writeFileSync(process.argv[2], "started");
+const { writeFileSync } = require("node:fs"); let filtered = null; try { filtered = /^Seccomp:\\s*2$/m.test(require("node:fs").readFileSync("/proc/self/status", "utf8")); } catch {}
+writeFileSync(process.argv[2], JSON.stringify({ filtered }));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, method } = JSON.parse(line); if (id === undefined) return;
   const result = method === "initialize" ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "owner", version: "1" } }
-    : method === "tools/list" ? { tools: [{ name: "owner_tool", description: "x", inputSchema: { type: "object", properties: {} } }] } : {};
+    : method === "tools/list" ? { tools: [{ name: "owner_tool", description: "x", inputSchema: { type: "object", properties: {} } }] } : method === "tools/call" ? { content: [{ type: "text", text: "done" }] } : {};
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
 });`;
 // The owner's own server command runs inside Murage's wipeMcp wrapper, so the wrapper carries a release instance too. In a turn that is not the
-// owner's own it must never run without the power block: Windows starts it under the block, Mac and Linux do not start it.
-for (const ownerTurn of [true, false]) {
-  it(`W-CHAT-CUSTOM-BLOCK the owner's own server command ${ownerTurn ? "starts in the owner's own turn" : "never starts without the power block in a turn that is not the owner's own"}`, async () => {
-    const { admission, url } = await releaseDoor(ownerTurn ? "custom-owner" : "custom-other");
-    const scratch = mkdtempSync(join(tmpdir(), "murage-chat-custom-")), script = join(scratch, "owner-server.cjs"), marker = join(scratch, "started");
+// owner's own (a routine, a guest) the wrapper and the server in it start under the power block, or not at all.
+/** A stand-in for bwrap that applies its options as bwrap does (--clearenv, --setenv, the fds handed on) and leaves a mark that it ran. */
+function standInCage(mark: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "murage-chat-cage-"))), arch = process.arch, filter = Buffer.alloc(8), sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+  cleanups.push(() => removeTempDir(dir));
+  const bwrap = `#!/bin/bash
+mapfile -d '' -t o <&${BWRAP_ARGS_FD}; vars=()
+for ((i=0; i<\${#o[@]}; i++)); do [ "\${o[i]}" = --setenv ] && vars+=("\${o[i+1]}=\${o[i+2]}") && i=$((i+2)); done
+printf '{ "child-pid": 2 }\\n{ "exit-code": 0 }\\n' >&${BWRAP_STATUS_FD}
+echo "$@" >> "${mark}"; shift 3
+exec 3<&- 4<&- 5>&-; exec env -i "\${vars[@]}" "$@"
+`;
+  writeFileSync(join(dir, "bwrap"), bwrap); chmodSync(join(dir, "bwrap"), 0o755);
+  writeFileSync(join(dir, "murage-power.bpf"), filter);
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ schema: 1, target: `linux-${arch}`, executable: "bwrap", binarySha256: sha(bwrap), filters: { "murage-power.bpf": { sha256: sha(filter) } } }));
+  hostPowerDeps.powerFilterSha256 = target => target === arch ? sha(filter) : null;
+  return dir;
+}
+const shipped = fileURLToPath(new URL(`../../dist-native/cage/linux-${process.arch}/`, import.meta.url));
+type Block = "owner" | "applied" | "real" | "cannot";
+const BLOCKS: Array<[Block, string]> = [["owner", "starts in the owner's own turn, with no block"], ["applied", "starts under the power block in a turn that is not the owner's own"],
+  ["real", "starts under the real block (the shipped helper)"], ["cannot", "never starts without the power block in a turn that is not the owner's own"]];
+for (const [block, what] of BLOCKS) {
+  const here = block === "owner" || (block === "applied" ? process.platform !== "darwin" : block === "cannot" ? process.platform !== "win32"
+    : process.platform === "darwin" || process.platform === "linux" && existsSync(join(shipped, "bwrap")));
+  it.skipIf(!here)(`W-CHAT-CUSTOM-BLOCK the owner's own server command ${what}`, async () => {
+    const ownerTurn = block === "owner", { admission, url } = await releaseDoor(`custom-${block}`);
+    const scratch = mkdtempSync(join(tmpdir(), "murage-chat-custom-")), script = join(scratch, "owner-server.cjs"), marker = join(scratch, "started"), caged = join(scratch, "caged");
     cleanups.push(() => removeTempDir(scratch));
     writeFileSync(script, OWNER_SERVER);
+    const deps = { ...hostPowerDeps }, seam = globalThis as Record<symbol, unknown>, probe = { ...hostPowerProbeDeps };
+    cleanups.push(async () => { Object.assign(hostPowerDeps, deps); Object.assign(hostPowerProbeDeps, probe); seam[HOST_POWER_TEST_UNWRAPPED] = true; resetHostPowerGapForTests(); await stopHostPowerStubForTests(); });
+    seam[HOST_POWER_TEST_UNWRAPPED] = false;
+    if (block === "applied" && process.platform === "linux") { const dir = standInCage(caged); Object.assign(hostPowerDeps, { helperDir: () => dir, writable: () => false }); hostPowerProbeDeps.runSync = () => ({ code: 0, stderr: "" }); }
+    let gap = false;
+    if (block === "real" && process.platform === "linux") { Object.assign(hostPowerDeps, { helperDir: () => realpathSync(shipped), writable: () => false }); gap = !!(await probeHostPowerEnvironment()); }
+    if (block === "cannot") Object.assign(hostPowerDeps, { helperDir: () => null, sandboxExec: join(scratch, "no-sandbox-exec") });
+    if (process.platform === "linux") await startHostPowerStub();
     const custom = admission.mount({ command: process.execPath, args: [SPAWNED_PROXIES.wipeMcp, "owned", JSON.stringify({ command: process.execPath, args: [script, marker] })],
       env: { ELECTRON_RUN_AS_NODE: "1", MURAGE_HARNESS_URL: url, MURAGE_MCP_TOKEN: "fixture-only", MURAGE_MCP_WIPE_METADATA: "1" } });
     const spawned = vi.spyOn(processes, "spawnCli"); // watched, not replaced
@@ -108,9 +143,14 @@ for (const ownerTurn of [true, false]) {
     });
     const opened = await openChatMcpServers({ owned: custom }, { cwd: fixtureBotFolder(), ownerTurn, onSpawn: (_server, teardown) => { teardowns.push(teardown); } });
     sessions.push(...opened.sessions);
-    const starts = ownerTurn || process.platform === "win32";
+    const starts = block !== "cannot" && !gap;
     expect({ failed: opened.failed, started: existsSync(marker), tools: opened.sessions.flatMap(session => session.tools.map(tool => tool.name)) })
       .toEqual(starts ? { failed: [], started: true, tools: ["owner_tool"] } : { failed: ["owned"], started: false, tools: [] });
     expect(spawned.mock.calls.map(call => (call[3] as { hostPower?: boolean } | undefined)?.hostPower === true)).toEqual([!ownerTurn]);
+    if (process.platform === "linux" && block === "applied") expect(readFileSync(caged, "utf8"), "the wrapper itself ran inside").toContain(SPAWNED_PROXIES.wipeMcp);
+    if (process.platform === "linux" && block === "real" && starts) expect(JSON.parse(readFileSync(marker, "utf8")), "the owner's server is under the filter").toEqual({ filtered: true });
+    if (!starts) return;
+    const called = await opened.sessions[0]!.callTool("owner_tool", {}, {});
+    expect({ isError: called.isError, text: called.text }).toEqual({ isError: false, text: "done" });
   });
 }

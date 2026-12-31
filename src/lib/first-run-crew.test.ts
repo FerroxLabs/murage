@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { FIRST_RUN_CREW_PROFILE, crewReading, enableFirstRunReview, installFirstRunCrew } from "./first-run-crew";
+import { FIRST_RUN_CREW_PROFILE, crewReading, enableFirstRunReview, firstRunReview, installFirstRunCrew } from "./first-run-crew";
 
 /**
  * "HELP ME RUN MY BUSINESS" HAS TO ACTUALLY INSTALL SOMETHING.
@@ -119,7 +119,7 @@ describe("switching the Monday review on", () => {
       { id: "other", name: "Something else", enabled: false },
       { id: "review-1", name: REVIEW, enabled: false },
     ]);
-    await expect(enableFirstRunReview(request, REVIEW)).resolves.toBeUndefined();
+    await expect(enableFirstRunReview(request, "review-1")).resolves.toBeUndefined();
     expect(calls.map((call) => `${call.method} ${call.path}`))
       .toEqual(["GET /api/routines", "PATCH /api/routines/review-1"]);
     expect(calls[1].body).toEqual({ enabled: true });
@@ -129,33 +129,38 @@ describe("switching the Monday review on", () => {
     // A 404 from the desktop gate, or an id the store does not hold, both
     // come back without an enabled routine. Saying "On" there is the bug.
     const { request } = routines([{ id: "review-1", name: REVIEW, enabled: false }], () => ({ routine: { enabled: false } }));
-    await expect(enableFirstRunReview(request, REVIEW)).rejects.toThrow(/did not switch on/i);
+    await expect(enableFirstRunReview(request, "review-1")).rejects.toThrow(/did not switch on/i);
   });
 
   it("does not swallow a refusal from the route", async () => {
     const { request } = routines([{ id: "review-1", name: REVIEW, enabled: false }], () => Object.assign(new Error("no such route"), { status: 404 }));
-    await expect(enableFirstRunReview(request, REVIEW)).rejects.toThrow(/no such route/);
+    await expect(enableFirstRunReview(request, "review-1")).rejects.toThrow(/no such route/);
   });
 
   it("says so rather than switching nothing on when the review is not here", async () => {
     const { calls, request } = routines([{ id: "other", name: "Something else", enabled: false }]);
-    await expect(enableFirstRunReview(request, REVIEW)).rejects.toThrow(/nothing to switch on/i);
+    await expect(enableFirstRunReview(request, "review-1")).rejects.toThrow(/nothing to switch on/i);
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
 
   it("leaves an already running review alone", async () => {
     const { calls, request } = routines([{ id: "review-1", name: REVIEW, enabled: true }]);
-    await expect(enableFirstRunReview(request, REVIEW)).resolves.toBeUndefined();
+    await expect(enableFirstRunReview(request, "review-1")).resolves.toBeUndefined();
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
 
-  it("switches on the row that was just written when two carry the name", async () => {
+  it("shows the row that was just written when two carry the name", () => {
+    const rows = [{ id: "review-old", name: REVIEW }, { id: "review-new", name: REVIEW }];
+    expect(firstRunReview(rows, REVIEW)?.id).toBe("review-new");
+  });
+
+  it("switches on the review it was shown, whatever else carries the name", async () => {
     const { calls, request } = routines([
       { id: "review-old", name: REVIEW, enabled: false },
       { id: "review-new", name: REVIEW, enabled: false },
     ]);
-    await enableFirstRunReview(request, REVIEW);
-    expect(calls[1].path).toBe("/api/routines/review-new");
+    await enableFirstRunReview(request, "review-old");
+    expect(calls[1].path).toBe("/api/routines/review-old");
   });
 
   // THE WIRING ITSELF. The handler lives inside a component and this suite
@@ -166,6 +171,6 @@ describe("switching the Monday review on", () => {
     expect(card, "the switch went back to setting a flag with nothing behind it")
       .not.toContain("onSwitchOn={() => setReviewTaken(true)}");
     expect(card).toContain("onSwitchOn={() => void switchOnReview()}");
-    expect(card).toContain("await enableFirstRunReview(api, name)");
+    expect(card).toContain("await enableFirstRunReview(api, review.id, { payer, schedule: review.schedule })");
   });
 });

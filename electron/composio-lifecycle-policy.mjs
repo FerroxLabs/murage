@@ -88,7 +88,7 @@ export function createTokenRejectionHandler({ getCredentials, markTakenOver, rem
       lastFailedAt = 0;
       return true;
     }
-    lastFailedAt = now();
+    lastFailedAt = lastResult?.reason === "cleanup_completed" ? 0 : now();
     return false;
   }
 

@@ -141,6 +141,41 @@ describe("Flux ends flux-image-fast on 2027-01-04", () => {
 });
 
 describe("pictures on an own OpenAI key", () => {
+  it.skipIf(process.platform === "win32")("booted before 2027-02-10: Settings tells the owner of a saved gpt-image-2 the day, the successor and its price, and the choice stays", async () => {
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const saved = process.env.MURAGE_DATA_DIR + '/config.json', shift = Date.parse('2026-12-30T12:00:00Z') - Date.now(), now = Date.now;
+      Date.now = () => now() + shift;
+      writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, 'utf8')), imageGen: { enabled: true, connectionId: 'openai', model: 'gpt-image-2' } }));
+    ` });
+    const secret = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
+    const call = async (method: string, path: string, body?: unknown) => (await fetch(`${fixture!.info.url}${path}`, { method, headers: { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    await call("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } });
+    const line = "OpenAI ends gpt-image-2 on 2027-02-10. Choose its successor gpt-image-2.6-flare here before then; it costs more at low quality and less at medium and high.";
+    expect(await call("GET", "/api/images/settings")).toMatchObject({ selected: { connectionId: "openai", model: "gpt-image-2" }, modelNotice: line });
+    expect((await call("POST", "/api/images/settings", { connectionId: "openai", model: "gpt-image-2.6-flare" })).modelNotice).toBeUndefined();
+  }, 120_000);
+  it.skipIf(process.platform === "win32")("booted before 2027-02-10: a saved Flux GPT Image 2 name is told the day too, and the choice stays", async () => {
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const saved = process.env.MURAGE_DATA_DIR + '/config.json', shift = Date.parse('2026-12-30T12:00:00Z') - Date.now(), now = Date.now;
+      Date.now = () => now() + shift;
+      writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, 'utf8')), flux: { apiKey: 'sk-flux-' + 'x'.repeat(32) }, imageGen: { enabled: true, connectionId: 'flux', model: 'flux-image-gpt2' } }));
+      const live = globalThis.fetch;
+      globalThis.fetch = async (input, init) => { const url = String(input instanceof Request ? input.url : input);
+        if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) return live(input, init);
+        return new Response(JSON.stringify({ data: [{ id: 'flux-image' }] }), { headers: { 'content-type': 'application/json' } }); };
+    ` });
+    const secret = (await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
+    const settings = await (await fetch(`${fixture.info.url}/api/images/settings`, { headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": secret } })).json();
+    expect(settings).toMatchObject({ selected: { connectionId: "flux", model: "flux-image-gpt2" }, modelNotice: "OpenAI ends the model behind GPT Image 2 on 2027-02-10. Choose another model here; its price may differ." });
+  }, 120_000);
+  it("from 2027-02-10 the refusal of gpt-image-2 says what its successor costs, and nothing is sent", async () => {
+    on("2027-02-10");
+    const f = images();
+    await expect(f.make("gpt-image-2")).rejects.toThrow("OpenAI has ended gpt-image-2, so nothing was sent: choose its successor gpt-image-2.6-flare in Settings → Images to go on; it costs more at low quality and less at medium and high.");
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
   it("the list offers no ended model, offers both current ones, and the default is one that lasts", async () => {
     on("2026-12-25");
     const catalog = await images().service.getCatalog("openai");

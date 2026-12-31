@@ -1,7 +1,8 @@
 import { parseExactCommandKey } from "../../shared/exact-command";
 import { PHONE_COPY } from "../../shared/phone-copy";
 import { approvalOutcome } from "../../shared/approval-outcome";
-import type { AnswerState } from "../../shared/card-answer";
+import { requestCardNow } from "@/lib/request-card";
+export { requestCardNow };
 // What a waiting request says, and how it is answered, from inside the Inbox.
 //
 // The Inbox projection (server/inbox.ts) deliberately carries no card text:
@@ -118,15 +119,6 @@ const buttonQuiet = `${button} border-hairline/60 bg-transparent text-ink hover:
 export async function readRequestCard(link: { threadId: string; messageId: string }, signal?: AbortSignal): Promise<OptionCardData | null> {
   try { return await requestCardNow(link, signal); } catch { return null; }
 }
-/** The same read, for who has to know "not there" (null) from "no answer" (it throws). */
-export async function requestCardNow(link: { threadId: string; messageId: string }, signal?: AbortSignal): Promise<(OptionCardData & { answerState?: AnswerState }) | null> {
-  try {
-    const thread = await api(`/api/threads/${link.threadId}/messages?around=${link.messageId}&limit=1`, { signal }) as { answerState?: AnswerState; messages?: { id: string; card?: OptionCardData }[] };
-    const card = thread.messages?.find(message => message.id === link.messageId)?.card;
-    return card?.requestId ? { ...card, answerState: thread.answerState } : null;
-  } catch (error) { if ((error as { status?: number } | null)?.status === 404) return null; throw error; }
-}
-
 export const ALLOW_ONCE_BODY: Readonly<Record<string, unknown>> = Object.freeze({ behavior: "allow" });
 export const DENY_BODY: Readonly<Record<string, unknown>> = Object.freeze({ behavior: "deny", message: "Denied by the user." });
 
@@ -271,7 +263,7 @@ export function useRequestAnswer(threadId: string, card: OptionCardData, botName
         botName,
         onDevicePrompt: hooks?.devicePrompt,
       },
-      { onSuccess: body => { answer = body as Record<string, unknown>; }, onError: (message, code) => {
+      { onReply: body => { answer = body as Record<string, unknown>; }, onError: (message, code) => {
         failed = true;
         if (code === "delivery_failed_terminal" && (!hooks || hooks.live())) setClosed(true);
         failure = code === "cancelled" ? "" : message || "This answer could not be sent. Open the request instead.";

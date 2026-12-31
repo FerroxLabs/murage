@@ -13,11 +13,17 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
-import type { HumanPrincipal } from "../human-principals.ts";
-import { ensureScope, legacyRecallScopes, personReadableScopes, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
+import { OWNER, threadHumanPrincipal, type HumanPrincipal } from "../human-principals.ts";
+import { InternalCapabilities } from "../internal-capabilities.ts";
+import { setExecutionStore } from "../execution-audience.ts";
+import { Store } from "../store.ts";
+import { ensureScope, legacyRecallScopes, memoryAccess, personReadableScopes, recallThreads, recallThreadsAvailable, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
 import { ConstructionBudget } from "./recall-construction.ts";
 import { recallMembershipSteps } from "./recall-membership.ts";
+import { computeRecallScopes, recallScopesHave } from "./oneindex.ts";
+import { refreshRecallBearing, startRecallBearing } from "./recall-bearing.ts";
+import { RecallViewLost } from "./recall-recovery.ts";
 // the 1.0.24 build slice (recall-view.ts, deleted with the per-thread view in 1.0.25): the walk is stepped in slices of this size
 const RECALL_BUILD_SLICE = 256;
 
@@ -60,6 +66,121 @@ const scopeOwnerIndex = () => !!database().prepare("SELECT 1 FROM sqlite_schema 
 /** A file whose memory_scopes_owner is not built yet (schema.ts ensureScopeOwnerIndex makes it after listen): the person scopes are walked. */
 const withoutScopeOwnerIndex = () => { database().exec("DROP INDEX IF EXISTS memory_scopes_owner"); expect(scopeOwnerIndex()).toBe(false); };
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
+
+it("H278 E: indexed room and direct construction agree with the walk across 200 rosters", async () => {
+  const store = new Store(() => ({ instanceId: "fixture", model: "fixture" }));
+  const reader = store.createBot({ name: "Reader" }, { seedMessages: false });
+  const other = store.createBot({ name: "Neighbor" }, { seedMessages: false });
+  const room = store.createGroup("Reader room", [reader.id]);
+  const neighbor = store.createGroup("Neighbor room", [other.id]);
+  const shared = "fixture-shared";
+  const excluded = "fixture-excluded";
+  const homeTask = reader.tasks![0]!;
+  const roomTask = room.tasks![0]!;
+  const strangerTask = neighbor.tasks![0]!;
+  const db = database();
+  let revision = store.memoryRosterRevision;
+  vi.spyOn(store, "memoryRosterRevision", "get").mockImplementation(() => revision);
+  const build = (world: MemoryRoster, threadId: string, humanPrincipal: HumanPrincipal) => {
+    const steps = recallMembershipSteps(db, { botId: reader.id, threadId, humanPrincipal, notOwnerAudience: false }, world);
+    for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value;
+  };
+  const walk: MemoryRoster = {
+    bots: store.bots, groups: store.groups,
+    get memoryRosterRevision() { return revision; },
+    threadHolder(threadId) {
+      const bots = store.bots.filter(bot => bot.threadId === threadId || bot.tasks?.some(task => task.threadId === threadId));
+      const groups = store.groups.filter(group => group.threadId === threadId || group.tasks?.some(task => task.threadId === threadId));
+      if (bots.length + groups.length > 1) return { kind: "alias", id: "" };
+      if (bots.length) return { kind: "bot", id: bots[0]!.id };
+      return groups.length ? { kind: "group", id: groups[0]!.id } : null;
+    },
+  };
+  const partitionWalk = Object.create(store, { groupByThread: { value: undefined } }) as Store;
+  setExecutionStore(store);
+  setMemoryMode("active");
+  try {
+    for (const id of [reader.threadId, other.threadId, room.threadId, neighbor.threadId, shared, excluded]) ensureScope("conversation", id);
+    for (const principal of [person, stranger]) {
+      const intent = { id: principal.bindingId, personId: principal.personId, revision: principal.revision, active: true,
+        origin: { platform: "whatsapp", connectionId: "fixture", authorityId: "fixture", userId: principal.personId } };
+      insert(principal.bindingId, ensureScope("preferences", "person:" + principal.personId), "human-binding", principal.bindingId, "granted", JSON.stringify(intent));
+    }
+    bindThread(shared, person);
+    bindThread(neighbor.threadId, stranger);
+    insert("fixture-room-grant", ensureScope("room", neighbor.id), "person", person.personId);
+    insert("memory-owner-settings", ensureScope("workspace", "fixture"), "system", "fixture", "granted", JSON.stringify({ excludedThreadIds: [excluded] }));
+    room.channelProject = { goal: "Fixture", status: "active", startedAt: 1, updatedAt: 1 };
+    const conversation = db.prepare("SELECT id,owner_key FROM memory_scopes WHERE kind='conversation'").all();
+    const note = db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','Fixture note','owner-statement','active',1,1,NULL,NULL,1)");
+    reconcileMemoryRoster(store);
+    await startRecallBearing(db, store);
+    // Mount outcomes compared per memory state: admitted with threads (true), admitted without (false), or a refusal on both sides.
+    const outcomes = new Map<string, number>();
+    for (const allBearing of [false, true]) {
+      if (allBearing) {
+        for (const { id } of conversation) note.run("fixture-" + String(id), id);
+        refreshRecallBearing(db, store);
+        await startRecallBearing(db, store);
+      }
+      for (let variant = 0; variant < 200; variant++) {
+        revision++;
+        reader.tasks = [homeTask, { ...homeTask, threadId: excluded, ...(variant & 64 ? { channelProjectDesk: { groupId: room.id } } : {}) }, { ...homeTask, threadId: shared, ...(variant & 1 ? { channelProjectDesk: { groupId: room.id } } : {}) }];
+        other.tasks = variant & 2 ? [{ ...homeTask, threadId: shared }] : [];
+        room.tasks = variant & 4 ? [roomTask, { ...roomTask, threadId: shared }, { ...roomTask, threadId: shared }] : [roomTask];
+        neighbor.tasks = variant & 8 ? [strangerTask, { ...strangerTask, threadId: shared }] : [strangerTask];
+        room.memberIds = variant & 16 ? [other.id] : [reader.id];
+        reader.partitionedAt = variant & 32 ? 1 : undefined;
+        reader.tasks = reader.tasks.map((task, i) => i === 1 && (variant & 128) && !task.channelProjectDesk
+          ? { ...task, sharedWork: { teamId: "fixture-team", createdAt: 1 } } : task);
+        room.section = variant & 64 ? "Fixture project" : undefined;
+        neighbor.dm = variant & 64 ? true : undefined;
+        if (variant & 128) room.memberIds.push(other.id);
+        const principal = [OWNER, person, stranger][variant % 3]!;
+        for (const threadId of [variant & 4 ? shared : room.threadId, reader.threadId, excluded]) {
+          setExecutionStore(partitionWalk);
+          const { threadRecall: _threadRecall, late: _late, ...expected } = build(walk, threadId, principal);
+          setExecutionStore(store);
+          const binding = { botId: reader.id, threadId, humanPrincipal: principal, notOwnerAudience: false };
+          const {late: _lateRule, ...actual} = computeRecallScopes(db, binding, store);
+          const always = new Set([threadId, reader.threadId, room.threadId, neighbor.threadId]);
+          const omitted = new Set(conversation.filter(row => !always.has(String(row.owner_key))).map(row => String(row.id)));
+          expect(actual, "scope list in roster " + variant).toEqual({
+            ...expected, scopes: allBearing ? expected.scopes : expected.scopes.filter(scope => !omitted.has(scope)),
+          });
+          const partial = computeRecallScopes(db, binding, store);
+          for (const { id } of conversation) expect(recallScopesHave(partial, String(id)), "held conversation reach in roster " + variant).toBe(expected.scopes.includes(String(id)));
+        }
+        for (const bot of store.bots) for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map(task => task.threadId)])) {
+          const registry = new InternalCapabilities();
+          const humanPrincipal = threadHumanPrincipal(threadId);
+          registry.begin(bot.id, threadId, "fixture-generation", humanPrincipal);
+          try {
+            const token = registry.mint({ botId: bot.id, threadId, generation: "fixture-generation", depth: 0, kind: "memory", skillAuthoring: false, humanPrincipal });
+            const claim = registry.resolve("Bearer " + token)!;
+            const mount = (world: MemoryRoster, available: typeof recallThreadsAvailable) => {
+              try { return available(memoryAccess(registry, claim, () => world)); }
+              catch (error) {
+                if (error instanceof RecallViewLost || error instanceof Error && error.message === "MEMORY_UNAUTHORIZED") return error.message;
+                throw error;
+              }
+            };
+            setExecutionStore(partitionWalk);
+            const expected = mount(walk, access => recallThreads(access).length > 0);
+            setExecutionStore(store);
+            expect(mount(store, recallThreadsAvailable), "DR-mount-E roster " + variant).toBe(expected);
+            outcomes.set(allBearing + ":" + String(expected), (outcomes.get(allBearing + ":" + String(expected)) ?? 0) + 1);
+          } finally { registry.revokeAll(); }
+        }
+      }
+    }
+    console.log("H278-DR-mount-E outcomes", JSON.stringify(Object.fromEntries(outcomes)));
+    for (const allBearing of [false, true]) expect(outcomes.get(allBearing + ":true") ?? 0, "DR-mount-E compares admitted mounts that hold threads").toBeGreaterThan(0);
+  } finally {
+    setExecutionStore(undefined);
+    store.stopSeqStamps();
+  }
+});
 
 /** The person's own world: the view's thread bound to them, a lineage-only thread of theirs outside the roster, a room grant, plus the
  * near misses (another person's thread, a bot-kind grant, a revoked grant, a personId of another JSON type). */

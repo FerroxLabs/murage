@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+export const PROJECT_CONVERSATION_LIMIT = { steps: 12, minutes: 60 } as const;
+
+export function conversationCapped(mode: string, goalState?: string) {
+  return mode === "conversation" && (!goalState || ["done", "stopped", "failed", "draft"].includes(goalState));
+}
+
 /**
  * A channel that has been given a purpose.
  *

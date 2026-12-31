@@ -67,8 +67,8 @@ const caseFoldingScratch = (() => {
 const staged = it.skipIf(!caseFoldingScratch);
 
 /** The default Windows layout: the data folder and the backup folder side by side. */
-function fixture() {
-  const original = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-win-pins-")));
+function fixture(parent = tmpdir()) {
+  const original = realpathSync.native(mkdtempSync(join(parent, "murage-win-pins-")));
   const home = join(dirname(original), original.slice(dirname(original).length + 1).toLowerCase());
   if (original !== home) renameSync(original, home); roots.push(home);
   const data = join(home, ".murage"); mkdirSync(data);
@@ -164,4 +164,24 @@ staged("a helper that can't make its private folder in the backup folder is name
       { toolDiagnostic: { tool: "murage-backup-age", toolStep: "release", exitCode: 72 }, helperClosed: true });
   });
   expect((await writeEncryptedInstallationBackup(f.data, f.archive, options).catch(error => error)).code).toBe("AGE_PROCESS_FAILED");
+});
+
+it("Windows refuses a real overrun at the staged file",async()=>{
+  const f=fixture((globalThis as Record<symbol,string>)[Symbol.for("murage.test.osTmpdir")]),file=join(f.data,"workspaces","work.bin");
+  mkdirSync(dirname(file));
+  writeFileSync(file,"");
+  fs.truncateSync(file,21*1024**3);
+  // Keep the simulated Windows work directory addressable on a case-sensitive disk.
+  const make=fs.mkdtempSync;
+  const spy=vi.spyOn(fs,"mkdtempSync").mockImplementation(((prefix:string)=>{
+    const dir=make(prefix);
+    if(caseFoldingScratch || !prefix.includes(".murage-backup-work") || dir===dir.toLowerCase())return dir;
+    realRename(dir,dir.toLowerCase());
+    return dir.toLowerCase();
+  }) as typeof make);
+  syncBuiltinESMExports();
+  const failure=await writeEncryptedInstallationBackup(f.data,f.archive,options).catch(error=>error)
+    .finally(()=>{spy.mockRestore();syncBuiltinESMExports();});
+  expect(failure).toMatchObject({code:"BACKUP_WINDOWS_SIZE_LIMIT",path:"workspaces/work.bin"});
+  expect(existsSync(f.archive)).toBe(false);
 });

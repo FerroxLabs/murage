@@ -123,7 +123,7 @@ process.exitCode=failed?1:0;
   expect(legacy.testResults).toEqual([{name:join(root,'server/redact-sink-boundaries.test.ts'),assertionResults:[{fullName:'redact-callsite.inventory',status:'failed',failureMessages:[expect.stringContaining('AssertionError: Sink '+(scenario==='other-sink'?'server/memory/record-write.ts':'server/engine-reply-check.ts'))]}]}]);
   const preload=join(root,'fixture-host.mjs');
   writeFileSync(preload,`import {registerHooks} from 'node:module';
-registerHooks({resolve(name,context,next){return name==='node:os'&&context.parentURL!=='fixture:os'?{url:'fixture:os',shortCircuit:true}:next(name,context);},load(url,context,next){return url==='fixture:os'?{format:'module',shortCircuit:true,source:'export * from "node:os";export const loadavg=()=>[0,0,0];export const tmpdir=()=>${JSON.stringify(tmpdir())};'}:next(url,context);}});`);
+registerHooks({resolve(name,context,next){return name==='node:os'&&context.parentURL!=='fixture:os'?{url:'fixture:os',shortCircuit:true}:next(name,context);},load(url,context,next){return url==='fixture:os'?{format:'module',shortCircuit:true,source:'export * from "node:os";export const loadavg=()=>[0,0,0];'}:next(url,context);}});`);
   const run=spawnSync(process.execPath,['--import',pathToFileURL(preload).href,'server/testing/tafix-r4b-mutants.mjs','10',out],{cwd:root,env:{...process.env,TEST_TRUTH_MUTANT_REPORT:'',CI:'1',TAFIX_SCENARIO:scenario},encoding:'utf8',timeout:120000,maxBuffer:4*1024**2});
   expect(run.error).toBeUndefined();
   const verdicts=Object.fromEntries([...run.stdout.matchAll(/^(R4B-10-[a-z-]+): (KILLED|NOT CERTIFIED)/gm)].map(match=>[match[1],match[2]==='KILLED']));

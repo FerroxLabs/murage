@@ -6,7 +6,7 @@
 // write that then fails would lose the unread for good (the retry finds the card, sees no change, marks nothing). Unread first: a failure leaves no card
 // and the retry does both.
 import { routineRunCard, type RoutineRun } from "./routines.ts";
-import { routineRunFallbackText, statusOnlyCard } from "./routine-delivery.ts";
+import { routineCardContent, statusOnlyCard } from "./routine-delivery.ts";
 import type { Message } from "./store.ts";
 
 export const ROUTINE_UNREAD_STATUSES: readonly RoutineRun["status"][] = ["waiting", "needs-you", "completed", "failed", "missed"];
@@ -17,6 +17,7 @@ export interface RoutineCardSource {
   group?: { id: string };
 }
 export interface RoutineCardDeps {
+  profileSubject?: string;
   /** The card written after the run was made: the rows since then, never the thread. */
   newestSince(threadId: string, at: number, test: (message: Message) => boolean): Message | undefined;
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): unknown;
@@ -32,19 +33,19 @@ export interface RoutineCardDeps {
 /** Upsert the run's one card in its source chat; replaying a transition (restart recovery included) patches the card instead of adding another. */
 export function writeRoutineRunCard(run: RoutineRun, source: RoutineCardSource, deps: RoutineCardDeps): string {
   const card = deps.fullReport(run, source.threadId) ? routineRunCard(run) : statusOnlyCard(routineRunCard(run));
-  const text = routineRunFallbackText(card);
+  const content = routineCardContent(run, card, deps.profileSubject);
   const existing = deps.newestSince(source.threadId, Math.max(0, run.createdAt - 60_000), (message) => message.kind === "routine.run" && message.routineRun?.runId === run.id);
   const statusChanged = existing?.routineRun?.status !== run.status;
   // Merely queueing/running is ambient progress; attention and terminal states become unread in the conversation where the user asked for them.
   // THAT conversation, not the bot: patchBot's unread reaches a task only when the bot has one (upstream b34ac3ba6).
-  if (statusChanged && ROUTINE_UNREAD_STATUSES.includes(run.status)) {
+  if (statusChanged && run.outcome !== "nothing-new" && ROUTINE_UNREAD_STATUSES.includes(run.status)) {
     if (source.group) deps.patchGroup(source.group.id, { unread: true });
     else deps.patchTask(source.bot.id, source.threadId, { unread: true });
   }
   if (existing) {
-    deps.patchMessage(source.threadId, existing.id, { text, routineRun: card });
+    deps.patchMessage(source.threadId, existing.id, content);
   } else {
-    const message: Omit<Message, "id" | "at"> = { role: "bot", kind: "routine.run", text, routineRun: card };
+    const message: Omit<Message, "id" | "at"> = { role: "bot", kind: "routine.run", ...content };
     if (source.group) message.from = { botId: source.bot.id, name: source.bot.name, color: source.bot.color };
     deps.appendMessage(source.threadId, message);
   }

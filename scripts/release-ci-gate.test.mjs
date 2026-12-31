@@ -282,7 +282,7 @@ describe("a waiver covers only the tests its classes name", () => {
     const jobs = [
       custody,
       { name: "Vitest shard 4/60 (windows-latest)", conclusion: "failure", failedTests: failedTestsInLog(LOG) },
-      { name: "extended (non-blocking) 1/5 (Ubuntu)", conclusion: "failure", failedTests: ["server/flaky.test.ts"] },
+      { name: "extended (non-blocking) 1/25 (Ubuntu)", conclusion: "failure", failedTests: ["server/flaky.test.ts"] },
       { name: "required CI completion", conclusion: "failure", failedTests: [] },
       { name: "Vitest shard 1/60 (windows-latest)", conclusion: "success", failedTests: [] },
     ];

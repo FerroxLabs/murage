@@ -133,6 +133,7 @@ describe("H80: an engine cancel withdraws the card waiting on the owner", () => 
     await expect.poll(async () => (await messagesOf(bot.threadId)).find(message => message.id === held.id)?.card?.answered, { timeout: 5_000 }).toBe("Cancelled").catch(() => { /* asserted below with its message */ });
     const withdrawn = (await messagesOf(bot.threadId)).find(message => message.id === held.id)?.card;
     expect({ answered: withdrawn?.answered, dismissed: withdrawn?.dismissed }, "the withdrawn card closed unanswered, out of Needs you").toEqual({ answered: "Cancelled", dismissed: true });
+    expect(withdrawn).toMatchObject({ settledOutcome: "closed" });
     const late = await desktopApi("POST", `/api/bots/${bot.id}/respond`, { requestHandle: held.card!.requestHandle, action: "allow" });
     const after = (await messagesOf(bot.threadId)).find(message => message.id === held.id)?.card?.answered;
     expect({ took: late.status === 200, answered: after }, "an Allow on the withdrawn card records no approval").toEqual({ took: false, answered: "Cancelled" });
@@ -174,6 +175,7 @@ describe("H80: an engine cancel withdraws the card waiting on the owner", () => 
     await expect.poll(async () => (await heldCard())?.expired, { timeout: 5_000 }).toBe(true).catch(() => { /* asserted below with its message */ });
     const withdrawn = await heldCard();
     expect({ answered: withdrawn?.answered, expired: withdrawn?.expired }, "the withdrawn question expired unanswered").toEqual({ answered: "expired", expired: true });
+    expect(withdrawn).toMatchObject({ settledOutcome: "expired" });
     const late = await desktopApi("POST", `/api/bots/${bot.id}/respond`, { requestHandle: held.card!.requestHandle, action: "answer", answers: ANSWERS });
     expect({ took: late.status === 200, answered: (await heldCard())?.answered }, "a late answer on the withdrawn question records nothing").toEqual({ took: false, answered: "expired" });
     const needsYou = async () => { const now = await attentionCounts(); return { holds: now.holds, waits: now.waits }; };

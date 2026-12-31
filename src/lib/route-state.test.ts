@@ -28,10 +28,21 @@ describe("routeState, the nine states in the locked order", () => {
     expect(r).toMatchObject({ state: "off", selectable: false, tone: "muted", line: "Off. Turn it on to use Claude again." });
     expect(r.fix).toMatchObject({ action: "turnOn", label: "Turn on", name: "Turn on Claude" });
   });
+  it("an unanswered Codex check offers no install or repair", () => {
+    const status = rs(engine({ driverKind: "codex", displayName: "Codex",
+      snapshot: { state: "unavailable", authenticated: undefined, authUnverified: true } }));
+    expect(status).toMatchObject({ state: "checking", fix: null, line: expect.stringMatching(/could.*check.*Codex/i) });
+  });
   it("Install: unavailable without a repair, blocked, with Install", () => {
     const r = rs(engine({ snapshot: { state: "unavailable" } }));
     expect(r).toMatchObject({ state: "install", selectable: false, tone: "blocked", line: "Claude is not installed on this computer." });
     expect(r.fix?.action).toBe("install");
+  });
+  it("MiniMax without credentials needs its own key even if Models has another connection", () => {
+    const instance = engine({ driverKind: "minimax", displayName: "MiniMax", snapshot: { state: "unavailable", authenticated: false } });
+    for (const connection of [null, { kind: "key" } as const]) {
+      expect(rs(instance, connection)).toMatchObject({ state: "noKey", selectable: false });
+    }
   });
   it("Repair: setupAction repair wins over the unavailable reading", () => {
     const r = rs(engine({ snapshot: { state: "unavailable", setupAction: "repair" } }));

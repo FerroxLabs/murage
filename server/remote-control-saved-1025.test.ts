@@ -317,7 +317,12 @@ it("S-LIMIT-RETRY: the old limit attempt is not activity, and the retry that wor
   dm(nextUpdate++, "LEGACY_LIMIT_ATTEMPT finish the summary");
   const limitRun = async () => (await runsFor("LEGACY_LIMIT_ATTEMPT"))[0] as RoutineRun;
   await until("the provider refused before work and the run was queued", async () => (await limitRun())?.limitWait !== undefined);
-  const waited = await limitRun();
+  const attempt = await limitRun();
+  expect(attempt.cost).toBeUndefined();
+  const replied = await replyRun();
+  expect(replied.output).toBe(PLAIN_OFF);
+  // Seed the older journal's cost from a completed turn.
+  const waited = { ...attempt, cost: replied.cost };
   expect(waited).toMatchObject({ status: "queued", channelTurnId: expect.any(String) });
   expect(waited.startedAt).toBeUndefined();
   expect(waited.cost).not.toBeUndefined();
@@ -338,8 +343,6 @@ it("S-LIMIT-RETRY: the old limit attempt is not activity, and the retry that wor
   if (!file) throw new Error(`no journal file holds ${waited.id}`);
   const finishedAt = Date.now();
   const refused: RoutineRun = { ...waited, status: "completed", startedAt: finishedAt - 1, finishedAt, output: PLAIN_OFF };
-  const replied = await replyRun();
-  expect(replied.output).toBe(PLAIN_OFF);
   const retryReply = { ...replied, id: `${ran.id}-limit-retry-reply`, limitWait: waited.limitWait };
   const tool = await toolRun();
   const retryTool = { ...tool, id: `${ran.id}-limit-retry-tool`, limitWait: waited.limitWait };

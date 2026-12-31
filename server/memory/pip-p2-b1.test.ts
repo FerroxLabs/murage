@@ -179,7 +179,9 @@ describe("PIP kind list", () => {
       // +2 1.0.4 learn about me (rememberMemory): in the owner's preferences scope, a point lookup of the ledger-derived record id
       // (existence only), and the duplicate check, which names kind='fact' (the only kind it writes) and returns an id and version, no text
       // authority.ts +2: every read audited, 17 ADMIN-POINT, 1 EXCLUDES-PIP, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
-      "memory/authority.ts": 19, "memory/automatic-learning.ts": 2, "memory/bring-in.ts": 2,
+      // Two active alias checks by id and version. Recall bearing reads only anchor, tail and scope metadata.
+      "memory/recall-bearing.ts": 3,
+      "memory/authority.ts": 21, "memory/automatic-learning.ts": 2, "memory/bring-in.ts": 2,
       // -2: bundle hydration, memory_get and every search path read through readableMemoryRecord (readable.ts: one point
       // lookup per read mode, PIP kinds refused for the bot's own tools)
       // revoke-bounded r3: capture.ts's bot deletion no longer lists the bot's records (its durable job's scope phase reads them in
@@ -198,7 +200,8 @@ describe("PIP kind list", () => {
       // consolidate.ts +1: every read audited, 3 ADMIN-POINT, 1 EXCLUDES-PIP, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
       // forget.ts +6: every read audited, 9 ADMIN-POINT (I15-AUDIT q1026-gg3 r6)
       // import.ts +6: every read audited, 6 ADMIN-POINT, 1 NAMES-KINDS (I15-AUDIT q1026-gg3 r6)
-      "memory/consolidate.ts": 5, "memory/eligibility.ts": 3, "memory/evolution-forgetting.ts": 2, "memory/forget.ts": 9, "memory/identity.ts": 8, "memory/import.ts": 7, "memory/index-reader.ts": 1,
+      // Two more point checks of a staged candidate and its evidence by id and version.
+      "memory/consolidate.ts": 7, "memory/eligibility.ts": 3, "memory/evolution-forgetting.ts": 2, "memory/forget.ts": 9, "memory/identity.ts": 8, "memory/import.ts": 7, "memory/index-reader.ts": 1,
       // +3 MEM-QUEUED-LEARNING-FENCE (r1 H1): the send gate re-checks each held `current` row by id and version (state, latest
       // version, and the text only to compare its digest under the write lock); point lookups; nothing read goes to a model or the owner
       "memory/learning-send.ts": 3,

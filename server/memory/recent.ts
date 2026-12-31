@@ -1,4 +1,4 @@
-import { pendingViewPage, recentViewPage, viewRecordText, RecallWorkBudget } from './recall-view-index.ts';
+import { pendingViewPage, recentViewPage, viewTextReader, RecallWorkBudget } from './recall-view-index.ts';
 import { scopeSetOf, type RecentCut } from './oneindex.ts';
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_BUSY_MS, database, DatabaseBusyError, isDatabaseBusy, withBusyBudget } from "../database.ts";
@@ -11,17 +11,30 @@ import { isPipKind, PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
 import type { IndexHit } from "./index.ts";
 import { byScore } from "./ref-order.ts";
 
+type RecentTurn = { messageIds?: readonly string[]; replyId?: string };
+
 /** A small authorized catch-up uses the same durable leases as the worker.
  * At most two 64KiB source chunks; no synthesis/model work on this path.
  *
  * This WRITES (a claim, the records and a checkpoint), so it is not part of recall: searchMemory and bundle
  * assembly perform no writes at all (PROPOSAL-v2 10.1, AUDIT B1). The turn calls catchUpRecentMemory once,
  * before recall starts, so a message written a moment ago is still found while the worker is behind. */
-export function materializeRecentMemory(access: MemoryAccess, signal?: AbortSignal, onCompleted?: (jobId:string)=>void, exclude?: { messageIds?: readonly string[]; withinMs?: number }) {
+export function materializeRecentMemory(access: MemoryAccess, signal?: AbortSignal, onCompleted?: (jobId:string)=>void, turn?: RecentTurn & { withinMs?: number }) {
   const owner=`recall-${randomUUID()}`,start=performance.now();let completed=0;
   for(let n=0;n<2&&performance.now()-start<25;n++){
     signal?.throwIfAborted();assertMemoryAccess(access);
-    const work=claimMemoryJob(owner,Date.now(),access.view,{...exclude?.messageIds?.length?{exclude:{threadId:access.threadId,messageIds:exclude.messageIds}}:{},...exclude?.withinMs!==undefined?{recentWithinMs:exclude.withinMs}:{}});
+    // The last reply can still be in the helper. Finish it within this turn's two slices, before other recent work.
+    const reply = turn?.replyId ? {threadId: access.threadId, messageId: turn.replyId} : undefined;
+    const job = reply && database().prepare(`SELECT j.id FROM memory_sources s JOIN memory_jobs j
+      ON j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.stage_version='1'
+      WHERE s.id=? AND s.state='active' AND j.status IN ('pending','partial','leased')`)
+      .get(`message:${reply.threadId}:${reply.messageId}`);
+    // A room only needs the reply. Direct turns also catch up the reader's scopes, excluding the current prompt.
+    if (!job && reply && !turn?.messageIds) break;
+    const exclude = turn?.messageIds?.length ? {threadId: access.threadId, messageIds: turn.messageIds} : undefined;
+    const work = claimMemoryJob(owner, Date.now(), access.view, {
+      recentWithinMs: turn?.withinMs, ...(job ? { jobId: String(job.id), reply, busyMs: 0 } : { exclude }),
+    });
     if(!work)break;
     const result=captureWork(work);
     signal?.throwIfAborted();assertMemoryAccess(access,work.scopeId);
@@ -35,6 +48,8 @@ export function materializeRecentMemory(access: MemoryAccess, signal?: AbortSign
   }
   return completed;
 }
+
+const recentCheck=(db:ReturnType<typeof database>)=>db.prepare(`SELECT r.kind,r.state,EXISTS(SELECT 1 FROM memory_projection_receipts p WHERE p.record_id=r.id AND p.record_version=r.version AND p.lexical_status='indexed') AS indexed FROM memory_records r WHERE r.id=? AND r.version=? AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}`);
 
 /** Bounded fallback, not an alternate full archive search. Reads at most the
  * newest RECENT_VISIT_ROWS rows of the table, keeps the newest 256 that are not
@@ -52,15 +67,31 @@ export function recentMemoryHits(query:string,access:MemoryAccess,budget=new Rec
   assertMemoryAccess(access);
   const terms=keywordTerms(query);if(!terms.length)return [];
   const db=database(),rows=recentViewPage(db,access.view,Number.MAX_SAFE_INTEGER,RECENT_VISIT_ROWS,budget),matches:IndexHit[]=[];
+  const check=recentCheck(db),readText=viewTextReader(db,budget);
   let texts=0;
   for(const ref of rows) {
     if(texts>=RECENT_TEXT_ROWS)break;
-    const row=db.prepare(`SELECT r.kind,r.state,EXISTS(SELECT 1 FROM memory_projection_receipts p WHERE p.record_id=r.id AND p.record_version=r.version AND p.lexical_status='indexed') AS indexed FROM memory_records r WHERE r.id=? AND r.version=? AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}`).get(ref.id,ref.version);
+    const row=check.get(ref.id,ref.version);
     if(!row || row.state!=='active' || Number(row.indexed) || isPipKind(String(row.kind)))continue;
-    const text=viewRecordText(db,ref,budget);if(text===null)break;texts++;
+    const text=readText(ref);if(text===null)break;texts++;
     matches.push(...keywordScore([{...ref,text}],terms));
   }
   return matches.sort(byScore);
+}
+
+// Keep the page order and check the cumulative byte cost before loading any payload past the allowance.
+// A pending page already selected its receipts. Only the recent window excludes indexed versions.
+function keywordPage(db:ReturnType<typeof database>,recent:boolean) {
+  return db.prepare(`WITH sizes AS (
+    SELECT j.key AS pos,r.rowid AS rid,octet_length(r.text) AS n
+    FROM json_each(?1) j CROSS JOIN memory_records r
+    WHERE r.id=json_extract(j.value,'$.id') AND r.version=json_extract(j.value,'$.version')
+      ${recent?"AND NOT EXISTS(SELECT 1 FROM memory_projection_receipts p WHERE p.record_id=r.id AND p.record_version=r.version AND p.lexical_status='indexed')":""}
+      AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}
+    ORDER BY j.key LIMIT ?2
+  )
+  SELECT pos,n,CASE WHEN sum(n) OVER (ORDER BY pos)<=?3 THEN (SELECT text FROM memory_records WHERE rowid=rid) END AS text
+  FROM sizes ORDER BY pos`);
 }
 
 /** Producer owner: recall-scope (admitted references and authority).
@@ -71,6 +102,7 @@ export async function recentMemoryHitsSliced(query:string,access:MemoryAccess,op
   options.signal?.throwIfAborted();assertMemoryAccess(access);
   const terms=keywordTerms(query);if(!terms.length)return {hits:[],complete:true};
   const db=database(),budget=options.workBudget??new RecallWorkBudget(),hits:IndexHit[]=[];
+  const current=keywordPage(db,true);
   let before=Number.MAX_SAFE_INTEGER,visited=0,texts=0;
   // one cut object for the whole walk: each page continues from the rows the last one read and charged (oneindex.ts RecentCut)
   const cut:RecentCut={};
@@ -83,15 +115,16 @@ export async function recentMemoryHitsSliced(query:string,access:MemoryAccess,op
     if(performance.now()>=options.deadlineAt || budget.remaining===0)return finish(false);
     const limit=Math.min(RECENT_VIEW_SLICE,RECENT_VISIT_ROWS-visited,budget.remaining);
     const rows=recentViewPage(db,access.view,before,limit,budget,cut);visited+=rows.length;
-    for(const ref of rows){
+    let cutShort=false;
+    for(const row of current.iterate(JSON.stringify(rows),RECENT_TEXT_ROWS-texts,budget.byteRemaining)){
+      const charged=budget.text(Number(row.n));
       options.signal?.throwIfAborted();
-      if(performance.now()>=options.deadlineAt)return finish(false);
-      const row=db.prepare(`SELECT r.kind,r.state,EXISTS(SELECT 1 FROM memory_projection_receipts p WHERE p.record_id=r.id AND p.record_version=r.version AND p.lexical_status='indexed') AS indexed FROM memory_records r WHERE r.id=? AND r.version=? AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}`).get(ref.id,ref.version);
-      if(!row || row.state!=='active' || Number(row.indexed) || isPipKind(String(row.kind)))continue;
-      const text=viewRecordText(db,ref,budget);if(text===null)return finish(false);texts++;
-      hits.push(...keywordScore([{...ref,text}],terms));
-      if(texts>=RECENT_TEXT_ROWS)return finish(false);
+      if(!charged || performance.now()>=options.deadlineAt){cutShort=true;break;}
+      const ref=rows[Number(row.pos)];
+      hits.push(...keywordScore([{...ref,text:row.text}],terms));
+      if(++texts>=RECENT_TEXT_ROWS){cutShort=true;break;}
     }
+    if(cutShort)return finish(false);
     // MAIN-RULING 2026-11-26T22:06Z (a): a page the raw budget ended (cut) is short without being the end of the reader's records
     if(cut.before!==undefined)return finish(false);
     if(rows.length<limit)return finish(true);
@@ -115,18 +148,20 @@ export async function pendingMemoryHitsSliced(query:string,access:MemoryAccess,o
     options.signal?.throwIfAborted();assertMemoryAccess(access);
     return {hits:hits.sort(byScore),complete:complete&&performance.now()<options.deadlineAt};
   };
+  const current=keywordPage(db,false);
   for(let after='';;){
     if(performance.now()>=options.deadlineAt || budget.remaining===0)return finish(false);
     const refs=pendingViewPage(db,access.view,after,PENDING_KEYWORD_PAGE,budget);
     if(!refs.length)return finish(budget.remaining>0);
-    for(const ref of refs){
+    let cutShort=false;
+    for(const row of current.iterate(JSON.stringify(refs),PENDING_KEYWORD_PAGE,budget.byteRemaining)){
+      const charged=budget.text(Number(row.n));
       options.signal?.throwIfAborted();
-      if(performance.now()>=options.deadlineAt)return finish(false);
-      const row=db.prepare(`SELECT r.kind,r.state FROM memory_records r WHERE r.id=? AND r.version=? AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}`).get(ref.id,ref.version);
-      if(!row || row.state!=='active' || isPipKind(String(row.kind)))continue;
-      const text=viewRecordText(db,ref,budget);if(text===null)return finish(false);
-      hits.push(...keywordScore([{...ref,text}],terms));
+      if(!charged || performance.now()>=options.deadlineAt){cutShort=true;break;}
+      const ref=refs[Number(row.pos)];
+      hits.push(...keywordScore([{...ref,text:row.text}],terms));
     }
+    if(cutShort)return finish(false);
     after=JSON.stringify([refs[refs.length-1].id,refs[refs.length-1].version]);
     await yieldTurn();
   }
@@ -219,6 +254,7 @@ export async function keywordMemoryHits(query:string,access:MemoryAccess,options
   assertMemoryAccess(access);
   const started=performance.now(),deadline=started+Math.min(KEYWORD_FALLBACK_BUDGET_MS,options.budgetMs??KEYWORD_FALLBACK_BUDGET_MS);
   const budget=options.workBudget??new RecallWorkBudget(),db=database(),terms=keywordTerms(query);
+  const check=db.prepare('SELECT kind,state FROM memory_records WHERE id=? AND version=?'),readText=viewTextReader(db,budget);
   const scan:KeywordScan={hits:[],visited:0,bytes:0,slices:0,complete:false};let before=Number.MAX_SAFE_INTEGER,window=0;
   const cut:RecentCut={};
   while(budget.remaining>0 && window<KEYWORD_FALLBACK_WINDOW) {
@@ -229,10 +265,10 @@ export async function keywordMemoryHits(query:string,access:MemoryAccess,options
     // MAIN-RULING 2026-11-26T22:06Z (a): a cut page (the raw budget ended it) is never the end of the walk, so the scan is not complete
     if(!rows.length){scan.complete=cut.before===undefined;break;}
     for(const ref of rows) {
-      const row=db.prepare('SELECT kind,state FROM memory_records WHERE id=? AND version=?').get(ref.id,ref.version);
+      const row=check.get(ref.id,ref.version);
       if(!row || row.state!=='active' || isPipKind(String(row.kind)))continue;
       if(window++>=KEYWORD_FALLBACK_WINDOW)break;
-      const bytesBefore=budget.bytes,text=viewRecordText(db,ref,budget);if(text===null)return scan;
+      const bytesBefore=budget.bytes,text=readText(ref);if(text===null)return scan;
       scan.bytes+=budget.bytes-bytesBefore;scan.hits.push(...keywordScore([{...ref,text}],terms));
     }
     before=rows.at(-1)!.rowid;
@@ -290,9 +326,9 @@ export async function keywordScan(db:ReturnType<typeof database>,query:string,sc
  * capturing it now buys nothing and costs three writes), lock-tolerant (a held write lock means "the worker will
  * get to it", not an error and not a wait), and never longer than two chunks or 25 ms of work. */
 export const CATCH_UP_WINDOW_MS = 15 * 60_000;
-export function catchUpRecentMemory(access: MemoryAccess, signal?: AbortSignal, onCompleted?: (jobId:string)=>void, exclude?: { messageIds: readonly string[] }): number {
+export function catchUpRecentMemory(access: MemoryAccess, signal?: AbortSignal, onCompleted?: (jobId:string)=>void, turn?: RecentTurn): number {
   // Only what was written in the last quarter hour: a standing backlog (an upgrade, a long outage) is the worker's, not one turn's.
-  try { return withBusyBudget(BACKGROUND_BUSY_MS, "recall-catchup", () => materializeRecentMemory(access, signal, onCompleted, { ...exclude, withinMs: CATCH_UP_WINDOW_MS })); }
+  try { return withBusyBudget(BACKGROUND_BUSY_MS, "recall-catchup", () => materializeRecentMemory(access, signal, onCompleted, { ...turn, withinMs: CATCH_UP_WINDOW_MS })); }
   catch (error) {
     if (error instanceof DatabaseBusyError || isDatabaseBusy(error)) return 0;
     throw error;

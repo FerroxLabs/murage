@@ -44,10 +44,11 @@ const rpc = (instance: string) => {
   const log = join(home, `${instance}-rpc.log`);
   return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { method: string }).method) : [];
 };
+const sessionFrames = () => readFileSync(join(home, "run.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
 const count = (instance: string, method: string) => rpc(instance).filter((m) => m === method).length;
 const settle = () => new Promise((r) => setTimeout(r, 1500));
 
-const INSTANCES = { fuigoStop: "fuigoAgent", acpStop: "customAcp", acpReply: "customAcp", acpUnproven: "customAcp", fuigoIdle: "fuigoAgent", acpRetry: "customAcp" } as const;
+const INSTANCES = { fuigoRun: "fuigoAgent", fuigoStop: "fuigoAgent", acpStop: "customAcp", acpWaiting: "customAcp", acpReply: "customAcp", acpUnproven: "customAcp", fuigoIdle: "fuigoAgent", acpRetry: "customAcp" } as const;
 type InstanceId = keyof typeof INSTANCES;
 
 async function bootServer(homeDir: string, port: number): Promise<{ child: ChildProcess; desktop: Record<string, string> }> {
@@ -58,13 +59,30 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
   const instances = Object.fromEntries(Object.entries(INSTANCES).map(([name, driver]) => [name, {
     driver,
     environment: {
+      // Let the peer read the buffered frame when the relay signals it immediately after the write.
+      ...(name === "fuigoRun" ? { FAKE_ACP_MODE: "cancel-ack", FAKE_ACP_TERM: "linger", FAKE_ACP_RPC_FULL_LOG: join(homeDir, "run.jsonl") } : {}),
       FAKE_ACP_RPC_LOG: join(homeDir, `${name}-rpc.log`), FAKE_ACP_PROMPT_DUMP: join(homeDir, `${name}-prompt.txt`), FAKE_ACP_INTERJECT: "fallback",
-      ...(driver === "customAcp" ? { FAKE_ACP_MODELS: "fake-acp-model" } : { FAKE_ACP_MCP_READY: "1" }),
+      ...(driver === "customAcp" ? { FAKE_ACP_MODELS: "fake-acp-model" } : { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready" }),
     },
     config: { cli: FAKE_ACP, fullAuto: false },
   }]));
   writeFileSync(join(homeDir, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances }));
-  const proc = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", "data:text/javascript," + encodeURIComponent(`const { customAcpSupport: localFixtureHost } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)}); localFixtureHost.fluxReach = () => "elsewhere";`), join(SERVER_DIR, "index.ts")], {
+  const proc = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", "data:text/javascript," + encodeURIComponent(`
+    const { customAcpSupport: localFixtureHost } = await import(${JSON.stringify(new URL("./drivers/acp/custom.ts", import.meta.url).href)});
+    localFixtureHost.fluxReach = () => "elsewhere";
+    const { TurnWatchdog } = await import(${JSON.stringify(new URL("./turn-watchdog.ts", import.meta.url).href)});
+    const { existsSync } = await import("node:fs");
+    const start = TurnWatchdog.prototype.start;
+    TurnWatchdog.prototype.start = function () {
+      this.opts.checkMs = 100;
+      const sweep = this.sweep.bind(this);
+      this.sweep = () => {
+        if (existsSync(${JSON.stringify(join(homeDir, "advance"))})) this.opts.now = () => Date.now() + 7_200_000;
+        sweep();
+      };
+      return start.call(this);
+    };
+  `), join(SERVER_DIR, "index.ts")], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: { ...powerBlockTestEnv(),
@@ -130,7 +148,60 @@ posixOnly("typed stop (fake ACP CLI through the server)", () => {
     await removeTempDir(home);
   });
 
-  it("T1/T3: on an engine that steers, 'stop using tabs' is steered and a plain 'Stop!' stops the turn without reaching the engine", async () => {
+  it.each(["chat", "room", "routine", "all", "room all", "routine all", "project"])("Fuigo session lifecycle in %s", async place => {
+    const bot = await newBot(`Session ${place}`, "fuigoRun");
+    const prompts = count("fuigoRun", "session/prompt");
+    const path = `/api/bots/${bot.id}`;
+    let stop = path + "/interrupt", body: object = { threadId: bot.threadId };
+    if (place.startsWith("room") || place === "project") {
+      const project = place === "project";
+      const room = (await request("POST", "/api/groups", {
+        name: "Team", memberIds: [bot.id], ...(project ? { channelProject: { goal: "Count" } } : {}),
+        setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } },
+      })).body.group;
+      body = project ? {} : { threadId: room.threadId };
+      stop = `/api/groups/${room.id}/${project ? "project/close" : "interrupt"}`;
+      expect((await request("POST", `/api/groups/${room.id}/messages`, { threadId: room.threadId, text: "Count the invoices" })).status).toBe(202);
+    } else if (place.startsWith("routine")) {
+      const made = await request("POST", "/api/routines", { botId: bot.id, name: "Count", prompt: "Count the invoices", enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() } });
+      const started = await request("POST", `/api/routines/${made.body.routine.id}/run`);
+      stop = `/api/routine-runs/${started.body.run.id}/cancel`;
+      body = {};
+    } else expect((await send(bot, "Count the invoices")).status).toBe(202);
+    await expect.poll(() => count("fuigoRun", "session/prompt"), { timeout: 30_000 }).toBe(prompts + 1);
+    const answer = place.endsWith("all") ? await request("POST", path + "/interrupt", { all: true }) : await request("POST", stop, body);
+    expect(answer.status).toBe(200);
+    if (place.endsWith("all")) expect(answer.body.unconfirmed).toBe(0);
+    else expect(answer.body.unconfirmed).not.toBe(true);
+    const frames = sessionFrames();
+    const prompt = frames.findLastIndex(frame => frame.method === "session/prompt");
+    expect(frames.slice(prompt).filter(frame => frame.method === "session/cancel").map(frame => frame.params)).toEqual([
+      { sessionId: frames[prompt].params.sessionId, _meta: { cancelTrigger: "stop" } },
+    ]);
+  }, 60_000);
+
+  it.each(["watchdog", "inject"])("Fuigo session transition via %s", async mode => {
+    const bot = await newBot(`Session ${mode}`, "fuigoRun");
+    const prompts = count("fuigoRun", "session/prompt");
+    const interrupt = `/api/bots/${bot.id}/interrupt`;
+    expect((await send(bot, "Count the invoices")).status).toBe(202);
+    await expect.poll(() => count("fuigoRun", "session/prompt"), { timeout: 30_000 }).toBe(prompts + 1);
+    const before = sessionFrames();
+    const sessionId = before.findLast(frame => frame.method === "session/prompt").params.sessionId;
+    if (mode === "watchdog") {
+      writeFileSync(join(home, "advance"), "");
+      await expect.poll(async () => (await messages(bot.threadId)).map(m => m.tool?.name), { timeout: 30_000 }).toContain("error: inactive thread stopped");
+    } else {
+      const queued = await send(bot, "Count the receipts", { noSteer: true });
+      expect(queued.body).toMatchObject({ queued: true, queueId: expect.any(String) });
+      expect((await request("POST", interrupt, { threadId: bot.threadId, queueIds: [queued.body.queueId] })).status).toBe(200);
+      await expect.poll(() => count("fuigoRun", "session/prompt"), { timeout: 30_000 }).toBe(prompts + 2);
+    }
+    expect(sessionFrames().slice(before.length).filter(frame => frame.method === "session/cancel").map(frame => frame.params)).toEqual([{ sessionId }]);
+    if (mode === "inject") expect((await request("POST", interrupt, { threadId: bot.threadId })).status).toBe(200);
+  }, 60_000);
+
+  it("T1/T3: on an engine that steers, 'stop using tabs' is steered and a plain 'Stop!' stops the turn, and the steered line with it, without reaching the engine", async () => {
     const bot = await busyBot("Typed stop steer", "fuigoStop");
     const longer = await send(bot, "stop using tabs");
     expect(longer.status, JSON.stringify(longer.body)).toBe(202);
@@ -145,7 +216,15 @@ posixOnly("typed stop (fake ACP CLI through the server)", () => {
     expect(stop.body.steered).toBeUndefined();
     expect(stop.body.queued).toBeUndefined();
     expect(count("fuigoStop", "session/cancel")).toBe(1);
-    // Board :7513 and reviewed f22d4e230b keep a steer that the stopped turn could not answer: it "goes back in line and is sent as the next turn".
+    // A close says nothing about work on the steer. Only the owner's press authorizes the next prompt.
+    await expect.poll(() => busy(bot.id), { timeout: 15_000 }).toBe(false);
+    await settle();
+    expect(count("fuigoStop", "session/prompt")).toBe(1);
+    expect(await userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, "stop using tabs"]);
+    const cards = (await request("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
+    expect(cards).toMatchObject([{ text: "stop using tabs", state: "refused", stopGen: expect.any(String) }]);
+    const { sendId, stopGen } = cards[0];
+    expect((await send(bot, "stop using tabs", { resend: true, sendId, stopGen, actionId: "fixture-explicit-press" })).status).toBe(202);
     await expect.poll(() => count("fuigoStop", "session/prompt"), { timeout: 15_000 }).toBe(2);
     const retriedPrompt = readFileSync(join(home, "fuigoStop-prompt.txt"), "utf8");
     expect(retriedPrompt).toContain("stop using tabs");
@@ -153,9 +232,9 @@ posixOnly("typed stop (fake ACP CLI through the server)", () => {
     await expect.poll(() => busy(bot.id), { timeout: 15_000 }).toBe(false);
     await settle();
     expect(count("fuigoStop", "_fuigo/interject")).toBe(interjects); // the stop was never steered
-    expect(count("fuigoStop", "session/prompt")).toBe(2);             // nor run as a turn
+    expect(count("fuigoStop", "session/prompt")).toBe(2); // the original and the one explicit resend
     // the words leave no line (nothing to quote, recall or replay); the stopped turn shows as a button Stop does
-    expect(await userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, "stop using tabs"]);
+    expect(await userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, "stop using tabs", "stop using tabs"]);
   }, 60_000);
 
   it("T2/T10: on an engine that queues, 'stop' stops the turn instead of waiting in the queue; the next message runs as usual", async () => {
@@ -172,6 +251,23 @@ posixOnly("typed stop (fake ACP CLI through the server)", () => {
     const next = await send(bot, "Now list the totals");
     expect(next.status, JSON.stringify(next.body)).toBe(202);
     await expect.poll(() => count("acpStop", "session/prompt"), { timeout: 30_000 }).toBe(2);
+  }, 60_000);
+
+  it("holds a queued message after typed stop until the owner sends it once", async () => {
+    const bot = await busyBot("Waiting message", "acpWaiting");
+    const text = "List the totals";
+    expect((await send(bot, text)).body).toMatchObject({ queued: true });
+    expect((await send(bot, "stop")).body).toMatchObject({ stopped: true });
+    await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
+    const cards = (await request("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
+    expect(cards).toMatchObject([{ text, state: "refused", stopGen: expect.any(String) }]);
+    expect(count("acpWaiting", "session/prompt")).toBe(1);
+    const { sendId, stopGen } = cards[0];
+    expect((await send(bot, text, { resend: true, sendId, stopGen, actionId: "fixture-waiting-press" })).status).toBe(202);
+    await expect.poll(() => count("acpWaiting", "session/prompt"), { timeout: 30_000 }).toBe(2);
+    expect(await userTexts(bot.threadId)).toContain(text);
+    const help = readFileSync(join(SERVER_DIR, "../apps/docs/content/docs/features/chat-and-teams.mdx"), "utf8");
+    expect(help).toContain("Queued messages wait for **Send again**");
   }, 60_000);
 
   it("T4: a 'stop' written as a reply to a line is an ordinary message", async () => {

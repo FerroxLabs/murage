@@ -254,21 +254,21 @@ describe("ProviderRegistry", () => {
     expect(refreshes).toEqual({ a: 2, b: 2 });
   });
 
-  it("refreshes due catalogs after24hours and manual describes bypass that age without replacing the instance", async () => {
+  it("refreshes due catalogs after six hours and manual describes bypass that age without replacing the instance", async () => {
     const fake = makeFakeDriver(); let now = 1000;
     const registry = new ProviderRegistry([fake.driver], () => now);
     await registry.load({ a: { driver: "fake" } });
     const instance = registry.get("a")!; let calls = 0;
     Object.assign(instance, { refreshModels: async () => { calls++; } });
     await registry.refreshModelCatalogs(); expect(calls).toBe(0);
-    now += 24 * 60 * 60_000 - 1; await registry.refreshModelCatalogs(); expect(calls).toBe(0);
+    now += 6 * 60 * 60_000 - 1; await registry.refreshModelCatalogs(); expect(calls).toBe(0);
     now++; await registry.refreshModelCatalogs(); expect(calls).toBe(1);
     await registry.describe(); expect(calls).toBe(2);
     expect(registry.get("a")).toBe(instance); expect(fake.disposed).toEqual([]);
     await registry.disposeAll();
   });
 
-  it("an empty catalogue at boot is read again on the next due pass, a few times, then waits the 24 h age", async () => {
+  it("an empty catalogue at boot is read again on the next due pass, a few times, then waits the six h age", async () => {
     const fake = makeFakeDriver(); let now = 1000;
     const registry = new ProviderRegistry([fake.driver], () => now);
     await registry.load({ a: { driver: "fake" } });
@@ -279,7 +279,7 @@ describe("ProviderRegistry", () => {
     now += 2000; await registry.refreshModelCatalogs(); expect(calls).toBe(1); // still empty: due again
     for (let i = 0; i < 10; i++) { now += 2000; await registry.refreshModelCatalogs(); }
     expect(calls).toBe(5); // capped
-    now += 24 * 60 * 60_000; await registry.refreshModelCatalogs(); expect(calls).toBe(6); // the 24 h age still applies
+    now += 24 * 60 * 60_000; await registry.refreshModelCatalogs(); expect(calls).toBe(6); // the scheduled age still applies
     await registry.disposeAll();
   });
 
@@ -595,4 +595,24 @@ it("S6: a rejected raw flight preserves the previous mapped reading", async () =
   await expect(registry.describe()).rejects.toThrow("raw failed");
   expect(registry.scanReading()).toBe(previous);
   vi.restoreAllMocks();
+});
+
+it("one six-hour poll refreshes each enabled engine exactly once", async () => {
+  vi.useFakeTimers();
+  const fake = makeFakeDriver();
+  const registry = new ProviderRegistry([fake.driver], () => Date.now());
+  const { startModelCatalogRefresh } = await import("../model-catalog-refresh.ts");
+  await registry.load({ a: { driver: "fake" }, b: { driver: "fake" } });
+  const calls = registry.instances().map(instance => {
+    const refreshModels = vi.fn(async () => {});
+    Object.assign(instance, { refreshModels });
+    return refreshModels;
+  });
+  const stop = startModelCatalogRefresh(() => registry.refreshModelCatalogs());
+  try {
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000 - 1);
+    expect(calls.map(call => call.mock.calls.length)).toEqual([0, 0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.map(call => call.mock.calls.length)).toEqual([1, 1]);
+  } finally { await stop(); vi.useRealTimers(); await registry.disposeAll(); }
 });

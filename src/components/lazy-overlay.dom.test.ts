@@ -3,7 +3,7 @@
 // @vitest-environment jsdom
 import { createElement as h, StrictMode, useLayoutEffect, useRef } from 'react';
 import { act } from 'react';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, frame, gate, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
 import { activeTrapCount, openLayers, useFocusTrap } from '../lib/focus-trap';
 import { LazyOverlay, type LoadedLayerProps } from './LazyOverlay';
@@ -73,6 +73,8 @@ describe('owned lazy lifetimes', () => {
     expect(document.activeElement).toBe(b);
   });
   it('D3/BF-14: error retry is first and keeps activation; reload seam runs once', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ surface: 'remote', composio: { configured: false } }))); // Murage answers: a tap may reload
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     quietErrors(); opener(); const chunk = gate(), reload = vi.fn();
     const app = mount(h(LazyOverlay, { name: 'error', kind: 'window', covers: 'always', onDismiss: vi.fn(), onRetry: chunk.retry, reload }, h(chunk.Component)));
     const before = openLayers()[0];
@@ -80,7 +82,7 @@ describe('owned lazy lifetimes', () => {
     expect(document.activeElement?.textContent).toContain('Try again');
     expect(openLayers()[0]).toMatchObject({ id: before.id, sequence: before.sequence });
     act(() => (document.activeElement as HTMLElement).click());
-    expect(reload).toHaveBeenCalledOnce(); app.unmount();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce()); app.unmount();
   });
   it.each([false, true])('D5: late completion after unmount cannot resurrect (%s)', async reject => {
     quietErrors(); const b = opener(), chunk = gate();

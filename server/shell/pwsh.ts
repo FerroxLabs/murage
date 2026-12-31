@@ -1231,9 +1231,37 @@ function memberText(word: Word): string {
 /** PowerShell's expression operators: `"a" -f $x`, `'x' + $y`. */
 const EXPRESSION_OPERATOR = /^(-[ci]?(eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|replace|contains|notcontains|in|notin|split)|-(is|isnot|as|and|or|xor|not|band|bor|bxor|bnot|shl|shr|join|f)|[+*/%]|-|\.\.)$/i;
 
+const FOLDER_LIST = /^foreach[ \t]+\(\$d[ \t]+in[ \t]+'(?:Desktop|Documents|Downloads)'(?:[ \t]*,[ \t]*'(?:Desktop|Documents|Downloads)')*\)[ \t]*\{(.*)\}$/i;
+const DESKTOP_LIST = /^\$d[ \t]*=[ \t]*\[Environment\]::GetFolderPath\('Desktop'\);[ \t]*\$d;[ \t]*(.+)$/i;
+const LIST_STAGES = [
+  /^Select-Object (?:Mode|Length|LastWriteTime|Name|FullName)(?:, *(?:Mode|Length|LastWriteTime|Name|FullName))*$/i,
+  /^Format-(?:Table(?: -AutoSize)?|List)$/i,
+  /^Out-String(?: -Width [1-9]\d{0,3})?$/i,
+];
+
+/** Only whole, single-line commands. A string result needs a separate workspace check before reading file contents. */
+export function pwshFolderRead(text: string): boolean | string {
+  if (/[\r\n]/.test(text)) return false;
+  const line = text.trim();
+  const loop = FOLDER_LIST.exec(line);
+  const desktop = DESKTOP_LIST.exec(line);
+  const [source, ...stages] = (loop?.[1] ?? desktop?.[1] ?? line).split("|").map(stage => stage.trim());
+  if (!loop && !desktop) {
+    if (stages.length !== 1 || !/^ForEach-Object +\{ *(?:\$_\.FullName; *)?Get-Content +\$_\.FullName *\}$/i.test(stages[0]!)) return false;
+    const match = /^Get-ChildItem -Path (?:'([^']+)'|"([^"]+)"|(\S+)) -Recurse -Filter [\w-]+\.txt(?: -ErrorAction SilentlyContinue)?$/i.exec(source!);
+    const path = match?.[1] ?? match?.[2] ?? match?.[3];
+    return path && /^[\p{L}\p{M}\p{N}_.: /\\-]+$/u.test(path) ? path : false;
+  }
+  const list = source!.replace(/[ \t]+/g, " ");
+  if (loop ? !/^Get-ChildItem -Path \(Join-Path \$env:USERPROFILE \$d\) -Filter [\w-]+\.txt -Recurse(?: -ErrorAction SilentlyContinue)?$/i.test(list)
+    : !/^Get-ChildItem(?: -Force)? \(Join-Path \$d '[\w-]+'\)$/i.test(list)) return false;
+  return stages.every(stage => LIST_STAGES.some(form => form.test(stage.replace(/[ \t]+/g, " "))));
+}
+
 export function walkPwsh<H>(text: string, ctx: WalkContext, visitor: Visitor<H>, legacyOnly = false): H | null {
   if (ctx.depth > MAX_DEPTH) throw new Unreadable("depth");
   if (text.length > MAX_TEXT_CHARS) throw new Unreadable("length");
+  if (ctx.pwshStamped && visitor.readOnly && pwshFolderRead(text) === true) return null;
   const loader = mentionsLoaderVariable(text, "pwsh");
   if (loader) markLoaderVariable(ctx.loaders, loader);
   // inside the reading as before 1.0.14, every nested script is read that way too

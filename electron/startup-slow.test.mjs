@@ -71,7 +71,7 @@ async function renderedRecoveryAfter(steps) {
   const scope = {
     steps, path, setTimeout: (done) => { done(); return 0; }, assertDesktopStartupActive: none, superviseServerChild: none, mcpServers: { resume: async () => {} }, slog: none,
     app: { isPackaged: true, getVersion: () => "1.0.0", getLocale: () => "en", getPath: () => "/fixture/user-data", on: none },
-    showsNewerDataScreen: () => false, readDataVersion: () => null, desktopDataDir: "/fixture/data", desktopDataOwner: {}, desktopShutdownStarted: false,
+    showsNewerDataScreen: () => false, readDataVersion: () => null, desktopRequestedDataDir: "/fixture/data", desktopDataDir: "/fixture/data", desktopDataOwner: {}, desktopShutdownStarted: false,
     recoveryWindow: null, backupScheduleHost: null, updateRecoveryWords: () => ({}), memoryUpgradeBlockedSentence: () => "", LOG_DIR: "/fixture/logs",
     openInstallationRecoveryWindow, BrowserWindow: Window, electronIpcMain: { handle: (_channel, fn) => { handler = fn; }, removeHandler: none }, dialog: {}, __dirname: here,
     returnAuthority: { userQuitRequested: false }, updateRequester: false, readPersistedSkin: () => null, nativeTheme: {}, MEMORY_INDEX_STOPPED: "fixture-stopped",

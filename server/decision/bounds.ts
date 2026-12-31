@@ -19,11 +19,11 @@ function textPrefix(value:string,bytes:number):string {
 }
 /** Callers inspecting engine actions must refuse when any capture is incomplete.
  * The callback stays outside the projected input, so a producer cannot forge it. */
-export function boundedProjection(value: unknown, incomplete: () => void = () => {}): any {
- let bytes=1_000_000,keys=10_000;const seen=new Set<object>();
+export function boundedProjection(value: unknown, incomplete: (contentOnly?: boolean) => void = () => {}, limits = { bytes: 1_000_000, keys: 10_000 }): any {
+ let {bytes,keys}=limits;const seen=new Set<object>();
  const visit=(v:unknown,depth:number,field=''):any=>{
   if(typeof v==='string'){
-   if(CONTENT_FIELDS.has(field)&&v.length>65536) {incomplete();const h=createHash('sha256');for(let i=0;i<v.length;){let end=Math.min(i+32768,v.length);if(end<v.length&&/[\uD800-\uDBFF]/.test(v[end-1])&&/[\uDC00-\uDFFF]/.test(v[end]))end--;h.update(v.slice(i,end),'utf8');i=end;}const head=textPrefix(v,Math.min(65536,Math.max(0,bytes)));bytes-=Buffer.byteLength(head);return {contentHash:h.digest('hex'),length:v.length,head};}
+   if(CONTENT_FIELDS.has(field)&&v.length>65536) {incomplete(true);const h=createHash('sha256');for(let i=0;i<v.length;){let end=Math.min(i+32768,v.length);if(end<v.length&&/[\uD800-\uDBFF]/.test(v[end-1])&&/[\uDC00-\uDFFF]/.test(v[end]))end--;h.update(v.slice(i,end),'utf8');i=end;}const head=textPrefix(v,Math.min(65536,Math.max(0,bytes)));bytes-=Buffer.byteLength(head);return {contentHash:h.digest('hex'),length:v.length,head};}
    const s=textPrefix(v,Math.max(0,bytes));if(s.length!==v.length)incomplete();bytes-=Buffer.byteLength(s);return s;
   }
   if(v===null||typeof v==='boolean'||typeof v==='number')return v;

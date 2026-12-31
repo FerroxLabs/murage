@@ -68,11 +68,11 @@ function releaseReserve(dataDir: string, freeBytes: number): void {
 export const BOOT_STEPS = [
   "boot-writer-wait", "restore-marker", "store.seedIfEmpty", "tts.replyState", "memory.openTurnsBoot", "memory.freshStartRecover", "folderTrust.seed", "folderTrust.rebase",
   "attachments.rebasePaths", "artifacts.rebaseSourceRoots", "browser.recoverClosedEntries", "browser.abandonedChecks", "browser.activityPrune",
-  "browser.clearCommittedProfile", "conversations.deletionTriage", "delegations.settleThenDrain", "groups.interruptedGoals", "routines.watchRunSync", "routines.commitBaseline", "routines.restartRecovery", "routines.dayWatchOffer",
-  "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "sends.recoverOwner",
+  "browser.clearCommittedProfile", "conversations.finishDeleted", "conversations.deletionTriage", "delegations.settleThenDrain", "groups.interruptedGoals", "routines.watchRunSync", "routines.commitBaseline", "routines.restartRecovery", "routines.answeredGoals", "routines.dayWatchOffer",
+  "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "held.stopped", "sends.recoverOwner",
   "sends.purge", "sends.recover", "venue.recoverPosts", "task.heldContinuations", "teams.finishSharingBoot", "teams.tidyImported",
   "teams.reconcileIdentities", "channels.slack.resume", "channels.discord.resume", "channels.whatsapp.resume", "channels.signal.start", "channels.remotePause", "approvals.staleCardPage", "decisions.recover", "flux.memoryForget", "rooms.boot", "writer.ownWriteHolds", "routines.start",
-  "memory.notebookForgets", "memory.owedForgets", "claude.sweepPrivate", "packages.recoverImport", "permissions.recoverMove",
+  "memory.notebookStages", "memory.notebookForgets", "memory.owedForgets", "claude.sweepPrivate", "packages.recoverImport", "permissions.recoverMove",
   "projects.update1026", "folderTrust.activityTable", "folderTrust.forgottenImport", "ownerStamps.cardAnswer", "conciergeOffer.boot", "conciergeOffer.recover",
 ] as const;
 export type BootStepName = typeof BOOT_STEPS[number];

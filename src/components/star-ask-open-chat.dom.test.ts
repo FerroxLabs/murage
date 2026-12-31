@@ -31,7 +31,6 @@ vi.mock("@/lib/cloud-workspace", async (original) => ({ ...(await original<typeo
 // The terms gate's own screen is not under test: it lets the shell through, as it does once the terms are accepted.
 vi.mock("@/components/TermsGate", () => ({ TermsGate: ({ children }: { children: unknown }) => children }));
 vi.mock("@/components/cloud/OwnerCodeDialog", () => ({ OwnerCodeDialog: () => null }));
-vi.mock("@/components/UpdateBanner", () => ({ UpdateBanner: () => null }));
 vi.mock("@/components/InstallPrompt", () => ({ InstallPrompt: () => null }));
 vi.mock("@/components/DesktopCapabilities", async (original) => ({
   ...(await original<typeof import("@/components/DesktopCapabilities")>()),
@@ -44,7 +43,7 @@ vi.mock("@/components/ChatHeader", () => ({ ChatHeader: () => null }));
 vi.mock("@/components/PendingApprovalQueue", () => ({ PendingApprovalQueue: () => null }));
 vi.mock("@/components/PushToTalk", () => ({ PushToTalk: () => null, browserPushToTalkFacts: () => ({}) }));
 vi.mock("@/components/shell/shell-nav", async (original) => ({ ...(await original<typeof import("@/components/shell/shell-nav")>()), useShellNav: () => new Proxy({}, { get: () => vi.fn() }) }));
-vi.mock("@/lib/connectivity", async (original) => ({ ...(await original<typeof import("@/lib/connectivity")>()), useConnectivity: () => ({ online: true }) }));
+vi.mock("@/lib/connectivity", async (original) => ({ ...(await original<typeof import("@/lib/connectivity")>()), useConnectivity: () => "online" }));
 vi.mock("@/lib/connected-apps-preload", async (original) => ({ ...(await original<typeof import("@/lib/connected-apps-preload")>()), cachedConnectorStatus: () => null, preloadConnectedApps: async () => undefined }));
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -117,6 +116,22 @@ afterEach(async () => {
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("shows a waiting update as soon as the first-start card closes without a button press", async () => {
+  const update = { status: "downloaded", version: "9.9.8", installMode: "restart" };
+  Object.assign(window.muragebox!, { updater: { onState(report: (value: unknown) => void) { report(update); return () => {}; } } });
+  const show = async (settled: boolean) => {
+    chat(false);
+    const setup = { step: "hello", variant: "welcome", key: "hello:welcome", settled };
+    fixture.state.bots[0]!.messages = [{ id: "welcome", role: "bot", kind: "options", at: START, card: { title: "Setup", options: [], setup } }] as never;
+    await render();
+  };
+  await show(false);
+  expect(host.querySelector('[data-testid="update-indicator"], [data-testid="update-button"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="update-popup"]')).toBeNull();
+  await show(true);
+  expect(host.querySelector('[data-testid="update-popup"]')?.textContent ?? "").toContain(update.version);
 });
 
 describe("MAIN-RULING :18599: nothing opens over the open chat between turns; the typed message reaches the app", () => {

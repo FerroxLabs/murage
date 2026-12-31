@@ -130,6 +130,8 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
       const cancelled = rpc.method === "tools/call" && cancelledQueued.delete(JSON.stringify(rpc.id));
       try {
         if (cancelled) throw Object.assign(new Error(), { withdrawn: true });
+        const error = req.callError;
+        if (error) { await req.respond(browserResult(rpc.id, error)); continue; }
         response = rpc.method === "tools/call" ? await runWithdrawable(rpc.id, () => handleBrowserRpc(rpc, "murage-browser", tools)) : await handleBrowserRpc(rpc, "murage-browser", tools);
       } catch (error) {
         // The engine withdrew this call: its late reply is consumed by the release door (consuming-turn-ingress.ts), as MCP asks.

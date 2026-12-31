@@ -148,7 +148,7 @@ export function referenceLine(record: BundleRecord, position: number): string {
   // One JSON string literal per line: stored text cannot introduce a newline,
   // the closing tag or the current-request boundary. Angle brackets are
   // escaped so the frame's tags never appear inside remembered text.
-  const quoted = JSON.stringify(record.text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  const quoted = quoteMemoryText(record.text);
   const line = `- ${memoryHandle(position)} (${attribution}; ${kind}${record.pinned ? "; pinned by the owner" : ""}${record.until !== undefined ? `; until ${untilLabel(record.until)}` : ""}) ${quoted}`;
   return record.emailDerived ? fenceEmailDerivedLine(line, record.id, record.version) : line;
 }
@@ -165,6 +165,26 @@ export function droppedPinAddresses(dropped: ReadonlyArray<{id: string; version:
   for (let count = dropped.length; count >= 0; count--) if (tokens(line(count)) <= maxTokens) return line(count);
   return "";
 }
+function quoteMemoryText(text: string): string {
+  return JSON.stringify(text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
+/** A remote hit has no local disclosure receipt and must never borrow a local m-number. */
+/** `own`: the frame the turn already carries. The hits follow its lines, so there is one frame and the handles of its lines stay as they are. */
+export function fluxMemoryFrame(hits: readonly string[], budget: number, own = ""): { text: string; kept: ReadonlySet<string> } {
+  const kept = new Set<string>(), none = { text: "", kept };
+  const close = "\n" + MEMORY_REFERENCE_CLOSE;
+  if (own && !own.endsWith(close)) return none;
+  const lines = own ? [own.slice(0, -close.length)] : [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_OPEN], before = lines.length;
+  const frame = () => [...lines, MEMORY_REFERENCE_CLOSE].join("\n");
+  for (const text of new Set(hits)) {
+    if (!text.trim()) continue;
+    lines.push(fenceEmailDerivedLine("- (Flux memory, reference only) " + quoteMemoryText(text), "flux", lines.length));
+    if (tokens(frame()) > budget) lines.pop(); else kept.add(text);
+  }
+  return lines.length > before ? { text: frame(), kept } : none;
+}
+
 function render(records: BundleRecord[]) {
   if (!records.length) return "";
   return [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_OPEN, ...records.map((record, index) => referenceLine(record, index + 1)), MEMORY_REFERENCE_CLOSE].join("\n");

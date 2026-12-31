@@ -9,6 +9,7 @@
 // backup itself: every in-app backup closes the window and reopens it, and a
 // new user saw the app vanish right after setup, with no press and no
 // warning. The desktop waits for setup to finish and the owner to be idle.
+import { incompleteBackup } from "../../shared/backup-skipped.mjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FIRST_RUN_BACKUP_COPY, ensureFirstRunBackup, type BackupScheduleBridge, type FirstRunBackupResult } from "./backups-section-ui";
@@ -53,11 +54,11 @@ export function useFirstRunBackupRun(settingsOpen = false): FirstRunBackupRun {
       let reason = "";
       try {
         const outcome = await ensureFirstRunBackup(host, {
-          applyStatus: () => {},
+          applyStatus: status => { reason = incompleteBackup(status.lastSkipped) ?? ""; },
           createdKey: (note) => { if (mounted.current) setKeyName(note.label); },
         }, { reason: (text) => { reason = text; } });
         if (!mounted.current || generation.current !== current) return;
-        setWhy(outcome === "unverified" ? reason : "");
+        setWhy(outcome === "unverified" || outcome === "verified" ? reason : "");
         setResult(outcome);
       } catch {
         if (mounted.current && generation.current === current) { setWhy(FIRST_RUN_BACKUP_COPY.failed); setResult("unverified"); }

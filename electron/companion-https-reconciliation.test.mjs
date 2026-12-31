@@ -72,3 +72,16 @@ it("public HTTPS status requires the actual listener to advertise the matching o
   expect(state(()=>"https://box.tail1234.ts.net",{...ours,on:false,reason:"conflict",message:"unowned routes"},()=>true))
     .toMatchObject({on:false,url:null,reason:"conflict",problem:"unowned routes"});
 });
+
+it("A7 a fresh phone setting stays mains-only across unrelated writes and respects saved off and on",async()=>{
+  const {companionState,rememberCompanionKeepAwake}=await import("./companion.mjs");
+  const directory=join(dataDir,"power");
+  configureCompanionStorage({settingsDirectory:directory,stateDirectory:join(directory,"devices")});
+  rememberCompanionEnabled(true);
+  expect(await companionState()).toMatchObject({keepAwake:true,keepAwakeOnMains:true});
+  for(const choice of [false,true,"mains"]){
+    rememberCompanionKeepAwake(choice);
+    rememberCompanionEnabled(false);
+    expect(await companionState()).toMatchObject({keepAwake:choice!==false,keepAwakeOnMains:choice==="mains"});
+  }
+});

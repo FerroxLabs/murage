@@ -3,6 +3,7 @@
 //
 // 1.0.9 share and ask S34 through the real server: the ask path answers only to the door's ask envelope, and a jobs envelope is
 // refused there (and the reverse), so a jobs token never reaches share and ask and an ask token never reaches a phone job.
+import { admissions, api as request, CAL, createBot, finish, holdTurn, jobsEnv, PHONE_A, phoneDoor, registerPhoneFixture } from "./testing/phone-asking-device-fixture.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
@@ -65,5 +66,21 @@ posixOnly("GET /api/phones/self/targets through the real server (S34)", () => {
     const res = await api("POST", "/api/phones/self/ask", ask);
     expect(res.status).toBe(422);
     expect(res.body.code).toBe("invalid");
+  });
+});
+
+posixOnly("registered phone jobs", () => {
+  registerPhoneFixture();
+
+  it("offers a real calendar request to the asking phone", async () => {
+    const bot = await createBot("Calendar request");
+    const { env } = await holdTurn(bot, "check my calendar", phoneDoor(PHONE_A));
+    const call = request("POST", "/api/internal/device/call", CAL, { authorization: `Bearer ${env!.MURAGE_CONTROL_TOKEN}` });
+    try {
+      await expect.poll(admissions, { timeout: 30000 }).toMatchObject([{ botId: bot.id, deviceId: PHONE_A }]);
+      const res = await request("GET", "/api/phones/self/jobs", undefined, jobsEnv(PHONE_A));
+      expect(res.status).toBe(200);
+      expect(res.body.jobs).toMatchObject([{ bot: { id: bot.id } }]);
+    } finally { await finish(bot, call); }
   });
 });

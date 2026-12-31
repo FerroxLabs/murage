@@ -1,3 +1,4 @@
+import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { serviceThreadNoLimits } from './service-no-limits.ts';
 import { assertHomeMove } from "./team-identities.ts";
 import { threadPartition, isHomePartition } from "./execution-audience.ts";
@@ -13,7 +14,7 @@ const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("update"), botId: id, revision,
     name: z.string().trim().min(1).max(80).optional(),
     role: z.string().trim().max(120).optional(),
-    instructions: z.string().trim().max(8000).optional(),
+    instructions: z.string().trim().max(BOT_PROFILE_LIMITS.description).optional(),
     modelSelection: z.unknown().optional(),
   }).strict(),
   z.object({ action: z.enum(["archive", "restore"]), botId: id, revision }).strict(),

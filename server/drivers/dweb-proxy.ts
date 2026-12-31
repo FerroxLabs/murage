@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { sendProxyFrame, proxyFetch, proxyTransportLost } from "../proxy-turn-release.ts";
@@ -185,10 +186,12 @@ async function handle(msg: Json) {
       return;
     case "tools/call": {
       const name = params.name as string;
-      if (!TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
+      const tool = TOOLS.find(t => t.name === name);
+      if (!tool) return rpcErr(id, -32602, `Unknown tool: ${name}`);
+      const problem = toolArgumentProblem(params.arguments, tool.inputSchema);
+      if (problem) return textResult(id, problem, true);
       try {
-        const rawArgs = params.arguments;
-        const args = typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs) ? (rawArgs as Json) : {};
+        const args = (params.arguments ?? {}) as Json;
         const { text, isError } = await runWithdrawable(id, () => callTool(name, args));
         textResult(id, text, isError);
       } catch (e) {

@@ -14,7 +14,7 @@ import type { ApprovalActionRow, ApprovalGrantRequest, RoutineGrantOffer, Routin
 import { APP_ACTION_PREFIX, APP_LOOKUPS, appAction, ownAppTool } from "../../shared/app-action-words";
 import { connectedAppActionClasses } from "../../shared/connected-app-action-table";
 import { isVerifiedReadTool } from "../../shared/connected-app-read-tools";
-import { parseExactCommandKey } from "../../shared/exact-command";
+import { parseExactCommandKey, parseRoutineScriptKey } from "../../shared/exact-command";
 
 /** The app as a person says it on these cards ("read Calendar"). */
 const SHORT_APP: Readonly<Record<string, string>> = {
@@ -97,7 +97,7 @@ export function grantKeyWords(key: string): string {
   if (key.startsWith(APP_ACTION_PREFIX)) return capitalize(operationWords(key.slice(APP_ACTION_PREFIX.length)));
   const lookup = ownAppTool(key);
   if (lookup !== undefined && APP_LOOKUPS[lookup] !== undefined) return capitalize(APP_LOOKUPS[lookup]!);
-  const exact = parseExactCommandKey(key);
+  const exact = parseExactCommandKey(key) ?? parseRoutineScriptKey(key);
   if (exact) return `Run ${exact.command}`;
   const stop = /^stop:(delete|pay|message|public):(.+)$/.exec(key);
   if (stop) {

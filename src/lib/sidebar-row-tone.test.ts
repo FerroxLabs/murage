@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { sidebarMarkLabel, sidebarMarkNameClass } from "./sidebar-attention";
-import { SIDEBAR_SELECTED_ROW, sidebarRowTone } from "./sidebar-row-tone";
+import { sidebarRowTone } from "./sidebar-row-tone";
 
-const classes = (value: string) => value.split(/\s+/).filter(Boolean);
-
-// 1.0.28 design lock: "you are here" is one neutral fill with a neutral inset line, on every kind of row. It took over
-// from the gold edge, which shared its colour with "waiting for you".
 describe("sidebar selected row", () => {
-  it("marks the open row with the neutral fill and a line inside the box, so nothing shifts", () => {
-    expect(classes(SIDEBAR_SELECTED_ROW)).toEqual(["bg-[var(--sel)]", "shadow-[inset_0_0_0_1px_var(--sel-line)]"]);
-    expect(sidebarRowTone(true)).toBe(SIDEBAR_SELECTED_ROW);
+  it.each([false, true])("only leaders and the Chief have role rims, selected=%s", selected => {
+    const ordinary = sidebarRowTone(selected);
+    expect(sidebarRowTone(selected, "member")).toBe(ordinary);
+    expect(sidebarRowTone(selected, "individual")).toBe(ordinary);
+    expect(sidebarRowTone(selected, "leader")).toContain("sb-lead");
+    expect(sidebarRowTone(selected, "chief")).toContain("sb-gold");
+    for (const role of ["member", "leader", "chief"] as const) {
+      expect(sidebarRowTone(selected, role).includes("sb-current")).toBe(selected);
+    }
   });
 
   it("never wears a colour that means something needs the person, or the unread colour", () => {
@@ -19,6 +21,7 @@ describe("sidebar selected row", () => {
 
   it("leaves a row at rest unmarked", () => {
     expect(sidebarRowTone(false)).not.toContain("--sel");
+    expect(sidebarRowTone(false)).toBe("hover:bg-[var(--tile)]");
   });
 
   it("keeps waiting distinguishable by more than its colour", () => {

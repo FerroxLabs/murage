@@ -112,7 +112,7 @@ it("waits for the server's voice provider and honors an explicit bot choice", as
   fixture.tts = { ...fixture.tts, provider: "flux" };
   await render(voice());
   expect(selected()).toBe("Flux");
-  expect(fixture.api).toHaveBeenCalledWith("/api/tts/voices?provider=flux");
+  expect(fixture.api).toHaveBeenCalledWith("/api/tts/voices?provider=flux&botId=voice-fixture");
   await render(voice({ ...bot, voiceProvider: "elevenlabs" }));
   expect(selected()).toBe("ElevenLabs");
 });

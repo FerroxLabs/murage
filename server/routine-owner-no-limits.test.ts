@@ -58,6 +58,35 @@ const create = (instructions = "Report the fixture status") => ({ action: "creat
 } });
 
 describe("G-NL owner routine requests after a web read", () => {
+  it.each(["weekly", "interval"])("keeps a saved unlimited %s routine on an omitted-limit retry", async type => {
+    const f = fixture();
+    const routine = create().routine;
+    const schedule = type === "weekly" ? { type, time: "09:00", weekdays: ["monday"] } : routine.schedule;
+    const saved = f.routines.create({
+      name: routine.name, prompt: routine.instructions, botId: "bot", target: "bot", runOn: "ember", enabled: true,
+      schedule: type === "weekly" ? { type: "daily", time: "09:00", weekdays: [1] } : { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 60_000 },
+    });
+    expect(saved.timeoutMinutes).toBeUndefined();
+    const retry = await f.propose({ action: "create", routine: { ...routine, schedule } }).catch(error => error);
+    expect(f.routines.listRoutines()).toEqual([saved]);
+    expect(retry).toMatchObject({ status: 409, message: expect.stringContaining(saved.id) });
+    expect(f.cards).toHaveLength(0);
+    expect(f.routines.listRuns()).toHaveLength(0);
+    await f.propose({ action: "run_now", routineId: saved.id });
+    await expect.poll(() => f.ran).toHaveLength(1);
+    expect(f.routines.listRuns()).toHaveLength(1);
+    expect(f.routines.listRuns()[0]!.timeoutMinutes).toBeUndefined();
+  });
+
+  it("rechecks a simultaneous retry when No limits releases the second request", async () => {
+    const f = fixture();
+    const results = await Promise.allSettled([f.propose(create()), f.propose(create())]);
+    expect(f.routines.listRoutines()).toHaveLength(1);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.find(result => result.status === "rejected")?.reason).toMatchObject({ status: 409 });
+    expect(f.cards).toHaveLength(0);
+  });
+
   it("creates, edits, runs, pauses, resumes and deletes without any card", async () => {
     const f = fixture();
     const made = await f.propose(create());

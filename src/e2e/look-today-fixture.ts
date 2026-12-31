@@ -10,7 +10,7 @@ import tailwindcss from "./scoped-tailwind";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Day = "quiet" | "normal" | "busy" | "fresh" | "problem";
+export type Day = "streams" | "parallel" | "quiet" | "normal" | "busy" | "fresh" | "problem";
 export interface TodayOptions { day: Day; width: number; height?: number; theme?: "light" | "dark"; view?: "calm" | "detailed"; language?: string; sidebar?: "open" | "closed" }
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> }, vite: ViteDevServer, origin: string;
@@ -52,6 +52,11 @@ export function dataFor(day: Day, now: number): TodayData {
   const proven = { watch: { watchId: "w", ownerBotId: "bot-0", source: {}, outcome: "unchanged" } };
   const week = [1, 2, 3, 4, 5, 6].map((days) => run("brief", "Morning brief", 0, at(6, 30, -days), { cost: 0.2 + days * 0.04, output: "Two invoices due and one review to answer." }));
   const nightly = [routine("brief", "Morning brief", 0, at(6, 30, 1)), routine("evening", "End of day: note, journal and mood", 0, at(23, 30))];
+  if (day === "streams") return { bots: 40, working: 39, approvals: 0, routines: nightly, runs: [] };
+  if (day === "parallel") return {
+    bots: 9, working: 3, approvals: 2, routines: [routine("review", "Review", 6, at(8, 0, 1))],
+    runs: [run("review", "Review", 6, now, { status: "running", finishedAt: null, executionThreadId: "draft" })],
+  };
   if (day === "fresh") return { bots: 3, working: 0, approvals: 0, routines: [], runs: [] };
   if (day === "quiet") return { bots: 4, working: 0, approvals: 0, routines: [nightly[0]!], runs: week };
   if (day === "normal" || day === "problem") return {
@@ -92,15 +97,34 @@ export async function openToday(page: Page, options: TodayOptions): Promise<Toda
   await page.clock.setSystemTime(now);
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme });
   await page.setViewportSize({ width, height });
+  let writer: Record<string, unknown>;
+  if (day === "parallel") {
+    await page.route("**/api/bots/bot-6/tasks/*?messages=*", route => {
+      const threadId = new URL(route.request().url()).pathname.split("/").at(-1);
+      return route.fulfill(json({ bot: { ...writer, threadId, messages: [{ id: "result", role: "bot", kind: "text", text: "Opened " + threadId, at: now }] } }));
+    });
+  }
   await page.route("**/api/bots?view=sidebar*", async (route) => {
     const real = await (await route.fetch()).json() as { bots: Array<Record<string, unknown>> };
     const { bots, working } = it.data;
     const template = real.bots[0]!;
     await route.fulfill(json({ ...real, groups: [], bots: Array.from({ length: bots }, (_, i) => {
       const busy = i >= bots - working;
-      return { ...template, id: `bot-${i}`, name: NAMES[i % NAMES.length], threadId: `thread-${i}`, color: COLORS[i % COLORS.length], chiefOfStaff: i === 0, chiefScope: i === 0 ? "workspace" : undefined, hidden: false, unread: 0,
+      const bot = { ...template, id: `bot-${i}`, name: NAMES[i % NAMES.length], threadId: `thread-${i}`, color: COLORS[i % COLORS.length], chiefOfStaff: i === 0, chiefScope: i === 0 ? "workspace" : undefined, hidden: false, unread: 0,
         modelSelection: { instanceId: engine.id, model: "m" }, busy, activity: busy ? "working" : "idle", turnStartedAt: busy ? now - (i + 1) * 60_000 : null,
         tasks: [{ threadId: `thread-${i}`, title: busy ? JOBS[(i - (bots - working)) % JOBS.length] : "Notes", busy, activity: busy ? "working" : "idle", turnStartedAt: busy ? now - (i + 1) * 60_000 : null, lastActivityAt: now - 60_000, unread: 0, createdAt: now - 86_400_000 }] };
+      if (day !== "parallel") return bot;
+      const task = bot.tasks[0]!;
+      if (i === 2) return { ...bot, activity: "dead" };
+      if (i === 3) return { ...bot, activity: "no-signal", busy: true };
+      if (i === 4) return { ...bot, activity: "waiting-on-you", busy: true };
+      if (i === 5) return { ...bot, activity: "working", busy: false, tasks: [{ ...task, activity: "working", busy: false }] };
+      if (i === 6) {
+        writer = { ...bot, tasks: [{ ...task, busy: false, activity: "idle" }, { ...task, title: "Draft", threadId: "draft" }, { ...task, title: "Sources", threadId: "sources" }] };
+        return writer;
+      }
+      if (i === 7) return { ...bot, activity: "waiting-on-you", tasks: [task, { ...task, threadId: "question", activity: "waiting-on-you" }] };
+      return { ...bot, hidden: i === 8 };
     }) }));
   });
   await page.route("**/api/config", async (route) => {

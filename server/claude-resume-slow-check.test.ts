@@ -124,10 +124,10 @@ describe("a chat's native session across a restart on a slow machine", () => {
           environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1" },
           config: { cli: fake },
         },
-        // the approvals server stays pending on the first status answers, as on a cold slow start
+        // A missing approval broker prevents any prompt. Messaging tools can fail while a chat continues.
         "claude-slow-tools": {
           driver: "claudeAgent",
-          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_MCP_READY_MS: JSON.stringify({ muragebox: -1 }) },
+          environment: { FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_MCP_READY_MS: JSON.stringify({ agents: -1 }) },
           config: { cli: fake },
         },
       },
@@ -162,7 +162,7 @@ describe("a chat's native session across a restart on a slow machine", () => {
     expect(resumed.prompt).not.toContain(REPLAY_MARK);
   }, 120_000);
 
-  it("keeps the cursor of a first turn whose approvals tools never finished loading", async () => {
+  it("keeps the cursor of a first turn whose messaging tools never finished loading", async () => {
     const modelSelection = { instanceId: "claude-slow-tools", model: "claude-sonnet-5" };
     const created = await request("POST", "/api/bots", { name: "Slow tools", modelSelection, requireAvailableModel: true });
     expect(created.status).toBe(201);
@@ -170,7 +170,8 @@ describe("a chat's native session across a restart on a slow machine", () => {
     expect((await request("PATCH", `/api/bots/${bot.id}`, { modelSelection, computer: "off" })).status).toBe(200);
 
     const first = await turn(bot, "remember the word EGRET-ONE");
-    expect(first.prompt).toContain("did not finish loading");
+    expect(first.prompt).toContain("messaging other bots did not finish loading");
+    expect(JSON.parse(readFileSync(dump, "utf8")).mcpAtPrompt.muragebox).toBe("connected");
     const cursor = first.argv[first.argv.indexOf("--session-id") + 1]!;
     await expect.poll(() => taskOf(bot)?.resumeCursors?.["claude-slow-tools"], { timeout: 10_000, message: `the fake turn must save its native cursor; stderr: ${stderr.slice(-5000)}` }).toBe(cursor);
 

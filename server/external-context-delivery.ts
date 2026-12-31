@@ -30,6 +30,7 @@
 // that hold no persistent resume cursor, where every turn replays. So the
 // caller states exactly which ids its replay carries, and anything owed
 // outside that list is still handed over in the prompt.
+import type { Message } from "./store.ts";
 import type { BotRow } from "./bot-read.ts";
 
 /** One message this thread owes the engine, already resolved from storage. Words reach the engine only with the door's BotRow for the row
@@ -183,9 +184,10 @@ export function queueExternalUpdate(pending: readonly string[] | undefined, mess
 }
 
 /** Tool-needing inbound rows stay out of prompts, including quote targets. */
-export function promptRows<T extends { id: string; inboundKind?: "action" | "question"; copyOf?: unknown; automation?: { kind: string } }>(rows: readonly T[], hasTools: boolean, pending: readonly string[] = []): T[] {
+export function promptRows<T extends { id: string; sizeRefusals?: Message["sizeRefusals"]; inboundKind?: "action" | "question"; copyOf?: unknown; automation?: { kind: string } }>(rows: readonly T[], hasTools: boolean, pending: readonly string[] = [], recipient?: { botId: string; instanceId: string }): T[] {
   const queued = new Set(pending);
-  return rows.filter(row => hasTools || (row.inboundKind === "question" || (row.inboundKind !== "action" && !row.copyOf && row.automation?.kind !== "delegation" && !queued.has(row.id))));
+  return rows.filter(row => !row.sizeRefusals?.some(r => r.botId === recipient?.botId && r.instanceId === recipient?.instanceId)
+    && (hasTools || (row.inboundKind === "question" || (row.inboundKind !== "action" && !row.copyOf && row.automation?.kind !== "delegation" && !queued.has(row.id)))));
 }
 
 /** Re-check delivery after memory and rendered fitting have selected final rows. */

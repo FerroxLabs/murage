@@ -8,7 +8,7 @@
 // computer that was disconnected, or a Connect/Disconnect just done on the panel. A link by itself proves nothing: it only makes the switch read main again.
 // BUYCONNECT G2 (MC63 2026-12-02) replaces that gate: whenever Cloud is offered (main's live gate is on) the strip shows a
 // "Murage Cloud" entry, so the welcome mail's "press Murage Cloud" is never a dead end. Not connected: it shows Connect my Cloud and
-// Get Murage Cloud. Connected: it opens the Cloud. G12: with a connected Cloud the strip also has Manage plan (the site's billing page).
+// the waiting list. Connected: it opens the Cloud. G12: with a connected Cloud the strip also has Manage plan (the site's billing page).
 // "This computer" is the app as it is. "Cloud home" opens the Cloud window for your one paired home, or
 // shows the Cloud home view (the Connect panel) IN PLACE of the app, never stacked above it. E1 (PARITYFIX): with one paired
 // home the panel is skipped, so once that home opens and says an engine it has is signed out, the Cloud home view opens too.
@@ -215,7 +215,7 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   const cloudHomeView = cloudView ? (
     <section aria-label={t("ux.face-shell.cloud")} data-cloud-home-view="" className="order-last flex min-h-0 flex-1 justify-center overflow-auto p-6">
       {/* my-auto: centred on the page when there is room, top-aligned and scrollable when there is not. */}
-      <div className="my-auto w-full max-w-md">
+      <div className="my-auto w-full min-w-0 max-w-[880px]">
         <Suspense fallback={null}><ConnectHome bridge={bridge} paired={workspace.paired} onChanged={panelChanged} onCancelled={reload} signInRequest={signInRequest} onSignInRequestHandled={() => setSignInRequest(null)} /></Suspense>
       </div>
     </section>

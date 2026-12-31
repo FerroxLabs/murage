@@ -19,7 +19,7 @@ import { captureSource } from "./capture.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { captureWork } from "./chunks.ts";
 import { consolidateMemorySource, promoteDueSkippedSlices, retrySkippedSlice, SLICE_SKIPPED_MESSAGE } from "./consolidate.ts";
-import { withMemoryInferenceLease } from "./extract.ts";
+import { extractCandidates, withMemoryInferenceLease } from "./extract.ts";
 import { openLearningGate } from "../testing/open-learning-gate.ts";
 import { clearPinQuarantineForTests, PIN_QUARANTINE_MS, resolveLearningConnection, setLearningClockForTests } from "./extractor-connections.ts";
 import { extractionOutcomes, FLUX_PINNED_LEARNING_MODEL } from "./extraction-outcomes.ts";
@@ -184,7 +184,8 @@ const T0 = 1_760_000_000_000, MIN = 60_000;
 it.each([
   // The bot's own text-only turn (http-text-only.ts) is not pinned by this lane: flux-fast bots are OPEN (lane last.txt). Guard row only.
   { row: "a bot on flux-standard keeps it", catalog: PAID_CATALOG, model: "flux-standard", expected: "flux-standard" },
-])("PIP continuity on a Flux bot ($row)", async ({ catalog, model, expected }) => {
+  { row: "shared wait preserves the pending reflection", catalog: PAID_CATALOG, model: "flux-standard", expected: "flux-standard", outage: true },
+])("PIP continuity on a Flux bot ($row)", async ({ catalog, model, expected, outage }) => {
   setFluxKeyCatalog(() => catalog);
   const roster = { bots: [{ id: "moss", threadId: "private" }], groups: [] as never[] };
   reconcileMemoryRoster(roster as never); setMemoryMode("active"); setMemoryCaptureRoster(() => roster as never); resetPipPendingScans();
@@ -200,6 +201,17 @@ it.each([
     const bot: ReflectBot = { id: "moss", name: "Moss", threadIds: ["private"], continuity: true, options: { reflect: true } };
     const resolveRoute = createResolveRoute({ modelSelectionOf: () => ({ instanceId: "c-flux", model }), turnRouting: () => ({ instance, providerRoute: undefined }), connectionRevision: () => null, binaryPath: () => undefined });
     const deps: ReflectDeps = { now: () => T0 + 60 * MIN, bootEpoch: { pid: 1, startedAt: 1 }, tmpBase: join(DATA_DIR, "pip-tmp"), bots: () => [bot], memoryMode: () => "active", resolveRoute };
+    if (outage) {
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      answer = () => new Response("", { status: 502 });
+      for (let i = 0; i < 3; i++) await extractCandidates(TEXT, defaultLearning(), new AbortController().signal, undefined, undefined, { fence: openLearningGate() });
+      expect(sent).toHaveLength(3);
+      sent = [];
+      answer = () => reply(EMPTY);
+      await runPipReflect(deps, undefined, new AbortController().signal);
+      expect(sent).toEqual([]);
+      now += 5 * MIN;
+    }
     await runPipReflect(deps, undefined, new AbortController().signal);
     expect(sent.map(body => body.model)).toEqual([expected]);
     // item 4: the gateway ignores reasoning_effort, so it is never sent

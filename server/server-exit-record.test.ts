@@ -145,9 +145,12 @@ describe("every way the server can still speak says why it ended", () => {
 it("the server entry installs the exit note and routes every close path through it", () => {
   const entry = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   expect(entry).toContain("const serverExitNote = installServerChildExitNote();");
-  expect(entry).toMatch(/function closeRequested\(via: "SIGINT" \| "SIGTERM" \| "message"\): void \{\n  serverExitNote\.closeRequested\(via\);/);
+  expect(entry).toMatch(/function closeRequested\(via: "SIGINT" \| "SIGTERM" \| "message"\): void \{\n  if \(appClosing\) return;\n  serverExitNote\.closeRequested\(via\);/);
   expect(entry).toContain('for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => closeRequested(signal));');
-  expect(entry.match(/isAppCloseRequest\(message\)\) \{? ?closeRequested\("message"\)/g)?.length).toBe(2);
+  expect(entry.match(/if \(isAppCloseRequest\(message\)\)/g)).toHaveLength(2);
+  expect(entry).toContain('if (isAppCloseRequest(message)) { if (closeReady) closeRequested("message"); else earlyClose = true; return; }');
+  expect(entry).toContain('closeReady = true;\nif (earlyClose) closeRequested("message");');
+  expect(entry).toContain('if (isAppCloseRequest(message)) closeRequested("message");');
   expect(entry).toContain('serverExitNote.closeRequested("restart");');
   expect(entry).not.toMatch(/closeRequested\(\)/);
 });

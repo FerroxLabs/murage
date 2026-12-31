@@ -64,6 +64,7 @@ describe("every reader of the messages json column uses the one decoder", () => 
     "server/send-attempt-compat.ts", // inspect the role and marker before reversible projection (send-failure-recovery.test.ts)
     "server/turn-context.ts", // legacy recovery note for a retained cursor (compact-command-live-1021.test.ts)
     "server/memory/session-proof.ts", // retained-session changes and cited sources (session-proof.test.ts)
+    "server/phones/quiet.ts", // sealed timer history and the current owner line
     "server/memory/revoke-commit.ts", // a carried line's copyOf, read to hide the copies of a forgotten span (writeCopies)
   ]);
   /** Writers that encode a whole row: storedJson. */

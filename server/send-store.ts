@@ -94,6 +94,7 @@
 // "dispatched" or "unconfirmed" row that has no line yet.
 
 import { SendAttemptStore, attemptError, type AttemptSnapshot, type BindingKey, type CleanupEffect, resendAttempt, type AttemptResendRequest, type AuthorizedAttemptScope } from "./send-attempt-state.ts";
+import { cancelRoomRequest, ROOM_QUEUE_STOP } from "./room-requests.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { schemaStep } from "./read-only-start.ts";
 import { murageLine } from "./murage-line.ts";
@@ -104,11 +105,14 @@ import { RESTORE_HOLDS_DDL } from "./restore-fence.ts";
 import { deleteSpeechSendMarkers } from "./tts/reply-schema.ts";
 import { withSecureDelete } from "./secure-delete.ts";
 import { groupDeletionKey, ownerDeletedThread, OWNER_DELETIONS_DDL } from "./owner-deletions.ts";
-import { forgetHeldSend, forgetHeldSql, forgetRefsTable, forgottenForEngine, recordForgetRefs, rekeySeqSendHolds } from "./forget-refs.ts";
+import { forgetHeldRequest, forgetHeldSend, forgetHeldSql, forgetRefsTable, forgottenForEngine, recordForgetRefs, rekeySeqSendHolds } from "./forget-refs.ts";
+import type { ForgetLine } from "./memory/forget-words-places.ts";
 import { SEND_NOTICE_ENGLISH, sendNoticeActivityName, type SendNoticeCode } from "../shared/send-notice.ts";
+import { isLockBusy, isLowDisk } from "./db-busy.ts";
 import { askProofRecordSchema, type AskProofRecord } from "../shared/phone-ask-contract.ts";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { noteQueueStop } from "./queue-stop-log.ts";
+import { dropFollowUps, followUpIds, readFollowUp, sweepFollowUps, writeFollowUp } from "./follow-up-store.ts";
 import { initializeSenderSubjects, senderSubjectOf, setSenderSubject } from "./sender-subject-store.ts";
 
 export const SIGN_IN_RESUME_SEND_PREFIX = "signin-resume:";
@@ -117,6 +121,33 @@ export type SendKind = "bot" | "group";
 
 export type SendVia = "share" | "ask-intent";
 export interface SendAttachment { kind: "image" | "file"; path: string; mime: string }
+
+/** A second message that went into a running turn, until it is settled (FollowUp.state):
+ *   open      the engine may have the words; the turn that took them has not ended for this row yet
+ *   ready     proven unanswered: it waits in the queue for one turn of its own
+ *   claimed   that turn took it (`claim`: its generation)
+ *   review    nobody can say whether the bot got it: its line says so, and only the owner sends it again
+ *   cancelled the owner stopped automatic delivery; only a new explicit send may run the words
+ *   done      the turn that had it ended
+ * A row without one (an older version's, or a message that never went into a running turn) owes nothing. */
+export type FollowUpState = "open" | "ready" | "claimed" | "review" | "cancelled" | "done";
+export interface FollowUp { state: FollowUpState; steerId: string; generation: string; claim?: string; restore?: string }
+/** What a write to a follow-up must match: a row number alone goes to another message once its chat is deleted. */
+export interface FollowUpKey { ownerId: string; threadId: string; queueId: string; generation: string }
+/** The transcript side of a follow-up's move, inside its transaction. */
+export interface FollowUpIo {
+  line(row: SendRow): { text?: string } | undefined;
+  worked?(row: SendRow): boolean;
+  /** No turn has read the line: it waits for one of its own, so it no longer reads as words given to a running one. */
+  unread?(row: SendRow, lineId: string): void;
+  /** The line is there: it says the bot may not have got it. */
+  markUncertain(row: SendRow, lineId: string): void;
+  /** No line is there: the words as a steered line, with the notice beside it when `uncertain`. */
+  appendLine(row: SendRow, lineId: string, uncertain: boolean): void;
+}
+const FOLLOW_UP_FROM: Record<"ready" | "review" | "cancelled" | "done", readonly FollowUpState[]> = {
+  ready: ["open", "review"], review: ["open"], cancelled: ["open", "ready", "claimed"], done: ["open", "claimed"],
+};
 
 export interface SendRow {
   seq: number;
@@ -158,6 +189,8 @@ export interface SendRow {
   /** A steer the engine took: the provider turn it went into (BOTADDED-DESIGN-V3 r6 §5). A line written later by recovery
    * carries it as `dispatchedIn`. Null for every other row. */
   turnId: string | null;
+  /** The second message this row is, while it went into a running turn (FollowUp); null for every other row. */
+  followUp: FollowUp | null;
   /** A row born from a share or an ask-intent (third-party words): null on every owner row. */
   via: SendVia | null;
   /** Waiting words that never run as an owner turn by themselves; re-read at the drain, not only at admission. */
@@ -203,6 +236,8 @@ export interface AcceptInput {
   queueId?: string;
   /** The owner pressed Send again on this id (the chip's explicit action). Without it a restore-held id stays held. */
   resend?: boolean;
+  /** Set by this store on the replacement row a Send again makes. */
+  pressed?: true;
   /** The restore generation the chip carried when the owner pressed Send again. A held send runs only when it is the current one. */
   restoreGen?: string;
   /** The stop token the chip carried when the owner pressed Send again. A stopped send runs only when it is the row's own (minted at its Stop). */
@@ -346,9 +381,10 @@ export function neutralizeRestoredSends(db: DatabaseSync, restoreGeneration?: st
   const generation = issueRestoreGeneration(db, restoreGeneration);
   if (!db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='owner_sends'").get()) return 0;
   addMissingColumns(db);
+  initializeSenderSubjects(db, "s");
   mintMissingStopTokens(db);
   const now = Date.now();
-  const kept = db.prepare("UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, existing_message_id=NULL, notice='refused', restore_held=1, updated_at=? WHERE status IN ('sending','queued') AND COALESCE(text,'')<>''").run(now);
+  const kept = db.prepare("UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, notice='refused', restore_held=1, updated_at=? WHERE status IN ('sending','queued') AND COALESCE(text,'')<>''").run(now);
   // Every other row a retry can re-admit (a refusal, a failed send, a terminal room-request refusal) is held too: a
   // Send again or automatic retry persisted before the backup must not run after it; only a post-restore press does.
   db.prepare("UPDATE owner_sends SET restore_held=1 WHERE status IN ('failed','refused') AND restore_held=0").run();
@@ -366,6 +402,8 @@ export function neutralizeRestoredSends(db: DatabaseSync, restoreGeneration?: st
       AND NOT EXISTS (SELECT 1 FROM send_attempt_bindings b WHERE b.attempt_id=a.attempt_id AND b.active=1)`).all();
     for (const row of rows) sends.settle(Number(row.seq), "refused", undefined, "refused");
   }
+  for (const raw of db.prepare("SELECT * FROM owner_sends WHERE restore_held=1 AND status IN ('refused','failed') AND text<>''").all())
+    protectRestoredSend(db, toRow(raw, db));
   const empty = db.prepare("UPDATE owner_sends SET status='cancelled', dispatched=0, prompt=NULL, updated_at=? WHERE status IN ('sending','queued')").run(now);
   return Number(kept.changes) + Number(empty.changes);
 }
@@ -502,7 +540,45 @@ function holdForgottenRow(db: DatabaseSync, seq: number, now: number): void {
  * that unrelated send. A queue_id is never minted twice; a projection rebuilt from the send's receipt keeps the same one (the same send). */
 const sendHoldKey = (row: Pick<SendRow, "queueId">): string => `q:${row.queueId}`;
 /** Whether a row is under a Forget hold: it is never sent, re-queued or waited behind again, and a Send again on it runs nothing. */
-export const forgetHeld = (db: DatabaseSync, row: Pick<SendRow, "threadId" | "queueId">): boolean => forgetHeldSend(db, row.threadId, sendHoldKey(row));
+export function forgetHeld(db: DatabaseSync, row: SendRow | Pick<SendRow, "threadId" | "queueId">): boolean {
+  return !!sendForgetState(db, row);
+}
+
+/** A send hold alone says nothing about whether the chip's own words were forgotten. */
+export function sendForgetState(db: DatabaseSync, row: SendRow | Pick<SendRow, "threadId" | "queueId">): boolean | "words" | "unreadable" {
+  const { threadId, queueId } = row;
+  if (!("restoreHeld" in row) || !row.restoreHeld) return forgetHeldSend(db, threadId, sendHoldKey(row));
+  try {
+    const refs = forgottenForEngine(db, threadId);
+    let requestHeld = false;
+    let source = row.existingMessageId ?? row.messageId;
+    if (row.kind === "group") {
+      // Older restores only kept the root request's id on the chip.
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_requests'").get()) {
+        const root = db.prepare("SELECT root_thread_id, result_message_id FROM room_requests WHERE id=? AND group_id=? AND verb='owner_send'").get(queueId, row.ownerId);
+        if (typeof root?.root_thread_id === "string" && root.root_thread_id !== threadId) requestHeld = forgetHeldRequest(db, root.root_thread_id, queueId);
+        if (!source && typeof root?.result_message_id === "string") source = root.result_message_id;
+      }
+      requestHeld ||= forgetHeldRequest(db, threadId, queueId);
+    }
+    if (source && refs.message(source)) return "words";
+    if (refs.send(sendHoldKey(row)) || (row.replyToId && refs.message(row.replyToId))) return true;
+    return requestHeld ? "words" : false;
+  } catch { return "unreadable"; }
+}
+
+/** A restored chip is a new copy, even when its original line stays readable by the owner. */
+function protectRestoredSend(db: DatabaseSync, row: SendRow): void {
+  const hold = sendForgetState(db, row);
+  if (!hold) return;
+  const text = hold === "words" ? "" : row.text;
+  const replyToId = hold === "unreadable" ? row.replyToId : null;
+  const fingerprint = rowFingerprint({ ...row, replyToId }, text);
+  db.prepare("UPDATE owner_sends SET status='refused', text=?, reply_to_id=?, prompt=NULL, fingerprint=? WHERE seq=?").run(text, replyToId, fingerprint, row.seq);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='send_attempts'").get())
+    db.prepare("UPDATE send_attempts SET fingerprint=? WHERE thread_id=? AND send_id=?").run(fingerprint, row.threadId, row.sendId);
+  recordForgetRefs(db, [{ kind: "send", threadId: row.threadId, id: sendHoldKey(row) }]);
+}
 
 /**
  * The live word Forget's place `owner-sends` (memory/forget-words-places.ts; DESIGN-liveforget.md place 2), inside the Forget's messages.db
@@ -515,10 +591,11 @@ export const forgetHeld = (db: DatabaseSync, row: Pick<SendRow, "threadId" | "qu
  * - every row whose words changed, or whose transcript line this Forget rewrote (`lines`: thread + message id -> the rewritten text), gets
  *   the fingerprint of the rewritten line, in owner_sends and in its receipt: the old one names the words to anyone who guesses them. A
  *   retry that still carries the old words then gets 409 and runs nothing.
+ * A row that holds the words where they cannot be taken out (`line` says so, or its transcript line is in `doubted`) keeps its bytes and is held the same way.
  * Rows associated with a stored question (`skip`) keep the question rule (forgetInQuestionSends). Chips redraw once the
  * Forget commits. Returns the changed chats and the held rows.
  */
-export function forgetInOwnerSends(db: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null, lines: ReadonlyMap<string, string> = new Map(), skip: ReadonlySet<number> = new Set(), skipChanged: ReadonlySet<number> = new Set()): { threads: string[]; held: number[] } {
+export function forgetInOwnerSends(db: DatabaseSync, line: ForgetLine, threadIds: readonly string[] | null, lines: ReadonlyMap<string, string> = new Map(), skip: ReadonlySet<number> = new Set(), skipChanged: ReadonlySet<number> = new Set(), doubted: ReadonlySet<string> = new Set()): { threads: string[]; held: number[] } {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_sends'").get()) return { threads: [], held: [] };
   const rows = (db.prepare(`SELECT * FROM owner_sends WHERE (COALESCE(text,'')<>'' OR prompt IS NOT NULL OR message_id IS NOT NULL OR existing_message_id IS NOT NULL)${threadIds ? " AND thread_id IN (SELECT value FROM json_each(?))" : ""} ORDER BY seq`)
     .all(...(threadIds ? [JSON.stringify(threadIds)] : [])) as Array<Record<string, unknown>>).map(raw => ({ raw, row: toRow(raw, db) }));
@@ -538,13 +615,15 @@ export function forgetInOwnerSends(db: DatabaseSync, line: (text: string) => str
       threads.add(row.threadId);
       continue;
     }
-    const text = typeof raw.text === "string" ? line(raw.text) : null, prompt = row.prompt === null ? null : line(row.prompt);
+    let left = [row.messageId, row.existingMessageId].some(id => id && doubted.has(`${row.threadId}\n${id}`));
+    const doubt = () => { left = true; };
+    const text = typeof raw.text === "string" ? line(raw.text, doubt) : null, prompt = row.prompt === null ? null : line(row.prompt, doubt);
     const changed = text !== (raw.text ?? null) || prompt !== row.prompt;
     const rewrittenLine = [row.messageId, row.existingMessageId].flatMap(id => id && lines.has(`${row.threadId}\n${id}`) ? [lines.get(`${row.threadId}\n${id}`)!] : [])[0];
-    if (!changed && rewrittenLine === undefined) continue;
+    if (!changed && !left && rewrittenLine === undefined) continue;
     // a waiting row is held when its own words change OR its transcript line is one the Forget recorded (the line is no longer rewritten:
     // a row run from it would carry the words to the bot, SENDS-2); the held chip keeps the scrubbed line, never the words
-    const holds = FORGET_HOLDS.has(row.status) && ((changed && !!text) || rewrittenLine !== undefined);
+    const holds = FORGET_HOLDS.has(row.status) && ((changed && !!text) || left || rewrittenLine !== undefined);
     // a row whose own words did not change but whose line the Forget recorded keeps the scrubbed line: the chip a drain hold shows later
     // (index.ts drainQueuedSends) never needs the words (cl-fencebuild3, SENDS-2/3)
     // Astra fencebuild3 High 4: only a waiting row with no words of its own takes the scrubbed line, and never a row an earlier Forget
@@ -552,12 +631,14 @@ export function forgetInOwnerSends(db: DatabaseSync, line: (text: string) => str
     // delivered or cancelled row keeps its emptied text, so it stays prunable (PRUNABLE); a started one may still be held by its drain
     const kept = !(changed && text) && rewrittenLine !== undefined && !text && row.status !== "delivered" && row.status !== "cancelled" && !forgetHeld(db, row) ? rewrittenLine : text;
     const fingerprint = rowFingerprint(row, changed && text ? text : rewrittenLine ?? text ?? "");
-    db.prepare("UPDATE owner_sends SET text=?, prompt=?, fingerprint=?, updated_at=? WHERE seq=?").run(kept, prompt, fingerprint, now, row.seq);
-    if (receipts && row.sendId) db.prepare("UPDATE send_attempts SET fingerprint=? WHERE thread_id=? AND send_id=?").run(fingerprint, row.threadId, row.sendId);
+    if (changed || rewrittenLine !== undefined) {
+      db.prepare("UPDATE owner_sends SET text=?, prompt=?, fingerprint=?, updated_at=? WHERE seq=?").run(kept, prompt, fingerprint, now, row.seq);
+      if (receipts && row.sendId) db.prepare("UPDATE send_attempts SET fingerprint=? WHERE thread_id=? AND send_id=?").run(fingerprint, row.threadId, row.sendId);
+    }
     if (holds) {
       holdForgottenRow(db, row.seq, now);
       held.push(row.seq);
-    } else if (FORGET_CROSSES.has(row.status) && ((changed && !!text) || rewrittenLine !== undefined)) {
+    } else if (FORGET_CROSSES.has(row.status) && ((changed && !!text) || left || rewrittenLine !== undefined)) {
       // G2 (fenceg1 rows 8/9/17, Astra G2 "persist crossing identity inside Forget"): a row whose words may already be with an engine keeps
       // its state (its line may still be written, truthfully), but the Forget's durable mark goes down in this same commit, so no claim,
       // requeue, recovery or late patch ever sends or restores these words again (markDispatched, requeueStarted/Delivered, recover)
@@ -611,6 +692,7 @@ function initializeOwnerSendsNow(db: DatabaseSync): void {
   });
   // q1026-h122-transcript: the sender context beside the table (H100); an earlier 1.0.26 build's column moves there and is dropped
   initializeSenderSubjects(db, "s");
+  sweepFollowUps(db);
 }
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -669,6 +751,7 @@ function toRow(r: Record<string, unknown>, db: DatabaseSync): SendRow {
     stopGen: (r.stop_gen as string | null) ?? null,
     actionId: (r.action_id as string | null) ?? null,
     turnId: (r.turn_id as string | null) ?? null,
+    followUp: readFollowUp(db, r.queue_id),
     via: r.via === "share" || r.via === "ask-intent" ? r.via : null,
     isolated: r.isolated === 1,
     queueOnly: Number(r.queue_only) === 1,
@@ -687,11 +770,18 @@ export interface RecoveryIo {
   landed(row: SendRow): { id: string } | undefined;
   /** Write the steered line (id `lineId`) holding the row's words, then the notice line. */
   appendReceipt(row: SendRow, lineId: string): void;
-  markUnboundSteer?(row: SendRow, lineId: string): boolean;
+  markUnboundSteer?(row: SendRow, lineId: string): { text?: string } | boolean;
+  /** The lines of the second messages an earlier run left open (recoverFollowUps). */
+  followUp?: FollowUpIo;
 }
 
 export class SendStore {
   private speechAccepted?: (input: AcceptInput) => void;
+  private reuseStoppedLine?: (held: SendRow, replacement: SendRow, messageId: string) => void;
+  setReuseStoppedLine(hook: NonNullable<SendStore["reuseStoppedLine"]>): void { this.reuseStoppedLine = hook; }
+  private botAccepted?: (botId: string, threadId: string, queueId: string, pressed: boolean) => void;
+  /** Told of each new line to a bot inside its acceptance, `pressed` for a Send again; never of one Murage runs again itself. */
+  setBotAccepted(hook: NonNullable<SendStore["botAccepted"]>): void { this.botAccepted = hook; }
   /** Runs in the acceptance transaction, including queued owner sends. */
   setSpeechAccepted(hook: (input: AcceptInput) => void): void { this.speechAccepted = hook; }
   private getDb: () => DatabaseSync;
@@ -933,7 +1023,7 @@ export class SendStore {
           // A definitive legacy late refusal is retryable even if the turn's
           // end already scrubbed its words. An ordinary linked terminal failure
           // remains immutable; payload retention is not evidence of delivery.
-          const legacyRetry = !attempts && !input.attemptScope && (!prior.messageId || prior.text !== ""
+          const legacyRetry = !attempts && !input.attemptScope && !heldBotCard(prior) && (!prior.messageId || prior.text !== ""
             || !!db.prepare("SELECT 1 FROM owner_sends WHERE seq=? AND late_refused=1").get(prior.seq));
           if (legacyRetry && (prior.status === "refused" || prior.status === "failed") && !input.resend && !input.actionId) {
             viaProof = null;
@@ -968,7 +1058,7 @@ export class SendStore {
             return { kind: result.existing ? "existing" : "new", row: this.bySendId(input.threadId, result.replacementSendId)! };
           }
           const replacement = this.accept({ ...input, sendId: `r-${input.actionId}`, queueId: undefined,
-            resend: false, viaProof: undefined, isolated: prior.isolated, queueOnly: prior.queueOnly ? true : undefined,
+            resend: false, pressed: true, viaProof: undefined, isolated: prior.isolated, queueOnly: prior.queueOnly ? true : undefined,
             via: prior.via ?? undefined, viaDevice: prior.viaDevice ?? undefined,
             attachments: prior.attachments, origin: pressResendOrigin(prior, input.origin),
             text: prior.text || input.text, prompt: prior.prompt ?? input.prompt,
@@ -976,6 +1066,7 @@ export class SendStore {
           if (replacement.kind === "new") {
             db.prepare("UPDATE owner_sends SET action_id=?, created_at=? WHERE seq=?").run(input.actionId, prior.createdAt, replacement.row.seq);
             replacement.row.createdAt = prior.createdAt;
+            if (heldBotCard(prior)) this.settle(prior.seq, "cancelled");
             db.prepare("UPDATE owner_sends SET via_proof=NULL WHERE seq=?").run(prior.seq);
           }
           return replacement;
@@ -1001,7 +1092,7 @@ export class SendStore {
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         legacyNextSeq, input.kind, input.ownerId, input.threadId, input.sendId ?? null, queueId, fingerprint, input.text, input.prompt ?? null,
         input.replyToId ?? null, origin, input.mode ?? null, input.responderId ?? null,
-        input.fromLine ? "queued" : input.status ?? "sending", input.status === "refused" ? (input.notice ?? "refused") : null, typedAt, now,
+        input.fromLine && !input.restoreHeld ? "queued" : input.status ?? "sending", input.mode === "typedStop" ? "notConfirmed" : input.status === "refused" ? (input.notice ?? "refused") : null, typedAt, now,
         input.restoreHeld ? 1 : 0, heldGeneration, input.resend && input.actionId ? input.actionId : null,
         via, queueOnly ? 1 : 0, viaDevice, attachments ? JSON.stringify(attachments) : null,
         viaProof ? JSON.stringify(viaProof) : null,
@@ -1024,7 +1115,9 @@ export class SendStore {
         // its empty effects so a later queued send is not held behind it.
         if (!attempts!.flushEffects(key.threadId, key.generation, () => {})) throw attemptError("cleanup_incomplete");
       }
+      if (input.restoreHeld) protectRestoredSend(db, this.one(db, "SELECT * FROM owner_sends WHERE queue_id=?", queueId)!);
       this.speechAccepted?.({ ...input, origin: origin ?? undefined });
+      if (input.kind === "bot" && !input.fromLine) this.botAccepted?.(input.ownerId, input.threadId, queueId, input.pressed === true || input.resend === true);
       return { kind: "new", row: this.one(db, "SELECT * FROM owner_sends WHERE queue_id=?", queueId)! };
       })();
       // a replaced row keeps its speech send: marker while a row with its send id stands; it goes only if this accept left none
@@ -1042,10 +1135,10 @@ export class SendStore {
    * never dispatched, never run, never resent, and not a message that passed to the engine) and marks the conversation's waiting messages
    * as a Stop does (markStopped). A crash leaves either nothing or both. A repeat of the send id gets its existing row back.
    */
-  acceptTypedStop(input: Omit<AcceptInput, "status" | "text"> & { text: string }): AcceptResult {
+  acceptTypedStop(input: Omit<AcceptInput, "status" | "text"> & { text: string }, io?: FollowUpIo, pending?: readonly number[]): AcceptResult {
     return this.atomically((): AcceptResult => {
       const accepted = this.accept({ ...input, text: "", status: "cancelled", mode: "typedStop" });
-      if (accepted.kind === "new") this.markStopped(input.threadId);
+      if (accepted.kind === "new") this.markStopped(input.threadId, [], true, io, pending);
       return accepted;
     });
   }
@@ -1063,8 +1156,15 @@ export class SendStore {
   bindBatch(seqs: number[], generation: string, providerInstanceId: string): BindingKey[] {
     const attempts = this.attempts();
     if (!attempts) throw new Error("attempt schema not registered");
-    const ids = seqs.map(seq => { const row = this.bySeq(seq); const receipt = row && this.attemptFor(row); if (!receipt) throw new Error("missing attempt"); return receipt.attemptId; });
-    return attempts.bind(ids, { generation, providerInstanceId });
+    return this.atomically((db) => {
+      const ids = seqs.map(seq => {
+        const row = this.bySeq(seq), receipt = row && this.attemptFor(row);
+        if (!row || !receipt) throw new Error("missing attempt");
+        if (row.followUp?.state === "claimed") writeFollowUp(db, row.queueId, { ...row.followUp, claim: generation });
+        return receipt.attemptId;
+      });
+      return attempts.bind(ids, { generation, providerInstanceId });
+    });
   }
   /** The route resolves original transcript/outbox payload only after scope
    * authorization. Acceptance and action result share one notifications scope. */
@@ -1078,7 +1178,7 @@ export class SendStore {
       const result = resendAttempt(attempts, scope, request, (old, sendId) => {
         const input = original(old);
         const typedAt = this.bySendId(old.threadId, old.sendId)?.createdAt;
-        const result = this.accept({ ...input, attemptScope: scope, sendId, queueId: undefined, resend: false, actionId: undefined,
+        const result = this.accept({ ...input, attemptScope: scope, sendId, queueId: undefined, resend: false, pressed: true, actionId: undefined,
           status: "queued", isolated: old.isolated, queueOnly: old.queueOnly ? true : undefined });
         if (result.kind !== "new") throw attemptError("send_id_conflict");
         // The new immutable receipt dates the fresh action. Its pending chip
@@ -1086,6 +1186,19 @@ export class SendStore {
         if (typedAt !== undefined) this.db().prepare("UPDATE owner_sends SET created_at=? WHERE seq=?").run(typedAt, result.row.seq);
         return this.attemptFor(result.row)!;
       });
+      if (held && heldBotCard(held) && !result.existing) {
+        const prior = held.stopped && !held.via && held.messageId ? this.attemptFor(held) : undefined;
+        // The stopped follow-up already has a line. Transfer it only after the new press and receipt are validated.
+        if (held.messageId && prior?.delivery === "not_submitted" && prior.messageId === held.messageId) {
+          if (forgottenForEngine(this.db(), held.threadId).message(held.messageId)) throw attemptError("forget_held");
+          const replacement = this.bySendId(held.threadId, result.replacementSendId)!;
+          if (!this.reuseStoppedLine) throw attemptError("stale_action");
+          this.update(replacement.seq, "existing_message_id=?,message_id=?", [held.messageId, held.messageId]);
+          result.receipt = attempts.link(result.replacementAttemptId, held.messageId, undefined, true);
+          this.reuseStoppedLine(held, replacement, held.messageId);
+        }
+        this.settle(held.seq, "cancelled");
+      }
       // The replacement is a fresh admission. Retain the immutable receipt,
       // but consume the old projection's private phone proof in this commit.
       this.db().prepare("UPDATE owner_sends SET via_proof=NULL WHERE thread_id=? AND send_id=?").run(request.threadId, request.sendId);
@@ -1137,10 +1250,18 @@ export class SendStore {
         const info = db.prepare("UPDATE owner_sends SET status='dispatched', dispatched=1, notice=NULL, updated_at=? WHERE seq=? AND status='queued'").run(Date.now(), seq);
         if (Number(info.changes) !== 1) throw new Error("send record is not waiting");
         const row = this.one(db, "SELECT * FROM owner_sends WHERE seq=?", seq);
+        if (row?.followUp?.state === "ready") writeFollowUp(db, row.queueId, { ...row.followUp, state: "claimed" });
         if (row) threads.add(row.threadId);
       }
     });
     for (const t of threads) this.notify(t);
+  }
+
+  /** The record moves with its row, in the caller's transaction: it waits for a turn of its own (again). */
+  private backInLine(db: DatabaseSync, row: SendRow): void {
+    if (!row.followUp || row.followUp.state === "cancelled") return;
+    const { claim: _claim, ...kept } = row.followUp;
+    writeFollowUp(db, row.queueId, { ...kept, state: "ready" });
   }
 
   /** Waiting for the bot or room. `existingMessageId` names a transcript line it runs from. */
@@ -1150,7 +1271,7 @@ export class SendStore {
       // L27-MC-LF-A1: a row a Forget held while its send waited behind another is never put back in line by that waiting send
       const row = this.one(db, "SELECT * FROM owner_sends WHERE seq=?", seq);
       if (!row) throw new Error("send record is gone");
-      if (row.stopped && row.status === "refused") return { row, moved: false };
+      if (row.stopped && row.status === "refused" || row.followUp?.state === "cancelled") return { row, moved: false };
       // G1/G2 (fenceg1 row 10): a dispatched row whose words a Forget crossed (a refused steer falling back to the queue) is held, not queued.
       // fencefix1 item 4 (Astra BLOCK 4): so is an unconfirmed one the engine refused late (steer-late.ts requeue): it becomes the refused
       // chip with the forgotten notice, never a scrubbed row that leaves pending sends with neither the notice nor Dismiss
@@ -1167,6 +1288,7 @@ export class SendStore {
       }
       db.prepare("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=COALESCE(?, existing_message_id), prompt=COALESCE(?, prompt), updated_at=? WHERE seq=?")
         .run(existingMessageId ?? null, prompt ?? null, Date.now(), seq);
+      this.backInLine(db, row);
       return { row, moved: true };
     });
     this.lateOpen.delete(seq);
@@ -1187,9 +1309,12 @@ export class SendStore {
       this.notify(current.threadId);
       return;
     }
-    const info = this.db().prepare("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?, text=?, prompt=COALESCE(?, prompt), updated_at=? WHERE seq=? AND status='started'")
-      .run(messageId, text, prompt ?? null, Date.now(), seq);
-    if (Number(info.changes) !== 1) throw new Error("send record is not started");
+    this.atomically((db) => {
+      const info = db.prepare("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?, text=?, prompt=COALESCE(?, prompt), updated_at=? WHERE seq=? AND status='started'")
+        .run(messageId, text, prompt ?? null, Date.now(), seq);
+      if (Number(info.changes) !== 1) throw new Error("send record is not started");
+      this.backInLine(db, current!);
+    });
     this.lateOpen.delete(seq);
     const row = this.bySeq(seq);
     if (row) this.notify(row.threadId);
@@ -1230,12 +1355,29 @@ export class SendStore {
     return true;
   }
 
-  /** A steered line whose running turn ended (stopped or failed) before the engine answered it: back to waiting, running from the
+  /** A failed turn cannot prove the engine did nothing. Keep its words on the existing decision card. */
+  holdFollowUp(row: SendRow, text: string): void {
+    this.atomically(db => {
+      const current = this.bySeq(row.seq);
+      if (current?.queueId !== row.queueId || current.status !== row.status) return;
+      if (forgetHeld(db, current) || current.messageId && forgottenForEngine(db, current.threadId).message(current.messageId)) {
+        holdForgottenRow(db, current.seq, Date.now());
+      } else {
+        db.prepare("UPDATE owner_sends SET text=?, existing_message_id=NULL WHERE seq=?").run(current.text || text, current.seq);
+        this.refuse(current.seq, "notConfirmed");
+      }
+      this.lateOpen.delete(row.seq);
+      this.notify(current.threadId);
+    });
+  }
+
+  /** A steer into a rebuild whose prompt was never submitted: back to waiting, running from the
    * transcript line it already has (never a second copy), with its words kept until it starts. Only a "delivered" row moves. */
   requeueDelivered(seq: number, messageId: string, text: string): boolean {
     // G2 (fenceg1 row 8): a delivered row a Forget marked, or whose line a Forget recorded, is never put back with the line's words: it is
     // held (its chip keeps what the Forget left on the row), as requeueStarted holds one. The line itself is the owner's and stays.
     const current = this.bySeq(seq);
+    if (current?.followUp?.state === "cancelled") return false;
     if (current?.status === "delivered" && (forgetHeld(this.db(), current) || forgottenForEngine(this.db(), current.threadId).message(messageId))) {
       const held = this.atomically((db) => {
         if (Number(db.prepare("UPDATE owner_sends SET existing_message_id=? WHERE seq=? AND status='delivered'").run(messageId, seq).changes) !== 1) return false;
@@ -1246,9 +1388,14 @@ export class SendStore {
       this.notify(current.threadId);
       return held;
     }
-    const info = this.db().prepare("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?, text=?, updated_at=? WHERE seq=? AND status='delivered'")
-      .run(messageId, text, Date.now(), seq);
-    if (Number(info.changes) !== 1) return false;
+    const moved = this.atomically((db) => {
+      const info = db.prepare("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?, text=?, updated_at=? WHERE seq=? AND status='delivered'")
+        .run(messageId, text, Date.now(), seq);
+      if (Number(info.changes) !== 1) return false;
+      this.backInLine(db, current!);
+      return true;
+    });
+    if (!moved) return false;
     this.lateOpen.delete(seq);
     const row = this.bySeq(seq);
     if (row) this.notify(row.threadId);
@@ -1289,9 +1436,11 @@ export class SendStore {
     // A failed send keeps its words unless a transcript line holds them (a late refusal passed by a
     // later message): without the line the row is the only copy the server has.
     const hold = status === "refused" || status === "unconfirmed" || (status === "failed" && !messageId);
+    // Linking a Send again retires neither its crash protection nor its proof of non-submission.
+    const unsent = status === "started" && final?.delivery === "not_submitted" && this.attempts()!.isReplacement(final.attemptId);
     this.update(
       seq,
-      `status=?, notice=COALESCE(?, notice), message_id=COALESCE(?, message_id)${status === "failed" && before?.status === "unconfirmed" && !final ? ", late_refused=1" : ""}${status === "refused" ? ", dispatched=0, prompt=NULL" : ""}${hold ? "" : ", prompt=NULL, text=''"}`,
+      `status=?, notice=COALESCE(?, notice), message_id=COALESCE(?, message_id)${status === "failed" && before?.status === "unconfirmed" && !final ? ", late_refused=1" : ""}${status === "refused" ? ", dispatched=0, prompt=NULL" : ""}${hold ? "" : unsent ? ", prompt=NULL" : ", prompt=NULL, text=''"}`,
       [status, notice ?? null, messageId ?? null],
     );
     const row = this.bySeq(seq)!;
@@ -1373,6 +1522,103 @@ export class SendStore {
     withSecureDelete(this.db(), () => this.settleRow(seq, "failed", lineId, undefined, false));
   }
 
+  /** The steer's fence, right before the engine can read the words: from here on the row says which turn has them. Throws when that cannot be
+   * written, and then the words are not handed over. A second call for the same hand-over changes nothing. */
+  openFollowUp(key: FollowUpKey, steerId: string): void {
+    this.atomically((db) => {
+      const row = this.byQueueId(key.ownerId, key.queueId);
+      if (row?.threadId !== key.threadId || row.status !== "dispatched") throw new Error("the message moved on before the engine could take it");
+      if (row.followUp) {
+        if (row.followUp.state === "open" && row.followUp.steerId === steerId && row.followUp.generation === key.generation) return;
+        throw new Error("the message already belongs to a turn");
+      }
+      const restore = currentRestoreGeneration(db);
+      writeFollowUp(db, key.queueId, { state: "open", steerId, generation: key.generation, ...(restore ? { restore } : {}) });
+    });
+  }
+  followUpOf(threadId: string, queueId: string): FollowUp | undefined {
+    return this.one(this.db(), "SELECT * FROM owner_sends WHERE queue_id=? AND thread_id=?", queueId, threadId)?.followUp ?? undefined;
+  }
+  /** The follow-ups a turn still holds: the messages that went into it, and the one it ran for. With `waiting` also those already back in line. */
+  followUpsOf(threadId: string, generation: string, waiting = false): Array<SendRow & { followUp: FollowUp }> {
+    const db = this.db();
+    return (db.prepare(`SELECT * FROM owner_sends WHERE thread_id=? AND status IN ('dispatched','unconfirmed','delivered','started','queued','failed','refused') AND queue_id IN ${followUpIds("open", "ready", "claimed")} ORDER BY seq`).all(threadId) as Array<Record<string, unknown>>)
+      .map(row => toRow(row, db) as SendRow & { followUp: FollowUp })
+      .filter(({ status, stopped, followUp }) => {
+        if ((followUp.state === "claimed" ? followUp.claim : followUp.generation) !== generation) return false;
+        if (followUp.state === "ready") return waiting && (status === "queued" || status === "refused" && stopped);
+        return status !== "queued" && status !== "refused";
+      });
+  }
+  /** The one place a follow-up is settled: by the end of its turn, a late answer, the owner's Stop, a start or a step back. ONE transaction with
+   * the row and its line. False when it was settled before, or the row, chat or turn is not the one named: then nothing changes. */
+  settleFollowUp(key: FollowUpKey, to: "ready" | "review" | "cancelled" | "done", io: FollowUpIo): boolean {
+    return withSecureDelete(this.db(), () => this.atomically((db) => {
+      const row = this.byQueueId(key.ownerId, key.queueId), now = row?.followUp;
+      if (!row || row.threadId !== key.threadId || !now || (now.state === "claimed" ? now.claim : now.generation) !== key.generation || !FOLLOW_UP_FROM[to].includes(now.state)) return false;
+      if (to === "ready" && (now.restore ?? null) !== currentRestoreGeneration(db)) return false;
+      // The button takes waiting rows out of the queue before interrupting. Only that Stop can retire the held continuation.
+      if (row.status === "refused") {
+        if (row.restoreHeld || forgetHeld(db, row)) return false;
+        if (to === "review" && !row.stopped && row.notice === "notConfirmed" && row.messageId) {
+          io.markUncertain(row, row.messageId);
+          writeFollowUp(db, row.queueId, { ...now, state: "review" });
+          return true;
+        }
+        if (!(to === "cancelled" && now.state === "ready" && row.stopped)) return false;
+      }
+      if (row.status === "failed" && now.state !== "claimed") return false;
+      const set = (state: FollowUpState) => writeFollowUp(db, row.queueId, { ...now, state });
+      if (now.state === "claimed") {
+        if (to === "done" && !row.messageId) return false;
+        set(to);
+        return true;
+      }
+      const line = row.messageId ? io.line(row) : undefined;
+      if (to === "ready") {
+        // from the line it has, or without one: the queue writes it when it takes the row
+        if (row.status === "delivered") {
+          if (!line || !this.requeueDelivered(row.seq, row.messageId!, line.text ?? "")) return false;
+          if (this.bySeq(row.seq)?.status === "queued") io.unread?.(row, row.messageId!);
+          return true;
+        }
+        if (row.messageId && forgottenForEngine(db, row.threadId).message(row.messageId)) {
+          holdForgottenRow(db, row.seq, Date.now());
+          return true;
+        }
+        if (line?.text && !row.text) db.prepare("UPDATE owner_sends SET text=? WHERE seq=?").run(line.text, row.seq);
+        this.queue(row.seq, row.messageId ?? undefined);
+        if (row.messageId && this.bySeq(row.seq)?.status === "queued") io.unread?.(row, row.messageId);
+        return true;
+      }
+      if (to === "cancelled" && row.stopped) {
+        // The Stop ends the original delivery. Its receipt and the owner's decision commit with the line.
+        if (now.state === "open" && (this.turnFinished(row.threadId, key.generation) || io.worked?.(row))) {
+          to = "done";
+        } else {
+          const lineId = row.messageId ?? row.existingMessageId ?? randomUUID();
+          if (!row.messageId && !row.existingMessageId) {
+            this.settleWithLine(row.seq, "unconfirmed", lineId, () => io.appendLine(row, lineId, false));
+          }
+          this.holdFollowUp(this.bySeq(row.seq)!, line?.text ?? row.text);
+          set("cancelled");
+          return true;
+        }
+      }
+      if (!row.messageId) {
+        const lineId = randomUUID();
+        this.settleWithLine(row.seq, to === "review" ? "unconfirmed" : "delivered", lineId, () => io.appendLine(row, lineId, to === "review"), to === "review" ? "notConfirmed" : undefined);
+        this.scrub(row.seq);
+      } else if (to === "review") {
+        io.markUncertain(row, row.messageId);
+        if (row.status === "delivered") this.settle(row.seq, "unconfirmed", row.messageId, "notConfirmed");
+      } else this.scrub(row.seq);
+      set(to);
+      if (to === "cancelled") this.lateOpen.delete(row.seq);
+      return true;
+    }));
+  }
+
   /** The provider turn a delivered steer went into, kept with the row so a line written after a failed append or a restart
    * still names it. */
   setTurnId(seq: number, turnId: string): void {
@@ -1405,27 +1651,49 @@ export class SendStore {
   /**
    * The owner pressed Stop on this conversation: the messages still waiting there (not yet passed to the engine) are marked. In this session nothing changes
    * (they run as a steer once the bot settles, as before); after a restart they are not run on their own but held for the owner (recover()). Returns how many.
-   * A line already steered into the stopped turn ("delivered") is marked too: if that turn ends without answering it, it goes back in line
-   * (requeueDelivered) as one of these, so a restart before it ran again holds it instead of sending it on its own.
+   * A steer awaiting an answer is marked too. A late refusal cannot put a stopped message back in line.
    */
-  markStopped(threadId: string, keepWaiting?: readonly string[], stopTurn = true): number {
+  markStopped(threadId: string, keepWaiting?: readonly string[], stopTurn = true, io?: FollowUpIo, pending: readonly number[] = []): number {
     // Each Stop mints its own token: only a Send again pressed after it (on the held chip that carries it) can present it.
     const mark = () => this.atomically(db => {
       const token = randomUUID();
+      // The queue can be waiting for preparation with a line but no turn yet. Hold it before binding or restart can take it.
+      const held: number[] = [];
+      if (stopTurn && io && !keepWaiting?.length) {
+        const claims = db.prepare(`SELECT * FROM owner_sends WHERE thread_id=? AND status IN ('started','dispatched') AND queue_id IN ${followUpIds("claimed")}`).all(threadId);
+        for (const raw of claims) {
+          const row = toRow(raw, db);
+          if (row.followUp?.claim) continue;
+          this.handBackClaimed(row, io);
+          if (this.bySeq(row.seq)?.status === "queued") held.push(row.seq);
+        }
+        // One prompt can include ordinary lines alongside the claim. Stop must never leave them to run alone.
+        if (held.some(seq => pending.includes(seq))) for (const seq of pending) {
+          const row = this.bySeq(seq);
+          if (row?.threadId !== threadId || row.status !== "started") continue;
+          if (row.followUp || !row.messageId) throw attemptError("stale_action");
+          const line = io.line(row);
+          if (!line) throw attemptError("stale_action");
+          this.requeueStarted(seq, row.messageId, line.text ?? row.text);
+          if (this.bySeq(seq)?.status === "queued") held.push(seq);
+        }
+        for (const seq of held) this.update(seq, "status='refused', stopped=1, stop_gen=?, notice='notConfirmed', prompt=NULL, existing_message_id=NULL", [token]);
+      }
       const waiting = "status IN ('sending','queued') AND dispatched=0";
-      // A queue-only hold leaves steers already delivered to another sender's turn alone.
-      const delivered = stopTurn ? "status='delivered' AND stopped=0" : "0";
-      const scope = keepWaiting === undefined ? `((${waiting}) OR status='delivered') AND stopped=0`
-        : `(${waiting}${keepWaiting.length ? ` AND queue_id NOT IN (${keepWaiting.map(() => "?").join(",")})` : ""}) OR (${delivered})`;
+      // A steer awaiting an answer can still return to the queue. Keep its delivery uncertain until then.
+      const steer = stopTurn ? `(status='delivered' OR queue_id IN ${followUpIds("open")} OR (status IN ('dispatched','unconfirmed') AND notice='notConfirmed'))` : "0";
+      const scope = keepWaiting === undefined ? `((${waiting}) OR ${steer}) AND stopped=0`
+        : `(${waiting}${keepWaiting.length ? ` AND queue_id NOT IN (${keepWaiting.map(() => "?").join(",")})` : ""}) OR (${steer} AND stopped=0)`;
       const marked = db.prepare(`UPDATE owner_sends SET stopped=1, stop_gen=? WHERE thread_id=? AND (${scope}) RETURNING seq`)
-        .all(token, threadId, ...(keepWaiting ?? [])) as Array<{ seq: number }>;
-      if (this.attempts()) db.prepare(`UPDATE send_attempts SET stop_gen=?,revision=revision+1 WHERE phase<>'terminal' AND queue_id IN (SELECT queue_id FROM owner_sends WHERE thread_id=? AND stop_gen=?${keepWaiting === undefined ? "" : " AND status='delivered'"})`).run(token, threadId, token);
-      if (keepWaiting !== undefined && marked.length) {
+        .all(token, threadId, ...(Array.isArray(keepWaiting) ? keepWaiting : [])) as Array<{ seq: number }>;
+      if (this.attempts()) db.prepare(`UPDATE send_attempts SET stop_gen=?,revision=revision+1 WHERE phase<>'terminal' AND queue_id IN (SELECT queue_id FROM owner_sends WHERE thread_id=? AND stop_gen=?${keepWaiting === undefined ? "" : ` AND ${steer}`})`).run(token, threadId, token);
+      if (Array.isArray(keepWaiting) && marked.length) {
         const refused = db.prepare(`UPDATE owner_sends SET status='refused', notice='notConfirmed', prompt=NULL, existing_message_id=NULL, updated_at=?
           WHERE thread_id=? AND stop_gen=? AND ${waiting}`).run(Date.now(), threadId, token);
         if (Number(refused.changes)) this.notify(threadId);
       }
-      return marked.length;
+      if (held.length) this.closeStoppedWaitingReceipts(threadId);
+      return marked.length + held.length;
     });
     return keepWaiting === undefined ? mark() : withSecureDelete(this.db(), mark);
   }
@@ -1534,7 +1802,8 @@ export class SendStore {
   /** Throws while it can not be done. A chat in which nothing was left waiting needs none. */
   private recovered(threadId: string): void {
     if (!this.recoverChat || this.recoveredChats.has(threadId)) return;
-    if (this.db().prepare("SELECT 1 FROM owner_sends WHERE thread_id=? AND seq<? AND status IN ('sending','queued','dispatched','unconfirmed') LIMIT 1").get(threadId, this.firstOfRun)) this.recoverChat(threadId);
+    if (this.db().prepare(`SELECT 1 FROM owner_sends WHERE thread_id=? AND seq<? AND (status IN ('sending','queued','dispatched','unconfirmed')
+      OR (status IN ('delivered','started') AND queue_id IN ${followUpIds("open", "claimed")})) LIMIT 1`).get(threadId, this.firstOfRun)) this.recoverChat(threadId);
     this.recoveredChats.add(threadId);
   }
 
@@ -1630,6 +1899,10 @@ export class SendStore {
     // Messages that were waiting when the owner pressed Stop never run on their own after a restart: each is held as a chip (Send again / Dismiss),
     // with the words and the time they were typed. Within the session they ran as a steer after the stop; only a restart holds them.
     const held = db.prepare(`UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, existing_message_id=NULL, notice='notConfirmed', updated_at=? WHERE stopped=1 AND status IN ('sending','queued') AND dispatched=0 AND COALESCE(text,'')<>''${only("seq")} RETURNING seq`).all(now) as Array<{ seq: number }>;
+    if (refused.length && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_requests'").get()) {
+      const queued = db.prepare("SELECT id FROM room_requests WHERE verb='owner_send' AND state='queued' AND id IN (SELECT value FROM json_each(?))").all(JSON.stringify(refused));
+      for (const { id } of queued) cancelRoomRequest(db, String(id), { now, note: ROOM_QUEUE_STOP });
+    }
     if (refused.length) held.push(...db.prepare(`UPDATE owner_sends SET status='refused', prompt=NULL, existing_message_id=NULL, notice='refused', updated_at=? WHERE status IN ('sending','queued')
       AND dispatched=0 AND queue_id IN (SELECT value FROM json_each(?))${only("seq")} RETURNING seq`).all(now, JSON.stringify(refused)) as Array<{ seq: number }>);
     if (refusedUnknown) held.push(...db.prepare(`UPDATE owner_sends SET status='refused', prompt=NULL, notice='notConfirmed', updated_at=? WHERE status='sending' AND dispatched=0 AND existing_message_id IS NULL AND COALESCE(text,'')<>''${only("seq")} RETURNING seq`).all(now) as Array<{ seq: number }>);
@@ -1674,8 +1947,19 @@ export class SendStore {
     }
   }
   /** A step back to an older release (installation-memory-downgrade.ts), whose start holds none of these: this version's start holds them now, or
-   * nothing is changed and it throws. `refused`: as for `recover`. */
-  holdForStepBack(refused: readonly string[]): void { this.atomically(() => this.holdWaiting(refused, false, Date.now(), true)); }
+   * nothing is changed and it throws. `refused`: as for `recover`. A second message sent while the bot was working is settled here too, by the
+   * start's own rule (recoverFollowUps): one that waits for its turn is held as Not sent, and what the older start would act on leaves. */
+  holdForStepBack(refused: readonly string[], io: FollowUpIo): void {
+    this.atomically((db) => {
+      // One with no line yet: the older start gives it its line and its notice, as it does for every send that may have reached the bot.
+      const lineless = db.prepare(`UPDATE owner_sends SET status='unconfirmed', notice='notConfirmed' WHERE status IN ('dispatched','unconfirmed') AND message_id IS NULL AND queue_id IN ${followUpIds("open")} RETURNING queue_id AS id`).all() as Array<{ id: string }>;
+      for (const { id } of lineless) dropFollowUps(db, id);
+      this.recoverFollowUps(io, undefined, true);
+      const waiting = (db.prepare(`SELECT queue_id AS id FROM owner_sends WHERE status='queued' AND queue_id IN ${followUpIds("ready")}`).all() as Array<{ id: string }>).map(row => row.id);
+      this.holdWaiting([...refused, ...waiting], false, Date.now(), true);
+      dropFollowUps(db);
+    });
+  }
 
   /**
    * Startup. Rows left "sending" never reached the engine (no marker): they
@@ -1725,6 +2009,7 @@ export class SendStore {
         const landed = io.landed(row);
         if (landed) {
           if (row.status === "dispatched") { this.settle(row.seq, "started", landed.id); started += 1; }
+          else if (row.kind === "bot" && row.notice === "notConfirmed" && row.text) this.holdFollowUp(row, row.text);
           else this.scrub(row.seq); // after a restart no late answer can arrive
           continue;
         }
@@ -1740,18 +2025,67 @@ export class SendStore {
     return { started, recorded };
   }
 
+  /**
+   * Startup, before `recover`: the second messages an earlier run handed to a running turn and never settled (a kill, a full disk). Nothing that
+   * run saw of its engine is known here, so only what is stored decides:
+   *   the turn that took it is stored as finished      done
+   *   the owner's Stop reached it, no close was stored back in line with the Stop's mark: `recover` holds it as a chip
+   *   any other                                        its line says the bot may not have got it; only the owner sends it again
+   *   put back in line and taken by a start whose engine never had a word of it (its receipt)   back in line, once
+   * A finished one never changes again, so a second start finds nothing. A row that fails for a reason of its own is left as it is.
+   */
+  recoverFollowUps(io: FollowUpIo, chat?: string, allOrNothing = false): void {
+    const db = this.db();
+    const rows = (db.prepare(`SELECT * FROM owner_sends WHERE status IN ('dispatched','unconfirmed','delivered','started') AND queue_id IN ${followUpIds("open", "claimed")}
+      ${chat === undefined ? "" : "AND thread_id=? AND seq<?"} ORDER BY seq`).all(...(chat === undefined ? [] : [chat, this.firstOfRun])) as Array<Record<string, unknown>>).map(raw => toRow(raw, db));
+    for (const row of rows) {
+      const key = { ownerId: row.ownerId, threadId: row.threadId, queueId: row.queueId, generation: row.followUp!.generation };
+      try {
+        this.atomically(() => {
+          if (row.followUp!.state === "claimed") { this.handBackClaimed(row, io); return; }
+          const line = row.messageId ? io.line(row) : undefined;
+          if (line && (this.turnFinished(row.threadId, key.generation) || row.stopped && io.worked?.(row)) && this.settleFollowUp(key, "done", io)) return;
+          // Restore can refuse a handback. It never authorizes a resend or hides an undecided line.
+          if (row.stopped && (row.followUp!.restore ?? null) === currentRestoreGeneration(db)) {
+            if (line && row.status === "delivered" && this.settleFollowUp(key, "ready", io)) return;
+            if (this.settleFollowUp(key, "cancelled", io)) return;
+          }
+          if ((!row.messageId || line) && !this.settleFollowUp(key, "review", io)) throw new Error("follow-up recovery refused");
+        });
+      } catch (error) {
+        if (allOrNothing || isLowDisk(error) || isLockBusy(error)) throw error;
+        console.error("[sends] a second message an earlier run left open could not be settled", error);
+      }
+    }
+  }
+  /** The receipt of the message that turn ran for says that it finished. The words the turn wrote are no proof: a stopped turn leaves some too. */
+  private turnFinished(threadId: string, generation: string): boolean {
+    return Boolean(this.attempts() && this.db().prepare(`SELECT 1 FROM send_attempt_bindings b JOIN send_attempts a ON a.attempt_id=b.attempt_id AND a.binding_epoch=b.binding_epoch
+      WHERE b.thread_id=? AND b.generation=? AND a.terminal_outcome='completed' LIMIT 1`).get(threadId, generation));
+  }
+  /** A start took the message from the line and the run died. Proven unsent, it waits again; anything else is an interrupted turn like any other. */
+  private handBackClaimed(row: SendRow, io: FollowUpIo): void {
+    const receipt = this.attemptFor(row), lineId = row.messageId ?? row.existingMessageId;
+    if (!receipt || row.stopped || (row.followUp?.restore ?? null) !== currentRestoreGeneration(this.db()) || row.status !== "dispatched" && row.status !== "started" || forgetHeld(this.db(), row) || !this.attempts()!.handBackUnsent(receipt.attemptId)) return;
+    if (row.status === "dispatched") this.queue(row.seq, lineId ?? undefined);
+    else if (lineId) this.requeueStarted(row.seq, lineId, io.line({ ...row, messageId: lineId })?.text ?? row.text);
+  }
+
   /** A restart cannot treat an unstamped steer as proof of delivery or as permission to resend it. */
   recoverUnboundSteers(mark: NonNullable<RecoveryIo["markUnboundSteer"]>): void {
     const db = this.db();
     const rows = db.prepare("SELECT * FROM owner_sends WHERE kind='bot' AND status='delivered' AND turn_id IS NULL AND message_id IS NOT NULL AND existing_message_id IS NULL").all() as Array<Record<string, unknown>>;
     for (const raw of rows) {
       const row = toRow(raw, db);
-      if (this.hasPassed(row.threadId, row.seq)) continue;
+      if (row.followUp && (row.followUp.state !== "open" || row.stopped || row.restoreHeld || (row.followUp.restore ?? null) !== currentRestoreGeneration(db)
+        || this.turnFinished(row.threadId, row.followUp.generation)) || this.hasPassed(row.threadId, row.seq)) continue;
       this.atomically(() => {
         const current = this.bySeq(row.seq);
         if (!current?.messageId || current.turnId || current.status !== "delivered" || forgetHeld(db, current)
           || this.attemptFor(current)?.phase === "terminal") return;
-        if (mark(current, current.messageId)) this.settle(current.seq, "unconfirmed", current.messageId, "notConfirmed");
+        const line = mark(current, current.messageId);
+        if (line && line !== true && line.text) this.holdFollowUp(current, line.text);
+        else if (line) this.settle(current.seq, "unconfirmed", current.messageId, "notConfirmed");
       });
     }
   }
@@ -1816,14 +2150,20 @@ export function stoppedResendRuns(prior: Pick<SendRow, "stopped" | "stopGen">, i
   return input.resend === true && prior.stopGen !== null && typeof input.stopGen === "string" && input.stopGen === prior.stopGen;
 }
 
+function heldBotCard(row: SendRow): boolean {
+  // Stop can hold a follow-up before the engine accepts it and it gets a transcript line.
+  return row.kind === "bot" && row.status === "refused" && row.notice === "notConfirmed" && (!!row.messageId || row.stopped);
+}
+
 /** The chip a client shows for a row that has not landed yet. A "refused" chip carries what
  * "Send again" must repeat exactly (the same send id, reply, mode and responder). */
-export function pendingItem(row: SendRow, forgetHold = false): {
+export function pendingItem(row: SendRow, forgetHold: ReturnType<typeof sendForgetState> = false): {
   queueId: string; sendId?: string; text: string; state: "sending" | "queued" | "refused";
   notice?: SendNoticeCode; replyToId?: string; mode?: "chat" | "goal"; responderId?: string; restoreGen?: string; stopGen?: string;
   /** A notice newer than `notice`, for an app that knows it: "forgotten" (a Forget rewrote the held line). An older app (1.0.25, an older
    * phone app) reads `notice` only, a code it spells. */
-  noticeDetail?: "forgotten";
+  noticeDetail?: "forgotten" | "followUp";
+  forgetUnreadable?: true;
   /** When the owner typed it (kept through a hold and a Send again). */
   at: number;
 } {
@@ -1831,12 +2171,14 @@ export function pendingItem(row: SendRow, forgetHold = false): {
     return {
       queueId: row.queueId,
       ...(row.sendId ? { sendId: row.sendId } : {}),
-      text: row.text,
+      text: forgetHold === "words" ? "" : row.text,
+      ...(forgetHold === "unreadable" ? { forgetUnreadable: true } : {}),
       state: "refused",
       notice: row.notice ?? "refused",
       // the durable hold (forgetHeld), never the "[forgotten]" mark in the words: an owner may type that (DESIGN B, W5)
-      ...(forgetHold ? { noticeDetail: "forgotten" as const } : {}),
-      ...(row.replyToId ? { replyToId: row.replyToId } : {}),
+      ...(forgetHold ? { noticeDetail: "forgotten" as const }
+        : row.messageId && heldBotCard(row) ? { noticeDetail: "followUp" as const } : {}),
+      ...(row.replyToId && !(row.restoreHeld && forgetHold) ? { replyToId: row.replyToId } : {}),
       ...(row.mode === "chat" || row.mode === "goal" ? { mode: row.mode } : {}),
       ...(row.responderId ? { responderId: row.responderId } : {}),
       ...(row.restoreHeld && row.restoreGen ? { restoreGen: row.restoreGen } : {}),
@@ -1880,7 +2222,7 @@ function receiptProjection(receipt: AttemptSnapshot, kind: SendKind): SendRow {
     replyToId: null, origin: null, senderSubject: null, mode: null, responderId: null, existingMessageId: null, messageId: receipt.messageId,
     status: receipt.terminalOutcome === "removed" ? "cancelled" : receipt.terminalOutcome === "completed" ? "delivered" : receipt.phase === "terminal" ? "failed" : "unconfirmed",
     notice: null, dispatched: receipt.delivery !== "not_submitted", restoreHeld: Boolean(receipt.restoreGen), restoreGen: receipt.restoreGen,
-    stopped: Boolean(receipt.stopGen), stopGen: receipt.stopGen, actionId: null, turnId: null, via: null,
+    stopped: Boolean(receipt.stopGen), stopGen: receipt.stopGen, actionId: null, turnId: null, followUp: null, via: null,
     queueOnly: receipt.queueOnly, isolated: receipt.isolated, viaDevice: null, viaProof: null, attachments: null, attachmentsMalformed: false,
     createdAt: receipt.createdAt, updatedAt: receipt.updatedAt };
 }

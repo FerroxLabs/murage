@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ensureDirs } from '../config.ts';
-import { ClaudeDriver, createPermissionBroker, resetClaudeMcpReadinessForTests } from './claude.ts';
+import { ClaudeDriver, createPermissionBroker, permissionSocketPath, resetClaudeMcpReadinessForTests } from './claude.ts';
 import { resetClaudeVersionGate } from './claude-guards.ts';
 import { fencedRefusals as ringRefusals, refusalFor, type FencedRefusal } from './engine-input.ts';
 import { consumingFixture } from '../testing/consuming-fixture.ts';
@@ -49,7 +49,7 @@ it('CL1-4 owner composite (broker seam): a fenced local reply claims the close f
   const f = consumingFixture(undefined, { threadId: 'nc-clown-b' }); cleanups.push(() => f.close());
   const order: string[] = []; let sockClosed = false;
   const owner = { settleFenced: async () => { order.push('settle'); } };
-  const broker = await createPermissionBroker({ releaseBinding: f.binding, threadId: 'nc-clown-b', socketPaths: [join(dir, 'b.sock')], onAsk: () => {}, onResolve: () => {}, isActive: () => true,
+  const broker = await createPermissionBroker({ releaseBinding: f.binding, threadId: 'nc-clown-b', socketPaths: [process.platform === 'win32' ? permissionSocketPath(dir) : join(dir, 'b.sock')], onAsk: () => {}, onResolve: () => {}, isActive: () => true,
     refusalCtx: () => ({ owner, target: owner, close: () => async () => { order.push(`retire:conn-closed=${sockClosed}`); return { confirmed: true }; } }) });
   cleanups.push(() => broker.close());
   const sock: Socket = connect(broker.socketPath); sock.on('error', () => {}); cleanups.push(() => sock.destroy());

@@ -46,7 +46,7 @@ describe("Cloud UI", () => {
   it("a connected home on the Connect panel offers the engine sign-ins; without them wired the row has Open and Disconnect only", () => {
     const connectRow = (over: Partial<ConnectHomeViewProps>) => renderToStaticMarkup(createElement(ConnectHomeView, {
       phase: "paired", secondsLeft: 0, paired: [{ homeId: "h2", origin: "https://h.example" }], lastResult: null, retrySeconds: 0, busy: false, error: "", notice: "",
-      onConnect: noop, onCancel: noop, onPaste: noop, onOpen: noop, onDisconnect: noop, ...over,
+      joinWaitlist: async () => "error" as const, onConnect: noop, onCancel: noop, onPaste: noop, onOpen: noop, onDisconnect: noop, ...over,
     }));
     expect(connectRow({})).not.toContain("Sign in to Claude");
     const wired = connectRow({ signIns: (homeId) => createElement(EngineSignInsView, { ...signInBase, homeId }) });
@@ -107,7 +107,7 @@ describe("Cloud UI", () => {
   describe("Connect panel (Door v2)", () => {
     const connectBase: ConnectHomeViewProps = {
       phase: "idle", secondsLeft: 0, paired: [], lastResult: null, retrySeconds: 0, busy: false, error: "", notice: "",
-      onConnect: noop, onCancel: noop, onPaste: noop, onOpen: noop, onDisconnect: noop,
+      joinWaitlist: async () => "error" as const, onConnect: noop, onCancel: noop, onPaste: noop, onOpen: noop, onDisconnect: noop,
     };
     const connect = (over: Partial<ConnectHomeViewProps>) => renderToStaticMarkup(createElement(ConnectHomeView, { ...connectBase, ...over }));
     const at = 1_000_000;
@@ -115,12 +115,12 @@ describe("Cloud UI", () => {
     it("idle offers the two ways in and no code entry", () => {
       const html = connect({});
       // 1.0.23 (Sean's top bar): the not-connected line, said once. r171 (1.0.26) styles it under a headline, so the match is on the
-      // line's own words, not a bare <p>. BUYCONNECT G2 (MC63 2026-12-02): then Connect my Cloud and Get Murage Cloud.
-      expect(html).toContain(">Your Cloud home is not connected yet.</p>");
+      // line's own words, not a bare <p>. BUYCONNECT G2 (MC63 2026-12-02): then Connect my Cloud and Join the waiting list.
+      expect(html).toContain(">Your Cloud home is not connected yet. Pick the way that fits you.</p>");
       expect(html).toContain(">Connect my Cloud</button>");
-      expect(html).toContain(">Get Murage Cloud</button>");
+      expect(html).toContain(">Join the waiting list</button>");
       expect(html).not.toContain("6-digit");
-      expect(html).not.toContain("<input");
+      expect(html.match(/<input[^>]*>/g)).toEqual([expect.stringContaining('type="email"')]);
     });
 
     it("pending says to finish in the browser, counts down, and offers Having trouble? and Cancel, with no text field", () => {
@@ -178,7 +178,7 @@ describe("Cloud UI", () => {
       expect(html).toContain("Too many tries. Wait ten minutes, then press Connect again.");
       expect(html).toContain("9:41");
       expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Connect my Cloud<\/button>/);
-      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Get Murage Cloud<\/button>/);
+      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Join the waiting list<\/button>/);
     });
 
     it("every wire reason and outcome has its own words, from en.json, plain and without dashes or banned words", () => {

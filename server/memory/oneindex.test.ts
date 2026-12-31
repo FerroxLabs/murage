@@ -64,14 +64,25 @@ it('W-H4-ROWS the recent scope page reads at most lists + n rows across all scop
       const value = Reflect.get(target, key) as unknown;
       if (key === 'all') return (...args: never[]) => { const out = (value as (...a: never[]) => unknown[]).apply(target, args); rows += out.length; return out; };
       if (key === 'get') return (...args: never[]) => { const out = (value as (...a: never[]) => unknown).apply(target, args); if (out) rows++; return out; };
+      if (key === 'iterate') return (...args: Parameters<typeof statement.iterate>) => {
+        const out = statement.iterate(...args), next = out.next.bind(out);
+        out.next = () => {
+          const row = next();
+          if (!row.done) rows++;
+          return row;
+        };
+        return out;
+      };
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     } });
   }) as typeof db.prepare);
+  const budget = new pages.RecallWorkBudget(lists + 3);
   let page: unknown;
-  try { page = attempt(() => oneindex.recentScopePage(db, set, Number.MAX_SAFE_INTEGER, 3, new pages.RecallWorkBudget(lists + 3)).map(({id,version}) => [id,version])); } // MAIN :7904 (a): the look-ahead rows are charged, so the budget that bounds the rows read is lists + n
+  try { page = attempt(() => oneindex.recentScopePage(db, set, Number.MAX_SAFE_INTEGER, 3, budget).map(({id,version}) => [id,version])); } // Each list charges its look-ahead row, so the read budget is lists + n.
   finally { spy.mockRestore(); }
   expect(page).toEqual(newest);
   expect(rows).toBeLessThanOrEqual(lists + 3);
+  expect(rows).toBe(budget.raw);
 });
 // ASTRA 6820c76ca4 High 2 (pendingScopePage, oneindex.ts; the eligible half is OPEN, see oneindex.ts): the LIMIT came after the join and HELD, so a
 // statement stepped over every row it refused (another reader's receipts) without charging one: the rows read were uncapped while

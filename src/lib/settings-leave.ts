@@ -60,6 +60,11 @@ export function leaveSettingsPage(operation: () => void, unsavedView?: boolean):
   if (frameLeave && !passing) frameLeave(operation, true, unsavedView); else operation();
 }
 
+/** A deliberate chat pick leaves settings. A background change of selection keeps its pinned bot. */
+export function openSidebarChat(dispatch: (action: Action) => void, id: string): void {
+  leaveSettingsPage(() => dispatch({ type: "select", id }));
+}
+
 /** Whether `action` would unmount the bot page now showing. */
 export function leavesBotPage(state: Pick<AppState, "settingsOpen" | "settingsBotId" | "selectedId" | "appSettingsOpen" | "computerOpen" | "inspectorOpen">, action: Action): boolean {
   if (!state.settingsOpen) return false;

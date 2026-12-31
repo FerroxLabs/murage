@@ -50,6 +50,9 @@ export function assertSignalPackaging(resources, pin) {
 export default function beforePack(context) {
   configureSignalPackaging(context);
   bindLinuxActions(context);
+  if (context.electronPlatformName === "win32") {
+    return import("./cua-modified.mjs").then(({ signWindowsDriver }) => signWindowsDriver(context.packager));
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

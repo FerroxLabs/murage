@@ -58,7 +58,7 @@ beforeAll(async () => {
         const mode=fs.readFileSync(path.join(data,'mode'),'utf8');
         // W14d: the lease's own close of an EARLIER provider turn (a newer run already owns the thread): confirmed, and that turn's terminal
         // event lands late, after the replacement took the thread (the Windows taskkill shape the terminal fold's replacementOwnsThread names)
-        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);},50);return {closeConfirmed:true};}
+        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);note({ev:'delivered',thread,turn});},50);return {closeConfirmed:true};}
         if(turn===undefined){note({ev:'held',thread});await new Promise(resolve=>{const t=setInterval(()=>{if(fs.existsSync(path.join(data,thread+'.release'))){clearInterval(t);resolve();}},5);});}
         if(mode==='rejected')throw new Error('fixture close rejected');
         if(mode==='unconfirmed')return {closeConfirmed:false,reason:'stop-failed'};
@@ -137,7 +137,7 @@ it("L1: a card continuation's late refusal row is told in the wake's own place w
   writeFileSync(file("refuse"), `${source.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === source.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === source.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   // the whole active branch, newest first, by the real branch pages
   const leaf = (await api("GET", `/api/threads/${source.threadId}/messages?view=switch`)).body.activeLeafId as string;
   const newestFirst: any[] = [];

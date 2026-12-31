@@ -4,7 +4,7 @@ import { claudeExecSpawnProven } from "./drivers/claude.ts";
 import { installMurageExec, writeExecEnvFile } from "./drivers/murage-exec.ts";
 
 it.skipIf(process.platform === "win32").each([false, true])("X3 shape checking at No limits=%s cannot refuse an ordinary command", noLimits => {
-  const input = { threadId: `x3-rc-level-${noLimits}`, cli: "fixture", shell: "/bin/bash", map: { PATH: "/usr/bin:/bin" },
+  const input = { threadId: `x3-rc-level-${noLimits}`, cli: "2.1.358", shell: "/bin/bash", map: { PATH: "/usr/bin:/bin" },
     cwd: process.cwd(), envs: [], managedPaths: [], noLimits };
   const proof = claudeExecSpawnProven(input);
   expect(proof.proven).toBe(!noLimits);

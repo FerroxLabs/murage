@@ -1,6 +1,16 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+export const OUTLOOK_APPROVAL = "Your work account needs administrator approval to connect Outlook.";
+
+export function needsOutlookApproval(slug: string | undefined, reason?: string): boolean {
+  if (slug !== "outlook" || !reason) return false;
+  const message = reason.trim().replace(/[_-]/g, " ");
+  return /\bAADSTS90094\b/i.test(message)
+    || /^(?:access denied[: ]+)?(?:need(?:s)? admin(?:istrator)? (?:approval|consent)|admin(?:istrator)? (?:approval|consent) (?:is )?required|requires admin(?:istrator)? (?:approval|consent))\b/i.test(message)
+    || /\b(?:needs|requires) permission to access resources in your organization that only an admin can grant\b/i.test(message);
+}
+
 /** What the Connected apps panel says when checking connection status fails.
  * The service's own text (or a bare "HTTP 503") is for the log, not for a
  * person (0.1.60 audit C3). */

@@ -1,7 +1,10 @@
+import { withFluxThread } from "../flux-page.ts";
 /** Authenticated call audio consumes a live sealed source exactly once. */
+import { FluxCreditCheck } from "../../shared/flux-refusal-copy.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { once } from "node:events";
-import { SpeechBudgetReached } from "./flux-speech.ts";
+import { FluxVoiceRefused, SpeechBudgetReached } from "./flux-speech.ts";
+import { RateLimitedError } from "./rate-limit.ts";
 import type { Clip } from "./elevenlabs.ts";
 import type { CallSpeechCoordinator } from "./call-coordinator.ts";
 import { voicedText, type VoicedText } from "./speech-source.ts";
@@ -42,7 +45,16 @@ export async function handleCallReply(_req: IncomingMessage, res: ServerResponse
       if (!job.current()) throw new Error("call speech unavailable");
       // One compilation: the voice is given exactly `voiced`, and the clip's caption below is its same text.
       const voiced = voicedText(utterance);
-      const audio = await deps.synthesize(voiced, job.botId, job.signal);
+      let audio: Clip;
+      try {
+        audio = await withFluxThread(threadId, () => deps.synthesize(voiced, job.botId, job.signal));
+      } catch (error) {
+        if (!(error instanceof FluxVoiceRefused || error instanceof RateLimitedError)) throw error;
+        job.refused(utterance);
+        await frame({ type: "failed", code: "voice_refused" });
+        job.signal.removeEventListener("abort", aborted);
+        return;
+      }
       if (job.signal.aborted && "stream" in audio) await audio.stream.cancel().catch(() => {});
       job.signal.throwIfAborted();
       const chunks: Uint8Array[] = [];
@@ -71,7 +83,7 @@ export async function handleCallReply(_req: IncomingMessage, res: ServerResponse
     }
     await frame({ type: "complete" });
   } catch (error) {
-    if (!job.signal.aborted && !res.destroyed) res.write(JSON.stringify({ type: "failed", ...(error instanceof SpeechBudgetReached ? { code: "voice_budget_reached" } : {}) }) + "\n");
+    if (!job.signal.aborted && !res.destroyed) res.write(JSON.stringify({ type: "failed", ...(error instanceof SpeechBudgetReached ? { code: "voice_budget_reached" } : error instanceof FluxCreditCheck ? { code: error.reason } : {}) }) + "\n");
   } finally {
     res.off("close", lost);
     job.signal.removeEventListener("abort", aborted);

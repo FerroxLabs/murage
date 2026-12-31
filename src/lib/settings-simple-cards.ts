@@ -8,7 +8,7 @@
 import { SECTION_PAGES, type SettingsPage } from "./settings-pages";
 
 const SIMPLE_CARDS: Partial<Record<SettingsPage, readonly string[]>> = {
-  general: ["general.mode", "general.profile", "general.about-me", "general.appearance", "general.sidebar-density", "general.notifications", "general.startup"],
+  general: ["general.mode", "general.profile", "general.about-me", "general.appearance", "general.sidebar-density", "general.notifications", "general.tips", "general.startup"],
   // No "Existing/default connections" in Simple (G9 Fable H2): a third place to paste a key, with a warning that saving
   // can interrupt running tasks. It stays in Advanced.
   models: ["models.providers", "models.engines", "models.paste-keys"],

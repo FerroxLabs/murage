@@ -14,8 +14,10 @@
 // transcripts, and keeping it in one place is the same reasoning as the
 // server-computed approval key.
 
+import { type FluxCheckReason, isFluxCheckReason } from "../../../shared/flux-refusal";
+import { FluxCreditCheck } from "../../../shared/flux-refusal-copy";
 import { t } from "../i18n";
-import { CallAudioBudgetReached, callAudioClips, type CallReplyId } from "./call-audio";
+import { CallVoiceRefused, CallAudioBudgetReached, callAudioClips, type CallReplyId } from "./call-audio";
 import { desktopCallerHeaders } from "../live-events";
 import { storeSafeText } from "@/lib/native-shell";
 import { applySpeakingSpeed } from "./speaking-speed";
@@ -40,7 +42,7 @@ export interface SpeechSnapshot {
 interface SpeakOptions {
   call?: boolean;
   budgetClosing?: boolean;
-  onBudget?: () => void;
+  onBudget?: (reason?: FluxCheckReason) => void;
   voiceId?: string;
   botId?: string;
   messageId?: string;
@@ -169,8 +171,8 @@ export type PlayerKind = "native" | "mse" | "blob";
  * "failed" (undecodable, refused, or stalled) shows CLIP_FAILED.
  */
 export type ClipOutcome = "ended" | "failed" | "cut";
-/** What the owner heard of one call reply (Speaker.playCallReply). */
-export interface CallReplyHeard { heard: string[]; playingAt: number | null; ended: number; cut: boolean }
+/** What the owner heard of one call reply. A room with text to display sets refused to false to collect a voice refusal. */
+export interface CallReplyHeard { heard: string[]; playingAt: number | null; ended: number; cut: boolean; refused?: boolean }
 
 /** Where the speaker's clips are heard. */
 export interface ClipPlayer {
@@ -533,10 +535,13 @@ export class Speaker {
       }
       return live();
     } catch (error) {
-      if (live() && error instanceof CallAudioBudgetReached) {
+      if (live() && error instanceof FluxCreditCheck) opts.onBudget?.(error.reason);
+      else if (live() && error instanceof CallAudioBudgetReached) {
         this.budgetHeldUntil = this.now() + VOICE_BUDGET_HOLD_MS;
         this.budgetLine = t("voice.budgetReached");
         opts.onBudget?.();
+      } else if (live() && heard?.refused === false && error instanceof CallVoiceRefused) {
+        heard.refused = true;
       } else if (live()) this.fail(opts, VOICE_NO_ANSWER, mine);
       return false;
     } finally {
@@ -615,17 +620,17 @@ export class Speaker {
     // their place ("The rest is on screen.", "redacted", "link")
     let skipped = utterances.join(" ") !== text.replace(/\s+/g, " ").trim();
     for (let i = 0; i < utterances.length; i += 1) {
-      const current = next;
-      if (!current) break;
-      const rendered = await current;
-      next = i + 1 < utterances.length && live() ? render(utterances[i + 1]) : null;
+      if (!next) break;
+      const rendered: Rendered = await next;
+      next = i + 1 < utterances.length && live() && !(rendered.error instanceof FluxCreditCheck) ? render(utterances[i + 1]) : null;
       if ("error" in rendered) {
         const message = rendered.error instanceof Error ? rendered.error.message : String(rendered.error);
         failures += 1;
         if (!live()) return false;
-        if (rendered.error instanceof VoiceBudgetPaused || failures >= MAX_CLIPS_FAILED_IN_A_ROW || i + 1 >= utterances.length) {
+        if (rendered.error instanceof FluxCreditCheck || rendered.error instanceof VoiceBudgetPaused || failures >= MAX_CLIPS_FAILED_IN_A_ROW || i + 1 >= utterances.length) {
           this.fail(opts, message, mine);
-          if (rendered.error instanceof VoiceBudgetPaused) opts.onBudget?.();
+          if (rendered.error instanceof FluxCreditCheck) opts.onBudget?.(rendered.error.reason);
+          else if (rendered.error instanceof VoiceBudgetPaused) opts.onBudget?.();
           if (this.request === controller) this.request = null;
           // the sentence after this one may already be downloading: nobody
           // will play it, so stop it here (stop() cannot reach it any more)
@@ -805,17 +810,18 @@ export class Speaker {
           rendering = queue[0];
           next = render(queue.shift()!);
         }
-        const rendered = await next;
+        const rendered: Rendered = await next;
         rendering = queue.length ? queue[0] : null;
-        next = queue.length ? render(queue.shift()!) : null;
+        next = queue.length && !(rendered.error instanceof FluxCreditCheck) ? render(queue.shift()!) : null;
         if (!live()) return false;
         if (rendered.error !== undefined || !rendered.blob) {
           const error = rendered.error;
           const message = error instanceof Error ? error.message : String(error ?? "the voice failed");
           failures += 1;
-          if (error instanceof VoiceBudgetPaused || failures >= MAX_CLIPS_FAILED_IN_A_ROW || (!next && !queue.length && ended)) {
+          if (error instanceof FluxCreditCheck || error instanceof VoiceBudgetPaused || failures >= MAX_CLIPS_FAILED_IN_A_ROW || (!next && !queue.length && ended)) {
             this.fail(opts, message, mine);
-            if (error instanceof VoiceBudgetPaused) opts.onBudget?.();
+            if (error instanceof FluxCreditCheck) opts.onBudget?.(error.reason);
+            else if (error instanceof VoiceBudgetPaused) opts.onBudget?.();
             controller.abort();
             return false;
           }
@@ -930,6 +936,10 @@ export class Speaker {
     if (!res.ok) {
       const body: TtsErrorBody = await res.json().catch(() => ({}));
       if (!live()) throw new DOMException("Aborted", "AbortError");
+      if (res.status === 402 && isFluxCheckReason(body.code)) {
+        opts.onBudget?.(body.code);
+        throw new FluxCreditCheck(body.code);
+      }
       if (res.status === 402 && body.code === "voice_budget_reached") {
         this.budgetHeldUntil = this.now() + VOICE_BUDGET_HOLD_MS;
         this.budgetLine = t("voice.budgetReached");
@@ -985,6 +995,7 @@ export class Speaker {
     if (!res.ok) {
       const body: TtsErrorBody = await res.json().catch(() => ({}));
       if (signal.aborted || generation !== this.budgetGeneration) throw new DOMException("Aborted", "AbortError");
+      if (res.status === 402 && isFluxCheckReason(body.code)) throw new FluxCreditCheck(body.code);
       if (res.status === 402 && body.code === "voice_budget_reached") {
         this.budgetHeldUntil = this.now() + VOICE_BUDGET_HOLD_MS;
         this.budgetLine = t("voice.budgetReached");

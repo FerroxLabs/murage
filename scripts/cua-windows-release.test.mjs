@@ -282,3 +282,45 @@ fs.rmSync = (target, options) => {
     expect({ refusal: /refusing to clear/.test(refusal), kept: fs.readdirSync(out).sort() }).toEqual({ refusal: true, kept: ["cua-cursor-theme.exe", "cua-driver.exe", "owner-notes.txt"] });
   });
 });
+
+it("the packaged driver check uses the ASAR pin, including the final signature bytes, without falling back", () => {
+  const resources = tmp();
+  const file = path.join(resources, "cua-win32-x64", "cua-driver.exe");
+  fs.mkdirSync(path.dirname(file));
+  fs.mkdirSync(path.join(resources, "app.asar"));
+  const metadata = path.join(resources, "app.asar/package.json");
+  const original = fixturePe();
+  const digest = sha256(original);
+  fs.writeFileSync(file, original);
+  const check = () => {
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      process.resourcesPath = process.argv[1];
+      const { WINDOWS_DRIVER_SHA256 } = await import("./shared/cua-driver-windows-pins.mjs");
+      const { verifyExeIdentity } = await import("./shared/cua-driver-identity.mjs");
+      console.log(JSON.stringify({ pin: WINDOWS_DRIVER_SHA256, ok: (await verifyExeIdentity(process.argv[2], WINDOWS_DRIVER_SHA256)).ok }));
+    `, resources, file], { encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    return JSON.parse(child.stdout);
+  };
+  expect(check()).toEqual({ pin: "", ok: false });
+  fs.writeFileSync(metadata, JSON.stringify({ murageCuaDriverSha256: digest }));
+  expect(check()).toEqual({ pin: digest, ok: true });
+  fs.appendFileSync(file, "changed");
+  expect(check()).toEqual({ pin: digest, ok: false });
+  fs.writeFileSync(metadata, "{");
+  expect(check()).toEqual({ pin: "", ok: false });
+});
+
+it("private Windows staging rejects a wrong checksum without replacing the prior stage", () => {
+  const root = tmp(), out = path.join(root, "stage");
+  fs.mkdirSync(out);
+  const file = path.join(out, "cua-driver.exe");
+  fs.writeFileSync(file, "existing");
+  fs.writeFileSync(path.join(root, "built.exe"), Buffer.alloc(pins.WINDOWS_DRIVER_UNSIGNED.bytes));
+  const result = spawnSync(process.execPath, ["scripts/prepare-cua-windows.mjs", "--modified", "--out", out], {
+    encoding: "utf8", env: { ...process.env, MURAGE_CUA_DRIVER_DIR: root },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/built.exe.*sha256/i);
+  expect(fs.readFileSync(file, "utf8")).toBe("existing");
+});

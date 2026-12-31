@@ -2,7 +2,7 @@ import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// FUIGO-NO-SILENT-HANG pins (1.0.15): every Fuigo bot turn retries a failed request 3 times, gives a connection 15 s,
+// FUIGO-NO-SILENT-HANG pins (1.0.15): every Fuigo bot turn tries a request at most 3 times, gives a connection 15 s,
 // and, when the turn presents Murage's Flux key, never parks on an uncharged 401. The same values on the child env,
 // the handed owner map and the spawned engine; a `fuigo login` turn and a provider route keep Fuigo's own park.
 // The Cloud launcher (deploy/cloud-home/murage-turn-launch.py) pins the same values; its test reads these constants.
@@ -27,7 +27,7 @@ import {
 } from "./fuigo.ts";
 
 // An owner's shell that stretches every request: 10 retries, a 2 minute connect limit, the park forced on.
-const SHELL = { FUIGO_MAX_RETRIES: "10", FUIGO_CONNECT_TIMEOUT_SECS: "120", FUIGO_UNCHARGED_401_PARK: "1" } as const;
+const SHELL = { FUIGO_MAX_RETRIES: "10", FUIGO_TURN_TRANSIENT_RETRY: "true", FUIGO_CONNECT_TIMEOUT_SECS: "120", FUIGO_UNCHARGED_401_PARK: "1" } as const;
 // names the owner's captured shell holds on top of this process's env, per test
 const ownerExtra = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 
@@ -94,8 +94,8 @@ async function turn(options: { environment?: Record<string, string>; login?: tru
 }
 
 describe("the pin values", () => {
-  it("retries 3 and connect 15 s are turn pins; the Cloud launcher reads these constants", () => {
-    expect(FUIGO_RETRY_PINS).toEqual({ FUIGO_MAX_RETRIES: "3", FUIGO_CONNECT_TIMEOUT_SECS: "15" });
+  it("one round of 3 attempts with a 15 s connect limit", () => {
+    expect(FUIGO_RETRY_PINS).toEqual({ FUIGO_MAX_RETRIES: "3", FUIGO_CONNECT_TIMEOUT_SECS: "15", FUIGO_TURN_TRANSIENT_RETRY: "false" });
     expect(FUIGO_TURN_PINS).toMatchObject(FUIGO_RETRY_PINS);
     expect(FUIGO_PARK_ENV).toBe("FUIGO_UNCHARGED_401_PARK");
   });
@@ -111,10 +111,10 @@ describe("the pin values", () => {
 
 describe("every env copy carries the same pins", () => {
   it("child env: retry pins replace every casing on Windows", () => {
-    const env: Record<string, string | undefined> = { fuigo_max_retries: "10", Fuigo_Connect_Timeout_Secs: "120", LANG: "C" };
+    const env: Record<string, string | undefined> = { fuigo_max_retries: "10", Fuigo_Turn_Transient_Retry: "true", Fuigo_Connect_Timeout_Secs: "120", LANG: "C" };
     withholdFuigoProviderEnv(env, "win32");
-    expect(Object.entries(env).filter(([name]) => /^FUIGO_(MAX_RETRIES|CONNECT_TIMEOUT_SECS)$/i.test(name)))
-      .toEqual([["FUIGO_MAX_RETRIES", "3"], ["FUIGO_CONNECT_TIMEOUT_SECS", "15"]]);
+    expect(Object.entries(env).filter(([name]) => /^FUIGO_(MAX_RETRIES|CONNECT_TIMEOUT_SECS|TURN_TRANSIENT_RETRY)$/i.test(name)))
+      .toEqual([["FUIGO_MAX_RETRIES", "3"], ["FUIGO_CONNECT_TIMEOUT_SECS", "15"], ["FUIGO_TURN_TRANSIENT_RETRY", "false"]]);
   });
 
   it("child env: the park follows the key, every inherited casing gone", () => {
@@ -140,7 +140,7 @@ describe("every env copy carries the same pins", () => {
         expect([platform, child, park(map)]).toEqual([platform, child, park(childEnv)]);
         // and the same credential: park 0 never rides without the Flux key it was set for
         expect([platform, child, presentedFuigoKey(map, platform)]).toEqual([platform, child, presentedFuigoKey(childEnv, platform)]);
-        expect([map.FUIGO_MAX_RETRIES, map.FUIGO_CONNECT_TIMEOUT_SECS]).toEqual(["3", "15"]);
+        expect(map).toMatchObject({ FUIGO_MAX_RETRIES: "3", FUIGO_CONNECT_TIMEOUT_SECS: "15", FUIGO_TURN_TRANSIENT_RETRY: "false" });
       }
     }
   });
@@ -171,7 +171,10 @@ describe("the spawned engine", () => {
     ["routine", { unattendedAskNote: true }, undefined, "200000x", undefined, "131072"],
     ["provider route", { route: true }, undefined, "20000", undefined, "20000"],
     ["larger instance", {}, undefined, "262144", "20000", "262144"],
-    ["owner shell", {}, undefined, "20000", "300000", "300000"],
+    ["lower instance", {}, undefined, "20000", "300000", "20000"],
+    ["owner shell", {}, undefined, undefined, "300000", "300000"],
+    ["invalid instance", {}, undefined, "0", "300000", "300000"],
+    ["catalog instance", { catalog: true }, "300000", "20000", undefined, "20000"],
     ["owner process", {}, "400000", undefined, "20000", "400000"],
     ["login", { login: true }, undefined, "1e6", "0", "131072"],
     ["overflow", {}, "18446744073709551616", undefined, undefined, "131072"],
@@ -184,6 +187,7 @@ describe("the spawned engine", () => {
     if (shell) ownerExtra.value = { [name]: shell };
     const { env } = await turn({ ...options, environment: { ...(instance ? { [name]: instance } : {}), ...("login" in options ? { FUIGO_API_KEY: "" } : {}) } });
     expect(env[name]).toBe(expected);
+    expect(env.FUIGO_TURN_TRANSIENT_RETRY).toBe("false");
   }, 30000);
 
   it.each([
@@ -196,6 +200,7 @@ describe("the spawned engine", () => {
     ["owner config on route", { route: true, contextWindow: 32768, toml: "mcp.max_output_bytes = 262_144" }, "262144"],
     ["routed environment over config", { route: true, environment: { FUIGO_MAX_MCP_OUTPUT_BYTES: "150000" }, toml: "mcp.max_output_bytes = 262_144" }, "150000"],
     ["small config in catalog", { catalog: true, toml: "mcp.max_output_bytes = 64000" }, "64000"],
+    ["instance fallback", { environment: { MAX_MCP_OUTPUT_BYTES: "32000" } }, "32000"],
     ["owner env", { environment: { FUIGO_DEBUG_CONTEXT_WINDOW: "32768", MAX_MCP_OUTPUT_BYTES: "50000" } }, "50000"],
     ["owner config", { environment: { FUIGO_DEBUG_CONTEXT_WINDOW: "32768" }, toml: "[mcp]\nmax_output_bytes = 50_000 # bytes" }, "50000"],
     ["config in catalog", { catalog: true, toml: "mcp = { max_output_bytes = 300000 }" }, "300000"],
@@ -203,6 +208,7 @@ describe("the spawned engine", () => {
     ["unrelated table", { model: "fixture-model", toml: "[model.other]\ncontext_window=8192\nmax_output_bytes=200000" }, "131072"],
   ] as const)("MCP budget follows the %s", async (label, options, expected) => {
     if (label === "measured local model") rememberLocalContext(contextFence(localHost("ollama")!), "fixture", { contextWindow: 32768, source: "ollama-ps" });
+    if (label === "instance fallback") ownerExtra.value = { MAX_MCP_OUTPUT_BYTES: "300000", FUIGO_MAX_MCP_OUTPUT_BYTES: "400000" };
     if (label === "shell window") ownerExtra.value = { FUIGO_DEBUG_CONTEXT_WINDOW: "32768" };
     const { env } = await turn(options);
     expect(env.FUIGO_MAX_MCP_OUTPUT_BYTES).toBe(expected);
@@ -218,7 +224,7 @@ describe("the spawned engine", () => {
     expect([emptyShell.FUIGO_API_KEY, emptyShell.FUIGO_UNCHARGED_401_PARK]).toEqual([fixtureCredentialFingerprint(FLUX), "0"]);
   }, 60000);
 
-  it("a Flux key turn: 3 retries, 15 s connect, park 0, over the instance's and the shell's values", async () => {
+  it("a Flux key turn: 3 attempts, 15 s connect, park 0, over the instance's and the shell's values", async () => {
     const { env } = await turn();
     expect([env.FUIGO_MAX_RETRIES, env.FUIGO_CONNECT_TIMEOUT_SECS, env.FUIGO_UNCHARGED_401_PARK]).toEqual(["3", "15", "0"]);
   }, 30000);

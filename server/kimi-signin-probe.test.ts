@@ -20,6 +20,7 @@ const api = async (path: string, body?: unknown) => {
 };
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    process.env.VITEST = 'true';
     process.env.NODE_ENV = 'test';
     globalThis[Symbol.for('murage.hostPower.testUnwrapped')] = true;
     const fs = await import('node:fs'); const path = await import('node:path');
@@ -59,7 +60,7 @@ beforeAll(async () => {
     const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
     const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.kimi = {driver:'kimiAgent',config:{cli:${JSON.stringify(fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)))}},environment:{KIMI_CODE_HOME:root,FAKE_ACP_MODE:'text'}};
-    cfg.instances.renewed = cfg.instances.kimi;
+    cfg.instances.renewed = cfg.instances.unchanged = cfg.instances.kimi;
     cfg.instances.ordinary = {driver:'kimiAgent',config:cfg.instances.kimi.config,environment:cfg.instances.kimi.environment};
     fs.writeFileSync(file, JSON.stringify(cfg));
     const { ProviderRegistry } = await import(${JSON.stringify(moduleUrl("./harness/registry.ts"))});
@@ -95,7 +96,10 @@ it("L9 B3(b): a real ready setup reply clears the mark", async () => {
   expect(await api("/api/engine-setup-check", { instanceId: "kimi" })).toEqual({ result: "ready" });
   expect(await snapshot("kimi")).toMatchObject({ authenticated: true });
 });
-it("a scoped renewal clears a real rejection only through the engine reply", async () => {
+it.each([true, false])("a scoped renewal clears a real rejection only through the engine reply (renewed = %s)", async renewed => {
+  const instanceId = renewed ? "renewed" : "unchanged";
+  const file = join(fixture.info.dataDir, "kimi", "outside", "kimi-code.json");
+  writeFileSync(file, body);
   const child = new EventEmitter();
   const closed = once(child, "result");
   const sender = { send(channel: string, value: unknown) {
@@ -106,16 +110,17 @@ it("a scoped renewal clears a real rejection only through the engine reply", asy
     api: async (path, body) => ({ status: 200, body: await api(path, body) }),
   });
   try {
-    const started = await runner.start({ sender, instanceId: "renewed", scoped: true });
+    const started = await runner.start({ sender, instanceId, scoped: true });
     expect(started.ok).toBe(true);
-    expect(await snapshot("renewed")).toMatchObject({ authenticated: false });
+    expect(await snapshot(instanceId)).toMatchObject({ authenticated: false });
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(body), access_token: renewed ? access + "-renewed" : access, padding: "changed" }));
     child.emit("close", 0);
     const [result] = await closed;
-    expect(result).toEqual({ id: expect.any(String), result: "signed-in", freshLogin: true, replyProof: expect.any(String) });
-    expect(await snapshot("renewed")).toMatchObject({ authenticated: true });
+    expect(result).toEqual({ id: expect.any(String), result: "signed-in", freshLogin: renewed, replyProof: expect.any(String) });
+    expect(await snapshot(instanceId)).toMatchObject({ authenticated: true });
     const { replyProof } = result as { replyProof: string };
-    expect(await api("/api/engine-signin-probe", { instanceId: "renewed", signedIn: true, botId: "fixture", replyProof })).toMatchObject({ authenticated: true });
-    expect(await snapshot("renewed")).toMatchObject({ authenticated: true });
+    expect(await api("/api/engine-signin-probe", { instanceId, signedIn: true, botId: "fixture", replyProof })).toMatchObject({ authenticated: true });
+    expect(await snapshot(instanceId)).toMatchObject({ authenticated: true });
   } finally { await runner.shutdown(); }
 });
 it("L9 B3(c): a non-hint engine still clears at the probe", async () => {

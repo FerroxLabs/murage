@@ -159,6 +159,8 @@ Handle privateStage(const std::wstring& p, const std::wstring& user) {
 struct Watch {
   std::atomic<ULONGLONG> until{GetTickCount64() + 30000};
   std::atomic<HANDLE> parent{nullptr};
+  ULONGLONG idle = 0;
+  void progress() { until.store(GetTickCount64() + idle); }
   std::jthread thread;
   Watch() : thread([this](std::stop_token stop) {
     while (!stop.stop_requested()) {
@@ -207,12 +209,20 @@ struct Secret {
     for (size_t i = 15; i + 1 < size; ++i) need((bytes[i] >= 'A' && bytes[i] <= 'Z') || (bytes[i] >= '0' && bytes[i] <= '9'));
   }
 };
-std::string hash(HANDLE file) {
+std::string hash(HANDLE file, Watch* watch = nullptr, Control* control = nullptr) {
   struct Crypto { BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE hash = nullptr; ~Crypto() { if (hash) BCryptDestroyHash(hash); if (alg) BCryptCloseAlgorithmProvider(alg, 0); } } c;
   need(BCryptOpenAlgorithmProvider(&c.alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0);
   need(BCryptCreateHash(c.alg, &c.hash, nullptr, 0, nullptr, 0, 0) >= 0);
   LARGE_INTEGER zero{}; win(SetFilePointerEx(file, zero, nullptr, FILE_BEGIN)); std::array<unsigned char, 65536> buffer{};
-  for (;;) { DWORD n = 0; win(ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr)); if (!n) break; need(BCryptHashData(c.hash, buffer.data(), n, 0) >= 0); }
+  ULONGLONG bytes = 0, last = GetTickCount64();
+  for (;;) {
+    DWORD n = 0; win(ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr)); if (!n) break;
+    need(BCryptHashData(c.hash, buffer.data(), n, 0) >= 0);
+    if (watch) {
+      watch->progress(); bytes += n;
+      if (GetTickCount64() - last >= watch->idle / 3) { control->send("HASH\t" + std::to_string(bytes)); last = GetTickCount64(); }
+    }
+  }
   std::array<unsigned char, 32> digest{}; need(BCryptFinishHash(c.hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0); return hex(digest.data(), digest.size());
 }
 std::wstring ownPath() { std::wstring p(32768, L'\0'); DWORD n = GetModuleFileNameW(nullptr, p.data(), static_cast<DWORD>(p.size())); need(n && n < p.size()); p.resize(n); pathValid(p); return p; }
@@ -237,7 +247,7 @@ struct Child {
 };
 struct DecryptResult { DWORD code; unsigned long long bytes; };
 DecryptResult decrypt(const std::wstring& ciphertext, const std::wstring& stage, Secret& secret,
-    const std::vector<HANDLE>& guards, Input& input, Control& control, unsigned long long maxBytes, DWORD closeMs) {
+    const std::vector<HANDLE>& guards, Input& input, Control& control, unsigned long long maxBytes, DWORD closeMs, Watch& watch) {
   const auto executable = (std::filesystem::path(ownPath()).parent_path() / L"age.exe").wstring();
   auto toolPins = pinDirectories(std::filesystem::path(executable).parent_path().wstring()); auto tool = openGuard(executable, false);
   const auto toolState = fileState(tool.h); need(toolState.size <= 64 * 1024 * 1024 && hash(tool.h) == ageDigest); unchanged(tool.h, toolState);
@@ -270,7 +280,7 @@ DecryptResult decrypt(const std::wstring& ciphertext, const std::wstring& stage,
     if (!PeekNamedPipe(pipe.h, nullptr, 0, nullptr, &available, nullptr)) { need(GetLastError() == ERROR_BROKEN_PIPE); closed = true; return; }
     if (!available) return;
     DWORD n = 0; win(ReadFile(pipe.h, buffer.data(), std::min<DWORD>(available, static_cast<DWORD>(buffer.size())), &n, nullptr)); need(n > 0);
-    if (output) { need(n <= maxBytes - total); total += n; writeAll(GetStdHandle(STD_OUTPUT_HANDLE), buffer.data(), n); }
+    if (output) { need(n <= maxBytes - total); total += n; writeAll(GetStdHandle(STD_OUTPUT_HANDLE), buffer.data(), n); watch.progress(); }
     // age stderr is intentionally discarded, never a control frame or diagnostic.
     SecureZeroMemory(buffer.data(), n);
   };
@@ -304,14 +314,21 @@ int run(DWORD expectedParent) {
   if (isDecrypt) { sourcePins = pinDirectories(std::filesystem::path(ciphertext).parent_path().wstring()); source = openGuard(ciphertext, false); before = fileState(source.h); need(before.size > 0 && before.size <= maxBytes); }
   Control control{fields[1]}; control.send("PREPARED\t" + idFields(before.id) + "\t" + std::to_string(before.size) + "\t" + idFields(stageId));
   if (isDecrypt) {
-    control.expect(input, "START"); watch.until.store(GetTickCount64() + deadline + closeMs);
+    control.expect(input, "START"); watch.idle = deadline + closeMs; watch.progress();
     std::vector<HANDLE> guards{source.h, stage.h}; for (const auto& p : sourcePins) guards.push_back(p.h); for (const auto& p : stagePins) guards.push_back(p.h);
-    const auto result = decrypt(ciphertext, stagePath, secret, guards, input, control, maxBytes, closeMs); need(result.code == 0);
+    const auto result = decrypt(ciphertext, stagePath, secret, guards, input, control, maxBytes, closeMs, watch); need(result.code == 0);
     unchanged(source.h, before); control.send("CHILD_CLOSED\t0\t" + std::to_string(result.bytes));
+    watch.progress();
+    for (;;) {
+      const auto command = input.line();
+      if (command == "1\t" + control.nonce + "\tRELEASE") break;
+      need(command == "1\t" + control.nonce + "\tPROGRESS"); watch.progress();
+    }
+    watch.progress();
   } else watch.until.store(GetTickCount64() + deadline);
-  control.expect(input, "RELEASE");
+  if (!isDecrypt) control.expect(input, "RELEASE");
   input.finish();
-  std::string digest = "-"; if (isDecrypt) { unchanged(source.h, before); digest = hash(source.h); unchanged(source.h, before); }
+  std::string digest = "-"; if (isDecrypt) { unchanged(source.h, before); digest = hash(source.h, &watch, &control); unchanged(source.h, before); }
   need(idFields(identity(stage.h)) == idFields(stageId));
   source.close(); sourcePins.clear(); stage.close(); stagePins.clear();
   control.send("RELEASED\t" + digest); return 0;

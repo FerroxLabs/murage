@@ -21,14 +21,14 @@ import { notebookRoot } from "./workspace.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
-async function fixture(subject?: string) {
+async function fixture(subject?: string, settingsDefaultMode?: string) {
   const root = mkdtempSync(join(tmpdir(), "murage-restore-transaction-")); roots.push(root);
   const source = join(root, "source"), target = join(root, "target"), archive = join(root, "backup.zip");
   mkdirSync(source); mkdirSync(target);
   writeFileSync(join(source, "bots.json"), "[]");
   writeFileSync(join(source, "groups.json"), "[]");
   writeFileSync(join(target, "original.txt"), "original installation bytes");
-  if (subject) writeFileSync(join(source, "config.json"), JSON.stringify({ profile: { name: "Fixture", subject } }));
+  if (subject) writeFileSync(join(source, "config.json"), JSON.stringify({ profile: { name: "Fixture", subject }, settingsDefaultMode }));
   const backup = await writeInstallationArchive(source, archive);
   return { root, source, target, archive, sha: backup.sha256 };
 }
@@ -59,6 +59,12 @@ it("preserves the owner subject through a portable backup and restore", async ()
   await restoreInstallation(f.target, f.archive, f.sha);
   const restored = JSON.parse(readFileSync(join(f.target, "config.json"), "utf8"));
   expect(restored.profile?.subject === subject).toBe(true);
+});
+
+it.each(["simple", "advanced"])("restores the saved %s settings view", async mode => {
+  const f = await fixture(randomUUID(), mode);
+  await restoreInstallation(f.target, f.archive, f.sha);
+  expect(JSON.parse(readFileSync(join(f.target, "config.json"), "utf8")).settingsDefaultMode).toBe(mode);
 });
 
 it("requires a new target when requested, preserving default restore behavior", async () => {
@@ -162,7 +168,7 @@ it.each(["prepared", "original-renamed", "original-moved", "candidate-renamed", 
 it("restores and undoes a previously absent installation while retaining the candidate", async () => {
   const f = await fixture();
   f.target = join(f.root, "fresh");
-  const result = await restoreInstallation(f.target, f.archive, f.sha);
+  const result = await restoreInstallation(f.target, f.archive, f.sha, { requireNew: true });
   expect(result.previousDataDir).toBeNull();
   // A separate installation: only the desktop Undo, after carrying its Forgets into the original, may undo it (MC63).
   expect(() => rollbackInstallationRestore(f.target)).toThrowError(expect.objectContaining({ code: "SEPARATE_RESTORE_UNDO_IN_MURAGE" }));
@@ -381,4 +387,125 @@ it("restores an older backup without the longer line a bot's Forget took, and ke
     .toMatchObject({ status: "restored-review-required" });
   expect({ first: readFileSync(notebook(f.target, "first"), "utf8"), second: readFileSync(notebook(f.target, "second"), "utf8") })
     .toEqual({ first: rest, second: `${text}\n${held}\n${rest}` });
+});
+
+it("RESTOREFORGETSENDS a carried Forget reaches waiting words of its bot before publication", async () => {
+  const { initializeOwnerSends } = await import("./send-store.ts");
+  const { noteForgottenPhrases } = await import("./memory/forgotten-phrases.ts");
+  const f = await fixture(), archive = join(f.root, "waiting.zip");
+  const db = new DatabaseSync(join(f.source, "messages.db"));
+  try {
+    initializeMessageTables(db);
+    migrateMemorySchema(db);
+    initializeOwnerSends(db);
+    for (const id of ["one", "two"]) db.prepare("INSERT INTO owner_sends(kind,owner_id,thread_id,queue_id,fingerprint,text,status,created_at,updated_at) VALUES('bot',?,?,?,'before','please omit amber tulip','queued',1,1)").run(id, id, id);
+  } finally { db.close(); }
+  const backup = await writeInstallationArchive(f.source, archive);
+  const original = new DatabaseSync(join(f.source, "messages.db"));
+  try { noteForgottenPhrases(original, "one", ["amber tulip"]); } finally { original.close(); }
+  const module = new URL("./installation-restore.ts", import.meta.url).href;
+  execFileSync(process.execPath, ["--input-type=module", "-e", `import { restoreInstallation } from ${JSON.stringify(module)}; await restoreInstallation(...process.argv.slice(1));`, f.source, archive, backup.sha256], { windowsHide: true });
+  const restored = new DatabaseSync(join(f.source, "messages.db"), { readOnly: true });
+  try {
+    const rows = restored.prepare("SELECT text,status FROM owner_sends ORDER BY seq").all();
+    expect(rows).toEqual([{ text: "please omit [forgotten]", status: "refused" }, { text: "please omit amber tulip", status: "refused" }]);
+  } finally { restored.close(); }
+});
+
+it("restores through a connected data folder symlink and keeps the link", async () => {
+  const f = await fixture(), alias = join(f.root, "alias");
+  symlinkSync(f.target, alias, "junction");
+  const result = await restoreInstallation(alias, f.archive, f.sha).catch(error => error.code);
+  expect(result).toMatchObject({ status: "restored-review-required", activationAvailable: false });
+  expect(readFileSync(join(alias, "bots.json"), "utf8")).toBe("[]\n");
+  expect(rollbackInstallationRestore(alias).status).toBe("rolled-back");
+  originalIntact(f);
+});
+
+it.each(["original-renamed", "original-moved"])("retry points to Undo after interruption at %s", async phase => {
+  const f = await fixture();
+  crash(f, "restore", phase);
+  await expect(restoreInstallation(f.target, f.archive, f.sha)).rejects.toMatchObject({ code: "INTERRUPTED_RESTORE_REQUIRES_ROLLBACK" });
+  expect(rollbackInstallationRestore(f.target).status).toBe("rolled-back");
+  originalIntact(f);
+});
+
+it.each(["back after core read", "back after hidden lines", "gone at open", "back during restore", "back after ledger read", "replaced before publish", "replaced before move"])("in-place restore stops with the original folder %s", async phase => {
+  const f = await fixture(), away = f.target + "-away";
+  const db = new DatabaseSync(join(f.target, "messages.db"));
+  try {
+    initializeMessageTables(db);
+    migrateMemorySchema(db);
+    db.exec("INSERT INTO memory_tombstones VALUES('tombstone','record','forgotten',1,NULL,1,'forgotten',1); UPDATE memory_meta SET deletion_epoch=1");
+  } finally { db.close(); }
+  if (phase === "back after core read" || phase === "back after hidden lines") {
+    const core = new DatabaseSync(join(f.target, "memcore.db"));
+    try {
+      core.exec("CREATE TABLE forgotten_ids(kind TEXT,id TEXT); INSERT INTO forgotten_ids VALUES('note','removed'); CREATE TABLE win_hidden(id TEXT); INSERT INTO win_hidden VALUES('hidden')");
+    } finally { core.close(); }
+  }
+  const module = new URL("./installation-recovery-command.ts", import.meta.url).href;
+  // Restore uses the lease's physical path, including Windows case folding.
+  const { canonicalDataDir } = dataDirLeasePaths(f.target);
+  const source = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    import { dirname, join } from "node:path";
+    const target = ${JSON.stringify(canonicalDataDir)}, phase = ${JSON.stringify(phase)}, away = target + "-away";
+    const messages = join(target, "messages.db"), core = join(target, "memcore.db");
+    const { readFileSync, existsSync, lstatSync, renameSync, linkSync } = fs;
+    let hit = false;
+    function disconnect(replace) {
+      renameSync(target, away);
+      if (replace) fs.mkdirSync(target);
+      hit = true;
+    }
+    if (phase === "gone at open") disconnect(false);
+    fs.existsSync = file => {
+      if (!hit && file === core &&
+          ((phase === "back after core read" && new Error().stack.includes("readForgets")) ||
+           (phase === "back after hidden lines" && new Error().stack.includes("hiddenLinesOf")))) {
+        disconnect(false);
+        try { return existsSync(file); } finally { renameSync(away, target); }
+      }
+      if (!hit && phase === "back after ledger read" && file === messages && new Error().stack.includes("mergeDestinationMemoryDeletions")) disconnect(false);
+      return existsSync(file);
+    };
+    fs.lstatSync = (file, ...args) => {
+      if (hit || phase !== "back during restore" || file !== target) return lstatSync(file, ...args);
+      const parent = dirname(target);
+      if (!fs.readdirSync(parent).some(name => existsSync(join(parent, name, "state", "restore-review.json")))) return lstatSync(file, ...args);
+      disconnect(false);
+      try { return lstatSync(file, ...args); }
+      finally { renameSync(away, target); }
+    };
+    fs.readFileSync = (file, ...args) => {
+      if (hit && phase.startsWith("back ") && String(file).endsWith("restore-review.json") && !fs.existsSync(target)) renameSync(away, target);
+      return readFileSync(file, ...args);
+    };
+    fs.renameSync = (from, to) => {
+      renameSync(from, to);
+      if (phase === "replaced before publish" && to.endsWith(".candidate")) disconnect(true);
+    };
+    fs.linkSync = (from, to) => {
+      linkSync(from, to);
+      if (phase === "replaced before move" && to.endsWith(".restore.json")) disconnect(true);
+    };
+    syncBuiltinESMExports();
+    const { installationRecoveryCommand } = await import(${JSON.stringify(module)});
+    const outcome = await installationRecoveryCommand(["restore", "--data-dir", ${JSON.stringify(f.target)}, "--archive", ${JSON.stringify(f.archive)}, "--sha256", ${JSON.stringify(f.sha)}])
+      .then(result => result.status, error => error.code);
+    fs.writeSync(1, JSON.stringify({ hit, outcome }));`;
+  const result = execFileSync(process.execPath, ["--input-type=module", "-e", source], { windowsHide: true, timeout: 20_000, encoding: "utf8" });
+  expect(JSON.parse(result)).toEqual({ hit: true, outcome: "RESTORE_DATA_FOLDER_MISSING" });
+  expect(readdirSync(f.root).some(name => name.endsWith(".previous"))).toBe(false);
+  expect(existsSync(`${dataDirLeasePaths(f.target).leasePath}.restore.json`)).toBe(phase === "replaced before move");
+  if (!phase.startsWith("back ")) {
+    if (phase === "gone at open") expect(existsSync(f.target)).toBe(false);
+    else { expect(readdirSync(f.target)).toEqual([]); renameSync(f.target, f.target + "-other"); }
+    renameSync(away, f.target);
+  }
+  if (phase === "replaced before move") expect(rollbackInstallationRestore(f.target).status).toBe("rolled-back");
+  originalIntact(f);
+  const reopened = new DatabaseSync(join(f.target, "messages.db"), { readOnly: true });
+  try { expect(reopened.prepare("SELECT target_id FROM memory_tombstones").get()?.target_id).toBe("forgotten"); }
+  finally { reopened.close(); }
 });

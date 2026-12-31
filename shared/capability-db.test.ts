@@ -217,7 +217,7 @@ describe("capability database", () => {
     expect(models.answer).toContain("Claude Sonnet 5.5");
     expect(models.answer).toContain("Claude Fable 5.2 (whether your Claude Code version accepts it is separate)");
     expect(models.answer).toContain("GPT-6.1 Sol");
-    expect(models.limits).toContain("Fuigo 1.0.54");
+    expect(models.limits).toContain("Fuigo 1.0.57");
     expect(models.platforms).toEqual(["mac", "windows", "linux", "cloud"]);
     expect(models.engines).toEqual(["claude", "codex"]);
     const modelSource = parse(readFileSync(join(SOURCE, "engines.yaml"), "utf8")).entries

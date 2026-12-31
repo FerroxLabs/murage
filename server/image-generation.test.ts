@@ -1,3 +1,4 @@
+import { creditAnswers } from "./testing/flux-credit-answers.ts";
 import { expect, it, vi } from "vitest";
 import { ImageGenerationService, assertCredentialOrigin, parseOpenRouterImageCatalog, type GeneratedImageMetadata, type ImageConnection, type ImageProvider } from "./image-generation.ts";
 const PNG="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -384,6 +385,20 @@ it("B1b probe cannot dispatch its paid fallback after authority closes during ca
  const control={signal:new AbortController().signal,assertActive:()=>{if(!open)throw Error("fixture hold");}};
  const probe=f.service.probe("openrouter","openai/gpt-image-2.6-flare",control);await entered;open=false;release();
  const result=await probe;expect(f.fetcher.mock.calls.filter(([,init])=>init?.method === "POST")).toHaveLength(0);expect(result).toMatchObject({ok:false,errorCode:"not-authorized"});
+});
+
+it.each(creditAnswers)("Flux credit picture $name", async ({ reason, chat }) => {
+  const f = fixture("flux");
+  f.fetcher.mockResolvedValueOnce(Response.json(chat, { status: 402 }));
+  const error = await f.service.generate(f.request, f.hooks).catch(e => e);
+  if (reason === "credit") expect(error.providerError?.fluxBudget).toBe(true);
+  else {
+    expect(error.message).toMatch(reason === "creditReview" ? /support@fluxrouter.ai/ : /check your credit/);
+    expect(error.message).not.toMatch(/top up|billing/i);
+    expect(error.providerError?.fluxBudget).toBeUndefined();
+  }
+  expect(f.fetcher).toHaveBeenCalledOnce();
+  expect(f.finish).toHaveBeenCalledWith("failed");
 });
 
 for (const operation of ["generate", "edit"] as const) for (const code of ["key_budget_reached", "premium_locked"]) for (const body of [{ error: { code } }, { error: code }]) it(`Flux ${operation} preserves ${JSON.stringify(body)} without retry`, async () => {

@@ -3,6 +3,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { installerShell } from "./testing/installer-shell.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import type { EngineInstall } from "./contracts.ts";
 
@@ -49,7 +50,9 @@ beforeAll(async () => {
     const { restrictInstallScanDirsForTests: restrictFixturePaths } = await import(${JSON.stringify(new URL("./env-path.ts", import.meta.url).href)});
     const directory = process.env.MURAGE_DATA_DIR;
     restrictFixturePaths([directory]);
+    process.env.PATH = directory;
     process.env.VITEST = 'true';
+    ${installerShell}
     const fixtureConfig = pathJoin(directory, 'config.json');
     const cfg = JSON.parse(readFixture(fixtureConfig, 'utf8'));
     for (const [id, driver] of Object.entries({
@@ -93,9 +96,16 @@ describe("installer commands from the running server", () => {
 });
 
 describe("Node and npm availability on desktop", () => {
+  const installDeepSeek = async () => {
+    const response = await fetch(fixture.info.url + "/api/engine-management/deepseek", {
+      method: "POST", headers: desktop, body: JSON.stringify({ action: "install-npm" }),
+    });
+    return (await response.json() as { error: string }).error;
+  };
   it("reports missing binaries and refuses a terminal command", async () => {
     expect((await installs()).deepseek?.nodeRuntime).toEqual({ nodeVersion: null, npmVersion: null, nodeProblem: "missing" });
     expect((await post("deepseek")).status).toBe(409);
+    expect(await installDeepSeek()).toMatch(/Node.js 24\.9.*npm.*again/i);
   }, 30_000);
 
   it("probes again and applies each engine's exact floor", async () => {
@@ -105,6 +115,7 @@ describe("Node and npm availability on desktop", () => {
     expect(rows.deepseek?.nodeRuntime).toEqual({ nodeVersion: "24.8.9", npmVersion: "11.4.0", nodeProblem: "too-old" });
     expect(rows.commandCode?.nodeRuntime).toEqual({ nodeVersion: "24.8.9", npmVersion: "11.4.0", nodeProblem: null });
     expect((await post("deepseek")).status).toBe(409);
+    expect(await installDeepSeek()).toMatch(/Node.js 24\.9.*npm.*again/i);
     versionTool("node", "v24.9.0");
     expect((await installs()).deepseek?.nodeRuntime).toEqual({ nodeVersion: "24.9.0", npmVersion: "11.4.0", nodeProblem: null });
     expect(await (await post("deepseek")).json()).toEqual({ command: "npm install -g @deepseek-ai/dsh" });

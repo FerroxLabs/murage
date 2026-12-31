@@ -1,10 +1,11 @@
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { dropSessionProofSchema } from './memory/session-proof-schema.ts';
 import { channelLedgerStores, exportChannelLedgersForDowngrade } from "./channels/delivery-ledger-store.ts";
 import { writeSignalFileAtomic } from "./channels/signal/private-writer.ts";
 import { snapshotChannelLedgerWhileOwned } from "./installation-database-snapshot.ts";
 import { downgradeInboxProjectionToV4 } from "./inbox.ts";
 import { dropRecallViewSchema } from "./memory/recall-view-schema.ts";
-import { deleteKept, dropForgetStores, FORGET_CORE_IDS, FORGET_OWED, forgetRows, hasForgetRows, keepCoreIdsAsTombstones } from "./memory/forgotten-phrases.ts";
+import { dropForgetStores, FORGET_CORE_IDS, FORGET_OWED, forgetRows, hasForgetRows, keepCoreIdsAsTombstones } from "./memory/forgotten-phrases.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { syncDirectory } from "./atomic.ts";
 import { projectForgetCut, readProjectForgetCutFile, saveProjectForgetCutForDowngrade } from "./project-forget.ts";
@@ -35,11 +36,12 @@ import { BOT_CREATE_JOURNAL_NAME } from "./data-dir-inventory.ts";
 import { queueFolderConfirmed } from "./narrow-denials.ts";
 import { settleRefusedSendsForStepBack } from "./refused-sends.ts";
 import { SendStore } from "./send-store.ts";
-import { closeClaimedOwnerSendsForStepBack } from "./room-requests.ts";
-import { finishCutOffNotebookForgets, owedNotebooksReachable, sweepKeptPasses } from "./memory/kept-passes.ts";
+import { cancelNotedRoomSends, closeClaimedOwnerSendsForStepBack } from "./room-requests.ts";
+import { rescueReport } from "./memory/rescue-copies.ts";
+import { projectRemovalOwed, finishCutOffNotebookForgets, owedNotebooksReachable, notebookReviewNeeded, retireSweptPasses } from "./memory/kept-passes.ts";
 import { parseSwitchMetadata } from "./skill-switch-bounds.ts";
 import { newForgetStamp } from "./memory/forget-stamp.ts";
-import { removeProjectUpdateCopy } from "./project-update-copy.ts";
+import { copyRemovable, removeProjectUpdateCopy } from "./project-update-copy.ts";
 import { hasFolderForgetEvidence } from "./folder-trust.ts";
 import { projectUpdateCopyPlaces } from "./project-update-copy.ts";
 import { PersistedStateRecoveryError } from "./persisted-state.ts";
@@ -260,7 +262,7 @@ export function resetIncarnatedSessionCursors(root: string, db: DatabaseSync): n
  * The engine index pass mark (engine-index-pass-1026, conversation-deletion.ts INDEX_PASS_MARK) is never restored and a missing mark means the
  * next 1.0.26 start runs that pass once more; 1.0.2 never reads it.
  * The Cloud-only names are never on a desktop that reinstalls 1.0.2. */
-export const DATA_DIR_NAMES_AFTER_102 = ["browser-window", "model-catalogs", "claude-private", "claude-signin-answers.json", "data-version.json", "draft-only-cwd", "email-capabilities.json", "email-capabilities.json.tmp", "env", "feedback-install-id", "frozen-replies-recovery.json", "learning-paused-left.json", "memory-model-adopted.json", "memory-model-adopted.json.tmp", "memory-repairs.json", "memory-repairs.json.tmp", "memory-repairs-selfheal.json", "pending-grants.json", "setup-backup.json", "cloud-computer-turns.json", "cloud-computer-turns.json.unreadable", "news-signup.json", "health", "health-key", "sentinel-delivery.json", "power-guard-notice.json", "highlevel", ".signal-owner-only.json", "sentinel-io", "memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt", "boot-progress.json", "automation-ancestry.json", "handoff-removals.json", "memory-upgrade-copies.json", "memory-upgrade-copies.json.tmp", "chatgpt-refused-models.json", "day-watch.json", "last-boot.json", "running-engines.json", "running-engines.json.tmp", "backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "project-exports", "run", "settings-journal.json", "skill-first-seen.db", "skills-bulk", "engine-index-pass-1026"] as const;
+export const DATA_DIR_NAMES_AFTER_102 = ["browser-window", "model-catalogs", "claude-private", "claude-signin-answers.json", "data-version.json", "draft-only-cwd", "email-capabilities.json", "email-capabilities.json.tmp", "env", "feedback-install-id", "frozen-replies-recovery.json", "learning-paused-left.json", "memory-model-adopted.json", "memory-model-adopted.json.tmp", "memory-repairs.json", "memory-repairs.json.tmp", "memory-repairs-selfheal.json", "pending-grants.json", "setup-backup.json", "cloud-computer-turns.json", "cloud-computer-turns.json.unreadable", "news-signup.json", "health", "health-key", "sentinel-delivery.json", "power-guard-notice.json", "highlevel", ".signal-owner-only.json", "sentinel-io", "memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt", "boot-progress.json", "automation-ancestry.json", "handoff-removals.json", "memory-upgrade-copies.json", "memory-upgrade-copies.json.tmp", "chatgpt-refused-models.json", "day-watch.json", "last-boot.json", "running-engines.json", "running-engines.json.tmp", "backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "flux-memory-choice", "project-exports", "run", "settings-journal.json", "skill-first-seen.db", "skills-bulk", "engine-index-pass-1026"] as const;
 /** Owner-kept notes written after 1.0.2 (backed up, so they are not in the derived list above), that 1.0.2's backup does not classify
  * either. The follow-model marker (thread-follow-model.ts) only records that the one-time chat model cleanup ran; 1.0.2 never reads
  * it. Removing it lets 1.0.2 take a backup; a later upgrade runs the cleanup once more, which drops only pins proved equal to the
@@ -391,9 +393,12 @@ function assertLocalDowngradeWorkSettled(root: string, db: DatabaseSync, to: Mem
   assertNoBotCreateJournal(root);
 }
 
-// Every target loses both the completed phrase holds and any cleanup still owed (dropForgetStores), so a row of either refuses.
-function assertNoUnpreservedState(db: DatabaseSync): void {
-  if (hasForgetRows(db, "forgotten_phrases") || hasForgetRows(db, FORGET_OWED)) failPreservation();
+// Preflight can finish just the interrupted project's cleanup. Before dropping any store the check is unconditional.
+function assertNoUnpreservedState(db: DatabaseSync, preflightDir?: string): void {
+  if (hasForgetRows(db, "forgotten_phrases")) failPreservation();
+  if (!hasForgetRows(db, FORGET_OWED)) return;
+  if (!preflightDir || hasForgetRows(db, FORGET_OWED, "bot_id<>'' OR digest<>'rescue-copy'") ||
+      !projectRemovalOwed(db) || !copyRemovable(preflightDir) || rescueReport(preflightDir, false)) failPreservation();
 }
 
 /** Recovery of a committed WAL or hot rollback journal belongs to the private copy, even when the probe refuses: the refusals that read
@@ -413,7 +418,7 @@ function assertPreservableDatabase(file: string, to: MemoryDowngradeTarget): num
     }
     const probe = openSqlite(copy);
     try {
-      assertNoUnpreservedState(probe);
+      assertNoUnpreservedState(probe, dirname(file));
       assertLocalDowngradeWorkSettled(dirname(file), probe, to);
       if (to !== 13) assertEmptyOwnerLimitStorageForDowngrade(probe);
       return to <= 10 ? projectForgetCut(probe) : -1;
@@ -536,19 +541,20 @@ function keepForgottenCoreIds(db: DatabaseSync, root: string, drop: () => void):
 export const MEMORY_DOWNGRADE_TARGETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] as const satisfies readonly MemoryDowngradeTarget[];
 /** MAIN-RULING 2026-12-23T15:27:49Z (3)(a), r306 (2): 1.0.25 knows neither a Forget still owed nor a kept turn's notebook pass, and would send
  * the notebook to the model. An owed Forget needs a start of this version, so it refuses here, before any change; the rows with no bot (the log
- * and rescue-copy rows) hold nobody and stop nothing. A notebook pass needs only the files, so finishKeptPasses runs it below. */
+ * and rescue-copy rows) hold nobody and stop nothing. A notebook pass needs only the files, so finishNotebookForgets runs it below. */
 const forgetUnfinished = (why: string) => Object.assign(new Error(`MEMORY_FORGET_UNFINISHED: ${why}`), { code: "MEMORY_FORGET_UNFINISHED" });
 function assertNoForgetOwed(db: DatabaseSync): void {
   if (hasForgetRows(db, FORGET_OWED, "bot_id<>''")) throw forgetUnfinished("a forget is not finished yet. Start Murage once so it finishes, then step back again. Nothing was changed.");
 }
 /** Before the first write of every step back: a notebook that cannot be reached is not a cleaned one. */
-function assertOwedNotebooksReachable(db: DatabaseSync, dataDir: string, kept = false): void {
-  if (!owedNotebooksReachable(db, dataDir, kept)) throw Object.assign(forgetUnfinished("a bot's notebook could not be opened, so forgotten words may still be in it. If the workspaces folder is on another disk, connect it, then step back again. Nothing was changed."), { reason: "notebook-unreachable" });
+function assertOwedNotebooksReachable(db: DatabaseSync, dataDir: string): void {
+  if (notebookReviewNeeded(db)) throw forgetUnfinished("Review the earlier request in Settings > Memory before stepping back. Nothing was changed.");
+  if (!owedNotebooksReachable(db, dataDir)) throw Object.assign(forgetUnfinished("a bot's notebook could not be opened, so forgotten words may still be in it. If the workspaces folder is on another disk, connect it, then step back again. Nothing was changed."), { reason: "notebook-unreachable" });
 }
-/** Every start of this version runs these passes and keeps their rows (forget-one.ts R4: an engine from before a crash may still write), so a
- * row alone is no reason to refuse: the passes run once more now, on the files 1.0.25 will read. One that cannot finish refuses, rows kept. */
-function finishKeptPasses(db: DatabaseSync, dataDir: string): void {
-  if (!sweepKeptPasses(db, dataDir)) throw forgetUnfinished("a bot's notebook could not be read or saved, so forgotten words may still be in it. Start Murage once so it finishes, then step back again.");
+function commitSweptPasses(db: DatabaseSync, keepTurns = false) {
+  beginWrite(db, "finish_notebook_passes");
+  try { retireSweptPasses(db, keepTurns); endWrite(db, "finish_notebook_passes"); }
+  catch (error) { try { undoWrite(db, "finish_notebook_passes"); } catch { /* original failure wins */ } throw error; }
 }
 /** Every step back runs a notebook pass a Forget still owes (kept-passes.ts finishCutOffNotebookForgets), which no older release's start does. */
 function finishNotebookForgets(db: DatabaseSync, dataDir: string): void {
@@ -557,6 +563,7 @@ function finishNotebookForgets(db: DatabaseSync, dataDir: string): void {
 /** The one place that decides a folder's messages are ready for an older release. 1.0.27 keeps some refusals beside the database (refused-sends.ts) and
  * holds a waiting Send again at its start; an older start knows neither and would send the words. So this version's own start rule holds them first,
  * in one transaction and before any other change of the step back: if that cannot be done, or the refusals cannot be read, nothing is changed.
+ * A second message sent while the bot was working is settled in the same transaction, and this version's record of it leaves (holdForStepBack).
  * A room message taken out of its queue without its line is closed first by the start's rule too: an older start puts it back and sends it. */
 export const STEP_BACK_NOT_SENT = "STEP_BACK_NOT_SENT";
 function holdRefusedSends(db: DatabaseSync, dataDir: string): void {
@@ -564,8 +571,15 @@ function holdRefusedSends(db: DatabaseSync, dataDir: string): void {
   try {
     const sends = new SendStore(() => db);
     settleRefusedSendsForStepBack(dataDir, ids => sends.within(() => {
-      if (hasTable(db, "room_requests")) closeClaimedOwnerSendsForStepBack(db);
-      sends.holdForStepBack(ids);
+      if (hasTable(db, "room_requests")) {
+        cancelNotedRoomSends(db, ids);
+        closeClaimedOwnerSendsForStepBack(db);
+      }
+      sends.holdForStepBack(ids, {
+        line: row => db.prepare("SELECT text FROM messages WHERE thread_id=? AND id=?").get(row.threadId, row.messageId!) as { text: string } | undefined,
+        markUncertain: (row, lineId) => { db.prepare("UPDATE messages SET json=json_set(json,'$.steerUnconfirmed',json('true')) WHERE thread_id=? AND id=?").run(row.threadId, lineId); },
+        appendLine: () => { throw new Error("the older version's start writes a missing line"); },
+      });
     }));
   }
   catch (cause) {
@@ -614,6 +628,8 @@ export function stepBackTo1026(dataDir: string): { memoryFormat: { from: number 
     holdRefusedSends(db, dataDir);
     finishNotebookForgets(db, dataDir);
     dropSkillChanges();
+    commitSweptPasses(db, true);
+    clearAlarmConsent(db);
     return { memoryFormat: { from: format, to: format } };
   } finally { db.close(); }
 }
@@ -630,7 +646,7 @@ export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { fro
   try {
     db.exec("PRAGMA busy_timeout=5000");
     assertNoForgetOwed(db);
-    assertOwedNotebooksReachable(db, dataDir, true);
+    assertOwedNotebooksReachable(db, dataDir);
     assertNoOpenRoutineSendsForDowngrade(db);
     // DESIGN-M300-FIRSTOPEN-WAL-1026 (iii): a purge a 1.0.26 start left in the log is folded under check before any change, so no step back
     // goes on with zeroed pages still only in the -wal (a reader that holds the log: WAL_CHECKPOINT_INCOMPLETE, nothing changed)
@@ -643,13 +659,13 @@ export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { fro
       throw Object.assign(new Error("Step back stopped before any change: a bot mailbox is connected, and Murage 1.0.25 cannot keep it. Disconnect each bot's mailbox in this version, then run this command again."), { code: STEP_BACK_MAILBOX_CONNECTED });
     }
     holdRefusedSends(db, dataDir);
-    finishKeptPasses(db, dataDir);
     finishNotebookForgets(db, dataDir);
     dropSkillChanges();
     // (same ruling (b), (c)) 1.0.25 writes no Forget stamp, so an automatic retry from before the step back would still match after a Forget
     // there and a new upgrade: the stamp changes first. A chat deleted there leaves words in the engine index files, and a Forget there does
     // not reach the 1.0.26 project update's copy, so the index pass's mark (conversation-deletion.ts INDEX_PASS_MARK) and the copy go: the
     // next 1.0.26 start runs the pass again and makes the copy it needs.
+    clearAlarmConsent(db);
     newForgetStamp(db);
     rmSync(join(dataDir, "engine-index-pass-1026"), { force: true });
     removeProjectUpdateCopy(dataDir);
@@ -678,7 +694,7 @@ export function endSweptPasses(dataDir: string): void {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return;
   const db = openSqlite(file);
-  try { db.exec("PRAGMA busy_timeout=5000"); deleteKept(db, {}); } finally { db.close(); }
+  try { db.exec("PRAGMA busy_timeout=5000"); commitSweptPasses(db); } finally { db.close(); }
 }
 /** The search index file did not finish going back (a stop it keeps, or a bound step): nothing after it ran, a rerun resumes it. */
 export const MEMORY_INDEX_NOT_READY = "MEMORY_INDEX_NOT_READY";
@@ -873,7 +889,7 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       // a words forget's phrase list and call rows (1.0.26, memory/forgotten-phrases.ts) are newer than every supported downgrade target
       // (MC63 n2) the ids a core forget took out that only forgotten_core_ids holds are kept first (keepForgottenCoreIds), in the same frame
       // A populated phrase list or owed cleanup refuses inside that frame (MAIN :27231): without it, background learning keeps forgotten words again.
-      keepForgottenCoreIds(db, root, () => { assertNoUnpreservedState(db); dropForgetStores(db); });
+      keepForgottenCoreIds(db, root, () => { assertNoUnpreservedState(db); retireSweptPasses(db); dropForgetStores(db); });
       // the project Forget clock (1.0.26, project-forget.ts) leaves with them; its cut was saved above and initializeProjectForgetClock reads it on the next upgrade
       db.exec("DROP TABLE IF EXISTS project_forget_clock");
       // the turn that saved a prompt block version (1.0.26, image-library-shown.ts M21) is newer than every supported downgrade target:
@@ -921,6 +937,7 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
           dropRecallViewSchema(db);
           // The two preflights guard Forget evidence and on-disk recovery before this transaction, including 13-to-13.
           db.exec("DROP TABLE IF EXISTS thread_folder_trust_activity");
+          clearAlarmConsent(db);
           db.exec("DROP TABLE IF EXISTS bot_create_commits");
           endWrite(db, "downgrade_recall_before_compaction");
         } catch (error) { undoWrite(db, "downgrade_recall_before_compaction"); throw error; }

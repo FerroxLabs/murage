@@ -39,7 +39,7 @@ function sources(dir: string, out: string[] = []): string[] {
 const union = (body: string) => [...body.matchAll(/"([^"]+)"/g)].map(match => match[1]).sort();
 function declaredKinds(name: string, optional: boolean): string[] {
   const store = readFileSync(join(repo, "server", "store.ts"), "utf8");
-  const start = store.indexOf(`export interface ${name} {`);
+  const start = store.indexOf(`export interface ${name}${name === "Message" ? " extends FuigoOmissions" : ""} {`);
   expect(start).toBeGreaterThanOrEqual(0);
   const body = store.slice(start, store.indexOf("\n}", start));
   const line = body.match(new RegExp(`\\n  kind${optional ? "\\?" : ""}: ([^;]+);`));

@@ -378,7 +378,7 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
   };
 
   const idle = busy === null;
-  const add = <Button icon={Plus} disabled={adding || !shellReady}
+  const add = <Button icon={Plus} disabled={(embedded && adding) || !shellReady}
     onClick={() => { setAdding(true); closeEditor(); setError(null); setNotice(null); }}>{t("mcp.panel.add")}</Button>;
   const failure = error && <div role="alert"><Notice title={error} tone="bad" /></div>;
   const empty = servers?.length === 0;

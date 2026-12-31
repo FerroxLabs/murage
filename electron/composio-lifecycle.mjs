@@ -817,7 +817,8 @@ export function createComposioLifecycle(dependencies) {
       try { const document = await durableCredentials(); readComposioCustody(document.composioPendingRevocations); }
       catch { recoveryFailed = true; publish(); return { ...terminalFailure(), reconnected: false }; }
     }
-    if (intent.rejectedTokenFingerprint && snapshot.fluxComposioTokenError === "token_taken_over") {
+    const takenOver = snapshot.fluxComposioTokenError === "token_taken_over";
+    if (intent.rejectedTokenFingerprint && takenOver) {
       return { outcome: "deferred", reason: "token_taken_over", attempted: false, credentials: d.getCredentials(), reconnected: false };
     }
     if (intent.operation !== "revoke" && (cleanupInvalid || (pendingWrite && credentialRetryAt > clock()))) {
@@ -827,6 +828,12 @@ export function createComposioLifecycle(dependencies) {
     if ([...pendingRevokes.values()].some(entry => entry.exhausted && (entry.replacement || entry.after)) || (pendingRevokes.size >= REVOCATION_MAX_PENDING - 1 && [...pendingRevokes.values()].every(entry => entry.exhausted))) {
       recoveryFailed = true; takeRecovery(); publish(); return { ...terminalFailure(), reconnected: false, credentials: d.getCredentials() };
     }
+    // A held rejection can reach its deadline through the owner's Retry before the timer fires.
+    const token = snapshot.fluxComposioBrokerToken;
+    const rejected = intent.rejectedTokenFingerprint ?? recovery.force?.rejectedTokenFingerprint;
+    const currentRejected = token && rejected && rejected === brokerTokenFingerprint(token);
+    const needsRenewal = intent.force && (takenOver || !token || currentRejected);
+    if (intent.retryRecovery && currentRejected && !takenOver) intent = { ...intent, rejectedTokenFingerprint: rejected };
     const retryingWrite = intent.operation !== "revoke" ? pendingWrite : null;
     const revokeSink = retryingWrite?.revokeSink ?? [];
     const reservedCleanup = new Set();
@@ -853,7 +860,7 @@ export function createComposioLifecycle(dependencies) {
         const entry = { fluxBrokerUrl: config.fluxBrokerUrl, token: intent.token };
         if (completedRevokes.has(revokeKey(entry))) return { outcome: "completed", reason: "revoked", attempted: false, revoked: true };
         if (!ownRevoke(entry)) return { outcome: "deferred", reason: "revocation_backlog_capacity", attempted: false, revoked: false };
-      } else if (pendingRevokes.size >= REVOCATION_MAX_PENDING - 1 || [...pendingRevokes.values()].some(entry => entry.replacement || entry.after)) {
+      } else if ((intent.force && !needsRenewal && pendingRevokes.size) || pendingRevokes.size >= REVOCATION_MAX_PENDING - 1 || [...pendingRevokes.values()].some(entry => entry.replacement || entry.after)) {
         context.reconciling = pendingRevokes.size < REVOCATION_MAX_PENDING - 1;
         // Resolve compound custody before minting another generation.
         // Reserve custody before issuing another capability. Drain existing
@@ -1104,7 +1111,8 @@ export function createComposioLifecycle(dependencies) {
     }
     const held = context.held ?? (context.failure ? status() : null);
     const revoked = intent.operation === "revoke" && !pendingRevokes.has(revokeKey({ fluxBrokerUrl: config.fluxBrokerUrl, token: intent.token }));
-    const reconciledRetry = intent.retryRecovery && context.cleanupOnly && !pendingRevokes.size && !pendingWrite;
+    // Once a replacement is saved the outstanding work is to return the old slot, including on a timer retry.
+    const reconciledRetry = !needsRenewal && (intent.retryRecovery || intent.force) && context.cleanupOnly && !pendingRevokes.size && !pendingWrite;
     const outcome = reconciledRetry ? "completed" : revoked ? "completed" : held?.outcome ?? (transient || storageError || pendingWrite || context.cleanupOnly || context.discarded || preparation === "deferred" ? "deferred" : "completed");
     if ((intent.force || intent.operation === "reconnect" || intent.operation === "claim" || preparation === "deferred" || (context.attempted && context.failure && intent.operation !== "revoke")) && outcome !== "completed") {
       // Only lifecycle work is retried. Arbitrary broker actions never replay.
@@ -1120,7 +1128,7 @@ export function createComposioLifecycle(dependencies) {
     if (context.discarded) recovery[recoverySlot(intent)] = null;
     if (status().outcome === "failed") takeRecovery();
     schedule(); publish();
-    return { outcome, reason: reconciledRetry ? "ready" : revoked ? "revoked" : held?.reason ?? (pendingWrite ? "credential_storage_unavailable" : context.cleanupOnly ? context.reconciling ? "credential_custody_pending" : "revocation_backlog_capacity" : null) ?? storageError ?? (context.discarded ? "credentials_changed" : transient ? "upstream_unavailable" : "ready"),
+    return { outcome, reason: reconciledRetry ? "cleanup_completed" : revoked ? "revoked" : held?.reason ?? (pendingWrite ? "credential_storage_unavailable" : context.cleanupOnly ? context.reconciling ? "credential_custody_pending" : "revocation_backlog_capacity" : null) ?? storageError ?? (context.discarded ? "credentials_changed" : transient ? "upstream_unavailable" : "ready"),
       retryAt: reconciledRetry ? undefined : held?.retryAt ?? status().retryAt ?? (context.reconciling ? clock() + STORAGE_RETRY_MS : undefined), status: held?.status ?? status().status, attempted: context.attempted,
       credentials: d.getCredentials(), preparation, reconnected: reconnected && outcome === "completed",
       revoked: intent.operation === "revoke" ? revoked : undefined };
