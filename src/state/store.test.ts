@@ -1276,6 +1276,52 @@ describe("pending queued chip", () => {
     expect(reducer(taken, { type: "serverSends", threadId: "t1", pending: [] }).pendingQueued).toEqual({});
   });
 
+  it.each(["first page and switch back", "cache", "delta", "hydrate", "new bot", "creation reply", "live receipt"])(
+    "keeps refused decisions when the matching line arrives via %s", (source) => {
+      const threadId = bot.threadId;
+      const pending = [
+        { queueId: "q1", sendId: "a", text: "Check totals", state: "refused", notice: "notConfirmed", noticeDetail: "followUp" },
+        { queueId: "q2", sendId: "b", text: "Check dates", state: "refused", notice: "refused" },
+      ] as const;
+      const messages = pending.map(({ queueId, sendId, text }, at): Message =>
+        ({ id: sendId, role: "user", kind: "text", queueId, sendId, text, at }));
+      const page = { ...bot, messages };
+      const roster = { type: "hydrate" as const, ...httpNow, groups: [], computerControl: {} };
+      let state = reducer(initialState, {
+        ...roster, bots: source === "new bot" ? [] : [{ ...bot, messages: [], tasks: [{ threadId, title: "Work", createdAt: 1 }] }],
+        pendingSends: { [threadId]: [...pending] },
+      });
+      const cards = state.pendingQueued[threadId];
+      expect(cards).toMatchObject([{ refused: { followUp: true } }, { refused: { notice: "refused" } }]);
+      const apply = (action: Action) => { state = reducer(state, action); };
+      if (source === "first page and switch back") {
+        apply({ type: "firstPageStarted", threadId });
+        apply({ type: "firstPage", threadId, generation: state.transcriptGeneration[threadId] ?? 0, page: { messages } });
+        expect(state.bots[0]!.messages).toEqual(messages);
+        expect(state.pendingQueued[threadId]).toEqual(cards);
+        apply({ type: "taskSwitched", source: "local", bot: { ...bot, threadId: "t2", messages: [] } });
+        expect(state.bots[0]!.threadId).toBe("t2");
+        apply({ type: "taskSwitched", source: "local", bot: page });
+      } else if (source === "cache") {
+        apply({ type: "conversationFromCache", botId: bot.id, entry: { ownerId: bot.id, threadId, messages } });
+      } else if (source === "delta") {
+        apply({ type: "threadDeltaApplied", ...httpNow, intent: 0, bot: { ...bot, threadDelta: { messages } } });
+      } else if (source === "hydrate") {
+        apply({ ...roster, bots: [page] });
+      } else if (source === "new bot") {
+        apply({ type: "botPatched", source: "stream", bot: page });
+      } else if (source === "creation reply") {
+        apply({ type: "botAdded", ...httpNow, bot: page });
+      } else {
+        for (const { queueId } of pending) apply({ type: "consumePendingQueued", threadId, queueId });
+      }
+      if (source !== "live receipt") expect(state.bots[0]!.messages).toEqual(messages);
+      expect(state.pendingQueued[threadId]).toEqual(cards);
+      apply({ type: "serverSends", threadId, pending: [] });
+      expect(state.pendingQueued[threadId]).toBeUndefined();
+    },
+  );
+
   it("another client's pending send (a phone) shows on this desktop from the server's list alone", () => {
     const withBot = reducer(initialState, { type: "botPatched", source: "stream", bot });
     const seen = reducer(withBot, { type: "serverSends", threadId: "t1", pending: [{ queueId: "q7", sendId: "phone-1", text: "from my phone", state: "queued" }] });

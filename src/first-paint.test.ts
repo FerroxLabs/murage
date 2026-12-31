@@ -270,7 +270,7 @@ describe("the first paint", () => {
     // The room is warm before the click: a pointer or focus on a rail room
     // starts it, so its composer is there to take the first keystroke.
     const sidebar = readFileSync(join(root, "src/components/Sidebar.tsx"), "utf8");
-    const row = sidebar.slice(sidebar.indexOf('onClick={() => { dispatch({ type: "select", id: group.id }); onNavigate(); }}'));
+    const row = sidebar.slice(sidebar.indexOf('onClick={() => { openSidebarChat(dispatch, group.id); onNavigate(); }}'));
     expect(row.slice(0, 400)).toMatch(/onPointerEnter=\{preloadGroupView\}[\s\S]*onFocus=\{preloadGroupView\}/);
     // A one-to-one chat still paints with the first frame.
     expect(reached).toContain("src/components/ChatView.tsx");

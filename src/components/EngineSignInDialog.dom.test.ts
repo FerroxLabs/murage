@@ -28,7 +28,7 @@ const click = async (label: string) => {
   await act(async () => button!.click());
 };
 
-function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "claude", key = false, fail = false, unreachable = false, limited = false, refusal = "" } = {}) {
+function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "claude", key = false, fail = false, unreachable = false, limited = false, refusal = "", accountCommand = "" } = {}) {
   const events = new EventEmitter();
   const sender = Object.assign(new EventEmitter(), { send: (channel: string, value: unknown) => events.emit(channel, value) });
   const children: EventEmitter[] = [];
@@ -44,7 +44,7 @@ function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "
     if (refusal && path.endsWith("setup-check")) return { status: 200, body: { result: "refused", line: refusal } };
     if (limited && path.endsWith("setup-check")) return { status: 200, body: { result: "limit", line: "Plan limit reached." } };
     if (path.endsWith("setup-check")) return { status: 200, body: { result: signed ? "ready" : "signin" } };
-    if (path.endsWith("recipe")) return { status: 200, body: { kind, driverKind, argv: ["fixture"], env: {}, label: "Claude", accountRoot: "/accounts/fixture" } };
+    if (path.endsWith("recipe")) return { status: 200, body: { kind, driverKind, argv: ["fixture"], env: {}, label: "Claude", accountRoot: "/accounts/fixture", ...(accountCommand && { accountCommand }) } };
     return { status: 200, body: { authenticated: signed || key, apiKeyConfigured: key } };
   });
   const killTree = vi.fn((child: EventEmitter) => { queueMicrotask(() => child.emit("close", null)); });
@@ -82,6 +82,16 @@ function desktop({ kind = "headless", driverKind = "claudeAgent", instanceId = "
     close: (code: number) => act(async () => { children.at(-1)!.emit("close", code); }),
   };
 }
+
+it.each([1, 2])("Cancel keeps a failed stop visible after %i presses", async presses => {
+  const app = desktop();
+  await app.begin();
+  const answer = Promise.withResolvers<Awaited<ReturnType<LocalEngineLoginBridge["stop"]>>>();
+  app.bridge.stop = () => answer.promise;
+  for (let i = 0; i < presses; i++) await click("Cancel");
+  await act(async () => answer.resolve({ ok: false, code: "stop-failed", message: "" }));
+  expect(words() ?? "").toContain("Murage couldn't confirm your Claude sign-in");
+});
 
 it("one desktop press starts once, reveals the folder and focuses reopen", async () => {
   const app = desktop();
@@ -167,14 +177,16 @@ it("program failure offers retry without output", async () => {
   await click("Try again");
   expect(words()).toContain("Nothing has changed.");
 });
-it("a timed out attempt stops at fifteen minutes and can start over", async () => {
+it("a timed out attempt stops at twenty-five minutes and can start over", async () => {
   const app = desktop();
   await app.begin();
   await tick(899999);
   expect(app.killTree).not.toHaveBeenCalled();
+  await tick(600000);
+  expect(app.killTree).not.toHaveBeenCalled();
   await tick(1);
-  expect(words()).toContain("Stopped after 15 minutes");
-  expect(words()).toContain("Murage stopped waiting after 15 minutes. Check your sign-in before trying again.");
+  expect(words()).toContain("Stopped after 25 minutes");
+  expect(words()).toContain("Murage stopped waiting after 25 minutes. Check your sign-in before trying again.");
   expect(app.killTree).toHaveBeenCalledOnce();
   await click("Start again");
   expect(app.children).toHaveLength(2);
@@ -237,6 +249,14 @@ it.each([undefined, "fixture login"])("a button without a sign-in program explai
   expect(app.children).toHaveLength(0);
   await click("Close");
   expect(dialog()).toBeNull();
+});
+
+it("the fallback shows the command for the chat account", async () => {
+  const accountCommand = "CLAUDE_CONFIG_DIR=/accounts/fixture claude auth login";
+  const app = desktop({ kind: "none", accountCommand });
+  await app.button("claude auth login");
+  expect(dialog()?.querySelector("code")?.textContent).toBe(accountCommand);
+  expect(app.children).toHaveLength(0);
 });
 
 it("a slow preview shows the window immediately and can be cancelled", async () => {

@@ -19,11 +19,16 @@ import { assertFileWriteAdmission, startWriteFailed } from "./read-only-start.ts
 // EACCES or EBUSY from a replacement that would succeed a moment later, and
 // every caller treats a throw as a failed save. Only those codes, and only on
 // Windows, are retried: on POSIX the same codes are a real permission or mount
-// problem that a delay would hide without fixing. Worst case is ~155 ms over
+// problem that a delay would hide without fixing. For normal file saves the wait is ~155 ms over
 // six attempts, spent synchronously because every caller is a synchronous
 // save path — and only ever on the Windows failure path.
 const RENAME_RETRY_DELAYS_MS = [5, 10, 20, 40, 80] as const;
 const RETRYABLE_WINDOWS_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+export function isWindowsRenameBusy(error: unknown, platform = process.platform): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return platform === "win32" && typeof code === "string" && RETRYABLE_WINDOWS_RENAME_CODES.has(code);
+}
 
 function sleepSync(ms: number): void {
   try {
@@ -42,15 +47,15 @@ export function renameWithRetry(
   rename: (from: string, to: string) => void = renameSync,
   platform: NodeJS.Platform = process.platform,
   sleep: (ms: number) => void = sleepSync,
+  delays: readonly number[] = RENAME_RETRY_DELAYS_MS,
 ): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
       rename(from, to);
       return;
     } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      const delay = RENAME_RETRY_DELAYS_MS[attempt];
-      if (platform !== "win32" || typeof code !== "string" || !RETRYABLE_WINDOWS_RENAME_CODES.has(code) || delay === undefined) {
+      const delay = delays[attempt];
+      if (delay === undefined || !isWindowsRenameBusy(error, platform)) {
         throw error;
       }
       sleep(delay);

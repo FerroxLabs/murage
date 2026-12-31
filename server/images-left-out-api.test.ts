@@ -256,6 +256,23 @@ posixOnly("a model that cannot see gets a note, not the picture (fake ACP CLI th
     return imageParts();
   };
 
+  it("keeps the owner's picture when a project clips the text of the request", async () => {
+    const bot = await make("Artist", "claude-opus-5", "fuigoReal");
+    const made = await request("POST", "/api/groups", { name: "Picture project", memberIds: [bot.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, channelProject: { goal: "Review pictures" } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const room = made.body.group;
+    const path = await upload(room.threadId);
+    rmSync(promptDump, { force: true });
+    const text = "Describe this picture. ".repeat(600) + `\n\n<attached-image path="${path}" />`;
+    const sent = await request("POST", `/api/groups/${room.id}/messages`, { threadId: room.threadId, text, responderId: bot.id, sendId: randomUUID() });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+    await expect.poll(() => existsSync(promptDump), { timeout: 30_000 }).toBe(true);
+    await settled(bot.id);
+    expect(imageParts()).toBe(1);
+    expect(await notes(room.threadId)).toEqual([]);
+  }, 60_000);
+
   it("Fuigo's initialize answer does not take the picture away from the turns after the first", async () => {
     const bot = await make("Ada", "claude-opus-5", "fuigoReal");
     const send = (threadId: string) => sendPicture(threadId, `/api/bots/${bot.id}`, {}, () => settled(bot.id));

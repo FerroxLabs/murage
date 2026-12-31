@@ -125,16 +125,16 @@ export class EngineSignInResume {
 
   /** The engine is confirmed signed in: the messages it stopped, each handed out only once. The owner can sign in between the engine's
    * sign-in error and the end of that turn, so the turn is still watched: ask workedSince() when the message's own turn starts. */
-  take(instanceId: string, now = Date.now(), threadId?: string, messageId?: string, botId?: string): Array<ResumeSource & { at: number }> {
-    const due: Array<ResumeSource & { at: number }> = [];
+  take(instanceId: string, now = Date.now(), threadId?: string, messageId?: string, botId?: string): Array<ResumeSource & { at: number; saved?: boolean }> {
+    const due: Array<ResumeSource & { at: number; saved?: boolean }> = [];
     for (const turn of this.turns.values()) {
       if (turn.source?.instanceId !== instanceId || !turn.signIn || turn.worked || turn.taken) continue;
       // A general login probe has no authority over a pre-restart line. Only its own card can confirm that choice.
       if (threadId ? turn.source.threadId !== threadId : turn.restored) continue;
       if (botId && (turn.source.botId !== botId || turn.source.messageId !== messageId)) continue;
-      if (turn.saved) this.pending?.forget(turn.source.messageId);
+      // The send transaction claims the stored line. Taking it here also stops late events from saving it again.
       turn.taken = true;
-      if (now - turn.at <= SIGN_IN_RESUME_TTL_MS) due.push({ ...turn.source, at: turn.at });
+      if (now - turn.at <= SIGN_IN_RESUME_TTL_MS) due.push({ ...turn.source, at: turn.at, ...(turn.saved && { saved: true }) });
     }
     return due;
   }

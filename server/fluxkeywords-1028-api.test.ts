@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // FLUXKEYWORDS and FLUXIMAGEFAST on a booted server. An expired or blocked Flux key ends the turn on one plain line after one call,
 // and sending again after the key works answers. The image model Flux ends in January is offered nowhere, but a saved pick stays.
+import { setupThreadFacts } from "./setup.ts";
+import { creditAnswers } from "./testing/flux-credit-answers.ts";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -92,6 +94,45 @@ describe.skipIf(process.platform === "win32")("a Flux key that expired or is blo
       expect(JSON.stringify(tool)).not.toMatch(/top up|add credit|billing|needs payment|fluxBudget/i);
     }
   });
+  it.each(creditAnswers)("Flux credit transcript and Needs you $name", async ({ chat, reason, name }) => {
+    const bot = (await api("POST", "/api/bots", { name: `Example ${name}`, modelSelection: { instanceId: "openaiCompat", model: "flux-auto", connectionId: "h145-flux" } })).body.bot;
+    const answer = join(fixture.info.dataDir, "h145-key-answer.txt");
+    writeFileSync(answer, JSON.stringify({ status: 402, body: chat }));
+    const before = calls();
+    await send(bot, "try this");
+    const rows = await messages(bot.threadId);
+    const errors = rows.filter(m => m.tool?.ok === false);
+    expect(errors.map(m => m.tool.busy?.reason)).toEqual([reason]);
+    expect(calls() - before).toBe(1);
+    if (reason !== "credit") {
+      expect(setupThreadFacts(rows).refusal).toBeNull();
+      expect(errors[0].tool.name).toMatch(reason === "creditReview" ? /support@fluxrouter.ai/ : /check your credit/);
+      expect(JSON.stringify(errors)).not.toMatch(/top up|add credit|billing|fluxBudget/i);
+      writeFileSync(answer, "");
+      await send(bot, "try this");
+      expect(calls() - before).toBe(2);
+      expect((await messages(bot.threadId)).some(m => m.text?.includes("fixture reply flux-auto"))).toBe(true);
+    } else {
+      expect(setupThreadFacts(rows).refusal?.refusal.httpStatus).toBe(402);
+    }
+  });
+
+  it.each(creditAnswers)("Flux credit Chief setup and Inbox $name", async ({ chat, reason }) => {
+    const setup = async () => (await api("GET", "/api/setup")).body;
+    const modelSelection = { instanceId: "openaiCompat", model: "flux-auto", connectionId: "h145-flux" };
+    const chief = (await api("PATCH", `/api/bots/${(await setup()).chiefBotId}`, { modelSelection, computer: "off", browser: false, composio: false })).body.bot;
+    writeFileSync(join(fixture.info.dataDir, "h145-key-answer.txt"), JSON.stringify({ status: 402, body: chat }));
+    await send(chief, "check this");
+    const error = (await messages(chief.threadId)).findLast(m => m.tool?.ok === false);
+    const step = (await setup()).steps.find((s: { id: string }) => s.id === "flux");
+    const item = (await api("GET", "/api/inbox?view=all")).body.items.find((i: any) => i.link?.messageId === error.id);
+    expect({ payment: step.block?.reason === "payment-required", summary: item?.summary }).toEqual({
+      payment: reason === "credit",
+      summary: reason === "credit" ? expect.any(String) : expect.stringMatching(reason === "creditReview" ? /support@fluxrouter.ai/ : /check your credit/),
+    });
+    if (reason !== "credit") expect(item.summary).not.toMatch(/top up|billing|add credit/i);
+  });
+
   it.each([["blocked", BLOCKED_LINE, "keyBlocked"], ["januaryBlocked", BLOCKED_LINE, "keyBlocked"], ["expired", EXPIRED_LINE, "keyExpired"], ["januaryExpired", EXPIRED_LINE, "keyExpired"]] as const)("%s: one plain line, one call, and the next message answers once the key works", async (name, line, reason) => {
     const answer = join(fixture.info.dataDir, "h145-key-answer.txt");
     const bot = (await api("POST", "/api/bots", { name: `Key ${name}`, modelSelection: { instanceId: "openaiCompat", model: "flux-auto", connectionId: "h145-flux" } })).body.bot;

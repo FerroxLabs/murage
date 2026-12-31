@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as setupBackup from "../setup-backup.ts";
+import { fixtureBusy } from "../testing/restore-lock-fixture.ts";
 import { RestoreJobStore } from "./restore-job.ts";
 
 let root: string, lock: string;
@@ -16,20 +17,23 @@ const children: ChildProcess[] = [];
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "murage-gate-j4b-")); lock = join(root, "murage-data-ops.lock"); });
 afterEach(() => { for (const c of children.splice(0)) { try { c.kill("SIGKILL"); } catch { /* gone */ } } rmSync(root, { recursive: true, force: true }); });
 
-const cloud = (busy = () => setupBackup.cloudDataOpsBusy(lock)) => ({ home: true, busy });
+const cloud = (busy = () => fixtureBusy(lock)) => ({ home: true, busy });
 const gate = () => setupBackup.backupBusyForRestore(undefined, cloud());
 
 /** A real writer: a process that takes the lock exclusive on a descriptor, exactly as murage-backup's ops_lock does, and sits there. */
 async function holder(): Promise<ChildProcess> {
-  const child = spawn("/bin/sh", ["-c", `exec 9>>"${lock}"; /usr/bin/flock -x 9; echo held; exec sleep 120`], { stdio: ["ignore", "pipe", "ignore"] });
+  const child = process.platform !== "linux"
+    ? spawn(process.execPath, [fileURLToPath(new URL("./restore-data-ops-j4c-child.ts", import.meta.url)), "hold", lock])
+    : spawn("/bin/sh", ["-c", `exec 9>>"${lock}"; /usr/bin/flock -x 9; echo held; exec sleep 120`], { stdio: ["ignore", "pipe", "ignore"] });
   children.push(child);
-  await new Promise<void>((resolve, reject) => { child.stdout!.once("data", () => resolve()); child.once("exit", () => reject(new Error("holder exited"))); });
+  await new Promise<void>((resolve, reject) => { child.once("error", reject); child.stdout!.once("data", () => resolve()); child.once("exit", () => reject(new Error("holder exited"))); });
   return child;
 }
 const exited = (c: ChildProcess) => new Promise<void>((resolve) => { if (c.exitCode !== null || c.signalCode !== null) resolve(); else c.once("exit", () => resolve()); });
 
 describe("Cloud restore arm gate reads the shared data-ops lock", () => {
   it("is free when nothing holds the lock, and the probe leaves no lock behind", () => {
+    if (process.platform !== "linux") expect(setupBackup.cloudDataOpsBusy(lock)).toBe(true);
     expect(gate()).toBe(false);
     expect(gate()).toBe(false);
   });

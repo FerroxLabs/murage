@@ -24,9 +24,12 @@ for (const skin of ["light", "dark"]) test("integrated Tools shortcut search and
   await page.goto(origin); await dismissFirstRunWelcome(page); const sidebar = await openSidebar(page);
   const trigger = accountMenuTrigger(sidebar); await chooseFromAccountMenu(sidebar, "Keyboard shortcuts");
   const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true }); await expect(dialog).toBeVisible();
-  const search = dialog.getByRole("textbox", { name: "Search shortcuts" }); await expect(search).toBeFocused(); await search.fill("Search and switch conversations");
+  const search = dialog.getByRole("searchbox", { name: "Search shortcuts" }); await expect(search).toBeFocused(); await search.fill("Search and switch conversations");
   await expect(dialog.getByRole("term")).toHaveText(["Search and switch conversationsCommand palette"]);
   await expect(dialog.locator("kbd").last()).toHaveText("K");
   await page.screenshot({ path: info.outputPath("tools-shortcuts-" + skin + ".png"), fullPage: true });
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
   await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused();
 });

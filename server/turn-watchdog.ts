@@ -1,3 +1,5 @@
+import { isLowDisk } from "./db-busy.ts";
+
 // Stall watchdog for admitted turns.
 //
 // ask_bot has a short inline wait budget. The main 1:1 path once had no
@@ -399,7 +401,13 @@ export class TurnWatchdog {
           this.stalledGenerations.delete(this.stalledGenerations.values().next().value!);
         }
       }
-      this.opts.onStall(turn);
+      try { this.opts.onStall(turn); }
+      catch (error) { stallWriteFailed(error); }
     }
   }
+}
+
+export function stallWriteFailed(error: unknown): void {
+  if (!isLowDisk(error)) throw error;
+  console.warn("[watchdog] the disk is full");
 }

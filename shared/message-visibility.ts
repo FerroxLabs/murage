@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 
+export interface FuigoOmissions {
+  questionImagesLeftOut?: true;
+  historyLeftOut?: true;
+  unansweredMessageLeftOut?: true;
+}
+
 /** A host refusal names the destination, never the owner's path. */
 export interface MissingFolder { code: "working_folder_missing"; botId: string; name: string; threadId: string }
 

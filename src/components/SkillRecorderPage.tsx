@@ -34,6 +34,7 @@ import {
   formatRecordingTime,
   type RecordedSkillEvent,
 } from "@/lib/skill-recorder";
+import { Microphone } from "@/lib/microphone";
 import { requestScreenPreview, stopScreenPreview } from "@/lib/screen-preview";
 import { recorderTranscription } from "@/lib/own-transcription-key";
 import { TRANSCRIPTION_STATUS_EVENT } from "@/lib/transcription-status";
@@ -126,7 +127,7 @@ export function SkillRecorderPage() {
   const [savedScope, setSavedScope] = useState<{ only?: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const screenRef = useRef<MediaStream | null>(null);
-  const micRef = useRef<MediaStream | null>(null);
+  const micRef = useRef<Microphone | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const transcriptionSessionRef = useRef<AssemblyAITranscriptionSession | null>(null);
   const cloudTranscriptRef = useRef<AssemblyAITranscript>({ turns: new Map(), finalText: "", partialText: "" });
@@ -176,8 +177,9 @@ export function SkillRecorderPage() {
       setEvents(result.events);
     });
     const offEnd = bridge.onEnd((info) => {
-      if (phaseRef.current === "recording" && info.code !== 0) {
-        setError(info.reason || t("ux.face-g5.skill.ended"));
+      // During startup the helper also rejects start() with the actual cause.
+      if (info.code !== 0 && phaseRef.current === "recording") {
+        setError(`${info.reason || t("ux.face-g5.skill.ended")} ${t("recording.actionsStopped")}`);
       }
     });
     return () => { offEvent(); offEnd(); };
@@ -207,17 +209,17 @@ export function SkillRecorderPage() {
   }, [phase]);
 
   const releaseStreams = useCallback(() => {
+    micRef.current?.close();
+    micRef.current = null;
     stopScreenPreview(screenRef.current);
     screenRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-    micRef.current?.getTracks().forEach((track) => track.stop());
-    micRef.current = null;
   }, []);
 
   useEffect(() => () => {
-    void bridge?.stop();
-    void transcriptionSessionRef.current?.stop();
     releaseStreams();
+    void bridge?.stop().catch(() => {});
+    void transcriptionSessionRef.current?.stop().catch(() => {});
   }, [bridge, releaseStreams]);
 
   // TEACH-ENTRY D9.4: the chat card's one-shot start token. Consumed before start() runs, latched by a ref so a
@@ -245,13 +247,23 @@ export function SkillRecorderPage() {
       return;
     }
     transcribeWithRef.current = using;
-    const nextPermission = await bridge.permissions();
-    if (!nextPermission.supported) {
-      setError(t("ux.face-g5.skill.platform"));
-      return;
-    }
+    if (micRef.current) return;
     updatePhase("starting");
+    const interrupted = () => {
+      if (capture.closed) return;
+      setError(t("recording.interrupted"));
+      if (phaseRef.current === "recording") void stop();
+      else {
+        releaseStreams();
+        void bridge.stop().catch(() => {});
+        updatePhase("idle");
+      }
+    };
+    const capture = micRef.current = new Microphone(interrupted);
     try {
+      const nextPermission = await bridge.permissions();
+      if (capture.closed) return;
+      if (!nextPermission.supported) throw new Error(t("ux.face-g5.skill.platform"));
       const selected = await requestScreenPreview({
         beginIntent: () => window.muragebox!.beginScreenPreviewIntent(),
         getDisplayMedia: (constraints) => navigator.mediaDevices.getDisplayMedia(constraints),
@@ -260,26 +272,29 @@ export function SkillRecorderPage() {
         if (selected.phase === "cancelled") setPermission("screen");
         throw new Error(selected.message);
       }
+      if (capture.closed) return stopScreenPreview(selected.stream);
       screenRef.current = selected.stream;
+      for (const track of selected.stream.getTracks()) track.onended = interrupted;
       const video = videoRef.current;
       if (!video) throw new Error(t("ux.face-g5.skill.preview"));
       video.srcObject = selected.stream;
       await video.play();
 
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false }).catch(error => {
+      const mic = await capture.open().catch(error => {
         if (error?.name === "NotAllowedError") setPermission("mic");
         throw error;
       });
-      micRef.current = mic;
-      audioChunksRef.current = [];
+      if (!mic || capture.closed) return;
+      const chunks = audioChunksRef.current = [] as Blob[];
       const preferredAudio = "audio/webm;codecs=opus";
       const recorder = new MediaRecorder(
         mic,
         MediaRecorder.isTypeSupported(preferredAudio) ? { mimeType: preferredAudio } : undefined,
       );
       recorder.ondataavailable = (event) => {
-        if (event.data.size) audioChunksRef.current.push(event.data);
+        if (event.data.size) chunks.push(event.data);
       };
+      recorder.onerror = interrupted;
       recorder.start(1_000);
       mediaRecorderRef.current = recorder;
 
@@ -289,13 +304,19 @@ export function SkillRecorderPage() {
         if (/Accessibility|Input Monitoring/i.test(String(error))) setPermission("accessibility");
         throw error;
       }
+      if (capture.closed) return;
       eventsRef.current = [];
       setEvents([]);
       transcriptRef.current = "";
       setTranscript("");
       setPartialTranscript("");
       cloudTranscriptRef.current = { turns: new Map(), finalText: "", partialText: "" };
-      if (using === "own-key") transcriptionSessionRef.current = await startAssemblyAITranscription({
+      audioDataRef.current = "";
+      startedRef.current = Date.now();
+      setElapsed(0);
+      updatePhase("recording");
+      const transcriptionError = (message: string) => { if (!capture.closed) setError(message); };
+      const session = using === "own-key" && await startAssemblyAITranscription({
         stream: mic,
         getToken: () => window.muragebox!.transcription!.streamingToken(),
         onTurn: (turn) => {
@@ -305,19 +326,15 @@ export function SkillRecorderPage() {
           setTranscript(next.finalText);
           setPartialTranscript(next.partialText);
         },
-        onError: (message) => setError(message),
-      });
-      audioDataRef.current = "";
-      startedRef.current = Date.now();
-      setElapsed(0);
-      updatePhase("recording");
+        onError: transcriptionError,
+      }).catch((caught) => transcriptionError(caught instanceof Error ? caught.message : String(caught)));
+      if (capture.closed) { if (session) await session.stop(); return; }
+      transcriptionSessionRef.current = session || null;
     } catch (caught) {
-      await bridge.stop().catch(() => {});
-      await transcriptionSessionRef.current?.stop().catch(() => {});
-      transcriptionSessionRef.current = null;
-      if (mediaRecorderRef.current?.state !== "inactive") mediaRecorderRef.current?.stop();
-      mediaRecorderRef.current = null;
+      if (capture.closed) return;
       releaseStreams();
+      mediaRecorderRef.current = null;
+      await bridge.stop().catch(() => {});
       updatePhase("idle");
       setError(caught instanceof Error ? caught.message : String(caught));
       // The card's click may have lost its activation by the time the picker opened (r3 Opus M2): one tap here.
@@ -352,7 +369,17 @@ export function SkillRecorderPage() {
     stoppingRef.current = true;
     setElapsed(Date.now() - startedRef.current);
     try {
-      await bridge?.stop("review");
+      const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
+      let stopped;
+      if (recorder && recorder.state !== "inactive") {
+        stopped = new Promise<void>((resolve) => recorder.addEventListener("stop", () => resolve(), { once: true }));
+        recorder.stop();
+      }
+      releaseStreams();
+      await bridge?.stop("review").catch((caught) => {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      });
       await transcriptionSessionRef.current?.stop().catch(() => {
         setError(t("ux.face-g5.skill.unfinished"));
       });
@@ -364,13 +391,7 @@ export function SkillRecorderPage() {
       transcriptRef.current = capturedTranscript;
       setTranscript(capturedTranscript);
       setPartialTranscript("");
-      const recorder = mediaRecorderRef.current;
-      if (recorder && recorder.state !== "inactive") {
-        const stopped = new Promise<void>((resolve) => recorder.addEventListener("stop", () => resolve(), { once: true }));
-        recorder.stop();
-        await stopped;
-      }
-      mediaRecorderRef.current = null;
+      await stopped;
       if (audioChunksRef.current.length) {
         const mime = recorder?.mimeType.split(";")[0] || "audio/webm";
         const audio = new Blob(audioChunksRef.current, { type: mime });
@@ -378,21 +399,19 @@ export function SkillRecorderPage() {
         if (transcribeWithRef.current === "engine") {
           // The same route dictation uses (POST /api/voice/transcribe); a failure keeps the audio and says so.
           const heard = await postClip(audio, 120_000).then((result) => result.text.trim(), () => {
-            setError(t("ux.face-g5.skill.failed"));
+            setError(previous => previous || t("ux.face-g5.skill.failed"));
             return "";
           });
           transcriptRef.current = heard;
           setTranscript(heard);
         }
       }
-      releaseStreams();
       updatePhase("review");
     } catch (caught) {
+      releaseStreams();
+      void bridge?.stop().catch(() => {});
       await transcriptionSessionRef.current?.stop().catch(() => {});
       transcriptionSessionRef.current = null;
-      if (mediaRecorderRef.current?.state !== "inactive") mediaRecorderRef.current?.stop();
-      mediaRecorderRef.current = null;
-      releaseStreams();
       updatePhase("review");
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -401,12 +420,12 @@ export function SkillRecorderPage() {
   };
 
   const discard = async () => {
+    releaseStreams();
     await bridge?.stop().catch(() => {});
     await transcriptionSessionRef.current?.stop().catch(() => {});
     transcriptionSessionRef.current = null;
     if (mediaRecorderRef.current?.state !== "inactive") mediaRecorderRef.current?.stop();
     mediaRecorderRef.current = null;
-    releaseStreams();
     eventsRef.current = [];
     setEvents([]);
     setTranscript("");

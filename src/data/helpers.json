@@ -1,0 +1,435 @@
+[
+  {
+    "id": "fw-today",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Start your day on Today",
+    "line": "What waits for you, who is working, what just finished.",
+    "button": "Open Today",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "showToday"
+      },
+      "where": "Today",
+      "does": "Opens Today. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "unused:today"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "today",
+    "picture_idea": "Three short blocks from Today stacking in",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/today/TodayView.tsx",
+      "line": 127,
+      "has": "export function TodayView({ needs, health, firstRun, chiefBotId, remote }: TodayViewProps)"
+    },
+    "de": {
+      "title": "Starte den Tag in „Heute“",
+      "line": "Was auf dich wartet, wer arbeitet, was gerade fertig wurde.",
+      "button": "„Heute“ öffnen"
+    }
+  },
+  {
+    "id": "fw-needs",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Questions waiting for you",
+    "line": "Review requests and approvals together in Needs you.",
+    "button": "Open Needs you",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "showNeedsYou"
+      },
+      "where": "Needs you",
+      "does": "Opens Needs you. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "unused:needs_you"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "approve",
+    "picture_idea": "A Needs you row with Allow pressed",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/needs/NeedsYouPage.tsx",
+      "line": 26,
+      "has": "export function NeedsYouPage(props: NeedsYouPageProps) {"
+    },
+    "de": {
+      "title": "Fragen, die auf dich warten",
+      "line": "Anfragen und Freigaben zusammen in „Braucht dich“ prüfen.",
+      "button": "„Braucht dich“ öffnen"
+    }
+  },
+  {
+    "id": "fw-hire",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "A bot for one job",
+    "line": "On Today, press New bot and describe the job.",
+    "button": "Open Today",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "showToday"
+      },
+      "where": "Today",
+      "does": "Opens Today. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "bots<3"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "team",
+    "picture_idea": "Today's row of bots with New bot at the end, a ring on it",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/today/TodayCards.tsx",
+      "line": 107,
+      "has": "<li><button type=\"button\" className=\"t-bot\" data-word=\"\" data-new=\"\" onClick={onHire}><Plu"
+    },
+    "de": {
+      "title": "Ein Bot für eine Aufgabe",
+      "line": "In „Heute“ auf „Neuer Bot“ drücken und die Aufgabe beschreiben.",
+      "button": "„Heute“ öffnen"
+    }
+  },
+  {
+    "id": "fw-about-me",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Tell your bots about you",
+    "line": "A few lines in About me. Bots read them in your chats.",
+    "button": "Open About me",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "toggleAppSettings",
+        "open": true,
+        "section": "general",
+        "anchor": "about-me-heading"
+      },
+      "address": "murage://settings/app/general/about-me",
+      "where": "Settings > General",
+      "does": "Opens Settings > General at the right card. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "unused:about_me"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "note",
+    "picture_idea": "A text field filling with three lines, a Save button",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/AboutMeSettings.tsx",
+      "line": 25,
+      "has": "export const ABOUT_ME_COPY = {"
+    },
+    "de": {
+      "title": "Erzähl deinen Bots von dir",
+      "line": "Ein paar Zeilen in „Über mich“. Bots lesen sie in deinen Chats.",
+      "button": "„Über mich“ öffnen"
+    }
+  },
+  {
+    "id": "fw-routine",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Schedule a recurring job",
+    "line": "Choose when your bot should run it.",
+    "button": "Open Routines",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "showRoutines"
+      },
+      "where": "Routines",
+      "does": "Opens Routines. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "no_routine"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "calendar",
+    "picture_idea": "A calendar week with one block appearing on each day",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/routines/CalendarPage.tsx",
+      "line": 61,
+      "has": "export function routineFocusAt(schedule: RoutineSchedule | CalendarCall[\"schedule\"], from:"
+    },
+    "de": {
+      "title": "Wiederkehrende Aufgabe planen",
+      "line": "Wähle, wann dein Bot sie erledigen soll.",
+      "button": "Routinen öffnen"
+    }
+  },
+  {
+    "id": "fw-apps",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Connect the apps you use",
+    "line": "Pick from 2,600+ apps, like Gmail, Slack and Notion.",
+    "button": "Open Connected apps",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "toggleAppSettings",
+        "open": true,
+        "section": "connections",
+        "anchor": "connections-heading"
+      },
+      "address": "murage://settings/app/connections/apps",
+      "where": "Settings > Connected apps",
+      "does": "Opens Settings > Connected apps at the right card. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "flux_account",
+      "no_app_connected"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "apps",
+    "picture_idea": "Three neutral app tiles, one turning to Connected",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/PluginsPanel.tsx",
+      "line": 76,
+      "has": "export function connectedTabSummary("
+    },
+    "de": {
+      "title": "Verbinde deine Apps",
+      "line": "Wähle aus 2.600+ Apps wie Gmail, Slack und Notion.",
+      "button": "Verbundene Apps öffnen"
+    }
+  },
+  {
+    "id": "fw-phone",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Reach your bots by phone",
+    "line": "Open Phone settings to pair your device.",
+    "button": "Open Phone",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "toggleAppSettings",
+        "open": true,
+        "section": "companion",
+        "anchor": "companion-heading"
+      },
+      "address": "murage://settings/app/companion/pairing",
+      "where": "Settings > Phone and other devices",
+      "does": "Opens Settings > Phone and other devices at the right card. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "phone_not_paired"
+    ],
+    "never_if": [],
+    "platform": "desktop",
+    "since": "1.0.28 or earlier",
+    "picture": "qr",
+    "picture_idea": "A pairing code square and a phone outline, a tick appearing",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/CompanionSection.tsx",
+      "line": 65,
+      "has": "export const COMPANION_PAGE_TITLE = \"Phone and other devices\";"
+    },
+    "de": {
+      "title": "Bots vom Handy erreichen",
+      "line": "Öffne die Telefon-Einstellungen, um dein Gerät zu koppeln.",
+      "button": "Telefon öffnen"
+    }
+  },
+  {
+    "id": "fw-notify",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Choose your notices",
+    "line": "Needs you, task done and task failed, each with a sound.",
+    "button": "Open Notifications",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "toggleAppSettings",
+        "open": true,
+        "section": "general",
+        "anchor": "notifications-heading"
+      },
+      "address": "murage://settings/app/general/notifications",
+      "where": "Settings > General",
+      "does": "Opens Settings > General at the right card. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "unused:notifications"
+    ],
+    "never_if": [],
+    "platform": "desktop",
+    "since": "1.0.28 or earlier",
+    "picture": "bell",
+    "picture_idea": "Three switches, one flipping on",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/NotificationSettings.tsx",
+      "line": 14,
+      "has": "export function NotificationSettings() {"
+    },
+    "de": {
+      "title": "Wähle deine Benachrichtigungen",
+      "line": "Braucht dich, Aufgabe fertig, Aufgabe fehlgeschlagen, je mit Ton.",
+      "button": "Benachrichtigungen öffnen"
+    }
+  },
+  {
+    "id": "fw-backup",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Set up daily backups",
+    "line": "Choose a folder and save your recovery key.",
+    "button": "Open Backups",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "toggleAppSettings",
+        "open": true,
+        "section": "backups",
+        "anchor": "backups-heading"
+      },
+      "address": "murage://settings/app/backups/backups",
+      "where": "Settings > Backups",
+      "does": "Opens Settings > Backups at the right card. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "backup_off"
+    ],
+    "never_if": [],
+    "platform": "desktop",
+    "since": "1.0.28 or earlier",
+    "picture": "backup",
+    "picture_idea": "A folder with stacked copies and a small clock",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/BackupSettings.tsx",
+      "line": 33,
+      "has": "export function BackupHeadlineHowThisWorks({interrupted}:{interrupted:boolean}) {"
+    },
+    "de": {
+      "title": "Tägliche Backups einrichten",
+      "line": "Ordner wählen und den Wiederherstellungsschlüssel aufbewahren.",
+      "button": "Backups öffnen"
+    }
+  },
+  {
+    "id": "fw-library",
+    "slice": "A0",
+    "group": "first-week",
+    "title": "Browse ready-made bots",
+    "line": "Bots, teams and skills that are set up for a job.",
+    "button": "Open the Library",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "showTeamLibrary",
+        "view": "bots"
+      },
+      "where": "the Library, Bots",
+      "does": "Opens the Library on Bots. Changes nothing."
+    },
+    "moment": "first_week",
+    "shown_only_if": [
+      "bots<3"
+    ],
+    "never_if": [],
+    "platform": "desktop",
+    "since": "1.0.28 or earlier",
+    "picture": "skill",
+    "picture_idea": "A grid of four cards, one lifting",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/TeamLibraryPanel.tsx",
+      "line": 61,
+      "has": "export function matchesLibraryView(members: number, view: TeamLibraryView): boolean {"
+    },
+    "de": {
+      "title": "Fertige Bots ansehen",
+      "line": "Bots, Teams und Fähigkeiten, eingerichtet für eine Aufgabe.",
+      "button": "Bibliothek öffnen"
+    }
+  },
+  {
+    "id": "cm-usage",
+    "slice": "A0",
+    "group": "cost-models",
+    "title": "Compare usage by bot",
+    "line": "Replies and tokens this month, bot by bot.",
+    "button": "Open Usage",
+    "action": {
+      "kind": "open",
+      "dispatch": {
+        "type": "toggleAppSettings",
+        "open": true,
+        "section": "usage",
+        "anchor": "usage-heading"
+      },
+      "address": "murage://settings/app/usage/by-bot",
+      "where": "Settings > Usage",
+      "does": "Opens Settings > Usage at the right card. Changes nothing."
+    },
+    "moment": "month_start",
+    "shown_only_if": [
+      "unused:usage"
+    ],
+    "never_if": [],
+    "platform": "all",
+    "since": "1.0.28 or earlier",
+    "picture": "bars",
+    "picture_idea": "Four bars with bot names",
+    "needs_ai": false,
+    "needs_money": false,
+    "proof": {
+      "file": "src/components/UsageSection.tsx",
+      "line": 65,
+      "has": "export function UsageByBotCard() {"
+    },
+    "de": {
+      "title": "Nutzung pro Bot vergleichen",
+      "line": "Antworten und Tokens in diesem Monat, Bot für Bot.",
+      "button": "Nutzung öffnen"
+    }
+  }
+]

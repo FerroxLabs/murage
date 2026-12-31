@@ -79,7 +79,7 @@ describe("internal turn capabilities", () => {
     const internalTurnOwners=new Map([['thread',{generation:'generation'}]]);
     // q1024-longoom: retireInternalTurn drops the ended generation's response binding (index.ts internalResponseBindings); another generation's stays
     const internalResponseBindings=new Map<string,unknown>([['generation',{}],['other-generation',{}]]);
-    const context=vm.createContext({internalCapabilities:registry,internalTurnOwners,approvalAttention,internalResponseBindings,
+    const context=vm.createContext({internalCapabilities:registry,internalTurnOwners,approvalAttention,internalResponseBindings,hostComputerThreads:new Map(),
       pendingRoomStop:undefined,terminalLease:{identity:{dispatchGeneration:'generation'}},console,queueMicrotask});
     const retirement=ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&['retireInternalTurn','retireAttention'].includes(node.name?.text??'')).map(node=>node.getText(ast)).join('\n');
     vm.runInContext(ts.transpileModule(`${retirement}\nglobalThis.finalize=event=>{${terminal!.getText(ast)}}`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);

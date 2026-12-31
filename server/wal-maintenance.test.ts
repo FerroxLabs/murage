@@ -153,6 +153,43 @@ it("a reader that pins the log holds the scrub back without stalling the app, an
   expect(fileHas(walFile(), canary)).toBe(false);
 });
 
+it.each(["before the deleted text", "at the end of the log"])("a scrub that a reader held back (%s) is finished once the reader is gone, with no retry due", async (where) => {
+  const db = await ready();
+  fill(db, 1, "pinned-before");
+  const reader = new DatabaseSync(messagesFile());
+  const hold = () => { reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM canary").get(); };
+  if (where === "before the deleted text") hold();
+  const canary = `CANARY-${crypto.randomUUID()}`;
+  fill(db, 1, canary, "gone");
+  db.prepare("DELETE FROM canary WHERE thread_id='gone'").run();
+  if (where === "at the end of the log") hold(); // everything can be copied, but the log can't start again
+  const before = walMark(walFile());
+  walMaintenanceTestHooks.retryMs = 3_600_000;
+  expect(await scrubWalAfterDelete(600)).toBe(false);
+  expect(walScrubPending()).toBe(true);
+  expect(fileHas(walFile(), canary)).toBe(true);
+  reader.exec("COMMIT"); reader.close();
+  await vi.waitFor(() => { expect(walScrubPending()).toBe(false); expect(walScrubbed(walFile(), before)).toBe(true); }, { timeout: 15_000 });
+  expect(fileHas(walFile(), canary)).toBe(false);
+  expect(fileHas(messagesFile(), canary)).toBe(false);
+});
+
+it("a scrub whose time ran out before its copy was through is finished by that copy, with no retry due", async () => {
+  const db = await ready();
+  const canary = `CANARY-${crypto.randomUUID()}`;
+  fill(db, 1, canary, "gone");
+  db.prepare("DELETE FROM canary WHERE thread_id='gone'").run();
+  await expect(settleWal()).resolves.toBe(true); // nothing is left for the worker's own clock to copy
+  const before = walMark(walFile());
+  walMaintenanceTestHooks.retryMs = 3_600_000;
+  barrier.setHoldMs(1500);
+  expect(await scrubWalAfterDelete(400)).toBe(false);
+  expect(walScrubPending()).toBe(true);
+  expect(fileHas(walFile(), canary)).toBe(true);
+  await vi.waitFor(() => { expect(walScrubPending()).toBe(false); expect(walScrubbed(walFile(), before)).toBe(true); }, { timeout: 15_000 });
+  expect(fileHas(walFile(), canary)).toBe(false);
+});
+
 it("main-thread writes all commit with no BUSY while the worker copies a log of 200 MB (REPORTED, Sean 11-08)", { tags: ["perf-budget"] }, async () => {
   const db = await ready();
   fill(db, 200);

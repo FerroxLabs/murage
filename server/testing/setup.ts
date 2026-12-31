@@ -27,6 +27,10 @@ import { scrubAmbientMurageEnv } from "./murage-env.mjs";
 import { installSafeWipeGuard } from "./safe-wipe.mjs";
 import { installNoFollowRmSync } from "../link-removal.ts";
 
+// DOM tests are written for a window with no media queries: a test that means a phone or a narrow window stubs
+// matchMedia itself. jsdom 31 answers it for a 1024 px window, which draws the narrow layout under every other test.
+if ("window" in globalThis) delete (globalThis as { matchMedia?: unknown }).matchMedia;
+
 prepareWorkspaceTestDependencies();
 
 // Ambient Murage runtime keys (a bot's own terminal, a server in another

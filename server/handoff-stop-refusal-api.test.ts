@@ -18,6 +18,22 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 const file = (name: string) => join(fixture.info.dataDir, name);
 const events = () => existsSync(file("receipts")) ? readFileSync(file("receipts"), "utf8").trim().split("\n").filter(Boolean).map(s => JSON.parse(s)) : [];
+const nextOwnerDrain = (thread: string) => {
+  // A rebuild's turn-specific interrupt can drain after the owner has pressed Stop.
+  const count = () => events().filter(e => e.ev === "drained" && e.thread === thread && e.withId === false).length;
+  const before = count();
+  return () => expect.poll(count, { timeout: 500 }).toBe(before + 1);
+};
+const sendsTo = (thread: string) => existsSync(file("ledger")) ? readFileSync(file("ledger"), "utf8").split("\n").filter(line => line.includes(thread) && line.includes('"turnId"')).length : 0;
+async function settleNextTurn({ id, threadId }: { id: string; threadId: string }) {
+  const before = sendsTo(threadId);
+  expect((await api("POST", `/api/bots/${id}/messages`, { text: "Next request", threadId })).status).toBe(202);
+  await expect.poll(() => sendsTo(threadId), { timeout: 15_000 }).toBe(before + 1);
+  const drained = nextOwnerDrain(threadId);
+  expect((await api("POST", `/api/bots/${id}/interrupt`, { threadId })).status).toBe(200);
+  await drained();
+  await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id)?.busy, { timeout: 15_000 }).toBe(false);
+}
 const chipName = async (threadId: string, taskId: string): Promise<string | undefined> =>
   ((await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages as any[]).find((m) => m.id === `ho-chip-${taskId}`)?.tool?.name;
 /** The refusal row(s) of a thread: the late-refusal card (error, submission_refused) or its D7 resend row. */
@@ -56,18 +72,19 @@ beforeAll(async () => {
       const subscribe=adapter.onEvent.bind(adapter), interrupt=adapter.interruptTurn.bind(adapter);
       // Terminal delivery is held separately from the close receipt: a confirmed Stop can precede the ledger freeze.
       const held=[],sinks=new Set();adapter.onEvent=listener=>{sinks.add(listener);return subscribe(event=>{if(event.type!=='turn.completed')listener(event);else held.push(event);});};
-      const deliver=()=>{for(const event of held.splice(0))for(const sink of sinks)sink(event);};
+      const deliver=batch=>{for(const event of batch)for(const sink of sinks)sink(event);};
       adapter.interruptTurn=async (thread,turn)=>{
         note({ev:'interrupt',thread,withId:turn!==undefined});
         const mode=fs.readFileSync(path.join(data,'mode'),'utf8');
         // W14d: the lease's own close of an EARLIER provider turn (a newer run already owns the thread): confirmed, and that turn's terminal
         // event lands late, after the replacement took the thread (the Windows taskkill shape the terminal fold's replacementOwnsThread names)
-        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);},50);return {closeConfirmed:true};}
+        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);note({ev:'delivered',thread,turn});},50);return {closeConfirmed:true};}
         if(turn===undefined){note({ev:'held',thread});await new Promise(resolve=>{const t=setInterval(()=>{if(fs.existsSync(path.join(data,thread+'.release'))){clearInterval(t);resolve();}},5);});}
         if(mode==='rejected')throw new Error('fixture close rejected');
         if(mode==='unconfirmed')return {closeConfirmed:false,reason:'stop-failed'};
         if(mode==='legacy')return;
-        const result=await interrupt(thread,turn);note({ev:'confirmed',thread});setTimeout(deliver,50);return result;
+        const result=await interrupt(thread,turn), batch=held.splice(0);note({ev:'confirmed',thread});
+        setTimeout(()=>{deliver(batch);note({ev:'drained',thread,withId:turn!==undefined});},50);return result;
       };
       return instance;
     };
@@ -106,6 +123,7 @@ it("W14: a refusal that freezes while the owner's Stop of the running hand-off i
   const { taskId } = await queued.json() as { taskId: string };
   writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "finish");
   await expect.poll(() => existsSync(file("ledger")) && readFileSync(file("ledger"), "utf8").includes(target.threadId), { timeout: 15_000 }).toBe(true);
+  const drained = nextOwnerDrain(target.threadId);
   const stopping = api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId });
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === target.threadId)).toBe(true);
   writeFileSync(file("refuse"), target.threadId);
@@ -114,14 +132,19 @@ it("W14: a refusal that freezes while the owner's Stop of the running hand-off i
   expect((await stopping).status).toBe(200);
   // Decided at the freeze: the Stop is still held, so the hand-off ends with the refusal, not Stopped.
   await expect.poll(async () => (await chipName(source.threadId, taskId))?.startsWith("Ended"), { timeout: 10_000 }).toBe(true);
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  const frozen = await chipName(source.threadId, taskId);
+  expect(frozen).toBeDefined();
+  expect(frozen).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
   writeFileSync(file(target.threadId + ".release"), "release");
   expect((await stopping).status).toBe(200);
   expect(events().some(e => e.ev === "confirmed" && e.thread === target.threadId)).toBe(true);
   // Confirming the Stop later never rewrites the frozen ending.
-  await new Promise(resolve => setTimeout(resolve, 500));
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  await drained();
+  await settleNextTurn(target);
+  const later = await chipName(source.threadId, taskId);
+  expect(later).toBe(frozen);
+  expect(later).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
 }, 60_000);
 
@@ -150,6 +173,7 @@ it("W14b: a late-ticket refusal that freezes while the owner's Stop is still HEL
   await expect.poll(() => existsSync(file("ledger")) && readFileSync(file("ledger"), "utf8").includes(target.threadId), { timeout: 15_000 }).toBe(true);
   const working = await chipName(source.threadId, taskId);
   expect(working).toBeDefined();
+  const drained = nextOwnerDrain(target.threadId);
   const stopping = api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId });
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === target.threadId)).toBe(true);
   // the freeze, with the Stop still held: the late ticket is owed, so the chip is not ended yet (the lease settle leaves it to the ticket)
@@ -160,15 +184,20 @@ it("W14b: a late-ticket refusal that freezes while the owner's Stop is still HEL
   expect((await stopping).status).toBe(200);
   expect(events().some(e => e.ev === "confirmed" && e.thread === target.threadId)).toBe(true);
   await expect.poll(async () => await chipName(source.threadId, taskId) !== working, { timeout: 10_000 }).toBe(true);
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  const frozen = await chipName(source.threadId, taskId);
+  expect(frozen).toBeDefined();
+  expect(frozen).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
   // ASTRA 4b24a2ca67 High (index.ts late ticket "none"): the Stop was HELD at the freeze, so the refusal is the fact. The target chat tells the refusal
   // row, and the hand-off ends with the refusal, never "stopped before it finished" (INVARIANT: never neither a refusal row nor a confirmed Stop).
-  expect(await chipName(source.threadId, taskId)).not.toBe("Ended: stopped before it finished");
+  expect(frozen).not.toBe("Ended: stopped before it finished");
   expect(await refusalRows(target.threadId)).toBe(1);
   // and later never rewrites it
-  await new Promise(resolve => setTimeout(resolve, 500));
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  await drained();
+  await settleNextTurn(target);
+  const later = await chipName(source.threadId, taskId);
+  expect(later).toBe(frozen);
+  expect(later).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
   expect(await refusalRows(target.threadId)).toBe(1);
 }, 60_000);
@@ -194,7 +223,7 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   expect(queued.status).toBe(200);
   const { taskId } = await queued.json() as { taskId: string };
   writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "finish");
-  const sends = () => existsSync(file("ledger")) ? readFileSync(file("ledger"), "utf8").split("\n").filter(line => line.includes(target.threadId) && line.includes('"turnId"')).length : 0;
+  const sends = () => sendsTo(target.threadId);
   const refused = () => events().filter(e => e.ev === "refused" && e.thread === target.threadId).length;
   await expect.poll(sends, { timeout: 15_000 }).toBeGreaterThan(0);
   // the first FENCE_REBUILDS (2) refusals, no Stop: each one rebuilds the same hand-off turn and sends it again
@@ -208,6 +237,7 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   expect(working).toBeDefined();
   expect(await refusalRows(target.threadId)).toBe(0);
   // the last rebuild: the owner's Stop is held, then the refusal freezes, then the Stop confirms
+  const drained = nextOwnerDrain(target.threadId);
   const stopping = api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId });
   await expect.poll(() => events().some(e => e.ev === "held" && e.thread === target.threadId)).toBe(true);
   writeFileSync(file("refuse"), target.threadId);
@@ -215,13 +245,19 @@ it("W14c: the last rebuild refused while the owner's Stop is still HELD tells th
   writeFileSync(file(target.threadId + ".release"), "release");
   expect((await stopping).status).toBe(200);
   await expect.poll(async () => await chipName(source.threadId, taskId) !== working, { timeout: 10_000 }).toBe(true);
-  expect(await chipName(source.threadId, taskId)).not.toBe("Stopped");
+  const frozen = await chipName(source.threadId, taskId);
+  expect(frozen).toBeDefined();
+  expect(frozen).not.toBe("Stopped");
   expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
-  expect(await chipName(source.threadId, taskId)).not.toBe("Ended: stopped before it finished");
+  expect(frozen).not.toBe("Ended: stopped before it finished");
   expect(await refusalRows(target.threadId)).toBe(1);
   // and later never rewrites it
-  await new Promise(resolve => setTimeout(resolve, 500));
-  expect(await chipName(source.threadId, taskId)).not.toBe("Ended: stopped before it finished");
+  await drained();
+  await settleNextTurn(target);
+  const later = await chipName(source.threadId, taskId);
+  expect(later).toBe(frozen);
+  expect(delegationReceipt(taskId)?.stoppedByOwner).toBeUndefined();
+  expect(later).not.toBe("Ended: stopped before it finished");
   expect(await refusalRows(target.threadId)).toBe(1);
 }, 90_000);
 
@@ -279,11 +315,12 @@ it.each([
     // the successor's turn ends (its own Stop, confirmed by the engine's close receipt, its terminal event delivered) and its run is released
     const confirmed = () => events().filter(e => e.ev === "confirmed" && e.thread === target.threadId).length;
     const before = confirmed();
+    const drained = nextOwnerDrain(target.threadId);
     writeFileSync(file("mode"), "confirm");
     expect((await api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId })).status).toBe(200);
     await expect.poll(confirmed, { timeout: 15_000 }).toBe(before + 1);
     await expect.poll(async () => (await api("GET", `/api/bots/${target.id}`)).body.bot?.threads?.find((t: any) => t.id === target.threadId)?.activity ?? (await api("GET", `/api/bots/${target.id}`)).body.bot?.activity, { timeout: 15_000 }).not.toBe("working");
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await drained();
     expect(await refusalRows(target.threadId)).toBe(0);
   }
   // only now is the EARLIER turn refused at its late write; the lease closes it, and its terminal event lands after the thread moved on
@@ -291,7 +328,7 @@ it.each([
   writeFileSync(file("refuse"), `${target.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(rebuilds + 1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === target.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === target.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   // the thread as it reads: the branch from its head back along the parent links (a spliced row is stored last but reads where its parent puts it)
   const stored = (await api("GET", `/api/threads/${target.threadId}/messages?limit=100`)).body.messages as any[];
   const head = stored.filter(m => !stored.some(other => other.parentId === m.id));
@@ -367,11 +404,12 @@ it.each([
     // the successor's turn ends (its own Stop, confirmed by the engine's close receipt, its terminal event delivered) and its run is released
     const confirmed = () => events().filter(e => e.ev === "confirmed" && e.thread === source.threadId).length;
     const was = confirmed();
+    const drained = nextOwnerDrain(source.threadId);
     writeFileSync(file("mode"), "confirm");
     expect((await api("POST", `/api/bots/${source.id}/interrupt`, { threadId: source.threadId })).status).toBe(200);
     await expect.poll(confirmed, { timeout: 15_000 }).toBe(was + 1);
     await expect.poll(() => working(source.id), { timeout: 15_000 }).toBe(false);
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await drained();
     expect(await refusalRows(source.threadId)).toBe(0);
   }
   // only now is the wake's turn refused at its late write; the lease closes it, and its terminal event lands after the thread moved on
@@ -379,7 +417,7 @@ it.each([
   writeFileSync(file("refuse"), `${source.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === source.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === source.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   const stored = (await api("GET", `/api/threads/${source.threadId}/messages?limit=100`)).body.messages as any[];
   const head = stored.filter(m => !stored.some(other => other.parentId === m.id));
   const transcript: any[] = [];
@@ -471,7 +509,7 @@ it.each([
   writeFileSync(file("refuse"), `${source.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === source.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === source.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   const stored = (await api("GET", `/api/threads/${source.threadId}/messages?limit=100`)).body.messages as any[];
   const leaf = (await api("GET", `/api/threads/${source.threadId}/messages?view=switch`)).body.activeLeafId as string;
   const chain = (from: string | undefined) => { const out: any[] = []; for (let m = stored.find(x => x.id === from); m; m = stored.find(x => x.id === m.parentId)) out.unshift(m); return out; };

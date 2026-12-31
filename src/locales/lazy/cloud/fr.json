@@ -1,0 +1,20 @@
+{
+  "pick": "Choisis ce qui te convient.",
+  "have": "J’ai déjà un Cloud",
+  "connect": "Connecter mon Cloud",
+  "signIn": "Connecte-toi au Cloud que tu as déjà.",
+  "badge": "Pas encore ouvert",
+  "join": "Rejoindre la liste d’attente",
+  "closed": "Les inscriptions à Murage Cloud ne sont pas encore ouvertes.",
+  "description": "Laisse ton adresse e-mail et nous t’écrirons quand tu pourras configurer ton Cloud.",
+  "consent": "Je souhaite recevoir un e-mail quand ma place sur Murage Cloud sera prête et quand les offres Team et Business seront disponibles",
+  "privacy": "Un court e-mail de confirmation maintenant, puis uniquement ces messages. La date de lancement sera annoncée quand elle sera fixée.",
+  "email": "Adresse e-mail",
+  "joining": "Inscription en cours…",
+  "invalid": "Cette adresse e-mail ne semble pas valide.",
+  "error": "Impossible de joindre Murage Cloud. Réessaie.",
+  "limit": "Trop de tentatives. Attends quelques minutes et réessaie.",
+  "joined": "Tu es sur la liste d’attente",
+  "confirmed": "Nous t’écrirons à {email} quand tu pourras configurer ton Cloud.",
+  "leave": "Pour quitter la liste, utilise le lien dans l’e-mail de la liste d’attente. Pour changer d’adresse, quitte la liste et réinscris-toi."
+}

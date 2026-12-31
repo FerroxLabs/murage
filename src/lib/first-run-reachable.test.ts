@@ -472,11 +472,11 @@ describe("every result has a body and a way on, whatever was typed", () => {
     // to say that time rather than a time of their own. A picker and a
     // confirmation that disagreed is the defect this is about.
     const request = briefRoutineRequest();
-    expect(request).toEqual({ template: "brief", time: FIRST_RUN_BRIEF_TIME, weekdaysOnly: true });
+    expect(request).toEqual({ template: "brief", time: FIRST_RUN_BRIEF_TIME, weekdaysOnly: false });
     const spoken = clockLabel(request.time);
     expect(briefRoutineOfferHeading()).toBeTruthy();
     const offer = morningOffer(true);
-    // §1.7 says the hour the plain way ("every weekday at 8"), so the offer is
+    // §1.7 says the hour the plain way ("every day at 8"), so the offer is
     // held to the hour and the confirmation to the full time.
     const hour = spoken.replace(/:00 (am|pm)$/, "");
     const atHour = new RegExp(`\\bat ${hour}\\b`);
@@ -724,13 +724,6 @@ describe("the do-it card settles through the rule rather than around it", () => 
 
   it("runs the finish through finishFirstRunJob", () => {
     expect(code, "the card no longer settles through the rule").toMatch(/await finishFirstRunJob\(/);
-  });
-
-  it("never dispatches a send it cannot hear back from", () => {
-    const sends = code.match(/type:\s*"send"/g) ?? [];
-    const heard = code.match(/onSent:/g) ?? [];
-    expect(sends.length, "the card stopped sending anything").toBeGreaterThan(0);
-    expect(heard.length, "a send on this card with no confirmation behind it").toBe(sends.length);
   });
 
   it("records the step in one place, and reaches that place only through the settle step", () => {

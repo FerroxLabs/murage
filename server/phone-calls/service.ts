@@ -711,7 +711,7 @@ export class PhoneCallService {
     if (!row) return null;
     const line = resultLine(row);
     const bookingState = bookingStateOf(row);
-    return { ...engineResult(row), ...(line ? { line } : {}), ...(bookingState ? { bookingState } : {}), ...(row.held ? { held: row.held } : {}), to: row.to, goal: row.goal, details: row.details, limits: row.limits, when: row.when, transcript: row.transcript, reference: row.reference, dashboard: `${DASHBOARD}/${encodeURIComponent(row.vendorId)}` };
+    return { ...engineResult(row), ...(line ? { line } : {}), ...(bookingState ? { bookingState } : {}), ...(row.held ? { held: row.held } : {}), ...(row.held === "held" ? { state: "held" } : {}), to: row.to, goal: row.goal, details: row.details, limits: row.limits, when: row.when, transcript: row.transcript, reference: row.reference, dashboard: `${DASHBOARD}/${encodeURIComponent(row.vendorId)}` };
   }
 
   /** "Share transcript with bot": an owner-shared attachment, marked as callee data only. */

@@ -76,6 +76,20 @@ describe("a turn that failed for the key's budget ends the call (VOICE-402-STOP)
   });
 });
 
+it.each([false, true])("Flux credit call ends without hand-down, stream=%s", async stream => {
+  const { vi } = await import("vitest");
+  const { hostTurn } = await import("./voice-host");
+  const refusal = { type: "error", reason: "unresolved", message: "Flux couldn't check your credit just now." };
+  vi.stubGlobal("fetch", async () => stream
+    ? new Response(`data: ${JSON.stringify(refusal)}\n\ndata: {"type":"hand_down","request":"work"}\n\n`)
+    : Response.json({ error: { code: "credit_unresolved", message: "Top up at billing" } }, { status: 402 }));
+  try {
+    const events: unknown[] = [];
+    await hostTurn("bot", { text: "hi", history: [] }, e => events.push(e));
+    expect(events).toEqual([refusal]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("a terminal budget event cancels the host stream before any following hand-down", async () => {
   const { vi } = await import("vitest");
   const { hostTurn } = await import("./voice-host");

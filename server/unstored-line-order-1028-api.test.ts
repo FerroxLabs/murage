@@ -152,6 +152,41 @@ it("the shown line goes only to the readers who see its message", async () => {
   expect(JSON.stringify((await read(door, `/api/threads/${bot.threadId}/messages?limit=50`)).body)).not.toContain(id!);
 }, 150_000);
 
+it("DISKLINEQUIT the waiting failure stays under its message when Quit beats the sweep", async () => {
+  endTurn();
+  const bot = await newBot("Closing"), own = "fixture closing first", theirs = "fixture closing next";
+  await refuseWrites({ id: "closing", kind: "lock", once: "INSERT INTO send_attempt_bindings", pattern: "INTO messages" });
+  await send(bot, own, "closing-01");
+  await expect.poll(() => refusedCount("closing"), { timeout: 20_000 }).toBeGreaterThan(1);
+  await expect.poll(() => busy(bot), { timeout: 10_000 }).toBeFalsy();
+  await allowWrites();
+  expect(await doorSend(bot, theirs, "closing-door-owed-writes")).toBe(202);
+  await expect.poll(() => stored(bot).some(row => row.text === theirs), { timeout: 20_000 }).toBe(true);
+  expect(failures(bot)).toEqual([]);
+  await quitAndRestart();
+  const mine = stored(bot).find(row => row.text === own)!.id;
+  const lines = failures(bot).filter(row => row.parent === mine);
+  expect(lines).toHaveLength(1);
+  expect(stored(bot).find(row => row.text === theirs)?.parent).toBe(lines[0]!.id);
+  expect(await doorPage(bot)).not.toContain(lines[0]!.id);
+}, 150_000);
+
+it("DISKLINEQUIT the backup failure survives Quit until cleared", async () => {
+  const post = (action: string) => api("POST", "/api/backup-failure-notice", { action, stage: "capture", code: "BACKUP_DISK_FULL" });
+  const inbox = async () => (await api("GET", "/api/inbox?view=decisions")).body.backupFailed;
+  const answer = await post("report");
+  expect(answer.body.reported).toBe(true);
+  const before = await inbox();
+  expect(before.sentence).toBe(answer.body.sentence);
+  await quitAndRestart();
+  expect(await inbox()).toEqual(before);
+  await api("POST", "/api/backup-failure-notice", { action: "clear", verifiedAt: 0 });
+  expect((await inbox()).sentence).toBe(before.sentence);
+  await post("clear");
+  await killAndRestart();
+  expect(await inbox()).toBeUndefined();
+}, 150_000);
+
 it.each(["lock", "full"] as const)("a failure line that waits (%s) while another person writes first stays with its own message and its readers", async (kind) => {
   endTurn();
   const bot = await newBot(`Waits ${kind}`), own = `fixture own words ${kind}`, theirs = `fixture other person words ${kind}`;

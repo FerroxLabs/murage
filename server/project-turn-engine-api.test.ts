@@ -610,6 +610,25 @@ describe("the turn engine in a project", () => {
     await expect.poll(owed,{timeout:20000}).toEqual([0,0]);
   },60000);
 
+  it("a conversation project pauses after twelve returns and Stop still closes it", async () => {
+    for (const existing of (await api("GET", "/api/bots?messages=0")).body.bots) await api("PATCH", `/api/bots/${existing.id}`, { hidden: true });
+    const lead = await bot("Loop", "looper"), worker = await bot("Jax", "verification");
+    const room = (await api("POST", "/api/groups", { name: "Team", memberIds: [lead.id, worker.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } })).body.group;
+    expect((await api("PATCH", `/api/groups/${room.id}`, { channelProject: { goal: "Check the plan" } })).status).toBe(200);
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "LEAD_ASSIGN: keep going" })).status).toBe(202);
+    const paused = async () => (await messages(room.threadId)).find(m => m.actorKind === "murage" && /Paused:/.test(m.tool?.name ?? ""));
+    await expect.poll(paused, { timeout: 120000 }).toBeDefined();
+    expect((await paused())?.tool?.name).toContain("12 team steps");
+    // The last return reports the cap before its own turn finishes.
+    await expect.poll(async () => {
+      const requests = (await api("GET", `/api/groups/${room.id}/requests`)).body.requests as any[];
+      return requests.filter(row => row.verb === "wake" && row.state === "done");
+    }).toHaveLength(12);
+    expect((await api("POST", `/api/groups/${room.id}/project/control/stop`, {})).status).toBe(200);
+    expect(rows("SELECT run_state FROM project_settings WHERE group_id=?", room.id)).toEqual([{ run_state: "paused" }]);
+  }, 150000);
+
   it("three lead wakes without progress pause the goal with one line, and the paused goal holds the lead", { tags: ["nightly"], timeout: 200000 }, async () => {
     for (const existing of (await api("GET", "/api/bots?messages=0")).body.bots) await api("PATCH", `/api/bots/${existing.id}`, { hidden: true });
     const lead = await bot("Finch", "looper");

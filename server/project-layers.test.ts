@@ -167,6 +167,16 @@ it("onKept names exactly the lines that stay (send-fence A2: only rows the promp
   }
 });
 
+it("separates a clipped request from discarded history and from complete lines", () => {
+  const clipped: number[] = [], whole: number[] = [];
+  const fitted = fitProjectTranscript(["Old: discarded", "Owner: " + "x".repeat(900)], 0, 360, "[Pinned]", false,
+    index => whole.push(index), undefined, index => clipped.push(index));
+  expect(fitted).toContain("Owner: ");
+  expect(fitted).not.toContain("Old: ");
+  expect(whole).toEqual([]);
+  expect(clipped).toEqual([1]);
+});
+
 it("M304 keeps the project read pointer and unseen rows in the retained form", () => {
   let retained: string | undefined;
   const full = fitProjectTranscript(["Bot: prior", "Bot: new"], 1, 1000, "[Pinned by the owner]", false, undefined,

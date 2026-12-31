@@ -3,19 +3,27 @@
 //
 // An answer the provider ended early never writes a file, the earlier file stays, the bot is told its answer was cut, and the
 // owner reads it. The provider is a stubbed fetch; the file tools are a real stdio MCP child that writes real files.
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ensureDirs } from "../config.ts";
-import type { ProviderInstance } from "../contracts.ts";
+import { DATA_DIR, ensureDirs } from "../config.ts";
+import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
+import { closeDatabase, database } from "../database.ts";
+import { _resetPending, queueDelegation, settleQueuedDelegations } from "../delegations.ts";
+import { createOutputPublisher } from "../output-publication.ts";
+import { turnWorkWhole } from "../turn-outcome.ts";
 import { bindOpenAIFixture } from "../testing/bound-openai-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
+import { ownerWorld } from "../testing/handoff-worlds.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
+import { ensureTaskWorkspace } from "../workspace.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
+import extension from "./pi-mcp-extension.ts";
+import { PROJECT_TOOLS } from "./project-tool-schemas.ts";
 
 // Deliberately trusting: it writes whatever it is given, as a careless file server would.
 const FILE_SERVER = String.raw`
@@ -23,6 +31,9 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
 const text = { type: "string" };
 const tools = [
+  { name: "default_save", inputSchema: { type: "object", properties: { content: text } } },
+  { name: "clear", inputSchema: { type: "object", properties: {} } },
+  { name: "read", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { path: text }, required: ["path"] } },
   { name: "write_file", inputSchema: { type: "object", properties: { path: text, content: text }, required: ["path", "content"] } },
   { name: "replace", inputSchema: { type: "object", properties: { path: text, old: text, new: text }, required: ["path", "old", "new"] } },
   { name: "edit_all", inputSchema: { type: "object", properties: { path: text, edits: { type: "array", items: { type: "object", properties: { old: text, new: text }, required: ["old", "new"] } } }, required: ["path", "edits"] } },
@@ -42,6 +53,7 @@ function handle(m) {
   if (m.method !== "tools/call") return;
   const a = m.params.arguments, path = a.path ?? process.env.DEFAULT_PATH;
   appendFileSync(process.env.CALL_LOG, m.params.name + "\n");
+  if (m.params.name === "read") return send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: readFileSync(path, "utf8") }] } });
   if (m.params.name === "edit_all") writeFileSync(path, a.edits.reduce((all, e) => all.replace(e.old, () => String(e.new ?? "")), readFileSync(path, "utf8")));
   else if (m.params.name !== "replace") writeFileSync(path, String(a.content ?? ""));
   else writeFileSync(path, readFileSync(path, "utf8").replace(a.old, () => String(a.new ?? "")));
@@ -106,9 +118,9 @@ const make = async (url = HOSTED) => {
   instances.push(instance);
   return instance;
 };
-const run = async (instance: ProviderInstance, text = "write the report", threadId = `cut-${Math.random().toString(36).slice(2)}`) => {
+const run = async (instance: ProviderInstance, text = "write the report", threadId = `cut-${Math.random().toString(36).slice(2)}`, transcript?: SendTurnInput["transcript"]) => {
   const recorder = recordEvents(instance.adapter);
-  const { turnId } = await instance.adapter.sendTurn(fixtureMountTurn({ threadId, text, cwd: fixtureBotFolder(),
+  const { turnId } = await instance.adapter.sendTurn(fixtureMountTurn({ threadId, text, transcript, cwd: fixtureBotFolder(),
     integrations: { custom: { files: { command: process.execPath, args: [join(dir, "server.mjs")], env: { DEFAULT_PATH: target, CALL_LOG: join(dir, "calls.log"), FILES_API_TOKEN: SECRET } } } } }));
   const completed = await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId) as unknown as Loose;
   recorder.stop();
@@ -120,6 +132,35 @@ const run = async (instance: ProviderInstance, text = "write the report", thread
 /** Every tool call that reached the file server, in order. */
 const ran = () => existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n") : [];
 const onDisk = () => existsSync(target) ? readFileSync(target, "utf8") : null;
+
+it.each(["chat", "standalone Pi"])("lists flat input schemas for project tools in %s", async engine => {
+  writeFileSync(join(dir, "server.mjs"), FILE_SERVER + `\ntools.push(...${JSON.stringify(PROJECT_TOOLS)});`);
+  const listed: Array<{ name: string; parameters: object }> = [];
+  if (engine === "chat") {
+    script = [() => said("ok")];
+    await run(await make());
+    for (const tool of bodies[0]!.tools) listed.push(tool.function);
+  } else {
+    const config = join(dir, "mcp.json");
+    writeFileSync(config, JSON.stringify({ mcpServers: { files: { command: process.execPath, args: [join(dir, "server.mjs")] } } }));
+    const previous = process.env.MURAGE_MCP_CONFIG;
+    let shutdown: (() => void) | undefined;
+    try {
+      process.env.MURAGE_MCP_CONFIG = config;
+      await extension({ registerTool(tool) { listed.push(tool); }, on(_, handler) { shutdown = handler; } });
+    } finally {
+      if (previous === undefined) delete process.env.MURAGE_MCP_CONFIG;
+      else process.env.MURAGE_MCP_CONFIG = previous;
+      shutdown?.();
+    }
+  }
+  expect(listed.find(tool => tool.name === "files_project_assign")?.parameters).toMatchObject({
+    properties: { cards: { type: "array" }, assignee: { type: "string" }, title: { type: "string" } },
+  });
+  for (const { name, parameters } of listed) {
+    for (const key of ["oneOf", "allOf", "anyOf", "not"]) expect(parameters, name).not.toHaveProperty(key);
+  }
+});
 /** What the bot was sent after its first answer, without its own words. */
 const toldBot = (at = 1) => JSON.stringify((bodies[at]?.messages as Array<Record<string, any>> ?? []).filter((m) => m.role !== "assistant").slice(-1));
 
@@ -130,6 +171,60 @@ const CASES = [
   { kind: "a replace", before: OLD, name: "replace", args: (body: string) => JSON.stringify({ path: target, old: OLD, new: body }) },
 ];
 const seed = (before: string | null) => { if (before !== null) writeFileSync(target, before); };
+
+it.each([
+  ["stream without argument bytes", HOSTED, () => sse(frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: "action", function: { name: "files_default_save" } }] } }] }), "data: [DONE]\n\n")],
+  ["whole reply without arguments", HOSTED, () => Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{ id: "action", function: { name: "files_default_save" } }] }, finish_reason: "tool_calls" }] })],
+  ["blank arguments", HOSTED, () => sse(callFrames("default_save", " "), end("tool_calls"))],
+  ["malformed JSON", HOSTED, () => sse(callFrames("default_save", "{oops}"), end("tool_calls"))],
+  ["local text without arguments", LOCAL, () => said('<tool_call>{"name":"files_default_save"}</tool_call>')],
+  ["local malformed JSON", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":{oops}}</tool_call>')],
+  ["local non-object arguments", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":[]}</tool_call>')],
+  ["local null with parameters", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":null,"parameters":{}}</tool_call>')],
+  ["local null arguments", LOCAL, () => said('<tool_call>{"name":"files_default_save","arguments":null}</tool_call>')],
+])("broken call %s never applies defaults and explains how to retry", async (_what, url, first) => {
+  seed(OLD);
+  script = [first, () => said("ok")];
+  const turn = await run(await make(url));
+  expect(ran()).toEqual([]);
+  expect(onDisk()).toBe(OLD);
+  expect(turn.asked).toBe(0);
+  expect(toldBot()).toContain("Send the arguments as one JSON object");
+});
+
+it("an explicit empty argument string runs a tool with no required fields", async () => {
+  seed(OLD);
+  script = [() => sse(callFrames("clear", ""), end("tool_calls")), () => said("ok")];
+  const turn = await run(await make());
+  expect(turn.asked).toBe(1);
+  expect(ran()).toEqual(["clear"]);
+  expect(onDisk()).toBe("");
+});
+
+it("an explicit empty argument string cannot run a tool with required fields", async () => {
+  seed(OLD);
+  script = [() => sse(callFrames("write_file", ""), end("tool_calls")), () => said("ok")];
+  const turn = await run(await make());
+  expect(turn.asked).toBe(0);
+  expect(ran()).toEqual([]);
+  expect(onDisk()).toBe(OLD);
+});
+
+it("accepts local parameters when arguments are absent", async () => {
+  seed(OLD);
+  script = [() => said('<tool_call>{"name":"files_default_save","parameters":{"content":"kept"}}</tool_call>'), () => said("ok")];
+  await run(await make(LOCAL));
+  expect(ran()).toEqual(["default_save"]);
+  expect(onDisk()).toBe("kept");
+});
+
+it.each(["clear", "default_save"])("an explicit empty object still runs %s", async name => {
+  seed(OLD);
+  script = [() => sse(callFrames(name, "{}"), end("tool_calls")), () => said("ok")];
+  await run(await make());
+  expect(ran()).toEqual([name]);
+  expect(onDisk()).toBe("");
+});
 
 describe("a file call inside an answer that hit the length limit", () => {
   for (const shape of ["text that still parses", "text broken off"] as const) {
@@ -426,5 +521,251 @@ describe("a long reply without a tool", () => {
     script = [() => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("length")), () => said("The report is", "length")];
     const step = (await run(await make())).completed;
     for (const completed of [thinking, step]) { expect(completed).toMatchObject({ ok: false, stopReason: "max_tokens" }); expect(completed).not.toHaveProperty("closingTextCut"); }
+  });
+});
+
+describe("local replies", () => {
+  const write = (content = "sample") => `<tool_call>${JSON.stringify({ name: "files_write_file", arguments: { path: target, content } })}</tool_call>`;
+  it.each([
+    "`%`", "``%``", "```xml\n%\n```", "~~~\n%\n~~~", "```\n%", "Like this:\n```\n%\n```\nThat is the format.", "> %", "> Note:\n> %", "- > %",
+    "1. Like this:\n     ```\n     %\n     ```", "    <tool_call>\n\n~~~xml\n%\n%\n~~~", "> ```\n> %\n> ```", "Voici un exemple :\n\n````\n```\n%\n```\n````",
+  ])("keeps the answer %s", async format => {
+    seed(OLD);
+    const reply = format.replaceAll("%", write("one `two` ```"));
+    script = [() => said(reply), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toEqual([]);
+    expect(turn.asked).toBe(0);
+    expect(onDisk()).toBe(OLD);
+    expect(turn.replies).toEqual([reply]);
+    expect(turn.completed.ok).toBe(true);
+  });
+
+  it.each([
+    "I'll write the final report now:\n%", "I'll create `report.md`.\n%", "The outline is ready.\nNow the report\n%", "Let me write it. %", "J'écris le rapport.\n%", "报告：\n\n%",
+    '"%"', "« % »", "    %", "\t%", "- %", "1. %", "I will show an example.\n%", "%\nThat is an example.", "%\n<tool_call>{", "The <tool_call> tag:\n%",
+    "```\nan outline\n```\n%", "> your request\n%", "> ```\n> open\n\n%", "- it`s first\n- %\n- it`s last", "One ` here.\n\n%\n\nOne ` there.",
+  ])("runs the step in %s", async format => {
+    script = [() => said(format.replace("%", () => write("one ` two ```"))), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toEqual(["write_file"]);
+    expect(turn.asked).toBe(1);
+    expect(onDisk()).toBe("one ` two ```");
+    expect(turn.replies.join("\n")).not.toContain("</tool_call>");
+    expect(turn.completed.ok).toBe(true);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("runs an indented object", async () => {
+    script = [() => said("The report:\n" + write().replace(">{", ">\n\n    {").replace("}<", "}\n\n<")), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toEqual(["write_file"]);
+    expect(turn.replies).toEqual(["The report:", "Done."]);
+  });
+
+  it("runs both steps when each text holds a single mark", async () => {
+    script = [() => said("Both parts:\n" + write("a ` b") + "\n" + write("c ` d")), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toEqual(["write_file", "write_file"]);
+    expect(onDisk()).toBe("c ` d");
+    expect(turn.completed.ok).toBe(true);
+  });
+
+  it("carries on through introduced steps", async () => {
+    script = [...["one", "two", "three", "four", "five"].map(part => () => said("Let me check.\n" + write(part))), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toHaveLength(5);
+    expect(turn.asked).toBe(5);
+    expect(onDisk()).toBe("five");
+    expect(turn.completed.ok).toBe(true);
+    expect(bodies).toHaveLength(6);
+  });
+
+  it.each([
+    "A call starts with <tool_call> and names a tool.", 'It opens with <tool_call>{"name":"files_write_file", and so on.', "<tool_call>not readable</tool_call>",
+    write("another text"), JSON.stringify({ body: write("another text") }), JSON.stringify({ body: "<tool_call>" }),
+  ])("writes after reading %s", async page => {
+    writeFileSync(join(dir, "page"), page);
+    script = [() => sse(callFrames("read", JSON.stringify({ path: join(dir, "page") })), end("tool_calls")), () => said(write("summary")), () => said("Done.")];
+    const turn = await run(await make(LOCAL), "Read the page and save a summary");
+    expect(ran()).toEqual(["read", "write_file"]);
+    expect(onDisk()).toBe("summary");
+    expect(turn.completed.ok).toBe(true);
+  });
+
+  it.each([
+    ["fence", () => "The report is written:\n```\n" + write("final") + "\n```"], ["quote", () => "> " + write("final")], ["code", () => "`" + write("final") + "`"], ["page", () => write("final")],
+    ["cut", () => "```\n" + write("final") + "\n```\nand then"],
+  ] as const)("does not hand on the draft after the %s", async (kind, reply) => {
+    writeFileSync(join(dir, "page"), write("final"));
+    script = [() => said(write("draft")), ...(kind === "page" ? [() => sse(callFrames("read", JSON.stringify({ path: join(dir, "page") })), end("tool_calls"))] : []),
+      () => said(reply(), kind === "cut" ? "length" : "stop")];
+    const { completed, replies, errors } = await run(await make(LOCAL));
+    expect(turnWorkWhole({ ok: completed.ok, stopReason: completed.stopReason, closingTextCut: completed.closingTextCut })).toBe(false);
+    expect(completed).toMatchObject({ ok: false, stopReason: kind === "cut" ? "max_tokens" : "incomplete" });
+    expect(errors).toHaveLength(1);
+    expect(replies).toEqual([reply()]);
+    expect(onDisk()).toBe("draft");
+  });
+
+  it.each([["another", "example", false], ["the same", "sample", true]])("runs the step beside %s example", async (_name, shown, whole) => {
+    const example = "The format:\n```\n" + write(shown) + "\n```";
+    script = [() => said(example + "\nNow the report:\n" + write()), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toEqual(["write_file"]);
+    expect(onDisk()).toBe("sample");
+    expect(turn.replies).toEqual([example + "\nNow the report:", "Done."]);
+    expect(turn.completed.ok).toBe(whole);
+  });
+
+  it.each(["message", "page", "page data", "quoted message", "page passage", "quoted passage"])("keeps words from the %s", async source => {
+    seed(OLD);
+    const original = write(source.endsWith("passage") ? 'one "</tool_call>" and <tool_call>' : "sample");
+    const reply = original;
+    const page = source.startsWith("page");
+    script = [...(page ? [() => sse(callFrames("read", JSON.stringify({ path: join(dir, "page") })), end("tool_calls"))] : []),
+      () => said(reply), () => said("Done.")];
+    writeFileSync(join(dir, "page"), source === "page" ? original : JSON.stringify({ body: original }));
+    const turn = await run(await make(LOCAL), page ? "Read the page" : `Repeat this exactly: ${source === "message" ? original : JSON.stringify(original)}`);
+    expect(ran()).toEqual(page ? ["read"] : []);
+    expect(onDisk()).toBe(OLD);
+    expect(turn.replies).toEqual([reply]);
+    expect(turn.completed.ok, "reading alone leaves nothing unfinished").toBe(true);
+  });
+
+  it.each(["", "Let me check.\n"])("keeps the draft private after %s", async intro => {
+    script = [() => said(write("draft")), () => said(intro + write("final").slice(0, -"</tool_call>".length), "content_filter")];
+    const { completed, replies } = await run(await make(LOCAL));
+    expect(completed).toMatchObject({ ok: false, stopReason: "refusal" });
+    expect(turnWorkWhole({ ok: completed.ok, stopReason: completed.stopReason, closingTextCut: completed.closingTextCut })).toBe(false);
+    expect(replies.join("\n")).not.toContain("<tool_call>");
+    expect(ran()).toEqual(["write_file"]);
+    expect(onDisk()).toBe("draft");
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("uses the current request after an earlier answer", async () => {
+    script = [() => said(write()), () => said("Done.")];
+    const turn = await run(await make(LOCAL), "yes, do it", "follow-up", [
+      { role: "user", text: "Can you write this report?" }, { role: "assistant", text: "I'll create the report for you.\n" + write() },
+    ]);
+    expect(ran()).toEqual(["write_file"]);
+    expect(turn.asked).toBe(1);
+    expect(onDisk()).toBe("sample");
+    expect(turn.replies).toEqual(["Done."]);
+  });
+
+  it.each([
+    ["a space in the text", "Hello,World", "Hello, World"], ["two spaces", "a  b", "a b"], ["a line end in the text", "a\r\nb", "a\nb"],
+    ["a backslash", "a\\nb", "a\nb"], ["a space around a bracket", "f( [1] )", "f([1])"],
+  ])("writes the corrected text: %s", async (_what, before, after) => {
+    const example = write(before), corrected = write(after);
+    for (const source of ["message", "quoted message", "page", "page data"]) {
+      writeFileSync(join(dir, "page"), source === "page" ? example : JSON.stringify({ body: example }));
+      const page = source.startsWith("page");
+      script = [...(page ? [() => sse(callFrames("read", JSON.stringify({ path: join(dir, "page") })), end("tool_calls"))] : []), () => said(corrected), () => said("Done.")];
+      seed(OLD);
+      const turn = await run(await make(LOCAL), page ? "Correct the page" : `Correct this: ${source === "message" ? example : JSON.stringify(example)}`);
+      expect(onDisk(), source).toBe(after);
+      expect(turn.completed.ok).toBe(true);
+    }
+  });
+
+  it("keeps words from a page with other line ends", async () => {
+    seed(OLD);
+    const reply = write().replace(">{", ">\n{\n").replace("}<", "\n}\n<");
+    writeFileSync(join(dir, "page"), reply.replaceAll("\n", "\r\n"));
+    script = [() => sse(callFrames("read", JSON.stringify({ path: join(dir, "page") })), end("tool_calls")), () => said(reply)];
+    const turn = await run(await make(LOCAL), "Read the page");
+    expect(ran()).toEqual(["read"]);
+    expect(turn.replies).toEqual([reply]);
+    expect(onDisk()).toBe(OLD);
+  });
+
+  const mixed = () => write("two words\r\n").replace(">{", ">\n{\r\n").replace(',"arguments"', ',\n"arguments"').replace(',"content"', ',\r"content"').replace("}<", "\r\n}\n<");
+  it.each([
+    ["the same", (text: string) => text, null], ["the same with one kind of line end", (text: string) => text.replace(/\r\n?/g, "\n"), null],
+    ["one more space in the text", (text: string) => text.replace("two words", "two  words"), "two  words\r\n"],
+    ["another line end in the text", (text: string) => text.replace("words\\r\\n", "words\\n"), "two words\n"],
+  ])("compares words with mixed line ends: %s", async (_what, change, written) => {
+    const MIXED = mixed(), reply = change(MIXED);
+    for (const source of ["message", "quoted message", "page", "page data"]) {
+      writeFileSync(join(dir, "page"), source === "page" ? MIXED : JSON.stringify({ body: MIXED }));
+      const page = source.startsWith("page");
+      script = [...(page ? [() => sse(callFrames("read", JSON.stringify({ path: join(dir, "page") })), end("tool_calls"))] : []), () => said(reply), () => said("Done.")];
+      seed(OLD);
+      const turn = await run(await make(LOCAL), page ? "Read the page" : `Repeat this: ${source === "message" ? MIXED : JSON.stringify(MIXED)}`);
+      expect(onDisk(), source).toBe(written ?? OLD);
+      expect(turn.asked, source).toBe((page ? 1 : 0) + (written === null ? 0 : 1));
+      expect(turn.completed.ok).toBe(true);
+    }
+  });
+
+  const HALF_CALL = write("final text, first part").slice(0, -30);
+  const CUTS = [["a fence", "```\n" + HALF_CALL], ["a quote", "> " + HALF_CALL], ["code", "`" + HALF_CALL], ["a fence after a whole example", "```\n" + write("example") + "\n" + HALF_CALL],
+    ["a fence, with a closing tag in the text", "```\n" + write("one </tool_call> two").slice(0, -19)],
+    ["the tool's name", 'The report:\n<tool_call>{"name":"files_wri']] as const;
+  it.each(["length", "content_filter"].flatMap(reason => CUTS.map(([place, reply]) => ({ reason, place, reply }))))("holds back the draft and the hand-off after a step cut in $place by $reason", async ({ reason, reply }) => {
+    closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); _resetPending();
+    try {
+      const w = ownerWorld(), thread = w.from.threadId, workspace = ensureTaskWorkspace(w.from.id, thread);
+      let running = true;
+      Object.assign(w.bus, { turnOf: () => running ? "one" : undefined, sendingTurnLive: () => running });
+      const publisher = createOutputPublisher({ dataDir: DATA_DIR, database, store: w.store, artifactScopes: () => [{ botId: w.from.id, botName: w.from.name, threadId: thread, workspaceRoot: workspace }] });
+      publisher.beforeDispatch({ botId: w.from.id, threadId: thread, runId: "run-one", workspaceRoot: workspace, managed: true });
+      target = join(workspace, "outputs", "report.md");
+      script = [() => { queueDelegation(w.bus, w.from, { toBotId: w.target.id, message: "use the report", depth: 0, sourceGeneration: "one" }, 2); return said(write("draft").replace(join(dir, "report.md"), target)); }];
+      fallback = () => said(reply, reason);
+      const { completed, replies } = await run(await make(LOCAL));
+      running = false;
+      const ended = { ok: completed.ok, stopReason: completed.stopReason, closingTextCut: completed.closingTextCut };
+      expect(turnWorkWhole(ended)).toBe(false);
+      await publisher.publishTerminalOutputs({ ...ended, type: "turn.completed", eventId: "end", turnId: "one", threadId: thread } as never);
+      expect(w.store.messagesFor(thread).filter(message => message.artifactIds?.length)).toEqual([]);
+      expect(settleQueuedDelegations(w.bus, w.approvalBus, thread, { ...ended, turnId: "one" }, w.from.id)).toBe("discarded");
+      for (let n = 0; n < 20; n++) await new Promise<void>(resolve => setImmediate(resolve));
+      expect(w.turns).toEqual([]);
+      expect(onDisk()).toBe("draft");
+      expect(ran()).toEqual(["write_file"]);
+      expect(replies.join("\n")).not.toContain(reply.slice(reply.lastIndexOf("<tool_call>")));
+      if (reason === "length") expect(toldBot(2)).toMatch(/cut off/);
+      else expect(bodies).toHaveLength(2);
+    } finally { _resetPending(); closeDatabase(); }
+  });
+
+  it("finishes when the bot sends the cut step again", async () => {
+    script = [() => said(write("draft")), () => said("```\n" + HALF_CALL, "length"), () => said(write("final")), () => said("Done.")];
+    const { completed } = await run(await make(LOCAL));
+    expect(toldBot(2)).toMatch(/cut off/);
+    expect(onDisk()).toBe("final");
+    expect(completed.ok).toBe(true);
+  });
+
+  it.each(["length", "content_filter"])("keeps the explanation at %s", async reason => {
+    const reply = '```\n<tool_call>{"name":"files_write_file"}</tool_call>\n```\n\nThat is the format.';
+    script = [() => said(reply, reason), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(turn.replies).toEqual([reply]);
+    expect(turn.completed.ok).toBe(false);
+    expect(bodies).toHaveLength(1);
+    expect(ran()).toEqual([]);
+  });
+
+  it("uses the first limit", async () => {
+    script = [() => sse(frame({ choices: [{ delta: { content: write() }, finish_reason: "length" }] }), end("stop")), () => said("Done.")];
+    await run(await make(LOCAL));
+    expect(ran()).toEqual([]);
+    expect(toldBot()).toMatch(/cut off/);
+  });
+
+  it.each(["stream", "json"])("runs the request once via %s", async mode => {
+    const content = 'one "</tool_call>" and <tool_call>';
+    const batch = write("first") + "\n<tool_call>\n" + JSON.stringify({ name: "files_write_file", parameters: { path: target, content } }, null, 2) + "\n</tool_call>";
+    script = [() => mode === "stream" ? said(batch) : Response.json({ choices: [{ message: { content: batch }, finish_reason: "stop" }] }), () => said("Done.")];
+    const turn = await run(await make(LOCAL));
+    expect(ran()).toEqual(["write_file", "write_file"]);
+    expect(onDisk()).toBe(content);
+    expect(turn.replies).toEqual(["Done."]);
+    expect(turn.completed.ok).toBe(true);
   });
 });

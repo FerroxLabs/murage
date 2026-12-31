@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as secretLabels from "../shared/md-secret-label.mjs";
 
-import { redactSecrets, redactSecretsForSink, redactEngineDiagnosticCredentials, scanTurnText } from "./redact.ts";
+import { redactText, redactSecrets, redactSecretsForSink, redactEngineDiagnosticCredentials, scanTurnText } from "./redact.ts";
 
 const flat = (value: unknown) => JSON.stringify(value);
 
@@ -1163,4 +1163,36 @@ it("redact-md-user-text.budget-no-second-walk", () => {
     expect(redactSecretsInText(big) === big).toBe(true);
     expect(scan).not.toHaveBeenCalled();
   } finally { scan.mockRestore(); }
+});
+
+describe("a bearer value under 12 characters", () => {
+  const short = ["Jm2", "Qx"].join(""), plain = ["hunter", "abc"].join("");
+  it.each([
+    [`call it with Bearer ${short} now`, short],
+    [`say Bearer Bearer ${short}`, short],
+    [`Authorization: Bearer ${plain}`, plain],
+    [`{"authorization": "Bearer ${plain}"}`, plain],
+    [`curl -H 'authorization: bearer ${plain}' https://fixture.test/`, plain],
+  ])("is masked for a reader who is not the owner, and in the turn check: %s", (text, value) => {
+    expect(redactSecretsInText(text)).not.toContain(value);
+    expect(redactSecretsForSink(text)).not.toContain(value);
+    expect(scanTurnText(text).detected).toBe(true);
+    expect(redactSecretsInText(redactSecretsInText(text))).toBe(redactSecretsInText(text));
+  });
+  it("is found beside a longer value, and never hides one", () => {
+    const long = "Q7".repeat(9);
+    expect(scanTurnText(`Bearer Bearer ${long}`).detected).toBe(true);
+    expect(redactSecretsInText(`Bearer x-Bearer ${long} and bearer ${short}`)).not.toMatch(new RegExp(`${long}|${short}`));
+  });
+  // a value that looks like a word cannot be told from one outside an Authorization header: it stays, as in 1.0.26
+  it.each([["hunter", "ab"].join(""), "HUNTERAB", "20261226", ["a", "1"].join("")])("is not covered outside an Authorization header when it reads as a word, a number or is under 4 characters: %s", value => {
+    expect(redactSecretsInText(`call it with Bearer ${value} now`)).toBe(`call it with Bearer ${value} now`);
+    if (value.length > 3) expect(redactSecretsInText(`Authorization: Bearer ${value}`)).not.toContain(value);
+  });
+  it("stays as written for the owner", () => {
+    expect(redactText(`call it with Bearer ${short} now`, "owner")).toBe(`call it with Bearer ${short} now`);
+  });
+  it.each(["Bearer tokens are fine", "the Bearer scheme", "Bearer RFC6750", "Bearer v2.0 is out", "Bearer 2026", "Authorization: Bearer <token>", "Bearer $TOKEN"])("words stay readable: %s", text => {
+    expect(redactSecretsInText(text)).toBe(text);
+  });
 });

@@ -489,9 +489,12 @@ it.each(["early-", "prior-"])("a search with a time range finds the oldest match
   const index = await inheritedWorld(rows);
   try {
     const search = () => searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", historical: true, limit: 20, keep: hit => hit.recordedAt < 100 });
+    // Compare both page orders at the same instant. Deadline expiry is exercised separately above.
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     const first = await search(), again = await search();
+    expect(again.partial).toBeUndefined();
     expect(first.partial).toBeUndefined();
     expect(first.hits.map(hit => hit.id).sort()).toEqual(ids);
     expect(again.hits.map(hit => hit.id)).toEqual(first.hits.map(hit => hit.id));
-  } finally { await index.close(); }
+  } finally { vi.useRealTimers(); await index.close(); }
 }, 60_000);

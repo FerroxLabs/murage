@@ -9,7 +9,7 @@ import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { initialState, type Bot } from "../state/store";
-import { setLocale } from "@/lib/i18n";
+import { setLocale, t } from "@/lib/i18n";
 import { loadLocalePack, localeChoices } from "@/locales";
 import { Composer } from "./Composer";
 
@@ -210,10 +210,20 @@ it("explains recognized wipes and ordinary folders in Automatic help", async () 
   expect([...help.querySelectorAll("li")].map(item => item.textContent)).toEqual([
     "At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. Full access and No limits can delete an ordinary folder without asking.",
     "Murage refuses payments it recognizes after reading outside content or when someone else asks. In Full access, it asks about other payments it recognizes.",
-    "Full access asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
-    "Full access asks before posting where others can see it.",
+    "Full access normally asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
+    "Full access normally asks before posting where others can see it.",
   ]);
   expect(help.textContent).not.toContain("always ask");
+});
+
+it("No limits opens its own menu without changing the level", async () => {
+  start({ ...FULL, noLimits: true, noLimitsAcknowledgedAt: 1 });
+  expect(chip()!.textContent).toContain("No limits");
+  await act(async () => { chip()!.click(); });
+  await vi.waitFor(() => expect(document.querySelector('[data-level-option="ask"]')).not.toBeNull());
+  expect(levelUpdates()).toEqual([]);
+  await act(async () => { learnMore()!.click(); });
+  expect(notice()!.textContent).toContain("At Auto or No limits, click the level itself");
 });
 
 it.each(localeChoices)("following the $code Ask first instructions never raises access", async ({ code }) => {
@@ -222,6 +232,8 @@ it.each(localeChoices)("following the $code Ask first instructions never raises 
     start({ ...ASK, fullAccessAcknowledgedAt: 1, computer: "cloud" });
     await act(async () => { notice()!.querySelector("a")!.click(); });
     const instruction = notice()!.querySelectorAll("[data-automatic-help] p")[2]!.textContent!;
+    expect(instruction).toContain(t("slik.levelNoLimits"));
+    expect(instruction).toContain(t("slik.levelAuto"));
     // Follow the control named in the instruction, even when the level has changed since the notice appeared.
     const arrow = /click the arrow|auf den Pfeil|pulsa la flecha|clique sur la flèche|तीर पर क्लिक|矢印をクリック|clique na seta|点击[^，。]*箭头/iu.test(instruction);
     const target = arrow ? chip()!.parentElement!.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') : chip();
@@ -246,8 +258,11 @@ it("localizes the Automatic warning and each help item in every shipped language
       rerender();
       const catalog = await loadLocalePack(code);
       const pack = Object.values(catalog);
+      for (const example of [...notice()!.querySelectorAll("li")].slice(-2)) {
+        expect(example.textContent, code).toMatch(/normalerweise|normalmente|généralement|通常|आम तौर पर/iu);
+      }
       expect(notice()!.querySelector("strong")!.textContent, code).toContain(catalog["slik.levelFull"]);
-      // The menu opens from the arrow regardless of which level the button shows.
+      // Ask first has an arrow. Auto and No limits open the menu directly.
       expect(catalog["automaticNotice.choose"], code).not.toContain(catalog["slik.levelFull"]);
       expect(catalog["channelReply.messagesOffAutomatic"], code).toContain(catalog["slik.levelFull"]);
       expect(pack, code).toContain(notice()!.querySelector("strong")!.textContent);

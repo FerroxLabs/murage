@@ -249,7 +249,7 @@ describe("folder trust through the harness (Fuigo on the fake ACP CLI)", () => {
     const wire = readDump();
     expect(wire.argv).toContain("--trust");
     expect(wire.argv.indexOf("--trust")).toBeLessThan(wire.argv.indexOf("agent"));
-    expect(wire.initialize.clientCapabilities._meta).toEqual({ "fuigo/folderTrust": { interactive: true }, "fuigo/permissionPrompts": true });
+    expect(wire.initialize.clientCapabilities._meta).toEqual({ "fuigo/folderTrust": { interactive: true }, "fuigo/permissionPrompts": true, "fuigo/hostOwnsScreen": true });
     expect(wire.folderTrust).toMatchObject({ trustedAtBuild: true, requested: false });
     expect((await activities(bot.threadId)).filter((name) => name.startsWith("untrusted folder:"))).toEqual([]);
   });

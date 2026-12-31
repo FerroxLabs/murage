@@ -5,7 +5,11 @@ import { inheritedPermissions, permissionsForOrigin } from "./permission-inherit
 import { nativeWipeBreaker } from "./wipe-breaker.ts";
 import { commandWithArgs, cutInputWipe, quotedArgv } from "./wipe/cut-input.ts";
 import { HOME_OR_ROOT, noLimitsWipe, recursiveForceWord, wordsOf } from "./no-limits-wipe.ts";
+import { reviewRoutineScript, type ScriptReview } from "./routine-script.ts";
+import { routineScriptInputs } from "./email/external-marks.ts";
+import { routineScriptPath, normalizeCommand as normalizedScriptCommand } from "../shared/exact-command.ts";
 import { writtenScriptRuns } from "./wipe/script-bodies.ts";
+import { withShellWrittenScripts } from "./no-limits-wipe-scripts.ts";
 import { opendir as asyncOpendir, realpath as asyncRealpath } from "node:fs/promises";
 // Auto mode: when a bot may answer its own permission requests.
 //
@@ -27,14 +31,16 @@ import { decodeAnsiC, plainWipe, readOnlyShape, type OutsideMark, type ReadOnlyH
 import type { OutsideSource } from "./email/external-marks.ts";
 import { ownerMarks, withoutDoubts } from "./shell/marks.ts";
 import { alwaysAskCommand, alwaysAskNote, alwaysAskRoutineCommand, type CarvedTarget, ALWAYS_ASK_NO_LIMITS, COULD_NOT_READ_FINDINGS, protectedScriptHit, unreadableHit, type AlwaysAskHit, type UnseenOptions } from "./always-ask.ts";
-import { commandCwdFromToolInput, commandFromToolInput, exactCommandKey, isExactCommandKey, routineExactGrantCovers, type ExactCommand } from "../shared/exact-command.ts";
+import { commandArguments, commandCwdFromToolInput, commandFromToolInput, commandPartsUnread, exactCommandKey, isExactCommandKey, routineExactGrantCovers, type ExactCommand } from "../shared/exact-command.ts";
 import { approvalSummaryIsCut } from "../shared/approval-summary.ts";
 import { SENSITIVE_RULES, SENSITIVE_PATHS } from "../shared/sensitive-paths.ts";
 import { GATE_ROWS, gateHit, gateHitSpelled, ruleRowId } from "../shared/gate-files.ts";
 import { countShellStart, shellProof, type ShellFloorCause, type ShellProofFacts, type ShellProofSource } from "./shell-proof.ts";
 import { unresolvedShellParent, shellAndList, shellDirectoryEffects, type ShellCwdState, copyShellCwdState, admitShellPlace, admitShellPending, unionShellState, SHELL_MAX_PLACES, provenCdList, setsDotglob, linkCopyOperands, literalGlobPattern, globPatternText, pathGlobsIntersect, unavailableAnchoredGlobRead, rememberShellCwds, unknownShellGlobRead, type ShellCwdByThread, cdOperands, homeForm, placedGlobs, globKeyRead, powershellGlobWords } from "../shared/sensitive-globs.ts";
 import { fileToolRead, splitCommand, isReadPassHold, keyRowId, keyValueShapeIn, PATH_RULES, readKindRules, TEXT_RULES, type CommandDataRead, type FileToolRead } from "./key-text.ts";
-import { powershellRunner } from "./shell/pwsh.ts";
+import { isOwnFileRead } from "./own-file-reads.ts";
+import { managedPathIsLinked, managedRootIsLinked, ownWorkspaceRoots } from "./own-workspace-approval.ts";
+import { powershellRunner, pwshFolderRead } from "./shell/pwsh.ts";
 import { lex, Unreadable, type Part, type Word } from "./shell/lex.ts";
 import { noLimitsProtectedWrite } from "./no-limits-protected.ts";
 import { parse, type Script } from "./shell/parse.ts";
@@ -44,9 +50,9 @@ import { dataCredentialHit } from "../shared/data-credential-paths.ts";
 import { legacyGlobKeyRead } from "../shared/legacy-glob-key-read.ts";
 import { requiredFields } from "./drivers/contracts.ts";
 import { homedir } from "node:os";
-import { readdirSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
-import { realPathInOrder, win32Canonical, type PlaceOptions } from "../shared/in-project.ts";
+import { inProjectCheck, realPathInOrder, win32Canonical, type PlaceOptions } from "../shared/in-project.ts";
 import { isOwnAlwaysAsk, isOwnComputerRead, isOwnHandlerCarded, isOwnQuiet, isOwnUnasked, ownAlwaysAskByName, ownWebReadResultRunsUnasked, ownWebSearchRunsUnasked } from "../shared/own-servers.ts";
 import { APP_LOOKUPS, ownAppTool } from "../shared/app-action-words.ts";
 import { pinOverrideIn, promptVerdict, type PromptFacts } from "../shared/prompt-capable.ts";
@@ -426,7 +432,11 @@ export function approvalKey(tool: string, summary: string, scope?: "local-comput
   const action = actionGrantKey(tool, call);
   if (action !== undefined) return action === null ? undefined : scope ? `${scope}:${action}` : action;
   if (!isCommandTool(tool)) return scope ? `${scope}:${tool}` : tool;
-  const program = simpleProgram(summary, isPowerShellTool(tool) || call?.commandShell === "pwsh" ? "pwsh" : "posix");
+  if (commandPartsUnread(call?.toolCall?.input)) return undefined;
+  // arguments sent as a list beside the command cannot change which program runs, so only the command names it
+  const input = call?.toolCall?.input as { args?: unknown } | undefined;
+  const line = Array.isArray(input?.args) ? commandFromToolInput(input) ?? summary : summary;
+  const program = simpleProgram(line, isPowerShellTool(tool) || call?.commandShell === "pwsh" ? "pwsh" : "posix");
   if (!program) return undefined;
   const key = `${tool}:${program}`;
   return scope ? `${scope}:${key}` : key;
@@ -458,7 +468,11 @@ export function exactCommandForRequest(input: {
   turnCwd: string | undefined;
 }): ExactCommand | undefined {
   if (!isCommandTool(input.tool) || isQuestionTool(input.tool)) return undefined;
-  const command = commandFromToolInput(input.toolCall?.input);
+  // ACPARGSAPART-1028: arguments sent beside the command are part of what is remembered; a line that is not exactly this call is not
+  const args = commandArguments(input.toolCall?.input);
+  if (args === null || args?.exact === false) return undefined;
+  const program = commandFromToolInput(input.toolCall?.input);
+  const command = program !== undefined && args ? `${program} ${args.text}` : program;
   const named = commandCwdFromToolInput(input.toolCall?.input);
   if (command === undefined || named === null || !input.engine) return undefined;
   const cwd = named ?? input.turnCwd;
@@ -608,6 +622,7 @@ export type AutoVerdictSource =
   | "no-grant";
 
 export interface AutoVerdict {
+  scriptReview?: ScriptReview;
   classification?: "deny" | "ask";
   reason?: string;
   /** Chip text when the bot may answer itself, null when a human decides.
@@ -732,6 +747,9 @@ export interface AutoContext {
    * routine carve-out lets through (`AutoVerdict.valueTarget`). Honoured only
    * with `routineLevel`; a peer bot's turn for a routine never sets it. */
   routineCarveOut?: boolean;
+  scriptFolder?: string;
+  scriptCall?: string;
+  scriptDownload?: boolean;
   /** U20 (Rule 74d): the F12 record says the environment check failed, with this cause. The command is unread: held
    *  with the cause at every level, as any call that could not be read whole. */
   envUnread?: string;
@@ -1064,11 +1082,23 @@ function withUnknownNames(text: string, env: Readonly<Record<string, string | un
   return named;
 }
 
+/** WIPEAUTO-1028: no level is looser than No limits. A call any other level would run, by its mode or by a grant, still meets the card No limits
+ * shows for a wide delete (home, a drive, the system, Murage's data, the bot's own folder), typed or in a script the bot wrote, and for a typed
+ * `format D:`. What only looks like one there runs on: a folder nobody gave a value for, one `cd` that may not have run, a call for help, a list
+ * of the disks, text a command only writes, cmd's own words on a Mac or Linux. A check that could not finish names no wipe. */
+function wideDelete(tool: string, summary: string, context?: AutoContext): AutoVerdict | undefined {
+  const typed = context?.commandText ?? summary;
+  if ((/\s\/\?/.test(typed) && !/[;&|\n]/.test(typed)) || (process.platform !== "win32" && gitBashCmd(typed))) return undefined;
+  const wipe = noLimitsOnlyVerdict(tool, summary, context, isPowerShellTool(tool) || context?.call?.commandShell === "pwsh" ? "pwsh" : "sh", true);
+  if (wipe.approve !== null || wipe.source !== "always-ask") return undefined;
+  return /^delete-(?:home|root|system-folder)$/.test(wipe.rule ?? "") || (wipe.rule === "disk-erase" && /\bformat(?:\.com)?\s+["']?[a-z]:/i.test(typed)) ? wipe : undefined;
+}
+
 /** Sean ruling 2026-11-12 02:05Z. All No limits calls take this path,
  * including outside, unattended, cut and failed-reader calls. Other levels
  * continue through the existing policy without any changed guards. Every card
  * it raises is a wipe (ALWAYS_ASK_NO_LIMITS), so it carries the deny class. */
-function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContext, dialect?: "sh"): AutoVerdict {
+function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContext, dialect?: "sh" | "pwsh", sure = false): AutoVerdict {
   if (context?.question || isQuestionTool(tool)) return {approve:null,source:"question-tool"};
   const safe = <T>(read: () => T): T | undefined => { try { return read(); } catch { return undefined; } };
   const command = safe(() => context?.commandText) ?? safe(() => context?.exactCommand?.command);
@@ -1083,8 +1113,8 @@ function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContex
     project: safe(() => context?.workFolder) ?? safe(() => context?.promptFacts?.cwd) ?? shared.project, home: safe(() => context?.promptFacts?.home) ?? shared.home, env: safe(() => context?.commandEnv) ?? safe(() => context?.runtimePaths) ?? shared.env,
     dataDir: safe(() => context?.dataDir) ?? shared.dataDir, shell,
     // OVERREACH #6: a script this session wrote is read for the wipe check
-    sessionEdits: safe(() => context?.readOnlyHooks?.sessionEdits) ?? safe(() => context?.unseen?.sessionEdits) ?? shared.sessionEdits, sessionFile: safe(() => context?.sessionFile) ?? safe(() => context?.unseen?.sessionFile) ?? shared.sessionFile };
-  if (dialect) Object.assign(wipeContext, { dialect, env: withUnknownNames([command, summary, inner].filter(text => typeof text === "string").join("\n"), wipeContext.env) });
+    ...withShellWrittenScripts(context?.wipeThreadId ?? context?.threadId, safe(() => context?.readOnlyHooks?.sessionEdits) ?? safe(() => context?.unseen?.sessionEdits) ?? shared.sessionEdits), sessionFile: safe(() => context?.sessionFile) ?? safe(() => context?.unseen?.sessionFile) ?? shared.sessionFile };
+  if (dialect) Object.assign(wipeContext, { dialect, sure, env: withUnknownNames([command, summary, inner].filter(text => typeof text === "string").join("\n"), wipeContext.env) });
   if(/^(?:execute_code|python|python3|node|javascript)$/i.test(tool)){
    const code=safe(()=>typeof input==='string'?input:(input as {code?:unknown;script?:unknown})?.code??(input as {script?:unknown})?.script);
    if(typeof code==='string'){const found=noLimitsWipe(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,classification:'deny',reason:found.rule,note:found.what};}
@@ -1280,6 +1310,7 @@ export function autoVerdict(bot: AutoApprover, tool: string, summary: string, co
         context.commandCwd ?? context.exactCommand?.cwd, process.platform, context.promptFacts?.home);
     }
     prior = unlimited ? noLimitsOnlyVerdict(tool, summary, context) : autoVerdictOf(bot, tool, summary, context);
+    if (!unlimited && prior.approve !== null) prior = wideDelete(tool, summary, context) ?? prior;
     verdict = prior;
     if (hasNoLimits(bot)) noLimitsFactsOf.set(verdict, {initiator:noLimitsInitiator(bot,context),n2:verdict.approve===null});
   } catch (error) {
@@ -1415,6 +1446,29 @@ export function autoVerdictOf(
   // Full access included (R2: a deny rule holds at every level)
   const deniedScript = catastrophe?.unseenScript === true ? protectedScriptHit(catastrophe.unseenPaths ?? []) : null;
   if (deniedScript) catastrophe = deniedScript; // M-R11-unseen-deny
+  // The standing answer replaces only the script doubt. Every other guard still judges the complete call.
+  if (routineCarve && !fullRead && context?.turnActor === "owner-routine" && context.scriptFolder && context.threadId
+    && context.exactCommand && text === context.exactCommand.command && !innerHit && !context.stopLine && !context.stopRows?.flat().length
+    && !context.inputTruncated && !context.call?.truncated && !context.call?.inputMissing && !context.commandCwdInvalid
+    && !context.envUnread && !context.realPathCannot && resolvedCall.kind !== "unproven"
+    && catastrophe?.rule === "unreadable" && !catastrophe.mandatory && !catastrophe.namedCatastrophe && catastrophe.classification !== "deny"
+    && !catastrophe.unplacedWrite && !wipeShaped(text) && routineScriptPath(normalizedScriptCommand(text))
+    && !runsWrittenScript(text, context) && exactAllowKeyFor(tool, summary, context.exactCommand, context.promptFacts)
+    && noLimitsOnlyVerdict(tool, summary, context).approve !== null) {
+    const script = reviewRoutineScript(context.exactCommand, context.scriptFolder, context.routineAllow ?? []);
+    if (script) {
+      if (!bot.autoApprove) return { approve: null, source: "always-ask", rule: "unreadable", scriptReview: { reason: "scriptRoutine", onceKey: script.key ?? script.onceKey } };
+      if (!script.key) return { approve: null, source: "always-ask", rule: "unreadable", scriptReview: script };
+      if (context.scriptDownload || !routineScriptInputs(context.threadId, context.exactCommand, context.scriptCall)) {
+        const changed = !context.routineAllow?.includes(script.key) && ["scriptChanged", "scriptFolder", "scriptCommand", "scriptEngine"].includes(script.reason);
+        return { approve: null, source: "always-ask", rule: "unreadable", scriptReview: { reason: changed ? script.reason : "outsideContent", onceKey: script.key } };
+      }
+      const checked = verdictPastAlwaysAsk(bot, tool, summary, context, text);
+      if (!checked.approve && checked.source !== "no-grant") return checked;
+      if (context.routineAllow?.includes(script.key)) return { approve: "Allowed for this routine", source: "routine-allow", rule: script.key };
+      return { approve: null, source: "always-ask", rule: "unreadable", scriptReview: script };
+    }
+  }
   const unseenCovered = catastrophe?.unseenScript === true
     && (marksHitWaivable(catastrophe) || !hasNoLimits(bot))
     && fullAccessCovers(bot, fullAccessOriginOf(context));
@@ -1544,8 +1598,8 @@ function fullOwnerOwnTurn(bot: AutoApprover, context: AutoContext | undefined): 
 function runsWrittenScript(text: string, context: AutoContext | undefined): boolean {
   try {
     // bundlereview H1: a script the same text writes with a heredoc counts too, so no session edits is no early answer
-    const edits = context?.readOnlyHooks?.sessionEdits ?? context?.unseen?.sessionEdits;
-    return writtenScriptRuns(text, { sessionEdits: edits, cwd: context?.commandCwd ?? context?.exactCommand?.cwd ?? context?.workFolder }, context?.promptFacts?.home ?? "").length > 0;
+    const written = withShellWrittenScripts(context?.wipeThreadId ?? context?.threadId, context?.readOnlyHooks?.sessionEdits ?? context?.unseen?.sessionEdits);
+    return writtenScriptRuns(text, { ...written, cwd: context?.commandCwd ?? context?.exactCommand?.cwd ?? context?.workFolder }, context?.promptFacts?.home ?? "").length > 0;
   } catch { return false; }
 }
 /** OVERREACH #6: No limits' own answer for a whole call on the owner's own Full access turn (not scoped to the computer, not cut); null
@@ -1663,18 +1717,32 @@ const OWN_READ_WORD = /[ \t]*(?:(\|)|(?:'([^'\n;&()<>`$\\]*)'|"([^"\n;&()<>`$\\]
 // the brief's secret files (.env, *.key, credentials, tokens, auth json), besides the shared key rows
 export const OWN_READ_SECRET_NAME = /(?:^|\.)env(?:\.|$)|\.(?:key|pem|p12|pfx)$|credential|token|auth[^/]*\.json$/i;
 /** Every entry below `folder` (at most 4096): none a link, none key-named. A sub-folder counts, since `grep -r` reads it. */
-function ownFolderClean(folder: string): boolean {
+function ownFolderClean(folder: string, recursiveRead = false): boolean {
   const queue = [folder];
   let seen = 0;
   for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
     for (const entry of readdirSync(next, { withFileTypes: true })) {
       const path = `${next}/${entry.name}`;
       if (++seen > 4096 || entry.isSymbolicLink() || OWN_READ_SECRET_NAME.test(entry.name) || matchFirst(SENSITIVE, path) !== null) return false;
+      if (recursiveRead && (/[\[\]\x60]/.test(entry.name) || (!entry.isDirectory() && (!entry.isFile() || lstatSync(path).nlink !== 1)))) return false;
       if (entry.isDirectory()) queue.push(path);
     }
   }
   return true;
 }
+/** A recursive read must stay in this bot's workspace, including what the pipeline discovers at runtime. */
+function workspaceRead(bot: AutoApprover, context: AutoContext | undefined, path: string, file: boolean): boolean {
+  if (!bot.id || !context?.dataDir || !context.threadId || context.fullAccessOrigin !== "owner" || fullAccessOriginOf(context) !== "owner" || context.unattended) return false;
+  if (context.commandCwdInvalid) return false;
+  const scope = { botId: bot.id, dataDir: context.dataDir, threadId: context.threadId };
+  if (file) return !OWN_READ_SECRET_NAME.test(path.split(/[\\/]/).at(-1)!)
+    && isOwnFileRead({ ...scope, tool: "read_file", filePaths: [path] });
+  const folder = path === "." ? context.commandCwd ?? context.workFolder : path;
+  if (!folder || !ownWorkspaceRoots(scope).includes(folder) || managedPathIsLinked(scope.dataDir, scope.botId) || managedRootIsLinked(scope.dataDir, folder)
+    || !inProjectCheck(folder, folder).ok) return false;
+  try { return ownFolderClean(folder, true); } catch { return false; }
+}
+
 function ownWorkspaceRead(bot: AutoApprover, context: AutoContext | undefined, text: string | undefined): boolean {
   const dataDir = context?.dataDir;
   if (process.platform === "win32" || text === undefined || !bot.id || !/^[\w-]{1,128}$/.test(bot.id) || !dataDir?.startsWith("/")) return false;
@@ -1715,7 +1783,8 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   // command inside a wrapper or an MCP tool is judged like the engine's own
   // shell tool asking (Astra r3).
   const resolved = resolveCall(context?.call);
-  const innerCommand = commandArgument(resolved.kind === "engine" || resolved.kind === "mcp" ? resolved.input : context?.call?.toolCall?.input);
+  const commandInput = resolved.kind === "engine" || resolved.kind === "mcp" ? resolved.input : context?.call?.toolCall?.input;
+  const innerCommand = commandArgument(commandInput);
   const guardedParts = [summary, context?.exactCommand?.command, innerCommand, wholeText].filter((part): part is string => part !== undefined);
   const guarded = guardedParts.join("\n");
   // the print-only read is POSIX quoting: never for a PowerShell text (`"print('$(shutdown /r)')"` runs the `$( )`) nor on a
@@ -1753,6 +1822,8 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
     : context?.call?.truncated && !(fullAccessCovers(bot, origin) && cutCallReadable(tool, context, resolved)) ? "the call was cut before it could be checked"
     : scan.cut ? "the call's arguments run past what the key guard reads"
     : resolved.kind === "unproven" ? `${UNPROVEN_WORDS}${resolved.why}`
+    : resolved.kind === "engine" && resolved.codexRead && !workspaceRead(bot, context, resolved.codexRead, resolved.name === "read_file")
+      ? "the call does not carry what this tool needs (workspace path)"
     : grantRead?.unread ? `Murage could not read every action in this call: ${grantRead.unread}`
     : contract.ok ? null
     : `the call does not carry what this tool needs (${contract.field})`;
@@ -1889,7 +1960,16 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   // It reads the command the engine reported and the shell line the call's
   // arguments carry; the card text only for a command tool that reported
   // neither, since a card title is not shell text.
-  const prompt = fullAccessCovers(bot, origin) || promptText === undefined ? null : promptVerdict(promptText, context?.promptFacts);
+  // The prompt reader splits shell syntax. Only use the PowerShell proof when every copy agrees on the command and its working folder.
+  const folderRead = pinShell && innerCommand && context?.commandText === innerCommand && commandParts.every(part => part === innerCommand)
+    && context.commandCwd && (!context.exactCommand || context.exactCommand.cwd === context.commandCwd)
+    && [context.call?.toolCall?.input, commandInput].every(input => {
+      const named = commandCwdFromToolInput(input);
+      return named === undefined || named === context.commandCwd;
+    })
+    ? pwshFolderRead(innerCommand) : false;
+  const promptFree = folderRead === true || typeof folderRead === "string" && workspaceRead(bot, context, folderRead, false);
+  const prompt = fullAccessCovers(bot, origin) || promptText === undefined || promptFree ? null : promptVerdict(promptText, context?.promptFacts);
   const promptHeld: AutoVerdict | null = prompt ? { approve: null, source: "prompt-guard", rule: prompt.rule, note: prompt.note } : null;
   // AMEND-13 Rule 79b: a connector batch of two or more rows is judged row by
   // row. Every finding must be covered by a cover that applies to it, and a
@@ -2031,7 +2111,8 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   // its level's rules below and asks at Ask.
   // Not on an unattended host turn: nobody is at the desk and the payload is someone else's, so even a look at the
   // owner's real screen keeps the unattended block below (no grant, a card) like every other host action.
-  if (!destructive && !sensitive && !(context?.unattended && context.scope === "local-computer") && resolved.kind === "mcp" && resolved.provenance === "own" && isOwnComputerRead(resolved.mountId, resolved.tool)) {
+  if (!destructive && !sensitive && resolved.kind === "mcp" && resolved.provenance === "own"
+      && isOwnComputerRead(resolved.mountId, resolved.tool, context?.unattended && context.scope === "local-computer")) {
     return { approve: `auto-approved ${resolved.name} (looks at the screen)`, source: "own-unasked", rule: `${resolved.mountId}/${resolved.tool}` };
   }
   if (!destructive && !sensitive && !context?.scope && resolved.kind === "mcp" && resolved.provenance === "own") {

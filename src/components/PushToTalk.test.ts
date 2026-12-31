@@ -313,11 +313,9 @@ describe("the idle control", () => {
     expect(html).not.toContain("Transcribing");
   });
 
-  it("stops itself well inside the companion proxy's header deadline", () => {
-    // companion/src/proxy.ts:85 gives the harness 30s to send headers. A clip
-    // long enough to blow through that returns a 504 to the phone while the
-    // harness is still working, which is unrecoverable from the phone's side.
-    expect(MAX_CLIP_MS).toBeLessThanOrEqual(120_000);
+  it("fits one full hold in the route with room for container overhead", () => {
+    expect(MAX_CLIP_MS).toBe(18 * 60_000);
+    expect(MAX_CLIP_MS / 1000 * 3000).toBeLessThan(0.8 * 4 * 1024 * 1024);
   });
 });
 
@@ -421,6 +419,25 @@ describe("a request that never answers", () => {
     // the socket is actually released, not merely reported as late
     expect(aborted).toBe(true);
   }, 4_000);
+
+  it("keeps a full recording in flight for the companion's header deadline, then aborts a stalled upload", async () => {
+    vi.useFakeTimers();
+    try {
+      const clip = new Blob([new Uint8Array(4 * 1024 * 1024)], { type: "audio/webm" });
+      let signal: AbortSignal | undefined;
+      vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+        expect(init.body).toBe(clip);
+        signal = init.signal!;
+        return new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(new Error("aborted"))));
+      });
+      const result = expect(postClip(clip)).rejects.toThrow(/took too long/i);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(CLIP_TIMEOUT_MS - 30_000);
+      expect(signal?.aborted).toBe(true);
+      await result;
+    } finally { vi.useRealTimers(); }
+  });
 
   it("waits longer than the companion proxy does, so the proxy's own 504 wins", () => {
     // companion/src/proxy.ts:85 gives the harness 30s to produce headers. On

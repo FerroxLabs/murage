@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { openHelp } from "./HelpHost";
@@ -351,7 +351,9 @@ describe("the panel's chunk, loaded on first use", () => {
     expect(host()).toMatch(/fallback=\{<HelpFrame onClose=\{close\}><p role="status" data-help-loading/);
   });
 
-  it("a failed load shows the retry line inside help's frame, with Close, and swaps in a fresh import", () => {
+  it("a failed load shows the retry line inside help's frame, with Close, and swaps in a fresh import", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ surface: "remote", composio: { configured: false } }))); // Murage answers: a tap may reload
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const onClose = vi.fn(), reload = vi.fn();
     const onRetry = vi.fn();
     const boundary = new LazyBoundary({
@@ -374,7 +376,7 @@ describe("the panel's chunk, loaded on first use", () => {
     // the failure swaps in a fresh import at once; Tap to retry reloads the page (LazyBoundary.tsx)
     expect(onRetry).toHaveBeenCalledOnce();
     boundary.retry();
-    expect(reload).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
   });
 
   it("the swap after a failure gives a fresh import, so closing and opening help again starts clean", () => {

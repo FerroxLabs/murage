@@ -68,6 +68,7 @@ afterEach(async () => { closeMemoryIndexReader(); resetSessionHolds(); setTurnLi
 
 const statements = () => (ioBudget as unknown as { statements: Map<string, { sql: string; calls: number }> }).statements;
 const calls = (prefix: string) => [...statements().values()].filter(row => row.sql.startsWith(prefix)).reduce((sum, row) => sum + row.calls, 0);
+const settingsReads = () => calls("SELECT * FROM memory_meta WHERE id=1") + calls("SELECT policy_revision,deletion_epoch,EXISTS(");
 
 // 1019-MEM-REALBUG (mem-r03): the access checks of one pass share what they read. Before, every assertion of the check re-read the memory
 // settings (502 reads at 500 records). This pins that on the proof as it runs today; the test after it also bounds the statements of the whole check.
@@ -81,7 +82,7 @@ it("the first check of 80 receipts citing 500 records keeps the session, hydrate
   const distinct = Number(database().prepare("SELECT count(*) AS n FROM (SELECT DISTINCT json_extract(j.value,'$.id') AS id, json_extract(j.value,'$.version') AS v FROM memory_disclosures d, json_each(d.record_versions) j WHERE d.native_session=?)").get(SESSION)!.n);
   expect(distinct).toBe(RECORDS);
   expect(calls("SELECT * FROM memory_records WHERE id=? AND version=? AND state='active'")).toBe(distinct);
-  expect(calls("SELECT * FROM memory_meta WHERE id=1")).toBeLessThan(10);
+  expect(settingsReads()).toBeLessThan(10);
 });
 
 it("80 receipts citing 500 records: each record is hydrated once, the settings are read a handful of times, and nothing is prepared twice", () => {
@@ -94,7 +95,7 @@ it("80 receipts citing 500 records: each record is hydrated once, the settings a
   const distinct = Number(database().prepare("SELECT count(*) AS n FROM (SELECT DISTINCT json_extract(j.value,'$.id') AS id, json_extract(j.value,'$.version') AS v FROM memory_disclosures d, json_each(d.record_versions) j WHERE d.native_session=?)").get(SESSION)!.n);
   expect(distinct).toBe(RECORDS);
   expect(calls("SELECT * FROM memory_records WHERE id=? AND version=? AND state='active'")).toBe(distinct);
-  expect(calls("SELECT * FROM memory_meta WHERE id=1")).toBeLessThan(10);
+  expect(settingsReads()).toBeLessThan(10);
   // the retained-session proof's commit lock guard reads total_changes() twice per check (session-proof.ts lockGuard / locked), deliberately:
   // exactly 2, whatever the size of the session (the scaling test below checks 50 to 1000 records)
   expect(calls("SELECT total_changes()")).toBe(PROOF_GUARD_READS);
@@ -118,7 +119,7 @@ async function measureCheck(cited: number, unrelated: number) {
   const distinct = Number(database().prepare("SELECT count(*) AS n FROM (SELECT DISTINCT json_extract(j.value,'$.id') AS id, json_extract(j.value,'$.version') AS v FROM memory_disclosures d, json_each(d.record_versions) j WHERE d.native_session=?)").get(SESSION)!.n);
   // the receipts cite exactly the records asked for, so each size measures what it names
   expect(distinct).toBe(cited);
-  return { distinct, statements: total(), guardReads: calls("SELECT total_changes()"), settingsReads: calls("SELECT * FROM memory_meta WHERE id=1") };
+  return { distinct, statements: total(), guardReads: calls("SELECT total_changes()"), settingsReads: settingsReads() };
 }
 it("the work of the first check is linear in the cited records with a flat intercept, and the same at 10 times the unrelated history", async () => {
   // one at a time: each measurement resets the data directory

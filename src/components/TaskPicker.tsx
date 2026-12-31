@@ -474,7 +474,7 @@ export function ConversationTaskPicker({
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       const action = chatListShortcut(event);
-      if (!action || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [data-settings-covered]')) return;
+      if (!action || event.defaultPrevented || event.isComposing || trigger.current?.closest("[inert]") || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [data-settings-covered]')) return;
       const current = shortcutState.current;
       event.preventDefault();
       if (action === "toggle") {
@@ -776,7 +776,7 @@ export function ConversationTaskPicker({
         )}
         {task.pinned && <Pin size={14} aria-hidden="true" />}
         {renaming !== task.threadId && <Menu label={t("ux.face-g4.actions", { name })} trigger={props => (
-          <span className="relative grid size-8 shrink-0 place-items-center max-[520px]:size-11">
+          <span className="relative grid size-8 shrink-0 place-items-center pointer-coarse:size-11 max-[520px]:size-11">
             {!props["aria-expanded"] && <span className="group-hover:invisible group-focus-within:invisible [@media(hover:none)]:hidden">
               {active ? <Check size={15} aria-hidden /> : unreadTaskLabel(task) && <span className="block size-2 rounded-full bg-accent" />}
             </span>}

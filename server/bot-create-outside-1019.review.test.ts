@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { ownToolGate, ownToolOfRoute } from './outside-own.ts';
 import { turnOutsideRead } from './email/external-marks.ts';
 import { useOutsideStoreFixture } from './testing/outside-store-fixture.ts';
-import { writerSites } from './testing/botcreate-writers.ts';
+import { writerSites, type WriterSite } from './testing/botcreate-writers.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 useOutsideStoreFixture();
 const index = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
@@ -80,6 +80,20 @@ it('T17s discovers newly named field writers and typed whole-record sinks withou
     renamed(records: BotPermissionWrite<ReadonlyMap<string, BotRecord>>) { this.persist(records); }
     read(bot) { return bot.autoApprove; }
   }`)].sort()).toEqual(['novel', 'renamed']);
+});
+it('T17s keeps the reviewed PIP grant boundaries', () => {
+  const relevant = (file: string) => /\/(?:pip|gepa)[-./]/.test(file);
+  const actual = writerSites().flatMap(site => {
+    if (relevant(site.file)) return [site];
+    const callers = site.callers.filter(caller => relevant(caller.split('|')[0]));
+    return callers.length ? [{ ...site, callers }] : [];
+  });
+  const classified = JSON.parse(readFileSync(new URL('./testing/botcreate-spec/writers.json', import.meta.url), 'utf8')) as Array<{ site: WriterSite; classification: string; reason: string }>;
+  expect(actual, 'classify this writer').toEqual(classified.map(row => row.site));
+  for (const row of classified) {
+    expect(row.classification).toMatch(/^(owner-answer|owner-settings|boot|narrowing|read|staged-bot|settle-only|disabled-proposal|runtime-bookkeeping|definition)$/);
+    expect(row.reason.length).toBeGreaterThan(15);
+  }
 });
 it('mutant: the reviewer unclassified commitBotReview call makes exact T17s inventory RED', () => {
   const root = mkdtempSync(join(tmpdir(), 'botcreate-unclassified-'));

@@ -82,6 +82,9 @@ function expectOnDisk(f: Fixture) {
   expect(disk.routineRequestReceipts).toEqual(plain(memory.routineRequestReceipts));
 }
 
+const readyMade = (f: Fixture) => f.m.create({ name: "Brief", prompt: "Check my morning", botId: f.a.botId,
+  schedule: { type: "daily", time: "07:00", weekdays: [1] } }, undefined, { readyMade: "morning-brief" });
+
 /** Every public RoutineManager method, each driven once against the fixture. */
 const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   routineById: f => expect(f.m.routineById(f.a.id)?.id).toBe(f.a.id),
@@ -151,6 +154,7 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
     expect(f.m.latestRunForRoutine(f.a.id, 'another-owner')).toBeUndefined();
   },
   listRoutines: f => f.m.listRoutines(),
+  hasRoutines: f => expect(f.m.hasRoutines()).toBe(true),
   listRuns: f => f.m.listRuns(),
   activeRunForBot: f => f.m.activeRunForBot("bot-a"),
   activeBotRunForBot: f => f.m.activeBotRunForBot("bot-a"),
@@ -177,6 +181,17 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   cardOpened: f => expect(f.m.cardOpened(f.thread, "card-1", "Approve the write")).toBe(true),
   cardClosed: f => { f.m.cardOpened(f.thread, "card-1", "Approve the write"); f.m.cardClosed(f.thread, "card-1"); },
   routineRunForThread: f => f.m.routineRunForThread(f.thread),
+  readyRun: f => expect(f.m.readyRun(f.thread)).toBe(false),
+  configureBrief: f => {
+    const brief = readyMade(f);
+    expect(f.m.configureBrief(brief.id, { topics: "weaving" }, [{ app: "gmail", accountId: "one" }])?.sources).toEqual([{ app: "gmail", accountId: "one" }]);
+  },
+  routineDesk: f => {
+    const brief = readyMade(f);
+    internals(f.m).routines.find(item => item.id === brief.id)!.desk = [{ id: "glaze", title: "Glaze", choice: "carry", since: f.clock.now, state: "waiting", from: [] }];
+    f.m.routineDesk(brief.id, { action: "save", choices: [{ id: "glaze", choice: "done" }] });
+    expect(f.m.routineDesk(brief.id, { action: "go" })?.items).toMatchObject([{ id: "glaze", state: "done" }]);
+  },
   // L5H 2.3: a run with no result marker has nothing owed, held or to clear (the unrouted base path)
   clearEventResult: f => expect(f.m.clearEventResult(f.running.id, "written")).toBe(false),
   eventResultsOwed: f => expect(f.m.eventResultsOwed()).toEqual([]),

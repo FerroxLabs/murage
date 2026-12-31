@@ -920,6 +920,41 @@
       "kind": "agent",
       "name": "stuck-words-reader",
       "account": "gpt-6.3-astra read-only, codex acct7"
+    },
+    {
+      "kind": "agent",
+      "name": "waitlimit-1029-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1029-waitlimit: the 1.0.29 usage limit and waiting message lines in eight languages; wrote none of the drafts; proposed the seven replacement texts that ship, then passed the corrected text"
+    },
+    {
+      "kind": "agent",
+      "name": "step-size-copy-reader",
+      "account": "Independent read-only review of the step size card, Edit message, chat help in eight languages and reviewer list."
+    },
+    {
+      "kind": "agent",
+      "name": "routine-cost-copy-reader",
+      "account": "Independent read-only review of the Today routine cost words in eight languages and the reviewer list"
+    },
+    {
+      "kind": "agent",
+      "name": "startconnect-copy-reader",
+      "account": "Independent review of the Ember first start screens by the connection card lane"
+    },
+    {
+      "kind": "agent",
+      "name": "startui-copy-reader",
+      "account": "Independent wording review of first connection cards by the first start screens lane"
+    },
+    {
+      "kind": "agent",
+      "name": "MAIN",
+      "account": "MurageMain"
+    },
+    {
+      "kind": "agent",
+      "name": "question-notice-copy-reader",
+      "account": "Independent read-only review of the two open-question notices in eight languages and the reviewer list"
     }
   ]
 }

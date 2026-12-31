@@ -24,12 +24,31 @@ export function BrowserActivityLogView({ botName, lines, timeZone }: { botName: 
 }
 
 export function BrowserActivityLog({ bot, bindingId }: { bot: Pick<Bot, "id" | "name">; bindingId?: string }) {
-  const [lines, setLines] = useState<ActivityLine[]>([]);
-  const url = `/api/bots/${encodeURIComponent(bot.id)}/browser-extension/activity${bindingId ? `?bindingId=${encodeURIComponent(bindingId)}` : ""}`;
+  const url = `/api/bots/${encodeURIComponent(bot.id)}/browser-extension/activity?limit=50${bindingId ? `&bindingId=${encodeURIComponent(bindingId)}` : ""}`;
+  return <ActivityPages key={url} url={url} botName={bot.name} />;
+}
+
+function ActivityPages({ url, botName }: { url: string; botName: string }) {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [page, setPage] = useState<{ activity: ActivityLine[]; nextCursor?: string; before?: string }>({ activity: [] });
+  const before = cursors.at(-1);
   useEffect(() => {
-    let alive = true; let timer: ReturnType<typeof setTimeout>;
-    const refresh = async () => { try { const result = await api(url); if (alive && Array.isArray(result.activity)) setLines(result.activity.slice(-50).reverse()); } catch { /* keep the last list */ } finally { if (alive) timer = setTimeout(refresh, 5000); } };
-    void refresh(); return () => { alive = false; clearTimeout(timer); };
-  }, [url]);
-  return <BrowserActivityLogView botName={bot.name} lines={lines} />;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const result = await api(before ? `${url}&before=${encodeURIComponent(before)}` : url);
+        if (alive && Array.isArray(result.activity)) setPage({ before, activity: result.activity.slice(-50).reverse(), nextCursor: result.nextCursor });
+      } catch { /* keep the last list */ }
+      finally { if (alive) timer = setTimeout(refresh, 5000); }
+    };
+    void refresh();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [url, before]);
+  const next = page.before === before ? page.nextCursor : undefined;
+  return <>
+    <BrowserActivityLogView botName={botName} lines={page.activity} />
+    {before && <button type="button" className="min-h-11 px-3 text-sm" onClick={() => setCursors(cursors.slice(0, -1))}>{t("memorySettings.previousPage")}</button>}
+    {next && <button type="button" className="min-h-11 px-3 text-sm" onClick={() => setCursors([...cursors, next])}>{t("memorySettings.nextPage")}</button>}
+  </>;
 }

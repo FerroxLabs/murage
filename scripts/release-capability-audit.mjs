@@ -193,7 +193,7 @@ export function auditReleaseCapabilities(root, overrides = new Map(), files = tr
         const expected = [
           {uses:RELEASE_ACTIONS[0],with:{ref, 'persist-credentials':false}},
           {uses:RELEASE_ACTIONS[1],with:{'node-version':24,'package-manager-cache':false}},
-          {run:`node scripts/${prep ? 'release-preparation' : 'cla-record'}.mjs`,env:{GH_TOKEN:'${{ github.token }}',...(prep ? {VERSION:'${{ needs.prepare.outputs.version }}',SHA:'${{ needs.prepare.outputs.sha }}'} : {})}},
+          {run:`node scripts/${prep ? 'release-preparation' : 'cla-record'}.mjs`,env:{GH_TOKEN:'${{ github.token }}',...(prep ? {VERSION:'${{ needs.prepare.outputs.version }}',SHA:'${{ needs.prepare.outputs.sha }}',CLAUDE_VERSION:'${{ needs.prepare.outputs.claude }}'} : {})}},
         ];
         if (JSON.stringify(job.steps) !== JSON.stringify(expected)) fail(file, `jobs.${id}.steps`, 'administrative steps must match the reviewed fixed commands, setup and inputs');
         if (prep && JSON.stringify(job.needs) !== JSON.stringify(['prepare'])) fail(file, `jobs.${id}.needs`, 'preparation must pass its prerequisite first');

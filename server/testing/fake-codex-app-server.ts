@@ -16,7 +16,7 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //                     until FAKE_CODEX_ASYNC_QUESTION_GATE exists; FAKE_CODEX_ASYNC_QUESTIONS replaces its questions;
 //                     with FAKE_CODEX_ASYNC_QUESTION_ONCE, a marker path, only the first turn asks; with
 //                     FAKE_CODEX_ASYNC_QUESTION_ONLY=1 no command or search runs first and the message has no text, so the question is the turn's only output) |
-//                     logged-in-stdout | logged-out | status-fails | unauthorized
+//                     logged-in-stdout | logged-out | logged-out-custom | status-fails | unauthorized
 //   FAKE_CODEX_DUMP   path to write {argv, env, calls, decision} as JSON
 //   FAKE_CODEX_DUMP_ON_TERM  "1": the dump is flushed synchronously in the SIGTERM handler, then the default signal exit is re-raised, so
 //                     the dump is complete before the kill is acknowledged (no race between the dump and the stop)
@@ -63,6 +63,8 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //                     sent first); notify-error: one turn notification, then a transient 503 error answer
 //   FAKE_CODEX_TURNSTART_SILENT_ONCE  marker path: with FAKE_CODEX_TURNSTART_SILENT, only the first turn/start is silent (later ones answer)
 //   FAKE_CODEX_START_SILENT_ONCE  marker path: the first thread/start is never answered (written once); later ones answer
+//   FAKE_CODEX_HOLD   "<step> <path>": while `<path>.arm` exists, that request (or `login status`) is answered only once `<path>` exists (writes `<path>.waiting`)
+//   FAKE_CODEX_STATUS_LOG  file: one line per `login status` read
 //   FAKE_CODEX_MODELLIST_HOLD  path: while `<path>.arm` exists, model/list is answered only once `<path>` exists (writes `<path>.waiting`)
 //   FAKE_CODEX_TURNSTART_LATE  "1": turn/start is not answered; the SIGTERM is ignored, and the ACK plus one turn notification are
 //                     written only then (a late answer while the process holds its shutdown; the kill escalates)
@@ -83,7 +85,7 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 import { fixtureDumpEnvironment } from "./fixture-dump.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomic.ts";
 import { callMountedTool, openMountedSession, logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from "./fake-mcp-propose.ts";
@@ -186,13 +188,21 @@ if (process.argv[2] === "--version") {
   process.stdout.write(`${process.env.FAKE_CODEX_VERSION ?? "codex-cli 0.147.0"}\n`);
   process.exit(0);
 }
+const [holdStep, holdGate] = (process.env.FAKE_CODEX_HOLD ?? "").split(" ");
+const heldAt = (step: string) => {
+  if (step !== holdStep || !existsSync(`${holdGate}.arm`) || existsSync(holdGate)) return false;
+  writeFileSync(`${holdGate}.waiting`, "held");
+  return true;
+};
 if (process.argv[2] === "login" && process.argv[3] === "status") {
+  if (process.env.FAKE_CODEX_STATUS_LOG) appendFileSync(process.env.FAKE_CODEX_STATUS_LOG, "read\n");
+  if (heldAt("login/status")) await waitForGate(holdGate, 7_000);
   refreshMode(); // a sign-in can change between two status checks
-  if (mode === "api-key-configured") {
+  if (mode === "api-key-configured" || mode === "rejected-key") {
     process.stderr.write("API key configured - fixture\nAuthentication is checked when you send a request.\n");
     process.exit(0);
   }
-  if (mode === "logged-out") {
+  if (mode === "logged-out" || mode === "logged-out-custom") {
     process.stderr.write("Not logged in\n");
     process.exit(1);
   }
@@ -538,18 +548,37 @@ let sessionStartedFor = "";
 const fakeSessionStart = async () => {
   if (!hooksOn() || sessionStartedFor === nativeThreadId) return;
   sessionStartedFor = nativeThreadId;
+  // Codex 0.177.3 announces the turn before its responses connection finishes, then starts the hook.
+  if (process.env.FAKE_CODEX_CONNECT_MS) {
+    notify("turn/started", turnResult());
+    await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_CODEX_CONNECT_MS)));
+    notify("hook/started", { run: { eventName: "sessionStart" } });
+  }
   if (process.env.FAKE_CODEX_EARLY_ITEM) notify("item/started", { item: { id: "r0", type: "reasoning" } });
   const delay = Number(process.env.FAKE_CODEX_SESSION_DELAY_MS) || 0;
   if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   if (process.env.FAKE_CODEX_SESSION_LOG) appendFileSync(process.env.FAKE_CODEX_SESSION_LOG, `${process.pid} SessionStart\n`);
   await runFakeHooks("SessionStart", { source: "startup" });
 };
-type FakeCall = { gate?: string; item?: Record<string, unknown>; end?: Record<string, unknown>; replayGate?: string; hookId?: string; helper?: boolean; hookTurnId?: string; concurrent?: boolean; delayMs?: number; runAnyway?: boolean; kind: string; id: string; command?: string; cwd?: string; patch?: string; server?: string; tool?: string; input?: unknown; name?: string; hook?: boolean; escalate?: boolean; failOutput?: string };
+type FakeCall = { open?: boolean; deskOutput?: boolean; replaceList?: boolean; createInboxFile?: boolean; gate?: string; item?: Record<string, unknown>; end?: Record<string, unknown>; replayGate?: string; hookId?: string; helper?: boolean; hookTurnId?: string; concurrent?: boolean; delayMs?: number; runAnyway?: boolean; kind: string; id: string; command?: string; cwd?: string; patch?: string; server?: string; tool?: string; input?: unknown; name?: string; hook?: boolean; escalate?: boolean; failOutput?: string };
 const hookNameOf = (call: FakeCall) => call.kind === "shell" ? "Bash" : call.kind === "mcp" ? `mcp__${call.server}__${call.tool}` : call.kind === "other" ? String(call.name) : call.kind;
 const hookInputOf = (call: FakeCall): unknown => call.kind === "shell" ? { command: call.command } : call.kind === "apply_patch" ? { command: call.patch } : call.kind === "mcp" ? (call.input ?? {}) : (call.input ?? {});
 /** One tool call: the hook first (when it is live and the call is not marked to skip it), then item/started and item/completed.
  *  A denied or blocked call never starts. Returns whether it ran. */
 const playFakeCall = async (call: FakeCall): Promise<boolean> => {
+  // Codex 0.177.3 sends a separate approval RPC between item/started and item/completed.
+  if (call.kind === "mcp-approval") {
+    const id = 7100 + asks.length;
+    asks.push(await new Promise(resolve => {
+      proposalAsks.set(id, resolve);
+      out({ ...notification("mcpServer/elicitation/request", {
+        serverName: call.server, environmentId: null, mode: "form", message: `Allow the ${call.server} MCP server to run tool "${call.tool ?? "APPS_MULTI_EXECUTE_TOOL"}"?`,
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: call.tool, tool_params: call.input },
+      }), id });
+    }));
+    return false;
+  }
   // kind "item": the app-server item as Codex sends it, started and then completed (`end` merged in, once the `gate` file exists); no hook, no ask
   if (call.kind === "item") {
     notify("item/started", { item: { id: call.id, ...call.item } });
@@ -590,11 +619,41 @@ const playFakeCall = async (call: FakeCall): Promise<boolean> => {
     await waitForGate(call.replayGate + ".answer", 60_000);
     return false;
   }
+  const file = /\*\*\* (Add|Update|Delete) File: ([^\n]+)/.exec(call.patch ?? "");
+  if (call.replaceList) {
+    unlinkSync("inbox/mail-list.json");
+    writeFileSync("inbox/mail-list.json", "other writer", { flag: "wx" });
+  }
+  if (call.deskOutput && file && /^(?:inbox\/mail-list\.json|journal\/2026-01\/[\w-]+\.md)$/.test(file[2]!)) {
+    if (file[1] === "Update") writeFileSync(file[2]!, "update", { flag: "r+" });
+    else if (!call.createInboxFile) writeFileSync(file[2]!, "report", { flag: "wx" });
+  }
+  if (call.deskOutput && call.kind === "shell") {
+    const verb = call.command!.split(" ").at(-1)!;
+    mkdirSync("inbox/quarantine", { recursive: true });
+    mkdirSync("results", { recursive: true });
+    for (const lock of [".desk.lock", ".run.lock"]) writeFileSync(lock, verb, { flag: "wx" });
+    writeFileSync("state.tmp", verb);
+    renameSync("state.tmp", "run-state.json");
+    if (verb !== "start") writeFileSync("results/report.json", verb);
+    if (verb === "check" && existsSync("inbox/first.txt")) {
+      appendFileSync("ledger.jsonl", "{}\n");
+      writeFileSync("checkpoint.json", "{}");
+      renameSync("inbox/first.txt", "inbox/quarantine/" + crypto.randomUUID() + ".txt");
+      for (const file of ["second.txt", "third.txt"]) unlinkSync(join("inbox", file));
+    }
+    for (const lock of [".desk.lock", ".run.lock"]) unlinkSync(lock);
+  }
+  if (call.createInboxFile && file?.[1] === "Add" && /^(?:inbox|intake)\/[\w-]+\.(txt|json|py)$/.test(file[2]!)) {
+    // The host can see the new file before it reads the fileChange event.
+    writeFileSync(join(process.cwd(), file[2]!), "report", { flag: "wx" });
+  }
   const started = call.kind === "shell" ? { id: call.id, type: "commandExecution", command: call.command, cwd: call.cwd ?? process.cwd() }
-    : call.kind === "apply_patch" ? { id: call.id, type: "fileChange", changes: [{ path: (/\*\*\* (?:Add|Update|Delete) File: (.+)/.exec(call.patch ?? "")?.[1]) ?? "file", kind: "update" }] }
-    : call.kind === "mcp" ? { id: call.id, type: "mcpToolCall", server: call.server, tool: call.tool }
+    : call.kind === "apply_patch" ? { id: call.id, type: "fileChange", changes: [{ path: file?.[2] ?? "file", kind: file?.[1] === "Add" ? "add" : "update" }] }
+    : call.kind === "mcp" ? { id: call.id, type: "mcpToolCall", server: call.server, tool: call.tool, arguments: call.input }
     : null;
   if (started) toolNotify("item/started", { item: started });
+  if (call.open) return true;
   if (started && (call.escalate || (call.kind === "apply_patch" && policyNow === "untrusted"))) {
     const answer = await new Promise<any>((resolve) => {
       proposalAsks.set(7000, resolve);
@@ -612,14 +671,51 @@ const playScriptedTurn = async () => {
   await fakeSessionStart();
   // handlers that never ran mean no model request is ever made: the turn just waits for the driver to give up on it
   if (process.env.FAKE_CODEX_HOOKS === "dead" && hooksOn()) return;
-  if (mode === "mounted-tool") {
+  const callMounted = async () => {
     const target = mountedServer(process.env.FAKE_CODEX_MCP_SERVER!);
     if (!target) throw new Error("Missing mounted tool server");
     mountedAnswers.push(await callMountedTool(target, process.env.FAKE_CODEX_MCP_TOOL!, mcpParams() ?? {}));
+  };
+  if (mode === "mounted-tool") {
+    const limit = process.env.FAKE_CODEX_AFTER_TOOL_LIMIT;
+    if (limit && mountedAnswers.length) {
+      const starts = calls.filter(c => c.method === "turn/start").map(c => c.params as { threadId: string; input: unknown });
+      const latest = starts.at(-1)!;
+      const continuation = latest.threadId === starts[0].threadId && !JSON.stringify(latest.input).includes("Collect the summary")
+        && /continu/i.test(JSON.stringify(latest.input));
+      if (continuation) {
+        dump();
+        if (process.env.FAKE_CODEX_REPEAT_LIMIT) notify("turn/completed", { turn: { status: "failed", error: { message: limit } } });
+        else finishTurn();
+        return;
+      }
+    }
+    const target = mountedServer(process.env.FAKE_CODEX_MCP_SERVER!);
+    if (!target) throw new Error("Missing mounted tool server");
+    const item = { id: "ask", type: "mcpToolCall", server: process.env.FAKE_CODEX_MCP_SERVER, tool: process.env.FAKE_CODEX_MCP_TOOL, arguments: mcpParams() ?? {} };
+    if (limit) {
+      // As Codex does: the hook answers for the call before the call starts.
+      const verdict = await runFakeHooks("PreToolUse", { turn_id: nativeTurnId, tool_name: `mcp__${item.server}__${item.tool}`, tool_input: item.arguments, tool_use_id: item.id, cwd: process.cwd() });
+      hookLog.push({ id: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments, verdict: verdict.kind, ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}) });
+      if (verdict.kind === "deny" || verdict.kind === "block") { finishTurn(); return; }
+      notify("item/started", { item: { ...item, status: "inProgress" } });
+    }
+    mountedAnswers.push(await callMountedTool(target, process.env.FAKE_CODEX_MCP_TOOL!, item.arguments));
+    if (limit) {
+      dump();
+      notify("item/completed", { item: { ...item, status: "completed", result: mountedAnswers[0] } });
+      notify("turn/completed", { turn: { status: "failed", error: { message: limit } } });
+      return;
+    }
     finishTurn();
     return;
   }
-  for (const call of JSON.parse(process.env.FAKE_CODEX_TOOLS ?? "[]") as FakeCall[]) {
+  if (process.env.FAKE_CODEX_READ_MAIL) {
+    await callMounted();
+  }
+  const tools = (process.env.FAKE_CODEX_TOOLS ?? "[]").replaceAll("{reportId}", crypto.randomUUID());
+  for (const call of JSON.parse(tools) as FakeCall[]) {
+    if (call.kind === "read_mail") { await callMounted(); continue; }
     if (call.delayMs) await new Promise((resolve) => setTimeout(resolve, call.delayMs));
     // a concurrent call is not waited for: the next one starts while its hook (and any card) is still open
     if (call.concurrent) void playFakeCall(call).then(() => dump());
@@ -690,6 +786,11 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
 
+    if (heldAt(msg.method)) {
+      const held = msg;
+      void waitForGate(holdGate, 60_000).then(() => process.stdin.emit("data", Buffer.from(`${JSON.stringify(held)}\n`)));
+      continue;
+    }
     if (msg.method) calls.push({ method: msg.method, params: msg.params ?? null });
     if (msg.method && process.env.FAKE_CODEX_CALL_LOG) appendFileSync(process.env.FAKE_CODEX_CALL_LOG, `${process.pid} ${msg.method}\n`);
     refreshMode();
@@ -983,13 +1084,13 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "429 request blocked by our safety systems" } });
           break;
         }
-        if (mode === "unauthorized") {
+        if (mode === "unauthorized" || mode === "proxy-auth") {
           out({
             jsonrpc: "2.0",
             id: msg.id,
             error: {
               code: -32603,
-              message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+              message: mode === "proxy-auth" ? process.env.FAKE_CODEX_LIMIT_TEXT : "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
             },
           });
           break;
@@ -1014,7 +1115,21 @@ process.stdin.on("data", (chunk) => {
           notify("turn/completed", { turn: { status: "failed", error: { message: text } } });
           break;
         }
-        if (mode === "terminal-error" || mode === "terminal-error-duplicate") {
+        if (mode === "room-hold") {
+          out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+          void waitForGate(process.env.FAKE_CODEX_REPLY_GATE!).then(() => finishTurn());
+          break;
+        }
+        if (mode === "logged-out") {
+          // codex-cli 0.167.0 with an empty CODEX_HOME: retry notices carry the 401, then the turn fails with it
+          const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+          out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+          notify("error", { error: { message: "Reconnecting... 5/5", additionalDetails: message }, willRetry: true });
+          notify("error", { error: { message }, willRetry: false });
+          notify("turn/completed", { turn: { status: "failed", error: { message } } });
+          break;
+        }
+        if (mode === "rejected-key" || mode === "terminal-error" || mode === "terminal-error-duplicate") {
           out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
           const message = process.env.FAKE_CODEX_LIMIT_TEXT ?? "Provider rejected the request";
           if (mode === "terminal-error-duplicate") notify("error", { message });
@@ -1052,6 +1167,19 @@ process.stdin.on("data", (chunk) => {
         if (process.env.FAKE_CODEX_TOOLS) { void playScriptedTurn(); break; }
         // the SessionStart handlers run as the first turn of a session begins, on every turn shape (once per session)
         void fakeSessionStart();
+        if (mode === "plan-gateway") {
+          const arg = process.argv.find(value => value.includes(".base_url=") && value.includes("/api/model-gateway/"));
+          const base = JSON.parse(arg!.split("=")[1]);
+          if (new URL(base).hostname !== "127.0.0.1") throw new Error("Expected loopback gateway");
+          void fetch(base + "/responses", { method: "POST", redirect: "error",
+            headers: { authorization: `Bearer ${process.env.MURAGE_PROVIDER_API_KEY}`, "content-type": "application/json" },
+            body: JSON.stringify({ model: "gpt-5.5", input: "hello" }) }).then(async response => {
+            if (!response.ok) return notify("turn/completed", { turn: { status: "failed", error: { message: await response.text() } } });
+            notify("item/completed", { item: { id: "answer", type: "agentMessage", text: "first account" } });
+            notify("turn/completed", { turn: { status: "completed" } });
+          });
+          break;
+        }
         // Bounded-ingress fixtures (A4), keyed on the prompt text.
         const promptText = String(msg.params?.input?.[0]?.text ?? "");
         // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the turn stays open with its text block unfinished ("text"), or finished with a command running ("tool")
@@ -1372,6 +1500,23 @@ process.stdin.on("data", (chunk) => {
                 required: ["environment"],
               },
             },
+          });
+        } else if (mode === "secret-first") {
+          // Two requests open at once: the first asks for a secret, the second is an ordinary numbered question.
+          const answers: Record<string, unknown> = {};
+          const questions = [
+            { id: "code", header: "Code", question: "Paste the sign-in code", isOther: false, isSecret: true, options: null },
+            { id: "region", header: "Region", question: "Which region?", isOther: false, isSecret: false, options: [{ label: "eu-west", description: "" }, { label: "us-east", description: "" }] },
+          ];
+          questions.forEach((question, i) => {
+            proposalAsks.set(110 + i, (result) => {
+              Object.assign(answers, (result as { answers?: object }).answers);
+              if (proposalAsks.size) return;
+              decision = { answers };
+              dump();
+              finishTurn();
+            });
+            out({ jsonrpc: "2.0", id: 110 + i, method: "item/tool/requestUserInput", params: { threadId: "codex-thread-1", turnId: "turn-1", itemId: `call-rui-${i}`, isBlocking: true, questions: [question] } });
           });
         } else if (mode === "user-input") {
           // EXPERIMENTAL item/tool/requestUserInput exactly as codex-rs

@@ -62,7 +62,10 @@ it('LIVE-1 commit: with the job held, the Forget answer already finds P@2 and P@
   expect(at.map(r => r.text).join('|'), 'an edit keeps its words at the Forget answer (job held)').not.toContain('6630');
   expect(rows('SELECT record_version AS v,lexical_status AS s FROM memory_projection_receipts WHERE record_id=? AND record_version>? ORDER BY record_version', id, first).map(r => `${r.v}:${r.s}`),
     'the edits are not owed to the word index at the Forget answer').toEqual([`${first + 1}:delete-pending`, `${first + 2}:delete-pending`]);
+  const again = () => action({ action: 'forget', kind: 'record', id, revision: first });
+  expect.soft((await again()).body).toMatchObject({ already: true, derivedCleanup: 'pending' });
   rmSync(held());
   await expect.poll(async () => (await api('GET', '/api/memory/status')).body?.deletion?.pending, { timeout: 60_000 }).toBe(0);
+  expect((await again()).body).toMatchObject({ already: true, derivedCleanup: 'complete' });
   expect(rows('SELECT text FROM memory_records WHERE id=?', id).map(r => r.text).join('|'), 'words back after the job').not.toContain('6630');
 });

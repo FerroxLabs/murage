@@ -1,3 +1,4 @@
+import { classifyFluxRefusal, isFluxCheckReason } from "../../shared/flux-refusal.ts";
 import { BOT_FIELDS, FLUX_FIELDS } from "../spend-gate.ts";
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 
@@ -25,6 +26,11 @@ function project(value: unknown): unknown {
   return result;
 }
 
+export async function voice402(res: Response) {
+  const body = await read402Body(res);
+  return isFluxCheckReason(body) ? body : classifyFluxRefusal(402, body, res.headers.get("x-flux-hold-reason"));
+}
+
 /** Read a complete 402 within one monotonic deadline; cleanup never owns the outcome. */
 export async function read402Body(res: Response): Promise<unknown> {
   const until = performance.now() + 1000;
@@ -40,7 +46,10 @@ export async function read402Body(res: Response): Promise<unknown> {
       if (part === null || performance.now() >= until) return null;
       if (part.done) {
         const body: unknown = registerBusyloopPayloadSite("read", JSON.parse(text + decoder.decode()));
-        return performance.now() < until ? project(body) : null;
+        if (performance.now() >= until) return null;
+        const reason = classifyFluxRefusal(402, body, res.headers.get("x-flux-hold-reason"));
+        if (isFluxCheckReason(reason)) return reason;
+        return project(body);
       }
       bytes += part.value.byteLength;
       if (bytes > 16384) return null;

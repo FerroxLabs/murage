@@ -55,7 +55,7 @@ it("a direct delegation announces its delivered reply once, while room and ordin
     const deps = {
       routineRun: undefined, replacementOwnsThread: false, commandRefusal: undefined, event: { threadId: "worker-thread" }, turnStopped: () => false,
       reply: "Reply saved", routineReportThread: undefined, turnStartedAtMs: new Map(), notify,
-      buildNotification: () => ({ kind: "done" }), bot: peer, randomUUID: () => "delivery-1", engineLabelOf: () => "Fixture", filesTouchedSince: () => 0, askDevice: undefined,
+      buildNotification: () => ({ kind: "done" }), bot: peer, randomUUID: () => "delivery-1", engineLabelOf: () => "Fixture", filesTouchedSince: () => 0, askDevice: undefined, sender: undefined,
       delegationWatch: new Map(delegated ? [["worker-thread", { sourceThreadId: "source-thread", taskId: "task-1" }]] : []),
       store: { botByThread: () => directSource ? asker : undefined },
       askerWakes: { intends: (taskId: string) => pending && taskId === "task-1" },

@@ -335,6 +335,38 @@ describe("while a turn runs", () => {
     expect(await pages(bot.threadId)).toEqual(each(looked));
   }, 120_000);
 
+  it.each(["past the first scrub", "while the app was killed and started again"])("finishes removing old step names after a reader held the log %s", async (held) => {
+    const bot = await newBot("claude", "folder");
+    open(bot.instanceId, "end");
+    await send(bot);
+    await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
+    await kill();
+    const file = new DatabaseSync(db());
+    try {
+      // Keep old frames beyond the reach of a few ordinary startup writes.
+      file.exec("PRAGMA wal_autocheckpoint=0");
+      const update = file.prepare("UPDATE messages SET json=json_set(json,'$.tool.step.folder',?) WHERE thread_id=? AND json_type(json,'$.tool.step')='object'");
+      for (let i = 0; i < 128; i++) update.run(FOLDER + i, bot.threadId);
+      file.exec("DELETE FROM transcript_index_state WHERE name='step_names_gone'; BEGIN");
+      const names = "SELECT json_extract(json,'$.tool.step.folder') AS name FROM messages WHERE thread_id=? AND json_type(json,'$.tool.step')='object'";
+      expect(file.prepare(names).get(bot.threadId)?.name).toBe(FOLDER + 127);
+      await boot();
+      await expect.poll(() => {
+        const reader = new DatabaseSync(db(), { readOnly: true });
+        try { return reader.prepare("SELECT done FROM transcript_index_state WHERE name='step_names_gone'").get()?.done; }
+        finally { reader.close(); }
+      }, { timeout: 20_000 }).toBe(1);
+      const killed = held !== "past the first scrub";
+      if (killed) await kill();
+      else await new Promise(resolve => setTimeout(resolve, 6000));
+      expect(onDisk(FOLDER)).toBe(true);
+      file.exec("ROLLBACK");
+      expect(file.prepare(names).get(bot.threadId)?.name).toBeNull();
+      if (killed) await boot();
+    } finally { file.close(); }
+    await expect.poll(() => onDisk(FOLDER), { timeout: 20_000 }).toBe(false);
+  }, 120_000);
+
   it("a step whose own result shows that its name is a password: the server is killed before its end, then before the turn's end", async () => {
     const lists = async (bots: Bot[]) => Object.fromEntries(await Promise.all(bots.map(async (bot, i) => [ENGINES[i], await pages(bot.threadId)] as const)));
     const all = (rows: (engine: string) => object[]) => Object.fromEntries(ENGINES.map((engine) => [engine, each(rows(engine))]));

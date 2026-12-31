@@ -4,7 +4,7 @@ import { createInstallationRecoveryController } from "./installation-recovery-co
 import { readBackupIdentity } from "./backup-mode.mjs";
 
 const CHANNEL = "installation-recovery:action";
-export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog, baseDir, context, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, verifyEncrypted, retainedDestination, noteBackup, run, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics, onClosed }) {
+export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog, baseDir, context, restoreProfile, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, verifyEncrypted, retainedDestination, noteBackup, run, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics, onClosed }) {
   const page = path.join(baseDir, "recovery", "index.html");
   const pageUrl = pathToFileURL(page).href;
   const win = new BrowserWindow({
@@ -29,6 +29,7 @@ export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog,
     return result;
   });
   const controller = createInstallationRecoveryController({
+    ...restoreProfile?.(), dataDirectory: context.dataDirectory, verifyEncrypted,
     isTrustedSender: trusted, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, retainedDestination, noteBackup, run: runAndFollow, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics,
     confirmUpdate: async () => {
       const words=context.updateMessages;
@@ -73,6 +74,14 @@ export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog,
           message: "Make a recovery copy from the data on this computer?",
           detail: "Your current data: " + context.dataDirectory + "\n\nRecovery copy: " + destination + "\nRestored copy goes to: " + installation +
             "\n\nWindows asks once for administrator approval. Murage copies your data as it is right now without changing the original. Unfinished work may be missing. The copy is checked, then Murage restarts so you can review it. AI engines, schedules and memory stay off, and you connect apps again. Cancel changes nothing.",
+        });
+        return answer.response === 1;
+      }
+      if (action === "setup") {
+        const words = context.updateMessages;
+        const answer = await dialog.showMessageBox(win, { title: "Murage", type: "warning",
+          buttons: ["Cancel", words["restore-setup"]], defaultId: 0, cancelId: 0, noLink: true,
+          message: name, detail: words["restore-setup-detail"] + "\n\n" + context.dataDirectory,
         });
         return answer.response === 1;
       }

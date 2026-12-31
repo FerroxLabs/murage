@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Physical SDK streams, inert MSP peer; no vendor process or delete command.
+import { delimiter } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -79,7 +80,7 @@ it('H4: macOS power-refusal recovery preserves the exact per-turn spawn env', as
   const f = await fixture(true);
   expect(f.envs).toHaveLength(2);
   expect(f.envs[0].MURAGE_WIPE_GUARD).toBe('/fixture/guard');
-  expect(f.envs[0].PATH?.split(':')[0]).toBe('/fixture/shim');
+  expect(f.envs[0].PATH?.split(delimiter)[0]).toBe('/fixture/shim');
   expect(f.envs[1]).toEqual(f.envs[0]);
 });
 // q1024-gh52 (issue 52: Run pressed on a command card said "denied"). Owner: lane q1024-gh52. Real Muse driver wiring: the owner's Run lands

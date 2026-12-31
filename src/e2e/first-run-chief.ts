@@ -15,6 +15,11 @@
 // so the cards driven next are followed as they arrive.
 import { expect, type Page } from "@playwright/test";
 
+// More than one setup card can offer “Not now” at the same time.
+export function notNowBeside(app: Page, action: string) {
+  return app.getByRole("button", { name: action, exact: true }).locator("..").getByRole("button", { name: "Not now", exact: true });
+}
+
 export async function chiefHasSpoken(app: Page): Promise<void> {
   const question = app.getByText(/Tell me what to call you and I will get the rest ready/i);
   const log = app.getByTestId("chat-scroll");

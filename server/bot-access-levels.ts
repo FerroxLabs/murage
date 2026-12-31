@@ -162,7 +162,7 @@ export function accountToolkit(inventory: InventoryServices, accountId: string):
 
 // ---- 5.2 The explicit path for a limited levels bot.
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-const requestMeta = z.object({ progressToken: z.union([z.string().max(256), z.number().int().safe()]).optional() }).strict();
+export const connectedAppRequestMeta = z.object({ progressToken: z.union([z.string().max(256), z.number().int().safe()]).optional() }).strict();
 const EXECUTE_FIELDS = ["tools", "thought", "sync_response_to_workbench", "current_step", "current_step_metric", "session_id"];
 /** One row's verdict, in check order (5.2): app and account, admission, then the gate. */
 function assertLevelsRow(levels: Levels, inventory: InventoryServices, row: { tool_slug: string; account: string }): void {
@@ -188,7 +188,7 @@ export function assertLevelsCall(_bot: BotRecord, levels: Levels, input: unknown
   if (["initialize", "notifications/initialized", "initialized", "tools/list", "ping"].includes(String(message.method))) return;
   if (message.method !== "tools/call" || !object(message.params)) fail("This connected-app operation is not allowed by the owner's choices.");
   const params = message.params as Record<string, unknown>;
-  if (Object.keys(params).some((key) => !["name", "arguments", "_meta"].includes(key)) || params._meta !== undefined && !requestMeta.safeParse(params._meta).success) fail("Unsupported connected-app request fields.");
+  if (Object.keys(params).some((key) => !["name", "arguments", "_meta"].includes(key)) || params._meta !== undefined && !connectedAppRequestMeta.safeParse(params._meta).success) fail("Unsupported connected-app request fields.");
   // Collecting the outcome of this bot's own earlier action runs nothing new; its result is checked at delivery (6.4).
   if (isConnectedAppStatusTool(String(params.name ?? ""))) return;
   if (params.name !== "COMPOSIO_MULTI_EXECUTE_TOOL" || !object(params.arguments)) fail("This bot can only run the app operations its owner chose. Dynamic, workbench and connection tools are blocked.");

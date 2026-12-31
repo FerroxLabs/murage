@@ -8,7 +8,7 @@
 // It needs the 8dc61e57d1 tree (DOWNGRADE_1026_OLD_BUILD, a .downgrade-1026-old* directory inside this checkout so this checkout's
 // node_modules resolve, or extracted from git history) and FAILS without it, never skips.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { stepBackFiles } from "./testing/step-back-files.ts";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -21,6 +21,8 @@ import { fixture } from "./decision/fixture.ts";
 import { DatabaseSync } from "node:sqlite";
 import { forgottenLineKeys } from "./memory/line-keys.ts";
 import { heldLineKeys, keepLineForgetRequester } from "./memory/restore.ts";
+import { activateInstallation, reviewInstallation } from "./installation-activation.ts";
+import { writeFollowUp } from "./follow-up-store.ts";
 import { refusedSends, openRefusedSends, refusedSendsPath } from "./refused-sends.ts";
 import { armLockAfterCommit, LOCK_AFTER_COMMIT_SOURCE, lockAfterCommitLog, releaseLockAfterCommit } from "./testing/lock-after-commit.ts";
 import { ProducerApprovalQueue } from "./narrow-denials.ts";
@@ -61,11 +63,14 @@ afterAll(async () => {
 
 const PROMPT = () => join(root, "prompt.json");
 /** Starts `tree`'s server on the folder with that tree's own fake engine; `held`: the engine takes a prompt and never answers it. */
-async function boot(tree: string, { held = false, env = {}, script }: { held?: boolean; env?: Record<string, string>; script?: object[] } = {}): Promise<Server> {
+async function boot(tree: string, { held = false, env = {}, script, engines = {} }: { held?: boolean; env?: Record<string, string>; script?: object[]; engines?: Record<string, Record<string, string>> } = {}): Promise<Server> {
   rmSync(PROMPT(), { force: true });
   const file = join(data(), "config.json"), saved = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { defaultModel: { instanceId: "fixture", model: "fake-acp-model" } };
   writeFileSync(file, JSON.stringify({ ...saved, instances: { fixture: { driver: "fuigoAgent", config: { cli: join(tree, "server/testing/fake-acp-cli.ts"), fullAuto: false },
-    environment: { FAKE_ACP_VERSION: "1.0.62", FAKE_ACP_MCP_READY: "1", FAKE_ACP_PROMPT_DUMP: PROMPT(), ...(held ? { FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: join(root, "gate-never") } : script ? { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT: JSON.stringify(script) } : { FAKE_ACP_MODE: "happy" }) } } } }));
+    environment: { FAKE_ACP_VERSION: "1.0.62", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_PROMPT_DUMP: PROMPT(), ...(held ? { FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: join(root, "gate-never") } : script ? { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT: JSON.stringify(script) } : { FAKE_ACP_MODE: "happy" }) } },
+    // engines that take a second message into a running turn
+    ...Object.fromEntries(Object.entries(engines).map(([name, own]) => [name, { driver: "grokAgent", config: { cli: join(tree, "server/testing/fake-acp-cli.ts"), fullAuto: true },
+      environment: { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_INTERJECT: "fallback", FAKE_ACP_RPC_FULL_LOG: join(root, `${name}.rpc`), ...own } }])) } }));
   const port = await freePortBlock([0, 1]), base = `http://127.0.0.1:${port}`;
   let output = "";
   const child = spawn(process.execPath, ["--import", pathToFileURL(join(tree, "server/testing/fake-engine-server-preload.mjs")).href, join(tree, "server/index.ts")], {
@@ -138,11 +143,6 @@ function prepare() {
   expect({ status: ran.status, answer: ran.stdout.trim() }, `the step back to 1.0.26: ${ran.stderr.slice(0, 600)}`)
     .toEqual({ status: 0, answer: JSON.stringify({ ok: true, operation: "memory-step-back", memoryFormat: { from: 16, to: 16 } }) });
 }
-/** Every file of the folder with its hash; the lease the command takes and gives back is not data. Windows: the server was ended with its log open,
- * so the command's own close folds that log into messages.db there, and those files are not compared. */
-const bytes = () => Object.fromEntries((readdirSync(data(), { recursive: true, withFileTypes: true })).filter(entry => entry.isFile() && !/lease/.test(entry.name) && !(process.platform === "win32" && entry.name.startsWith("messages.db")))
-  .map(entry => join(entry.parentPath, entry.name)).sort().map(file => [relative(data(), file), createHash("sha256").update(readFileSync(file)).digest("hex")]));
-
 it("H100 1.0.26: a folder this version wrote is left as it is, 1.0.26 answers a message and takes a Forget on it, and this version opens it again with nothing lost and nothing back", async () => {
   const old = oldTree(); folder();
   let s = await boot(NEW_TREE);
@@ -150,9 +150,9 @@ it("H100 1.0.26: a folder this version wrote is left as it is, 1.0.26 answers a 
   await talk(s, bot, "before the step back");
   const before = ids(await messages(s, bot));
   await stop(s);
-  const was = bytes();
+  const expected = stepBackFiles(data(), true);
   prepare();
-  expect(bytes(), "the step back rewrites nothing 1.0.26 can read").toEqual(was);
+  expect(stepBackFiles(data()), "the step back rewrites nothing 1.0.26 can read").toEqual(expected);
 
   s = await boot(old);
   expect(ids(await messages(s, bot)), "1.0.26 shows the chat").toEqual(expect.arrayContaining(before));
@@ -226,6 +226,51 @@ it("H100 1.0.26: a Forget killed right after its commit is finished by the step 
   await stop(s);
 }, 600_000);
 
+it("H100 1.0.26: a Forget during a turn whose server was killed: what that turn's engine writes after the step back is taken out by 1.0.26", async () => {
+  const old = oldTree(); folder();
+  let s = await boot(NEW_TREE);
+  const { bot, facts } = await write(s);
+  await talk(s, bot, "before the long job");
+  await stop(s);
+  s = await boot(NEW_TREE, { held: true });
+  await must(s, "POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "a long job" });
+  await until("the engine takes the message", s, async () => existsSync(PROMPT()) && readFileSync(PROMPT(), "utf8").includes("a long job"));
+  await memory(s, { action: "forget", kind: "record", id: facts.cut });
+  const kept = () => { const db = new DatabaseSync(join(data(), "messages.db"), { readOnly: true }); try { return db.prepare("SELECT name FROM transcript_index_state WHERE name GLOB 'forget_kept_1026:*'").all().length; } finally { db.close(); } };
+  expect({ kept: kept() > 0, notebook: notebook(bot).includes("juniper") }, "setup: the running turn owes a pass").toEqual({ kept: true, notebook: false });
+  await waitForExit(s.child, { signal: "SIGKILL" });
+  prepare();
+  const file = join(data(), "workspaces", bot.id, "MEMORY.md");
+  writeFileSync(file, `${readFileSync(file, "utf8")}- ${CUT}\n`);
+  s = await boot(old);
+  const text = notebook(bot);
+  await stop(s);
+  expect({ kept: text.includes(KEPT), cut: text.includes("juniper") }).toEqual({ kept: true, cut: false });
+}, 600_000);
+
+it("H100 1.0.26: a line that begins with a long number is forgotten during a turn, the owner then saves one that differs only by its number, the server is killed: 1.0.26 keeps the owner's line", async () => {
+  const old = oldTree(); folder();
+  let s = await boot(NEW_TREE);
+  const { bot } = await write(s);
+  const id = await remember(s, "gate-number", "60418. Gate code");
+  await talk(s, bot, "before the long job");
+  await stop(s);
+  s = await boot(NEW_TREE, { held: true });
+  await must(s, "POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "a long job" });
+  await until("the engine takes the message", s, async () => existsSync(PROMPT()) && readFileSync(PROMPT(), "utf8").includes("a long job"));
+  await memory(s, { action: "forget", kind: "record", id });
+  expect(inDatabase(db => db.prepare("SELECT name FROM transcript_index_state WHERE name GLOB 'forget_kept_1026:*'").all().length), "setup: the running turn owes a pass").toBeGreaterThan(0);
+  const read = await must(s, "GET", `/api/bots/${bot.id}/memory`);
+  await must(s, "PUT", `/api/bots/${bot.id}/memory`, { text: `${notebook(bot)}93752. Gate code\n`, baseRevision: read.revision });
+  expect(notebook(bot), "setup: the owner's line is saved").toContain("93752. Gate code");
+  await waitForExit(s.child, { signal: "SIGKILL" });
+  prepare();
+  s = await boot(old);
+  const text = notebook(bot);
+  await stop(s);
+  expect({ kept: text.includes(KEPT), owner: text.includes("93752. Gate code") }).toEqual({ kept: true, owner: true });
+}, 600_000);
+
 it("H100 1.0.26: a message still queued at the step back is there once on 1.0.26 and once back here", async () => {
   const old = oldTree(); folder();
   let s = await boot(NEW_TREE, { held: true });
@@ -240,9 +285,9 @@ it("H100 1.0.26: a message still queued at the step back is there once on 1.0.26
   };
   expect((await places(s))("the queued line"), "setup: queued, not sent").toEqual({ queued: 1, sent: 0 });
   await stop(s);
-  const was = bytes();
+  const expected = stepBackFiles(data(), true);
   prepare();
-  expect(bytes(), "the step back leaves the queue as it is").toEqual(was);
+  expect(stepBackFiles(data()), "the step back leaves the queue as it is").toEqual(expected);
 
   const seen: Array<{ queued: number; sent: number }> = [];
   for (const [name, tree] of [["1.0.26", old], ["this version", NEW_TREE]] as const) {
@@ -326,6 +371,108 @@ it("H100 1.0.26: a room message killed right after it was taken out of its queue
 }, 600_000);
 
 const inDatabase = <T>(work: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(join(data(), "messages.db")); try { return work(db); } finally { db.close(); } };
+/** What this version keeps of second messages (follow-up-store.ts). */
+const followUpRecords = (db: DatabaseSync) => db.prepare("SELECT name FROM transcript_index_state WHERE name LIKE 'follow_up_1029:%' ORDER BY name").all().map(row => JSON.parse(String(row.name).split("\n")[1]!) as { state: string });
+const archiveCommand = (tree: string, ...args: string[]) => {
+  const ran = spawnSync(process.execPath, [join(tree, "scripts/installation-recovery.ts"), ...args], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, NODE_ENV: "test" }, timeout: 120_000 });
+  expect(ran.status, `${args[0]}: ${ran.stderr.slice(0, 800)}`).toBe(0);
+  return JSON.parse(ran.stdout);
+};
+it("H100 1.0.26: a second message sent while the bot was working is held once there, as Not sent or as one that may not have reached the bot; 1.0.26 sends neither, and stepping forward again brings neither back", async () => {
+  const old = oldTree(); folder();
+  const seam = join(root, "seam.mjs"), gate = join(root, "gate-second");
+  writeFileSync(seam, LOCK_AFTER_COMMIT_SOURCE.replaceAll("process.env.MURAGE_DATA_DIR", JSON.stringify(data())));
+  // both turns run; `ends` fails once its gate opens, `runs` never ends
+  const engines = { ends: { FAKE_ACP_MODE: "gated-result:error", FAKE_ACP_PROMPT_GATE: gate, FAKE_ACP_INTERJECT: "late-error", FAKE_ACP_LATE_ECHO_MS: "13000" }, runs: { FAKE_ACP_MODE: "gated-result:error", FAKE_ACP_PROMPT_GATE: join(root, "gate-never") } };
+  const calm = { ends: { FAKE_ACP_MODE: "happy" }, runs: { FAKE_ACP_MODE: "happy" } };
+  let s = await boot(NEW_TREE, { engines, env: { NODE_OPTIONS: `--import ${pathToFileURL(seam).href}`, MURAGE_FUIGO_FALLBACK_GRACE_MS: "500" } });
+  const asked = (engine: string, text: string) => (existsSync(join(root, `${engine}.rpc`)) ? readFileSync(join(root, `${engine}.rpc`), "utf8") : "").split("\n").filter(line => line.includes('"session/prompt"') && line.includes(text)).length;
+  const words = { ends: "the second line that waits", runs: "the second line nobody can say" } as const, chats = {} as Record<keyof typeof words, Bot>;
+  for (const engine of ["runs", "ends"] as const) {
+    await until(`${engine} has a version`, s, async () => (await must(s, "GET", "/api/instances?fresh=1")).instances.find((one: any) => one.instanceId === engine)?.snapshot?.version);
+    const bot = chats[engine] = (await must(s, "POST", "/api/bots", { name: `Gate ${engine}`, modelSelection: { instanceId: engine, model: "fake-acp-model" } })).bot as Bot;
+    await must(s, "PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+    await must(s, "POST", `/api/bots/${bot.id}/messages`, { text: "a long job", sendId: `gate-long-job-${engine}` });
+    await until(`${engine} has the first message`, s, async () => existsSync(join(root, `${engine}.rpc`)) && readFileSync(join(root, `${engine}.rpc`), "utf8").split("\n").some(line => line.includes('"session/prompt"') && line.includes("a long job")));
+    expect((await must(s, "POST", `/api/bots/${bot.id}/messages`, { text: words[engine], sendId: `gate-second-${engine}` })).steered, "setup: it went into the running turn").toBe(true);
+  }
+  // killed right after the message is back in line, before the next turn takes it
+  armLockAfterCommit(data(), "SET status='queued', dispatched=0, existing_message_id=COALESCE", -1, "gate-second");
+  await new Promise(r => setTimeout(r, 200));
+  await waitForExit(s.child, { graceMs: 60_000 });
+  expect(lockAfterCommitLog(data()), "setup: killed there").toEqual(["killed gate-second"]);
+  rmSync(join(data(), "lock-after-commit.json"), { force: true });
+  const rows = () => inDatabase(db => ({ records: followUpRecords(db), sends: db.prepare("SELECT * FROM owner_sends ORDER BY seq").all(), lines: db.prepare("SELECT * FROM messages ORDER BY rowid").all(), receipts: db.prepare("SELECT * FROM send_attempts ORDER BY 1").all() }));
+  expect(rows().records.map(record => record.state).sort(), "setup: one waits, one is open").toEqual(["open", "ready"]);
+  const archive = join(root, "unfinished.zip");
+  const sha = archiveCommand(NEW_TREE, "backup", "--data-dir", data(), "--output", archive).sha256 as string;
+  // the change cannot be saved, as on a full disk: the step back stops and nothing is changed
+  inDatabase(db => db.exec("CREATE TRIGGER gate_full BEFORE UPDATE ON owner_sends WHEN NEW.status='refused' BEGIN SELECT RAISE(ROLLBACK,'database or disk is full'); END"));
+  const was = JSON.stringify(rows());
+  const failed = spawnSync(process.execPath, [join(NEW_TREE, "scripts/installation-recovery.ts"), "memory-downgrade", "--data-dir", data(), "--to", "16"], { cwd: NEW_TREE, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, NODE_ENV: "test" }, timeout: 120_000 });
+  expect({ status: failed.status, code: /"error":"(\w+)"/.exec(failed.stderr)?.[1], same: JSON.stringify(rows()) === was }, `the step back stops: ${failed.stderr.slice(0, 600)}`).toEqual({ status: 1, code: "STEP_BACK_NOT_SENT", same: true });
+  inDatabase(db => db.exec("DROP TRIGGER gate_full"));
+  prepare();
+  expect(rows().records, "this version's record of it is gone").toEqual([]);
+  /** What the owner sees of each second message, and how often an engine was given it as a turn. */
+  const has = async () => {
+    const pending = (await must(s, "GET", "/api/bots?view=sidebar")).pendingSends ?? {};
+    return Object.fromEntries(await Promise.all((["ends", "runs"] as const).map(async engine => [engine, { asked: asked(engine, words[engine]), unsure: (await messages(s, chats[engine])).filter(m => m.text === words[engine]).map(m => m.steerUnconfirmed === true),
+      chips: (pending[chats[engine].threadId] ?? []).map((chip: any) => `${chip.state}: ${chip.text}`) }])));
+  };
+  const held = { ends: { asked: 0, unsure: [false], chips: [`refused: ${words.ends}`] }, runs: { asked: 0, unsure: [true], chips: [] } };
+  for (const start of ["first", "second"]) {
+    s = await boot(old, { engines: calm });
+    await new Promise(r => setTimeout(r, 5_000));
+    expect(await has(), `1.0.26, ${start} start`).toEqual(held);
+    if (start === "first") await stop(s);
+  }
+  // Send again on the chip is the owner's word: it goes out once there. The app takes the chip away; the server lists it on, as every chip with a receipt.
+  await must(s, "POST", `/api/bots/${chats.ends.id}/messages`, { threadId: chats.ends.threadId, text: words.ends, sendId: "gate-second-ends", resend: true, actionId: "gate-second-press-01" });
+  await until("the message goes out after Send again", s, async () => asked("ends", words.ends) === 1);
+  await new Promise(r => setTimeout(r, 3_000));
+  await stop(s);
+  for (const start of ["first", "second"]) {
+    s = await boot(NEW_TREE, { engines: calm });
+    await new Promise(r => setTimeout(r, 5_000));
+    expect(await has(), `this version again, ${start} start`).toEqual({ ends: { ...held.ends, asked: 1, unsure: [false, false] }, runs: held.runs });
+    // a second press on the same chip, from a window that still shows it, sends nothing
+    const chip = await must(s, "GET", `/api/bots/${chats.ends.id}/turn-state?threadId=${chats.ends.threadId}&sendId=gate-second-ends`);
+    const again = await api(s, "POST", `/api/bots/${chats.ends.id}/send-actions`, { contract: 1, kind: "resend", actionId: `gate-second-press-${start}`, replacementSendId: `gate-second-replacement-${start}`, threadId: chats.ends.threadId, sendId: "gate-second-ends",
+      attemptId: chip.attemptId, receiptRevision: chip.receiptRevision, bindingEpoch: chip.bindingEpoch, confirmDuplicate: false });
+    await new Promise(r => setTimeout(r, 2_000));
+    expect([again.status, asked("ends", words.ends)], "pressed again").toEqual([409, 1]);
+    await stop(s);
+  }
+  // Restore the snapshot from before the owner's press. That press cannot make the restored queue run by itself.
+  archiveCommand(NEW_TREE, "restore", "--data-dir", data(), "--archive", archive, "--sha256", sha);
+  expect(activateInstallation(data(), reviewInstallation(data()).reviewHash, { acknowledgedNotice: true }).status).toBe("reviewed-engines-disabled");
+  for (const start of ["first", "second"]) {
+    s = await boot(NEW_TREE, { engines: calm });
+    await new Promise(r => setTimeout(r, 5_000));
+    expect(await has(), `restored, ${start} start`).toEqual({ ends: { ...held.ends, asked: 1 }, runs: held.runs });
+    await stop(s);
+  }
+}, 600_000);
+
+it("H100 1.0.26: installed without preparing, it opens a folder that holds this version's record of a second message, answers there, and restores a backup made here", async () => {
+  const old = oldTree(); folder();
+  let s = await boot(NEW_TREE);
+  const { bot } = await write(s);
+  await talk(s, bot, "written by this version");
+  await stop(s);
+  inDatabase(db => writeFollowUp(db, (db.prepare("SELECT queue_id AS id FROM owner_sends ORDER BY seq DESC LIMIT 1").get() as { id: string }).id, { state: "open", steerId: "gate-steer", generation: "gate-turn" }));
+  const kept = () => inDatabase(followUpRecords).map(record => record.state);
+  expect(kept(), "setup: the record is there").toEqual(["open"]);
+  const archive = join(root, "made-here.zip"), sha = archiveCommand(NEW_TREE, "backup", "--data-dir", data(), "--output", archive).sha256 as string;
+  s = await boot(old);
+  await talk(s, bot, "written by 1.0.26");
+  expect((await messages(s, bot)).map(m => m.text)).toContain("written by this version");
+  await stop(s);
+  archiveCommand(old, "restore", "--data-dir", data(), "--archive", archive, "--sha256", sha);
+  expect(kept(), "restored on 1.0.26").toEqual(["open"]);
+}, 600_000);
+
 const trouble: Array<{ name: string; make?: () => void; end?: () => Promise<void> | void }> = [
   { name: "goes through as it was left" },
   // the next start of this version holds both and writes a new file, as the sentence says
@@ -414,7 +561,35 @@ it.skipIf(process.platform === "win32")("a cut-off Forget whose notebook cannot 
   await stop(s);
 }, 600_000);
 
-it("H100 1.0.26: an older backup restored after the step back does not bring back a longer line a bot's own Forget took here; restored here, it also keeps a line that differs only by its number", async () => {
+it("H100 1.0.26: a selected notebook line stays forgotten when restoring an older backup after the step back", async () => {
+  const old = oldTree(); folder();
+  let s = await boot(NEW_TREE);
+  const { bot } = await write(s);
+  const other = (await must(s, "POST", "/api/bots", { name: "Other", modelSelection: { instanceId: "fixture", model: "fake-acp-model" } })).bot as Bot;
+  await stop(s);
+  const line = "60418. Orchard parcel is blue.", twin = "93752. Orchard parcel is blue.";
+  const file = (id: string) => join(data(), "workspaces", id, "MEMORY.md");
+  writeFileSync(file(bot.id), line + "\n" + KEPT);
+  mkdirSync(dirname(file(other.id)), { recursive: true });
+  writeFileSync(file(other.id), twin);
+  const archive = join(root, "before.zip"), sha = archiveCommand(NEW_TREE, "backup", "--data-dir", data(), "--output", archive).sha256;
+  writeFileSync(file(other.id), "");
+  writeFileSync(file(bot.id), KEPT);
+  s = await boot(NEW_TREE);
+  writeFileSync(file(bot.id), line + "\n" + KEPT);
+  const id = await remember(s, "orchard-seed", "Send orchard parcel 60418.");
+  const { similar } = await memory(s, { action: "forget", kind: "record", id, revision: 1, expectedHead: { state: "record", recordId: id, version: 1 } });
+  expect(similar).toEqual([expect.objectContaining({ text: line, kind: "notebook" })]);
+  const ids = [similar[0].id];
+  expect((await memory(s, { action: "forget-similar", ids })).removed).toEqual(ids);
+  await stop(s);
+  expect(notebook(bot)).toBe(KEPT);
+  prepare();
+  archiveCommand(old, "restore", "--data-dir", data(), "--archive", archive, "--sha256", sha);
+  expect([notebook(bot), notebook(other)], "restored on 1.0.26").toEqual([KEPT, twin]);
+}, 300_000);
+
+it("H100 1.0.26: an older backup restored here does not bring back a longer line a bot's own Forget took, and keeps a line that differs only by its number; restored on 1.0.26 after the step back, no other line is lost", async () => {
   const old = oldTree(); folder();
   const s = await boot(NEW_TREE), { bot } = await write(s);
   await stop(s);
@@ -437,8 +612,9 @@ it("H100 1.0.26: an older backup restored after the step back does not bring bac
   }
   prepare();
   run(old, "restore", "--data-dir", data(), "--archive", archive, "--sha256", sha);
-  // 1.0.26 also takes the line that differs only by its number, as it does after its own Forget
-  expect(readFileSync(file, "utf8"), "restored on 1.0.26").toBe("- The gate bell is brass.\n");
+  // MAIN r1817 (3), accepted limit: 1.0.26 reads four or more digits as a list number, so it does not know this one line's key and the line is
+  // back. A key it does know would also take "93752. Gate code" from the owner.
+  expect(readFileSync(file, "utf8"), "restored on 1.0.26").toBe(`60418. Gate code\n${rest}`);
 }, 300_000);
 
 it("1.0.28 step details: 1.0.26 shows the chat, backs it up and works on it, and no detail is in the folder it opens", async () => {

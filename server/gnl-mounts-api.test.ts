@@ -48,7 +48,7 @@ registerHooks({load(url,context,next){
  source=must(source,'const access = await admittedRecallAccess(recallReadiness, bot.id, threadId, dispatchClaimId, (opts?.memoryRedispatch ?? 0) > 0, directOwnerAudience);',\`if (bot.name === 'F1 phone off') throw new RecallViewNotReady(0);
         const access = await admittedRecallAccess(recallReadiness, bot.id, threadId, dispatchClaimId, (opts?.memoryRedispatch ?? 0) > 0, directOwnerAudience);\`);
 
- source=must(source,'phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());',\`phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());phoneRegistryOnce.put('11111111-1111-4111-8111-111111111111',{...JSON.parse(fsForFixture.readFileSync(new URL('../apps/mobile/contract/phone-jobs.json',import.meta.url),'utf8')).registration.valid,name:'Fixture phone'});\`);
+ source=must(source,'return phoneRegistryOnce ??= new PhoneRegistry(database(), () => Date.now());',\`if (phoneRegistryOnce) return phoneRegistryOnce;phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());phoneRegistryOnce.put('11111111-1111-4111-8111-111111111111',{...JSON.parse(fsForFixture.readFileSync(new URL('../apps/mobile/contract/phone-jobs.json',import.meta.url),'utf8')).registration.valid,name:'Fixture phone'});return phoneRegistryOnce;\`);
  source=must(source,'const internalEventId = internalOwner.eventId;',\`const internalEventId = internalOwner.eventId;
  if(internalEventId && ['F2 saved','F2 explicit'].some(prefix=>store.bot(internalClaim.botId)?.name.startsWith(prefix)))routines.declineEventKind(internalEventId,'handoff');\`);
  source=must(source,'internalTurnOwners.get(threadId)!.triggerMessageId = userMessage.id;',\`internalTurnOwners.get(threadId)!.triggerMessageId = userMessage.id;

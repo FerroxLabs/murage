@@ -1,3 +1,4 @@
+import { NotModelRequest } from "../../../shared/engine-transport.ts";
 import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 import { budgetMcpServers, KIMI_SCHEMA_LIMIT } from "../../mcp-tool-schema.ts";
 // Kimi Code harness support — Moonshot's `kimi` CLI over ACP stdio
@@ -16,9 +17,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { ModelCatalog } from "../../contracts.ts";
-import { decodeInjectId, hostApiKey, localContextWindow, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { decodeInjectId, hostApiKey, localEntries, localContextWindow, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
 import { keepNativeConfigPrivate, readNativeConfigText, writeNativeConfigPrivate } from "../native-config-file.ts";
-import { createAcpDriver, type AcpSupport } from "./core.ts";
+import { acceptsModel, confirmLaunchModel, createAcpDriver, type AcpSessionContext, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
 
 const STATIC_KIMI_MODELS: ModelCatalog = {
@@ -327,21 +328,6 @@ export function canonicalizeTomlHeading(heading: string): string | null {
   return parts.length ? parts.join(".") : null;
 }
 
-/** Unwrap `"key"` / `'key'` so a quoted assignment matches the bare name. */
-function unquoteTomlKey(raw: string): string {
-  const key = raw.trim();
-  if (key.length >= 2 && ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'")))) {
-    return key.slice(1, -1);
-  }
-  return key;
-}
-
-/** Bare key on the left of `key = value`. */
-function tomlRowKey(row: string): string {
-  const eq = row.indexOf("=");
-  return unquoteTomlKey(eq < 0 ? row : row.slice(0, eq));
-}
-
 /** Walk `text` and yield `[table]` spans. `[[array]]` headings bound a table
  *  but are not themselves patchable. `#` comments in `out` mode are skipped
  *  so an apostrophe in a comment cannot open a phantom string. */
@@ -452,94 +438,20 @@ export function tomlTables(text: string): Array<{ name: string; headingStart: nu
     }));
 }
 
-/** Keys assigned at line start in a table body, including `"quoted"` keys. */
-function tomlKeys(block: string): Set<string> {
-  const keys = new Set<string>();
-  type Mode = "out" | "basic" | "literal" | "mlbasic" | "mllit";
-  let mode: Mode = "out";
-  let lineStart = 0;
-  let lineStartMode: Mode = "out";
-  const take = (end: number) => {
-    if (lineStartMode !== "out") return;
-    const line = stripTomlLineComment(block.slice(lineStart, end));
-    const eq = line.indexOf("=");
-    if (eq > 0) keys.add(unquoteTomlKey(line.slice(0, eq)));
-  };
-  for (let i = 0; i < block.length; i++) {
-    if (mode === "mlbasic") {
-      if (block.startsWith('"""', i)) {
-        mode = "out";
-        i += 2;
-      }
-    } else if (mode === "mllit") {
-      if (block.startsWith("'''", i)) {
-        mode = "out";
-        i += 2;
-      }
-    } else if (mode === "basic") {
-      if (block[i] === "\\") i += 1;
-      else if (block[i] === '"') mode = "out";
-    } else if (mode === "literal") {
-      if (block[i] === "'") mode = "out";
-    } else if (block[i] === "#") {
-      const nl = block.indexOf("\n", i);
-      i = nl < 0 ? block.length : nl;
-      if (nl < 0) break;
-    } else if (block.startsWith('"""', i)) {
-      mode = "mlbasic";
-      i += 2;
-    } else if (block.startsWith("'''", i)) {
-      mode = "mllit";
-      i += 2;
-    } else if (block[i] === '"') {
-      mode = "basic";
-    } else if (block[i] === "'") {
-      mode = "literal";
-    }
-    if (i < block.length && block[i] === "\n") {
-      take(i);
-      lineStart = i + 1;
-      if (mode === "basic" || mode === "literal") mode = "out";
-      lineStartMode = mode;
-    }
-  }
-  take(block.length);
-  return keys;
+// Include the literal heading and all fields. A comment or an extra setting also makes the table the owner's.
+export function localTables(text: string) {
+  return tomlTables(text).map(table => ({
+    ...table, block: text.slice(table.headingStart, table.end).replace(/\n+$/, ""),
+  }));
 }
 
-/** Whether `text` already has this table, ignoring quotes and trailing comments. */
-function hasTomlTable(text: string, heading: string): boolean {
-  const name = canonicalizeTomlHeading(heading);
-  return name !== null && tomlTables(text).some((table) => table.name === name);
+export function withoutTables(text: string, tables: ReturnType<typeof localTables>): string {
+  for (const table of [...tables].reverse()) text = text.slice(0, table.headingStart) + text.slice(table.end);
+  return text;
 }
 
-/** Insert missing keys into an existing table. Does not overwrite set values. */
-function patchTomlTable(text: string, heading: string, rows: string[]): string {
-  const name = canonicalizeTomlHeading(heading);
-  if (!name) return text;
-  const table = tomlTables(text).find((entry) => entry.name === name);
-  if (!table) return text;
-  const keys = tomlKeys(text.slice(table.bodyStart, table.end));
-  const missing = rows.filter((row) => !keys.has(tomlRowKey(row)));
-  if (!missing.length) return text;
-  let insertAt = table.end;
-  while (insertAt > table.bodyStart && (text[insertAt - 1] === "\n" || text[insertAt - 1] === "\r")) insertAt -= 1;
-  const before = text.slice(0, insertAt);
-  const after = text.slice(insertAt);
-  const pad = before.endsWith("\n") || before.length === 0 ? "" : "\n";
-  return `${before}${pad}${missing.join("\n")}${after.startsWith("\n") ? "" : "\n"}${after}`;
-}
-
-/** Cut every `[table]` whose canonical name (and body) match, heading to the
- *  next heading. Tables are cut from the end so earlier offsets stay valid. */
-export function removeTomlTables(
-  text: string,
-  match: (name: string, body: string) => boolean,
-): { text: string; removed: number } {
-  const doomed = tomlTables(text).filter((table) => match(table.name, text.slice(table.bodyStart, table.end)));
-  let next = text;
-  for (const table of [...doomed].reverse()) next = next.slice(0, table.headingStart) + next.slice(table.end);
-  return { text: doomed.length ? next.replace(/\n{3,}/g, "\n\n") : text, removed: doomed.length };
+function kimiGroup(tables: ReturnType<typeof localTables>, id: string) {
+  return tables.filter(t => t.name === `providers.${id}` || t.name.startsWith(`models.${id}/`));
 }
 
 /** Read a TOML config Murage is about to edit; unreadable means refuse, not "empty". */
@@ -552,12 +464,14 @@ export function removeKimiLocalHost(host: LocalHost, env: Record<string, string 
   const path = join(kimiDataRoot(env), "config.toml");
   const text = readTomlConfigForEdit(path, env.HOME || env.USERPROFILE || homedir());
   if (text === null) return "absent";
-  const { text: next, removed } = removeTomlTables(
-    text,
-    (name) => name === `providers.${host.id}` || name.startsWith(`models.${host.id}/`),
-  );
-  if (!removed) return "absent";
-  writeNativeConfigPrivate(path, next, env.HOME || env.USERPROFILE || homedir());
+  const entries = localEntries(path);
+  const tables = localTables(text);
+  const ids = tables.filter(t => t.name.startsWith("providers.")).map(t => t.name.slice("providers.".length))
+    .filter(id => entries.owns(host.id, id, kimiGroup(tables, id).map(t => t.block)));
+  if (!ids.length) return "absent";
+  const removed = new Set(ids.flatMap(id => kimiGroup(tables, id)));
+  writeNativeConfigPrivate(path, withoutTables(text, tables.filter(t => removed.has(t))), env.HOME || env.USERPROFILE || homedir());
+  entries.forget(ids);
   return "removed";
 }
 
@@ -575,63 +489,45 @@ export function ensureKimiInjectAlias(
   // (CLOUD-ENGINES-DESIGN.md r2 H1); the KIMI_MODEL_* overlay (applyKimiLocalModelEnv)
   // carries the route and session/new runs on it, so the turn passes no -m (spawnArgs).
   if (process.env.MURAGE_CLOUD_ROLE === "home") return modelId;
-  const alias = `${inject.host}/${inject.model.replace(/\//g, "-")}`;
   const dataRoot = kimiDataRoot(env);
   mkdirSync(dataRoot, { recursive: true });
   const path = join(dataRoot, "config.toml");
   const home = env.HOME || env.USERPROFILE || homedir();
-  let text = readNativeConfigText(path, home) ?? "";
-  const original = text;
-  const route = [`base_url = ${quoteToml(host.baseUrl)}`, `api_key = ${quoteToml(hostApiKey(host, env))}`];
-  // A server the owner moved or gave another key: the table Murage wrote for it is written again, in whichever home this Kimi has.
-  if (host.source === "added") {
-    const name = `providers.${inject.host}`, own = tomlTables(text).find((table) => table.name === name);
-    if (own && !route.every((row) => text.slice(own.bodyStart, own.end).split(/\r?\n/).includes(row))) text = removeTomlTables(text, (table) => table === name).text;
+  const original = readNativeConfigText(path, home) ?? "";
+  const tables = localTables(original), entries = localEntries(path);
+  let id = host.id;
+  let group = kimiGroup(tables, id);
+  for (let n = 2; group.length && !entries.owns(host.id, id, group.map(t => t.block)); n++) {
+    id = `${host.id}-${n}`;
+    group = kimiGroup(tables, id);
   }
-
-  const providerHeading = `[providers.${inject.host}]`;
-  const modelHeading = `[models.${quoteTomlKey(alias)}]`;
-  const blocks: string[] = [];
-  if (!hasTomlTable(text, providerHeading)) {
-    blocks.push(
-      [
-        providerHeading,
-        `type = "openai_legacy"`,
-        ...route,
-        "",
-      ].join("\n"),
-    );
-  }
-  // Kimi 0.36+ refuses openai_legacy as a wire protocol; ACP then
-  // skips default-model binding and falls through to OAuth. Patch
-  // aliases written before those keys existed; do not overwrite a
-  // user's protocol or context size.
-  // Spec T2: the window the server actually loaded, not a fixed 262k. A
-  // model table the user (or an older Murage) already sized is left alone.
-  const contextSize = localContextWindow(inject.host, inject.model) ?? KIMI_UNKNOWN_CONTEXT;
-  if (hasTomlTable(text, modelHeading)) {
-    text = patchTomlTable(text, modelHeading, [`protocol = "openai"`, `max_context_size = ${contextSize}`]);
-  } else {
-    blocks.push(
-      [
-        modelHeading,
-        `provider = ${quoteToml(inject.host)}`,
-        `model = ${quoteToml(inject.model)}`,
-        `protocol = "openai"`,
-        `max_context_size = ${contextSize}`,
-        "",
-      ].join("\n"),
-    );
+  const alias = `${id}/${inject.model.replace(/\//g, "-")}`;
+  const provider = [
+    `[providers.${id}]`,
+    'type = "openai_legacy"',
+    `base_url = ${quoteToml(host.baseUrl)}`,
+    `api_key = ${quoteToml(hostApiKey(host, env))}`,
+  ].join("\n");
+  const prior = group.find(t => t.name === `providers.${id}`);
+  const model = group.find(t => t.name === `models.${alias}`);
+  const blocks = [];
+  if (prior?.block !== provider) blocks.push(provider);
+  if (!model) {
+    blocks.push([
+      `[models.${quoteTomlKey(alias)}]`,
+      `provider = ${quoteToml(id)}`,
+      `model = ${quoteToml(inject.model)}`,
+      'protocol = "openai"',
+      `max_context_size = ${localContextWindow(inject.host, inject.model) ?? KIMI_UNKNOWN_CONTEXT}`,
+    ].join("\n"));
   }
   if (blocks.length) {
+    const text = prior && prior.block !== provider ? withoutTables(original, [prior]) : original;
     const prefix = text && !text.endsWith("\n") ? `${text}\n\n` : text ? `${text}\n` : "";
-    const contents = `${prefix}${blocks.join("\n")}`;
-    writeNativeConfigPrivate(path, contents, home);
-  } else if (text !== original) {
-    writeNativeConfigPrivate(path, text, home);
-  } else {
-    keepNativeConfigPrivate(path);
-  }
+    const next = `${prefix}${blocks.join("\n\n")}\n`;
+    writeNativeConfigPrivate(path, next, home);
+    entries.record(host.id, id, kimiGroup(localTables(next), id).map(t => t.block));
+  } else keepNativeConfigPrivate(path);
   return alias;
 }
 
@@ -639,8 +535,26 @@ export function ensureKimiInjectAlias(
  *  KIMI_MODEL_* variables name the model and session/new uses it (the launcher renders
  *  no [models] table there). An ordinary model keeps -m. */
 export function kimiSpawnArgs(model: string | undefined): string[] {
-  if (model && process.env.MURAGE_CLOUD_ROLE === "home" && decodeInjectId(model)) return ["acp"];
+  if (runsFromKimiEnv(model)) return ["acp"];
   return [...(model ? ["-m", model] : []), "acp"];
+}
+
+const runsFromKimiEnv = (model: string | undefined): boolean =>
+  Boolean(model && process.env.MURAGE_CLOUD_ROLE === "home" && decodeInjectId(model));
+
+/** Without a [models] table Kimi refuses the picker id ("not configured in config.toml") and knows the KIMI_MODEL_* model
+ *  by this name only (real CLI 2.2.0 and 2.11.1). */
+async function confirmKimiModel(ctx: AcpSessionContext) {
+  const { model } = ctx.turn;
+  if (!model || !runsFromKimiEnv(model)) return confirmLaunchModel(ctx);
+  const wire = "__kimi_env_model__";
+  let accepted = true;
+  await confirmLaunchModel({ ...ctx, turn: { ...ctx.turn, model: wire }, request: async (...args) => {
+    const answer = await NotModelRequest("ACP session model selection without a prompt", ctx.request(...args));
+    accepted = acceptsModel(answer, wire);
+    return answer;
+  } });
+  if (accepted) return { launchModel: model };
 }
 
 /** Env keys Kimi 0.36+ reads to synthesize an in-memory default model.
@@ -689,6 +603,17 @@ function readKimiModelCatalog(env: Record<string, string | undefined>): ModelCat
   }
   const options = STATIC_KIMI_MODELS.options.map((o) => ({ ...o }));
   const seen = new Set(options.map((o) => o.id));
+  const entries = localEntries(join(dataRoot, "config.toml"));
+  const tables = localTables(text);
+  for (const table of tables) {
+    const match = /^providers\.(.+)-\d+$/.exec(table.name);
+    if (!match) continue;
+    const id = table.name.slice("providers.".length);
+    const group = kimiGroup(tables, id);
+    if (entries.owns(match[1]!, id, group.map(t => t.block))) {
+      for (const row of group) if (row.name.startsWith("models.")) seen.add(row.name.slice("models.".length));
+    }
+  }
   let current: { slug: string; name?: string } | null = null;
   const flush = () => {
     if (!current || !SLUG.test(current.slug) || seen.has(current.slug) || isLocalInjectAlias(current.slug)) {
@@ -739,6 +664,7 @@ const support: AcpSupport = {
   models: STATIC_KIMI_MODELS,
   resolveModels: (env) => mergeLocalInject(readKimiModelCatalog(env), env),
   defaultCli: "kimi",
+  catalogArgs: () => ["acp"],
   nativeSource: "kimi.acp",
   // Kimi Code 2.2.0 signs in to the mainland-cn region (kimi.com) by default, so
   // a user outside China needs --region global (kimi.ai). Both are offered.
@@ -760,6 +686,7 @@ const support: AcpSupport = {
 
   // -m is a global commander option and must precede the `acp` subcommand
   // (verified against 0.29.1).
+  configureSession: confirmKimiModel,
   resolveTurnModel: (model, env) => (model ? ensureKimiInjectAlias(model, env) : model),
   spawnArgs: (_config, turn) => kimiSpawnArgs(turn.model),
 

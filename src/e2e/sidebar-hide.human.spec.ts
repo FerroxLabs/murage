@@ -98,10 +98,14 @@ test(classicScrollbar ? 'sidebar roster readability with Ubuntu 12px scrollbar' 
   await page.mouse.move(1200,850);
   await expect(row).toHaveCSS('padding-right','84px');
   await select.press('Shift+F10');
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'Hide from sidebar',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'More actions for Market Research Analyst'}).click();
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'Hide from sidebar',exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   // 0.1.62: the density picker lives in Settings > General > Appearance and
   // shares one store with the sidebar; this fixture has no Settings, so pick
@@ -189,6 +193,7 @@ test('hide and restore the last Chief without archiving or changing the selected
   // CHIEF-TRANSFER-1023 D1 replaces the disabled Archive action with the transfer offer.
   await expect(page.getByRole('menuitem',{name:'Choose new Chief',exact:true})).toBeVisible();
   await expect(page.getByRole('menuitem',{name:'Archive',exact:true})).toHaveCount(0);
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await page.getByRole('menuitem',{name:'Hide from sidebar',exact:true}).click();
   await expect(page.getByRole('button',{name:'Show hidden (1)',exact:true})).toBeVisible();
   expect(patches).toEqual([{sidebarHidden:true}]);
@@ -197,6 +202,7 @@ test('hide and restore the last Chief without archiving or changing the selected
   await page.getByText('Fixture Chief',{exact:true}).click({button:'right'});
   await expect(page.getByRole('menuitem',{name:'Choose new Chief',exact:true})).toBeVisible();
   await expect(page.getByRole('menuitem',{name:'Archive',exact:true})).toHaveCount(0);
+  await page.getByRole('menuitem',{name:'More',exact:true}).click();
   await page.getByRole('menuitem',{name:'Restore to sidebar',exact:true}).click();
   expect(patches).toEqual([{sidebarHidden:true},{sidebarHidden:false}]);
   await expect(page.getByRole('button',{name:/Show hidden|Hide hidden bots/})).toHaveCount(0);

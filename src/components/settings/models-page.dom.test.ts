@@ -186,6 +186,20 @@ describe("every control of today's page is here", () => {
 
 describe("the top says only what was read", () => {
   const top = (page: { box: HTMLElement }) => page.box.querySelector("[data-state-block]")!.textContent!;
+  it("does not give the all clear over an unused engine that needs repair", async () => {
+    store.state = { ...store.state, bots: [], instances: [engine("claudeAgent", "Claude"),
+      engine("codex", "Codex", { state: "unavailable", setupAction: "repair" })] };
+    const page = await open();
+    expect(page.text()).toContain("needs a repair");
+    expect(top(page)).not.toContain("Nothing here needs you.");
+  });
+  it("does not count an unverified Antigravity login as a ready account", async () => {
+    store.state = { ...store.state, bots: [], instances: [engine("antigravityAgent", "Antigravity", { authUnverified: true, authenticated: undefined })] };
+    const page = await open();
+    expect(page.text()).toContain("Checking Antigravity");
+    expect(top(page)).toContain("2 accounts are ready");
+    expect(top(page)).not.toContain("Nothing here needs you.");
+  });
   it("a failed read is not an empty list and not an all clear", async () => {
     store.state = { ...store.state, bots: [], instances: [engine("fuigoAgent", "Fuigo")] };
     delete store.answers["/api/provider-connections"]; delete store.answers["/api/flux-connection"];
@@ -412,4 +426,17 @@ it("a plan with no chat model offers a working refresh", async () => {
   await press("Refresh models for ChatGPT");
   expect(store.asked).toContain("POST " + path);
   expect(page.box.querySelector("[data-state-block] button")).toBeNull();
+});
+
+it("Antigravity without login proof offers sign-in on desktop", async () => {
+  const agy = engine("antigravityAgent", "Antigravity", { authUnverified: true, authenticated: undefined },
+    { install: { signInCommand: "agy", platform: "linux", command: {} } });
+  store.state = { ...store.state, bots: [], instances: [agy] };
+  const page = await open();
+  vi.stubGlobal("muragebox", { localEngineLogin: {} });
+  const account = page.box.querySelector('[data-account="engine:antigravityAgent"]')!;
+  const toggle = account.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  await act(async () => toggle.click());
+  expect(account.textContent).toContain("Sign in to Antigravity");
+  expect(account.textContent).not.toContain("Ready, signed in");
 });

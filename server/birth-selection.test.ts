@@ -603,8 +603,6 @@ describe("1.0.18 ENGINE-DEFAULT eligibility", () => {
     expect(index.startsWith('import "../shared/win-hide-child-process.mjs";\nimport "./io-copy-bootstrap.ts";\nimport "./memory/pre-listen-enable.ts";\n')).toBe(true);
     expect(index.match(/^import "\.\/memory\/pre-listen-enable\.ts";$/gm)).toHaveLength(1);
     expect(index.match(/import "\.\/memory\/pre-listen-enable\.ts";/g)).toHaveLength(1);
-    expect(index.match(/commitEngineChange\(/g)).toHaveLength(6);
-    expect(index.match(/reloadWithRollback\(/g)).toHaveLength(6);
     expect(index).not.toContain("await reloadProviders(");
     expect(index).toContain("unsafe: scopedReloadUnsafe");
     expect(index).toContain("retireFleet();\n  providerFleetReady = false;");
@@ -613,8 +611,8 @@ describe("1.0.18 ENGINE-DEFAULT eligibility", () => {
     // e53b00b8967 logs the graceful-started step first in onStart; 00d8b08c5b3 retires the shell sessions in the same job before the stream close.
     expect(index).toContain("async () => { beginOutsideShutdown(); registry.beginShutdown(); streamsStopping = true; shellSessions.retire(); await closeAllStreams(); }");
     const uncommented = index.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-    expect(uncommented).toMatch(/const gracefulShutdown = createGracefulShutdown\(\{\s*onStart: \(\) => \{ shutdownStep\("graceful-started"\); stopConnectorHealthMonitor\?\.\(\); stopConnectorRecovery\?\.\(\); stopConnectorChanges\?\.\(\); keepAllRepair\.stop\(\); \},\s*cleanup: \[\s*async \(\) => \{ beginOutsideShutdown\(\); registry\.beginShutdown\(\); streamsStopping = true; shellSessions\.retire\(\); await closeAllStreams\(\); \}/);
-    // These five routes must enter reload in the same synchronous interval as their commit.
+    expect(uncommented).toMatch(/const gracefulShutdown = createGracefulShutdown\(\{\s*onStart: \(\) => \{ shutdownStep\("graceful-started"\); engineManager\.shutdown\(\); stopConnectorHealthMonitor\?\.\(\); stopConnectorRecovery\?\.\(\); stopConnectorChanges\?\.\(\); keepAllRepair\.stop\(\); \},\s*cleanup: \[\s*async \(\) => \{ beginOutsideShutdown\(\); registry\.beginShutdown\(\); streamsStopping = true; shellSessions\.retire\(\); await closeAllStreams\(\); \}/);
+    // These routes must enter reload in the same synchronous interval as their commit.
     // Names, modes and saves are pinned per caller, not just counted across the file.
     const immediateRoutes = [
       ['[id], "fleet", () => saveConfig({ instances: candidate.config.instances })', "result"],
@@ -622,9 +620,11 @@ describe("1.0.18 ENGINE-DEFAULT eligibility", () => {
       ['[target], "fleet", () => { receipt = replaceClaudeAccountInstances(next); }', "result",
         'accountReloadFaultSeam() ? Promise.reject(new Error("test seam: engine reload refused")) : reloadProviders(scope), () => restoreClaudeAccountInstances(receipt))'],
       ['newInstances.map(item => item.instanceId), "scoped", () => saveConfig({ instances: next.instances })', "result"],
-      ['sameCli, "scoped", () => {}', "outcome"],
       ['[instancePatch[1]], "scoped", () => saveConfig({ instances: result.config.instances })', "outcome"],
     ];
+    // Settings is the only route with cleanup between commit and reload.
+    expect(index.match(/commitEngineChange\(/g)).toHaveLength(immediateRoutes.length + 1);
+    expect(index.match(/reloadWithRollback\(/g)).toHaveLength(immediateRoutes.length + 1);
     const compact = index.replace(/\s+/g, " ");
     for (const [args, result, reload = "reloadProviders(scope)"] of immediateRoutes) {
       expect(compact.includes(`const change = commitEngineChange(engineChangeHost, ${args}); const ${result} = await reloadWithRollback(engineChangeHost, change, scope => ${reload}`), args).toBe(true);

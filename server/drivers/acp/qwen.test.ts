@@ -62,6 +62,21 @@ async function spawnFor(model: string | undefined): Promise<{ argv: string[]; en
   return { ...seen, argv: withoutQwenIsolation(seen.argv) };
 }
 
+it("installed Qwen requests sign-in when the engine rejects the session", async () => {
+  delete process.env.FLUX_API_KEY;
+  instance = await QwenAgentDriver.create({
+    instanceId: "qwen-login", displayName: "Qwen", enabled: true,
+    environment: { HOME: home, FAKE_ACP_MODE: "auth-required", FAKE_ACP_VERSION: "qwen-code 0.15.6" },
+    config: { cli: FAKE_ACP, fullAuto: false },
+  });
+  recorder = recordEvents(instance.adapter);
+  await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "login", text: "hi" });
+  await recorder.until(e => e.type === "turn.completed");
+  expect(recorder.events.find(e => e.type === "runtime.error")).toMatchObject({
+    authRequired: true, message: expect.stringMatching(/sign in/i),
+  });
+});
+
 beforeEach(() => {
   ensureDirs();
   home = mkdtempSync(join(tmpdir(), "murage-qwen-flux-"));
@@ -139,6 +154,21 @@ describe("qwen Flux routing — the gate", () => {
     expect(env.OPENAI_MODEL).toBeUndefined();
     expect(argv).toEqual(["--acp", "-m", "flux-auto"]);
     expect(existsSync(settingsPath())).toBe(false);
+  });
+
+  it("selects the requested address for a second choice with the same name", async () => {
+    mkdirSync(join(home, ".qwen"), { recursive: true });
+    const model = "fixture-model", baseUrl = "http://127.0.0.1:9123/v1";
+    const original = JSON.stringify({ modelProviders: { openai: [{ id: model, baseUrl, envKey: "OTHER" }] } });
+    writeFileSync(settingsPath(), original);
+    const { env, argv } = await spawnFor("omlx::" + model);
+    expect(readFileSync(settingsPath(), "utf8")).toBe(original);
+    expect(argv).toEqual(["--acp", "--auth-type", "openai", "-m", model]);
+    const system = JSON.parse(readFileSync(env.QWEN_CODE_SYSTEM_SETTINGS_PATH, "utf8"));
+    expect(system).toMatchObject({ disableAllHooks: true, memory: { enableManagedAutoMemory: false }, modelProviders: {
+      openai: [{ id: model, baseUrl: "http://127.0.0.1:8080/v1", envKey: "OPENAI_API_KEY" }],
+    } });
+    expect(env.OPENAI_API_KEY).toBe(fixtureCredentialFingerprint("omlx"));
   });
 
   it("routes a local-inject turn at its own server, with the openai auth type selected", async () => {

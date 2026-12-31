@@ -1,4 +1,6 @@
+import { isProxyAuthChallenge } from "../key-rejections.ts";
 import { pinEngineAccount } from "../engine-account-env.ts";
+import { mergeModelCatalog } from "../model-catalog-refresh.ts";
 import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
 import { notOwnersEngineLine, notOwnersOldCodexLine, notOwnersTurn } from "./outsider-turn.ts";
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
@@ -34,7 +36,7 @@ import { cloudMcpStanza } from "../cloud-home/engine-render.ts";
 import { cloudEngineSignedInSomewhere } from "../cloud-home/signin-status.ts";
 import { CODEX_TOOL_SURFACE, renderMurageTurn } from "../murage-tool-surface.ts";
 import { notePromptSent } from "../turn-hold.ts";
-import { markTurnOutside } from "../email/external-marks.ts";
+import { isRoutineOutput, markTurnOutside, noteRoutineOutput, routineOutputFile } from "../email/external-marks.ts";
 import { spanTurn } from "../outside-wire.ts";
 // Codex driver — upstream CodexDriver skeleton over agentcal's
 // drivers/codex.js runtime: the official `codex` CLI headless over its
@@ -49,9 +51,11 @@ import { spanTurn } from "../outside-wire.ts";
 // and falls back to a fresh thread/start.
 import { applyProviderRoute } from "../provider-routing.ts";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
-import { sep } from "node:path";
+import { lstatSync, readFileSync, statSync } from "node:fs";
+import { tomlTopLevelNames } from "../engine-setup-readers/toml.ts";
+import { relative, sep } from "node:path";
 import { CRED_FILE_ENV, CRED_SERVER_ENV } from "../turn-credential.ts";
 import { anyMountIncomplete, clearMountsIncomplete, connectorMountRefsOf, CRED_FILE_PLACEHOLDER, connectorScopeOf, createTurnCredentialStore, splitTurnSecrets, type TurnCredentialStore } from "./turn-credentials.ts";
 import { descendantPids, untrackedDescendants } from "./process-tree.ts";
@@ -63,12 +67,12 @@ import { computerProxyEnv } from "../container-computer.ts";
 import { CODEX_APPROVAL_PIN_ARGS, CODEX_WINDOWS_SANDBOX_ARGS, codexIsolationArgs, codexTurnPolicy, scopedCodexHome, windowsSandboxSetupFailure, windowsSandboxSetupLine } from "./codex-isolation.ts";
 import { ScopeUnavailableError, engineUpdateRequired, scopeLocalFailureOf, withScopeRetry } from "./scoped-cli-home.ts";
 import {
-  CODEX_EXEC_YIELD_MIN, CODEX_GATE_MIN, CodexHookGate, HOOK_ASK_BOUND_MS, HookDecisionTable, hookLivenessSetting, codexGatePlan, codexNativeEditCall, codexShellFormArgs,
+  CODEX_EXEC_YIELD_MIN, CODEX_GATE_MIN, CodexHookGate, HOOK_ASK_BOUND_MS, HookDecisionTable, hookLivenessSetting, codexGatePlan, codexNativeEditCall, codexEngineKeyArgs, codexShellFormArgs,
   CODEX_HOOK_EXE_ENV, CODEX_HOOK_LAUNCH_ENV, codexToolsHidden, hookConfigOf, hooksListBounds, hookWindowsLaunchValue, newHookToken, routeDelivery, tripwireLine, trustHooks, versionAtLeast, writeHookFiles,
   HOOK_ENV_VAR, hookEnvPathOf, sweepHookEnv, hookRuntime, warmHookRunner,
   type CodexGatePlan, type HookAnswer, type HookDelivery, type HookRoute, type HookStopAnswer,
 } from "./codex-hook.ts";
-import { execEnvHanded, execEnvNow, handedEngineEnv, ownedTurnNames, type HandedEnv } from "../engine-env.ts";
+import { chatAccountEnv, execEnvHanded, execEnvNow, handedEngineEnv, ownedTurnNames, type HandedEnv } from "../engine-env.ts";
 import { NarrowDenials } from "../narrow-denials.ts";
 import { CodexAccountChannel, codexPlanUsageLeanRead, codexPlanUsageSupported } from "../plan-usage.ts";
 import { HookProof, TurnRefusal, hookDidNotStartLine } from "./turn-refusal.ts";
@@ -82,9 +86,9 @@ import type { ExecEnv, McpMountRecord } from "../../shared/mount-identity.ts";
 import { wakeAwareTimeout } from "../sleep-clock.ts";
 import { humanWaitOpen } from "../harness/human-wait.ts";
 import { createPrewarmGate, createTurnMemory, PrewarmRefused, spawnInputsOf, warmPool, pastWarmMaxAge, spawnedAtOf } from "./warm-pool.ts";
-import { awaitCliRootClose, awaitCliTreeStopped, cliVersionReader, describeSpawnFailure, engineJob, engineProcessPid, execCli, killCliTree, spawnCli, hostPowerKeyField } from "../procs.ts";
+import { awaitCliRootClose, awaitCliTreeStopped, CLI_FORCE_WAIT_MS, cliVersionReader, cliVersionUnanswered, describeSpawnFailure, engineJob, engineProcessPid, execCli, killCliTree, spawnCli, hostPowerKeyField } from "../procs.ts";
 import { enginePathFromEnv, noteEnginePath } from "../outside-scan.ts";
-import type { PrewarmFence } from "../contracts.ts";
+import type { EngineInstall, PrewarmFence } from "../contracts.ts";
 import { cachedCliVersion } from "../cli-version-cache.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 
@@ -99,13 +103,13 @@ import type {
 } from "../contracts.ts";
 import { newEventId, newId } from "../contracts.ts";
 import { commandKind } from "../step-facts.ts";
-import { CodexCatalogUnavailable, CodexCatalogUpdateRequired, decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
+import { codexHome, codexSignInMark, CodexCatalogUnavailable, CodexCatalogUpdateRequired, CodexVersionUnverified, codexProviderKeyLine, decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { withCliMemoryLearning } from "./cli-memory-learning.ts";
 import { fencedSubmit } from "./engine-input.ts";
 import { fluxKey } from "../flux-config.ts";
 import { FLUX_CODEX_TABLE_HEADERS } from "../flux-memory-wire.ts";
-import { applyFluxSurface, FLUX_CODEX_ENV_KEY, FLUX_CODEX_PROVIDER, FLUX_RESPONSES_BASE } from "../flux-routing.ts";
+import { applyFluxSurface, FLUX_CONTEXT_FLOOR, FLUX_CODEX_ENV_KEY, FLUX_CODEX_PROVIDER, FLUX_RESPONSES_BASE } from "../flux-routing.ts";
 import { codexFluxProviderFor, codexHttpHeaderArgs, fluxMemoryContextForTurn, fluxMemoryDecision, logFluxMemoryHeaders } from "../flux-memory-headers.ts";
 import { fluxIdIsRoutable } from "../flux-surface.ts";
 import { engineUsageTagsAllowed, FLUX_FEATURE_HEADER, fluxUsageForTurn, fluxUsageHeaders } from "../flux-usage-tags.ts";
@@ -156,12 +160,6 @@ const DRIVER_KIND = "codex";
 type CodexSeamClaim = (error: unknown) => void;
 export const codexBackoffSeam: { onRetire?: (claim: CodexSeamClaim) => void; onBackoff?: (claim: CodexSeamClaim) => void; onRpcFailure?: (claim: CodexSeamClaim) => void } = {};
 export const CODEX_PHONE_MOUNT = "murage_phone";
-
-/** Smallest `x-flux-model-window` observed on a Flux alias
- *  (docs/plans/flux-router-spec.md 6.6). Codex is told this rather than its
- *  own 258400 fallback so it compacts before the smallest backend Flux can
- *  route to overflows. */
-const FLUX_CONTEXT_FLOOR = 129_024;
 
 export interface CodexConfig {
   cli: string;
@@ -264,6 +262,13 @@ function codexSettingsRevision(env: Record<string, string | undefined>): string 
   } catch {
     return "-";
   }
+}
+
+/** Codex's own settings can send its sign-in to another address. One that cannot be read may. */
+function codexAddressMoved(env: Record<string, string | undefined>): boolean {
+  try {
+    return tomlTopLevelNames(readFileSync([env.CODEX_HOME || [homedir(), ".codex"].join(sep), "config.toml"].join(sep), "utf8")).some((name) => name === "openai_base_url" || name === "chatgpt_base_url");
+  } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
 }
 
 /** How Codex turns are paid for. Off a home: the CLI's own ChatGPT login (childEnv drops OPENAI_API_KEY).
@@ -418,7 +423,8 @@ function mountMcpServer(
 }
 
 /** An error line in Codex's own words, kept short. Masked before it is cut: half a secret no longer looks like one, so no later step would mask it. */
-const providerLine = (message: string): string => redactSecretsInText(message).slice(0, 400);
+const safeProviderLine = (message: string): string => redactSecretsInText(message).slice(0, 400);
+const CODEX_AUTH_ERROR = /(?:\b401\b|unauthorized|missing bearer|authentication required)/i;
 
 // Murage owns browser and computer selection and mounts its own scoped MCP
 // servers. Codex's bundled desktop browser/computer tools need the Codex
@@ -508,7 +514,12 @@ export function serializeCodexInput(message: unknown, beforeWrite?: () => void):
   return engineJsonLine(message, method === "turn/start" || method === "review/start" || method === "thread/compact/start" ? beforeWrite : undefined);
 }
 
+const CODEX_SIGN_IN = { message: "Sign in to Codex to continue.", setup: true, authRequired: true };
+/** The sign-in card's words leave the status out; the event keeps it for the log (harness/bus.ts). */
+const CODEX_401 = /\b401\b/;
 const CODEX_MISSING_LOGIN = /\b(?:missing bearer(?: or basic)? authentication|authentication required|not logged in)\b/i;
+/** The words on the sign-in card: a missing login reads as the sign-in itself, a 401 with another cause keeps its own. */
+const codexSignInWords = (message: string) => CODEX_MISSING_LOGIN.test(message) ? CODEX_SIGN_IN.message : message;
 function probeCodexLogin(cli: string, env: NodeJS.ProcessEnv) {
   return new Promise<{ authenticated: boolean | undefined; mode: ReturnType<typeof readCodexLoginMode> }>((resolve) => {
     execCli(cli, ["login", "status"], { timeout: 8000, env }, (err, stdout, stderr) => {
@@ -521,10 +532,11 @@ function probeCodexLogin(cli: string, env: NodeJS.ProcessEnv) {
 export const CodexDriver: ProviderDriver<CodexConfig> = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Codex", supportsMultipleInstances: true },
-  install: {
-    native: true,
-    docsUrl: "https://github.com/openai/codex",
-    signInCommand: "codex login --device-auth",
+  get install(): EngineInstall {
+    const setup = { docsUrl: "https://github.com/openai/codex", signInCommand: "codex login --device-auth" };
+    return process.platform === "win32" && process.arch === "arm64"
+      ? { ...setup, needsNode: true, nodeMinimum: "16", command: { win32: "npm install -g @openai/codex" } }
+      : { ...setup, native: true };
   },
   models: STATIC_CODEX_MODELS,
   decodeConfig,
@@ -574,14 +586,30 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       pinEngineAccount(env);
       return env;
     };
-    // The number changes on each credential failure, so a stale positive probe cannot clear a newer one.
-    let loginFailure = 0;
-    let confirmedLogin = 0;
-    const catalogEnv = childEnv();
+    /** The login shell's map without what Codex never gets, and what this driver decided against this process. */
+    const stripShell = (map: Record<string, string>, env: Record<string, string | undefined>) => {
+      for (const name of Object.keys(process.env)) if (!(name in env)) delete map[name];
+      stripCapturedProviderEnv(map);
+      for (const name of Object.keys(map)) if (/KEY|SECRET|TOKEN/i.test(name)) delete map[name];
+      return map;
+    };
+    const driverNamesOf = (env: Record<string, string | undefined>) => {
+      const names: Record<string, string> = {};
+      for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && process.env[name] !== value) names[name] = value;
+      for (const [name, value] of Object.entries(input.environment ?? {})) if (typeof value === "string" && env[name] === value && name !== "PATH") names[name] = value;
+      return names;
+    };
+    /** A turn's scoped home is built from the folder known before the login shell is merged in. */
+    const accountOf = () => {
+      const env = childEnv();
+      return chatAccountEnv(env, { strip: map => stripShell(map, env), extra: driverNamesOf(env) }, { name: "CODEX_HOME", of: codexHome });
+    };
     let models = STATIC_CODEX_MODELS;
     let catalogQualified: string | undefined;
     let catalogError: CodexCatalogUnavailable | undefined;
+    let failedCatalogIdentity: string | undefined;
     const refreshModels = async (onlyIfChanged = false) => {
+      const catalogEnv = childEnv();
       const identity = cliSig(config.cli, catalogEnv);
       if (onlyIfChanged && catalogQualified === identity) return;
       try {
@@ -591,11 +619,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           options: officialOptions,
         } : STATIC_CODEX_MODELS;
         const resolved = await readCodexModelCatalog(catalogEnv, fetch, config.cli, catalogQualified === identity ? officialFallback : undefined);
+        if (resolved.options.length) models = catalogQualified === identity ? mergeModelCatalog(models, resolved) : resolved;
         catalogQualified = identity;
         catalogError = undefined;
-        if (resolved.options.length) models = resolved;
       } catch (error) {
         if (error instanceof CodexCatalogUnavailable) {
+          failedCatalogIdentity = identity;
           catalogQualified = undefined;
           catalogError = error;
           models = { default: "", options: [] };
@@ -803,17 +832,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // Reuse catalog qualification before resolving the default or dispatching a replaced executable.
       await gate.step(entry, refreshModels(true));
       turn = { ...turn, cwd: programFolderOrThrow(turn) };
-      const ownLogin = process.env.MURAGE_CLOUD_ROLE !== "home" && !turn.providerRoute
-        && decodeCodexSelection(nativeTurnModel({ driverKind: DRIVER_KIND, models }, turn.model)).modelProvider === OFFICIAL_CODEX_PROVIDER;
-      if (ownLogin && !turn.prewarm && loginFailure !== confirmedLogin) {
-        const failure = loginFailure;
-        const { authenticated } = await gate.step(entry, probeCodexLogin(config.cli, childEnv()));
-        if (failure === loginFailure && authenticated === false && failure !== confirmedLogin) {
-          entry.finish({ ok: false, stopReason: "auth_required", error: { message: "Sign in to Codex to continue.", setup: true } });
-          return { turnId };
-        }
-        if (failure === loginFailure && authenticated === true) confirmedLogin = failure;
-      }
       if (!turn.prewarm) {
         if (turn.background) backgroundThreads.add(turn.threadId); else backgroundThreads.delete(turn.threadId);
         if (!turn.background) { warmPool.noteTurn(turn.warmIdentity, turn.threadId); warmPool.sent(turn.threadId); lastTurns.remember(turn.threadId, spawnInputsOf(turn)); }
@@ -831,6 +849,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       } catch (error) {
         // an intent warm has no turn to end: a mark during its model refresh just ends the warm, silently (its events are never heard)
         if (turn.prewarm && error instanceof GateStopped) { prewarming.end(turn.threadId, prewarmToken); gate.leave(entry); return { turnId }; }
+        if (error instanceof GateStopped) { entry.finish({ ok: false, stopReason: "refused" }); return { turnId, unsent: true as const }; }
         throw error;
       } finally { preSlotStops.delete(pre); }
       // One driver instance serves many threads. Interrupt state belongs to
@@ -999,11 +1018,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // and is refused at spawn (index.ts:2508); it must not half-apply a
         // provider table here that thread/start would never select.
         const launchModel = nativeTurnModel({ driverKind: DRIVER_KIND, models }, turn.model);
-        const ownLogin = process.env.MURAGE_CLOUD_ROLE !== "home" && !turn.providerRoute
-          && decodeCodexSelection(launchModel).modelProvider === OFFICIAL_CODEX_PROVIDER;
-        const noteMissingLogin = (message: string) => {
-          if (ownLogin && !turn.prewarm && CODEX_MISSING_LOGIN.test(message)) loginFailure++;
-        };
+        const provider = decodeCodexSelection(launchModel).modelProvider;
+        const official = !turn.providerRoute && provider === OFFICIAL_CODEX_PROVIDER;
+        const ownLogin = process.env.MURAGE_CLOUD_ROLE !== "home" && official;
+        const loginRefused = (message: unknown) => ownLogin && !turn.prewarm && typeof message === "string" && !isProxyAuthChallenge(message) && (/^(?:unexpected status )?401 unauthorized\b/i.test(message) || CODEX_MISSING_LOGIN.test(message));
         const flux = !turn.providerRoute && fluxIdIsRoutable(launchModel, DRIVER_KIND)
           ? applyFluxSurface(DRIVER_KIND, env, launchModel, fluxKey())
           : null;
@@ -1013,7 +1031,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // key below carries the choice so a change still re-evaluates the thread.
         const requestUrl = turn.providerRoute?.baseUrl ?? (flux?.applied ? FLUX_RESPONSES_BASE : env.OPENAI_BASE_URL);
         const budgetRoute = fluxRouteFor(requestUrl).routed ? { key: turn.providerRoute?.apiKey ?? env[FLUX_CODEX_ENV_KEY] ?? "", baseUrl: requestUrl! } : null;
-        const fluxMemory = fluxMemoryDecision(fluxMemoryContextForTurn(turn));
+        const providerLine = (message: string) => {
+          if (!official && !budgetRoute && !isProxyAuthChallenge(message) && CODEX_AUTH_ERROR.test(message)) {
+            if (turn.providerRoute) return `Your ${turn.providerRoute.preset} key was refused`;
+            if (provider && /^[a-z][a-z0-9_-]{0,79}$/i.test(provider)) return safeProviderLine(codexProviderKeyLine(env, provider));
+          }
+          return safeProviderLine(message);
+        };
+        const context = fluxMemoryContextForTurn(turn);
+        const fluxMemory = fluxMemoryDecision(engineUsageTagsAllowed() ? context : { ...context, page: undefined });
         const fluxProvider = codexFluxProviderFor(fluxMemory);
         const providerBinding = turn.providerRoute ? applyProviderRoute(DRIVER_KIND, env, turn.providerRoute) : null;
         // Usage tags (flux-usage-tags.ts): the argv tables are shared by every thread of this app-server, so the tags ride the
@@ -1301,22 +1327,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
         // Rule 74a..b: the engine is handed the finished F12 map as its explicit env (the owner's toolchain environment, Codex's own
         // KEY/SECRET/TOKEN strip, the driver's names, the pins last), and every ask reports it.
-        const processEnv: NodeJS.ProcessEnv = process.env;
-        const driverNames: Record<string, string> = {};
-        for (const [name, value] of Object.entries(env)) if (typeof value === "string" && name !== "PATH" && processEnv[name] !== value) driverNames[name] = value;
-        for (const [name, value] of Object.entries(input.environment ?? {})) if (typeof value === "string" && env[name] === value && name !== "PATH") driverNames[name] = value;
+        const driverNames = driverNamesOf(env);
         if (scopedHome) driverNames.CODEX_HOME = scopedHome;
         // The captured map loses every provider routing and credential name (childEnv's strips ran on this process's
         // environment only, and a Finder launch's capture holds names it never had); this turn's values of the ones that
         // are not secrets come back, and the driver's own keys come back through driverNames.
         const ownedNames = Object.fromEntries(Object.entries(ownedTurnNames(env, stripCapturedProviderEnv)).filter(([name]) => !/KEY|SECRET|TOKEN/i.test(name)));
         const handed: HandedEnv = await gate.step(entry, handedEngineEnv({
-          strip: (map) => {
-            for (const name of Object.keys(processEnv)) if (!(name in env)) delete map[name];
-            stripCapturedProviderEnv(map);
-            for (const name of Object.keys(map)) if (/KEY|SECRET|TOKEN/i.test(name)) delete map[name];
-            return map;
-          },
+          strip: map => stripShell(map, env),
           extra: { ...ownedNames, ...driverNames },
           cwd: botFolderOrThrow(turn),
         }, env)); // a Cloud home hands the pins on top of this turn's cloudTurnEnvironment map
@@ -1333,7 +1351,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               () => guardEngineRelease({ threadId, turnId, requestId: id, providerInstanceId: instanceId }, input)),
           }, threadId, turnId, () => !entry.done && !stopRequested, request, signal),
         })) as Record<string, string>;
-        if (shellFormPinned) appServerArgs.push(...codexShellFormArgs(handed.pins));
+        if (!cloudHome) appServerArgs.push(...(shellFormPinned ? codexShellFormArgs(handed.pins) : []), ...codexEngineKeyArgs(env));
         const mountRefs = connectorMountRefsOf(stableServers, secrets, threadId);
         const warm: WarmKey = warmKey({
           mounted,
@@ -1349,6 +1367,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           fluxMemory: flux?.applied ? fluxProvider : null,
           // a thread's tags are fixed when it starts or resumes: a feature change recycles, so the next turn resumes under the new tags
           fluxUsage: usageTags[FLUX_FEATURE_HEADER] ?? null,
+          fluxPage: Boolean(context.page),
           cwd: turnCwd,
           mcp: Object.fromEntries(Object.entries(stableServers).map(([name, server]) => [name, digest(server)])),
           // the bot's connected-app access: a change relists the tools by recycling
@@ -1364,6 +1383,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const name of Object.keys(env)) delete env[name];
         Object.assign(env, handed.env);
         if (scopedHome) env.CODEX_HOME = scopedHome;
+        turn.onPaidBy?.(ownLogin ? codexAddressMoved(env) ? "unknown" : "login" : providerBinding || !cloudHome || flux?.applied ? "given" : "unknown");
         const shellForm: readonly string[] = process.platform === "win32" ? ["powershell.exe", "-NoProfile", "-Command"] : [handed.env.SHELL || "/bin/sh", "-c"];
         // 1.0.4 F1: every command runs under this form, so the gates read its
         // text in this form's dialect (PowerShell on Windows)
@@ -1746,10 +1766,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           catch (error) { clearTimeout(timer); rpcPending.delete(id); reject(error); }
         });
 
+      let refusalDrain: ReturnType<typeof interruptibleDelay> | undefined;
       let stopping: Promise<boolean> | undefined;
       // the promise of the FIRST terminate(): the fenced composite reads it instead of terminating again (a failed one clears `stopping`)
       let firstClose: Promise<boolean> | undefined;
       const terminate = () => { const first = stopping === undefined; const p = stopping ??= (() => {
+        // finish remembers its first answer. A later Stop must still signal this relay's surviving processes.
+        if (firstClose) relay?.sweep(true);
         if (relay) return relay.finish(child).then(stopped => {
           if (!stopped) stopping = undefined;
           else { cred?.dispose(); hookGate?.release(); }
@@ -1921,7 +1944,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         console.info(`codex close thread=${threadId} reason=${recycle}`);
         reuseStats.closed(recycle);
+        // A written decline is not yet a read one: the engine gets a short, bounded time to take it before it is stopped. The turn is
+        // already settled, so nothing it says is shown; closing the engine, its exit or its own acknowledgement ends the wait.
+        if (turnOwner.fenced?.closer === "driver" && turnOwner.fenced.requestId != null && !stopRequested) {
+          relay?.retire();
+          conn.onFit = undefined;
+          refusalDrain = interruptibleDelay(Math.min(CLI_FORCE_WAIT_MS, providerCloseDeadlineMs()), stopSignal.signal);
+          await gate.cleanupStep(entry, refusalDrain.promise);
+          refusalDrain = undefined;
+        }
         if (!(await gate.cleanupStep(entry, stop("asked")))) {
+          // A root close can precede proof for the tree and its mounts. Only that proof may finish this turn.
+          if (relay) void relay.stopped.then(() => { hookGate?.release(); complete(); });
           emit({ ...base(threadId, turnId), type: "runtime.error", message: engineNotClosedSentence(ENGINE) });
         }
       };
@@ -1984,6 +2018,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const fileChangePaths = new Map<string, string[]>();
       // and what each one changes, so its approval can be judged whole
       const fileChangeItems = new Map<string, unknown>();
+      /** report files a running change writes, remembered as the routine's own once it finishes */
+      const routineOutputItems = new Map<string, string[]>();
       const autoAccept = () => config.fullAuto && !approvalNow();
       // Spelled for the installed Codex (0.56..0.66 take camelCase), read when the request is written: the
       // version is probed inside launchAttempt, after this line runs. An unprobed version gets the current spelling.
@@ -1991,10 +2027,46 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       let appliedPolicy = policy();
       let switchingPosture = false;
       let waitingPostureBoundary = false;
+      let answerRetries = 0, retryingAnswers = false;
+      const continueNative = async (text: string) => {
+        const next = policy();
+        turn.beforeSubmit?.();
+        codexTurnId = null; awaitingTurnStart = true;
+        await gate.step(entry, gate.launch(entry, () => registerBusyloopRequestSite(fluxRouteFor(requestUrl), request("turn/start", { threadId: codexThreadId, ...next, ...legacyReviewerParams(),
+          input: [{ type: "text", text }] }, turnStartTimeoutMs(), started => {
+          if (!started?.turn?.id) throw new Error("Codex did not acknowledge the continuation.");
+          codexTurnId = started.turn.id; awaitingTurnStart = false;
+          appliedPolicy = next; switchingPosture = false; retryingAnswers = false;
+          recordPostureAck('codex', instanceId, threadId, turnId, turn.permissionNow?.() ?? turn, 'turn/start');
+          const buffered = earlyNotifications.splice(0);
+          for (const notification of buffered) {
+            if (abandoned || state.settled) break;
+            handleNotification(notification);
+          }
+        }))));
+      };
+      const answerLimit = (message?: string) => !budgetRoute && !refusal.refused && !reportedBudget && turn.hasRoutineAnswers?.() === true
+        && /^(?:exceeded retry limit, last status:\s*)?429 Too Many Requests[.!]?$/i.test(message?.trim() ?? "");
+      const retryAnswers = async () => {
+        retryingAnswers = true;
+        const delayMs = 1000 * 2 ** answerRetries;
+        answerRetries++;
+        emit({ ...base(threadId, turnId), type: "turn.retrying", reason: "codex-routine-429", attempt: answerRetries, maxAttempts: 3, delayMs });
+        try {
+          await gate.step(entry, interruptibleDelay(delayMs, stopSignal.signal).promise);
+          if (stopRequested || state.settled || abandoned || turnOwner.fenced || !codexThreadId) {
+            if (!state.settled && !abandoned) void settle(false, stopRequested ? "cancelled" : "submission_refused");
+            return;
+          }
+          await continueNative("Continue the current response using the team answers already received. Do not repeat the assignment, hand-offs or actions.");
+        } catch {
+          if (!state.settled && !abandoned) void settle(false, stopRequested ? "cancelled" : "submission_refused");
+        }
+      };
       const onPostureChange = async () => {
         // Automatic and Ask share a native policy; a legacy process launched without the owner reviewer still has to switch it.
         const reviewerMustChange = legacyReviewer === "inherited" && legacyAsksOwner();
-        if (state.settled || stopRequested || (!reviewerMustChange && JSON.stringify(appliedPolicy) === JSON.stringify(policy()))) return;
+        if (state.settled || stopRequested || retryingAnswers || (!reviewerMustChange && JSON.stringify(appliedPolicy) === JSON.stringify(policy()))) return;
         waitingPostureBoundary = true;
         try { await gate.step(entry, postureBarrier.change(async () => {
           if (state.settled || stopRequested || !codexThreadId || !codexTurnId) return;
@@ -2003,21 +2075,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           try {
             await gate.step(entry, NotModelRequest("Codex turn interrupt is a control RPC for the current turn.", request("turn/interrupt", { threadId: codexThreadId, turnId: codexTurnId }, 3_000)));
             for (const finish of [...asks.values()]) finish("deny", "Continued at the new level", "system", undefined, undefined, "retire");
-            const next = policy();
-            turn.beforeSubmit?.();
-            codexTurnId = null; awaitingTurnStart = true;
-            await gate.step(entry, gate.launch(entry, () => registerBusyloopRequestSite(fluxRouteFor(requestUrl), request("turn/start", { threadId: codexThreadId, ...next, ...legacyReviewerParams(),
-              input: [{ type: "text", text: POSTURE_CONTINUATION }] }, turnStartTimeoutMs(), started => {
-              if (!started?.turn?.id) throw new Error("Codex did not acknowledge the changed permission level.");
-              codexTurnId = started.turn.id; awaitingTurnStart = false;
-              appliedPolicy = next; switchingPosture = false;
-              recordPostureAck('codex', instanceId, threadId, turnId, turn.permissionNow?.() ?? turn, 'turn/start');
-              const buffered = earlyNotifications.splice(0);
-              for (const notification of buffered) {
-                if (abandoned || state.settled) break;
-                handleNotification(notification);
-              }
-            }))));
+            await continueNative(POSTURE_CONTINUATION);
           } finally { switchingPosture = false; }
         })); } catch (error) {
           // Stop or a terminal buffered before the start acknowledgement
@@ -2032,6 +2090,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const lostHookDeliveries = new WeakSet<HookDelivery>();
       const pendingHookDeliveries = new Map<HookDelivery, AskFinish>();
       const hookReleases = new Map<string,string>();
+      const connectorCalls = new Map<string, { input: unknown; state: "approved" | "started" | "answered" }>();
       const releaseAllowed=(requestId:string,updatedInput?:unknown,replay?:{tool:string;input:unknown}) => (turn.permissionNow?.()??turn).noLimits!==true || answerTransport.guardRelease(threadId,requestId,()=>guardEngineRelease({threadId,turnId,requestId,providerInstanceId:instanceId},updatedInput,replay));
       // Rules 67 and 68c: this turn's one refusal state (turn-refusal.ts). A kept process's valid proof under the same hook
       // configuration starts it proven; every allow, card answer and clean end below asks it first.
@@ -2043,6 +2102,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // that starts unproven is an incident, and a clean end waits for it too. No post within the bound refuses the turn, whatever
       // state it reached. Started once per process, just before turn/start.
       let liveness: Promise<boolean> | undefined;
+      let startHookClock: (() => void) | undefined;
       // The refusal is one-way and said at once (the line names whether an item had started); the interrupt follows, and a turn that
       // completes meanwhile settles refused, never clean.
       // CXP: the interrupt a refused turn sends is itself a fenced write. Refused, it claims the turn at codex.rpc (P1 then ends the turn
@@ -2051,10 +2111,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const refuseUnproven = () => {
         // After a Stop the turn's authority is already revoked (stop() disarms the gate and denies every ask): an unproven hook
         // then refuses nothing more and raises no error card; the turn settles as the Stop (STOP1).
-        if (stopRequested) return;
+        if (stopRequested || state.settled || abandoned) return;
         if (!refusal.refuse((startedFirst) => hookDidNotStartLine(ENGINE, startedFirst))) return;
-        const refused = new ScopeUnavailableError(refusal.cause!, false, { engine: ENGINE });
-        if (!state.settled && !abandoned) emit({ ...base(threadId, turnId), type: "runtime.error", message: refused.message, localFailure: scopeLocalFailureOf(refused), localFailureEngine: ENGINE });
+        emit({ ...base(threadId, turnId), type: "runtime.error", message: refusal.cause! });
         void (async () => {
           if (codexThreadId && codexTurnId) await NotModelRequest("Codex initialization, thread setup, skills catalog, interrupt or permission reply; no turn/start is submitted", request("turn/interrupt", { threadId: codexThreadId, turnId: codexTurnId }, 3_000)).catch(claimRefusedInterrupt);
           if (state.settled || abandoned) return;
@@ -2065,14 +2124,24 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (refusal.hookLive) return Promise.resolve(true);
         if (refusal.refused) return Promise.resolve(false);
         liveness ??= new Promise<boolean>((resolveLive) => {
-          const setting = hookLivenessSetting();
-          const bound = setting.ms;
-          // one line per Codex process (its one SessionStart wait): the effective bound and its source, no other value
-          console.warn(`codex hook-liveness bound_ms=${bound} source=${setting.source}`);
-          const timer = setTimeout(() => { refuseUnproven(); resolveLive(false); }, bound);
-          timer.unref?.();
-          // a proof after the refusal is not taken (acceptProof answers false): late proof cannot revive the turn
-          void sessionPost.then(() => { clearTimeout(timer); resolveLive(refusal.acceptProof()); });
+          const expire = () => { refuseUnproven(); resolveLive(false); };
+          // 0.169.1 and 0.177.3 wait for the responses WebSocket even after turn/started. Bound silence separately.
+          const startup = wakeAwareTimeout(expire, turnStartTimeoutMs());
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          startHookClock = () => {
+            startHookClock = undefined;
+            startup.clear();
+            const { ms, source } = hookLivenessSetting();
+            console.warn(`codex hook-liveness bound_ms=${ms} source=${source}`);
+            timer = setTimeout(expire, ms);
+            timer.unref?.();
+          };
+          if (!versionAtLeast(codexVersion, [0, 169, 1])) startHookClock();
+          void sessionPost.then(() => {
+            startHookClock = undefined;
+            startup.clear();
+            clearTimeout(timer); resolveLive(refusal.acceptProof());
+          });
         });
         return liveness;
       };
@@ -2094,7 +2163,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             return deliverNative(slot, mode, JSON.stringify(response), () => new Promise<boolean>((resolve, reject) => {
               resolveAnswer({ ...response, onTransport: (accepted, error) => error === undefined ? resolve(accepted) : reject(error) });
             }), () => false, accepted => {
-              if(accepted&&behavior==='allow'&&typeof delivery.tool_use_id==='string')hookReleases.set(delivery.tool_use_id,requestId);
+              if (accepted && behavior === "allow" && typeof delivery.tool_use_id === "string" && delivery.tool_use_id) {
+                hookReleases.set(delivery.tool_use_id, requestId);
+                if (route.toolCall.name.startsWith("mcp__murage_connectors__") && delivery.turn_id === codexTurnId) {
+                  connectorCalls.set(delivery.tool_use_id, { input: rewritten ?? delivery.tool_input, state: "approved" });
+                }
+              }
               pendingHookDeliveries.delete(delivery);
               asks.delete(requestId); askClosed(); timer.clear();
               answerTransport.confirm(threadId, requestId, Promise.resolve(accepted));
@@ -2137,6 +2211,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const hookRefused = new Set<string>();
       const onPreTool = async (delivery: HookDelivery): Promise<HookAnswer> => {
         if (!refusal.refused && !checkHookCanon(hookGate?.canon, "V-C2", ENGINE)) return { decision: "deny", reason: HOOK_CHECK_DENIED };
+        if (!refusal.refused) startHookClock?.();
         // Rule 68c: no call is answered before the SessionStart proof, and none after a refusal; unproven, it is denied and the turn is refused.
         const proven = !refusal.refused && checkHookCanon(hookGate?.canon, "V-C2", ENGINE) && (refusal.hookLive || await proveLiveness());
         const toolUseId = typeof delivery.tool_use_id === "string" ? delivery.tool_use_id : "";
@@ -2144,14 +2219,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const name = typeof delivery.tool_name === "string" ? delivery.tool_name : undefined;
         if (!proven || refusal.refused) {
           hookTable.record({ toolUseId, ...(hookTurnId ? { turnId: hookTurnId } : {}), decision: "deny", final: true, ...(name ? { name } : {}) });
-          return { decision: "deny", reason: refusal.cause ?? `${ENGINE}'s pre-execution hook did not start.` };
+          return { decision: "deny", reason: refusal.cause ?? `${ENGINE}'s pre-execution hook did not report in time.` };
         }
         if (hookTurnId && codexTurnId && hookTurnId !== codexTurnId && ![...helpers.turns.values()].includes(hookTurnId)) {
           hookTable.record({ toolUseId, turnId: hookTurnId, decision: "deny", final: true, ...(name ? { name } : {}) });
           return { decision: "deny", reason: "a delivery from an earlier turn" };
         }
         const route = routeDelivery(delivery, { mounts: mcpMountRecords, phoneTurn: turn.releaseBinding?.identity, project: botFolderOrThrow(turn), askEveryChange: turn.askEveryChange === true, projectFolderGrant: turn.projectFolderGrant === true, noLimits: (turn.permissionNow?.() ?? turn).noLimits, toolsHidden: agentsToolsHidden });
-        const issue = (decision: "allow" | "deny", final: boolean, more: { command?: string; cwd?: string; destinations?: string[] } = {}) =>
+        const issue = (decision: "allow" | "deny", final: boolean, more: { command?: string; cwd?: string; destinations?: string[]; newProjectFiles?: true; ownProjectFiles?: true } = {}) =>
           hookTable.record({ toolUseId, ...(hookTurnId ? { turnId: hookTurnId } : {}), decision, final, ...(name ? { name } : {}), ...more });
         if (route.route === "deny") { issue("deny", true); return { decision: "deny", reason: route.reason }; }
         if (route.route === "ask" && !recordOutsideInstallChange(threadId, { origin: "engine", title: route.toolCall.name, input: route.toolCall.input }, route.cwd ?? turn.cwd)) {
@@ -2160,7 +2235,17 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         if (route.route === "allow") {
           const answer = refusal.allow({ decision: "allow" as const });
-          issue(answer.decision, route.final, { ...(route.destinations ? { destinations: route.destinations } : {}), ...(route.cwd ? { cwd: route.cwd } : {}) });
+          // By item/started an output may already exist in the download window. Prove absence before releasing the hook.
+          let newProjectFiles = false, ownProjectFiles = false;
+          if (name === "apply_patch" && route.why === "own-workspace" && route.destinations?.length) {
+            const absent = (path: string) => !lstatSync(path, { throwIfNoEntry: false });
+            try {
+              newProjectFiles = route.destinations.every(absent);
+              ownProjectFiles = route.destinations.every(path => absent(path) || isRoutineOutput(threadId, path));
+            }
+            catch { /* An unreadable destination may be an input. */ }
+          }
+          issue(answer.decision, route.final, { ...(newProjectFiles ? { newProjectFiles: true } : {}), ...(ownProjectFiles ? { ownProjectFiles: true } : {}), ...(route.destinations ? { destinations: route.destinations } : {}), ...(route.cwd ? { cwd: route.cwd } : {}) });
           // Rule 63: an ordinary in-project file call runs with no card; the decision log records it.
           if (answer.decision === "allow" && route.why === "own-workspace") appendDecision(DATA_DIR, { threadId, tool: name === "apply_patch" ? "edit" : name, summary: name, decision: "auto-approved", source: "own-workspace" });
           return answer;
@@ -2256,11 +2341,27 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // A call that came through the hook and then arrives again on the approval path is answered with the hook's decision, by
         // tool_use_id (item id): one card, never two. A hook allow that judged nothing here (a custom or external MCP mount) is not final.
         const approvalItem = String(params.itemId ?? params.callId ?? params.call_id ?? "");
-        const issuedHere = !isQuestion && approvalItem ? hookTable.get(approvalItem) : undefined;
+        let issuedHere = !isQuestion && approvalItem ? hookTable.get(approvalItem) : undefined;
+        // Codex 0.177.3 sends no item id on its second ask. Only a unique live call can answer it once.
+        if (isMcpElicitation && (params.serverName === "murage_connectors" || issuedHere?.name?.startsWith("mcp__murage_connectors__"))) {
+          issuedHere = undefined;
+          const input = params._meta.tool_params;
+          if (structuredTool && input && typeof input === "object" && !Array.isArray(input) &&
+              params.threadId === codexThreadId && params.turnId === codexTurnId && params.mode === "form") {
+            for (const [id, call] of connectorCalls) {
+              const entry = hookTable.get(id);
+              if (call.state === "approved" || entry?.turnId !== codexTurnId || entry?.name !== mcpCallName ||
+                  !isDeepStrictEqual(call.input, input)) continue;
+              if (issuedHere || call.state === "answered" || (approvalItem && id !== approvalItem)) { issuedHere = undefined; break; }
+              issuedHere = entry;
+            }
+            if (issuedHere) connectorCalls.get(issuedHere.toolUseId)!.state = "answered";
+          }
+        }
         if (issuedHere?.final) {
           let accept = issuedHere.decision === "allow";
           if(accept&&(turn.permissionNow?.()??turn).noLimits===true){
-            const requestId=hookReleases.get(approvalItem);
+            const requestId=hookReleases.get(issuedHere.toolUseId);
             const replay=tool==='edit'?{tool:'edit',input:{fileChanges:params.fileChanges??fileChangeItems.get(approvalItem),cwd:typeof params.cwd==='string'?params.cwd:botFolderOrThrow(turn)}}:tool==='shell'?{tool:'shell',input:{command:params.command,cwd:typeof params.cwd==='string'?params.cwd:botFolderOrThrow(turn)}}: {tool:mcpCallName,input:params?._meta?.tool_params};
             if(!requestId)return NotModelRequest("Codex replies to an outstanding hook permission RPC with a fixed decline.", send({jsonrpc:"2.0",id:msg.id,result:isMcpElicitation?{action:"decline"}:{decision:legacy?"denied":"decline"}}));
             if(!releaseAllowed(requestId,undefined,replay)){
@@ -2271,7 +2372,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               const slot:NativeAskSlot={closed:false};
               asks.set(requestId,(behavior,_message,source='user',_answers,extra,mode=source==='user'?'answer':'retire')=>{
                 const frame={jsonrpc:'2.0',id:msg.id,result:isMcpElicitation?{action:behavior==='allow'?'accept':'decline',...(behavior==='allow'?{content:{}}:{})}:{decision:behavior==='allow'?(legacy?'approved':'accept'):legacy?'denied':'decline'}};
-                return deliverNative(slot,mode,JSON.stringify(frame),()=>NotModelRequest("Codex resolves a refreshed hook permission verdict on its outstanding RPC.", send(frame)),()=>child.stdin.writable&&!child.stdin.destroyed,accepted=>{
+                return deliverNative(slot,mode,JSON.stringify(frame),()=>mode === "retire" && stopRequested ? cancelNativeRequest() : NotModelRequest("Codex resolves a refreshed hook permission verdict on its outstanding RPC.", send(frame)),()=>child.stdin.writable&&!child.stdin.destroyed,accepted=>{
                   asks.delete(requestId);askClosed();answerTransport.confirm(threadId,requestId,Promise.resolve(accepted));
                   emit({...base(threadId,turnId),type:'request.resolved',requestId,behavior:accepted?behavior:'deny',source:accepted?source:'unavailable'});
                 },()=>behavior!=='allow'||releaseAllowed(requestId,extra?.updatedInput,replay),undefined,e=>{const R=claimFenced(e,'codex.ask.reopened',msg);return R?closeFenced(R,cancelNativeRequest):undefined;});
@@ -2369,7 +2470,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 : { action: source === 'user' ? 'decline' : 'cancel' }
             : isMcpElicitation ? { action: behavior === 'allow' ? 'accept' : 'decline', ...(behavior === 'allow' ? { content: {} } : {}) }
               : { decision: behavior === 'allow' ? (legacy ? 'approved' : 'accept') : legacy ? 'denied' : 'decline' } };
-          return deliverNative(slot, mode, JSON.stringify(frame), () => registerBusyloopRequestSite(fluxRouteFor(requestUrl), send(frame)),
+          // Stop has revoked the answer binding. Retire only with the request's fixed negative reply.
+          return deliverNative(slot, mode, JSON.stringify(frame), () => mode === "retire" && stopRequested ? cancelNativeRequest() : registerBusyloopRequestSite(fluxRouteFor(requestUrl), send(frame)),
             () => !child.stdin.destroyed && child.stdin.writable, accepted => {
               asks.delete(requestId); askClosed(); timer?.clear();
               answerTransport.confirm(threadId, requestId, Promise.resolve(accepted));
@@ -2532,12 +2634,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!connectionError) {
           const scopedMethods = [
             "item/agentMessage/delta", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta",
-            "item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed", "error",
+            "item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed", "error", "hook/started",
           ];
           if (!scopedMethods.includes(msg.method)) return;
           const eventTurnId = msg.method === "turn/completed" ? p.turn?.id : p.turnId;
           if (!codexThreadId || p.threadId !== codexThreadId || typeof eventTurnId !== "string" || !eventTurnId) return;
-          if (codexTurnId ? eventTurnId === codexTurnId : awaitingTurnStart) workSeen ||= msg.method !== "error" && msg.method !== "turn/completed" && p.item?.type !== "userMessage";
+          if (msg.method === "hook/started" && p.run?.eventName !== "sessionStart") return;
+          if (codexTurnId ? eventTurnId === codexTurnId : awaitingTurnStart) workSeen ||= msg.method !== "hook/started" && msg.method !== "error" && msg.method !== "turn/completed" && p.item?.type !== "userMessage";
           if (!codexTurnId && awaitingTurnStart && adoptFirstTurn) {
             codexTurnId = eventTurnId;
             awaitingTurnStart = false;
@@ -2552,6 +2655,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             return;
           }
           if (eventTurnId !== codexTurnId) return;
+          if (msg.method !== "thread/tokenUsage/updated" && msg.method !== "error") startHookClock?.();
         }
         switch (msg.method) {
           // token-level chat text; the item/completed frame follows with the
@@ -2577,6 +2681,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             refusal.noteStarted();
             const item = p.item ?? {};
             noteCollabItem(item);
+            let projectAddition: "output" | "other" | undefined;
             // Rule 67: a call Codex STARTED is matched against what the hook answered; a gated turn only.
             if (hookGate && ["commandExecution", "fileChange", "mcpToolCall"].includes(item.type)) {
               // Rule 68c: a call that starts before the hook is proven ran without the gate, whatever the table holds
@@ -2584,6 +2689,25 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               // and a call that starts after the turn was refused is an incident too
               if (refusal.refused || !refusal.hookLive) { incident(matched.ok ? String(item.command ?? item.tool ?? item.type) : matched.command); break; }
               if (!matched.ok) { incident(matched.command); break; }
+              if (item.type === "fileChange" && matched.entry.ownProjectFiles) {
+                const fresh = matched.entry.newProjectFiles;
+                delete matched.entry.newProjectFiles;
+                delete matched.entry.ownProjectFiles;
+                const kindOf = (change: any) => change.kind?.type ?? change.kind;
+                // Only known data outputs qualify. A new module or loader setting can change a reviewed script.
+                const root = botFolderOrThrow(turn);
+                const files = matched.entry.destinations ?? [];
+                const output = files.length > 0 && files.every(path => routineOutputFile(relative(root, path).split(sep).join("/")));
+                if (output && item.changes.every((change: any) => ["add", "update"].includes(kindOf(change)) && !change.kind?.move_path)) {
+                  projectAddition = "output";
+                  if (item.id) routineOutputItems.set(String(item.id), files);
+                } else if (fresh && item.changes.every((change: any) => kindOf(change) === "add")) projectAddition = "other";
+              }
+              const call = connectorCalls.get(item.id);
+              if (call?.state === "approved" && item.type === "mcpToolCall" && item.server === "murage_connectors" &&
+                  matched.entry.name === `mcp__murage_connectors__${item.tool}` && isDeepStrictEqual(call.input, item.arguments)) {
+                call.state = "started";
+              }
             }
             const title =
               item.type === "commandExecution"
@@ -2616,12 +2740,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 : item.type === "fileChange" ? { changes: item.changes }
                   : item.type === "webSearch" ? item.action ?? (typeof item.query === "string" ? { query: item.query } : item.arguments)
                     : item.arguments,
+              ...(projectAddition ? { projectAddition } : {}),
               ...((kind) => kind ? { stepKind: kind } : {})(codexStepKind(item)),
               ...(typeof item.id === "string" && item.id ? { callKey: item.id, callId: item.id } : {}),
             });
             break;
           }
           case "item/completed": {
+            connectorCalls.delete(p.item?.id);
             postureBarrier.boundary();
             if (["commandExecution", "mcpToolCall", "fileChange", "webSearch"].includes(p.item?.type)) {
               const ok = checkHookCanon(hookGate?.canon, "V-C3", ENGINE);
@@ -2630,6 +2756,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             }
             const item = p.item ?? {};
             noteCollabItem(item);
+            const outputs = routineOutputItems.get(String(item.id));
+            if (outputs && routineOutputItems.delete(String(item.id)) && item.status !== "failed" && item.status !== "declined") {
+              for (const path of outputs) noteRoutineOutput(threadId, path);
+            }
             if (item.type === "exitedReviewMode") {
               // A /review turn's findings arrive as the review item, not as
               // an agent message; they are this turn's answer.
@@ -2755,6 +2885,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             break;
           }
           case "turn/completed": {
+            connectorCalls.clear();
             if (switchingPosture) break;
             if (waitingPostureBoundary) { postureBarrier.boundary(); break; }
             const t = p.turn ?? {};
@@ -2765,10 +2896,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             // interrupted or failed end while it dies) is that Stop: no error card, and settle ends it as cancelled.
             if (stopRequested) { void settle(true, "cancelled"); break; }
             const providerError = t.status === "failed" ? cliFluxBudget(registerBusyloopPayloadSite("classify", t.error), budgetRoute) : undefined;
-            const terminalMessage = typeof t.error?.message === "string" ? providerLine(t.error.message) : providerError?.fluxDecision ? gatewayBusyLine("Flux", providerError.fluxDecision.reason === "other" ? "busy" : providerError.fluxDecision.reason) : providerError ? "This Flux key has reached its budget." : undefined;
-            if (t.status === "failed" && terminalMessage) noteMissingLogin(terminalMessage);
-            if (t.status === "failed" && terminalMessage && (terminalMessage !== lastProviderError || (providerError && !reportedBudget))) {
-              emit({ ...base(threadId, turnId), type: "runtime.error", message: terminalMessage, providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });
+            const failureMessage = typeof t.error?.message === "string" ? providerLine(t.error.message) : providerError?.fluxDecision ? gatewayBusyLine("Flux", providerError.fluxDecision.reason === "other" ? "busy" : providerError.fluxDecision.reason) : providerError ? "This Flux key has reached its budget." : undefined;
+            const refusal = failureMessage ?? lastProviderError;
+            const signIn = t.status === "failed" && loginRefused(refusal);
+            const limited = t.status === "failed" && !signIn && !providerError && !turnOwner.fenced && answerLimit(refusal);
+            if (limited && answerRetries < 2) {
+              if (!retryingAnswers) void retryAnswers();
+              break;
+            }
+            const terminalMessage = signIn ? "auth_required" : limited ? refusal : failureMessage;
+            if (signIn) {
+              emit({ ...base(threadId, turnId), type: "runtime.error", ...CODEX_SIGN_IN, message: codexSignInWords(refusal!), ...(CODEX_401.test(refusal!) ? { httpStatus: 401 } : {}), ...(workSeen && { workSeen: true as const }) });
+            } else if (t.status === "failed" && terminalMessage && (limited || terminalMessage !== lastProviderError || (providerError && !reportedBudget))) {
+              emit({ ...base(threadId, turnId), type: "runtime.error", message: terminalMessage, ...(limited ? { errorKind: "codex-routine-429" } : {}), providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });
             }
             if (t.status === "completed" && !stopRequested && helpers.open.size > 0) { holdForHelpers(); break; }
             if (helpers.holding && t.status === "completed") { void settle(true, null, "held_done"); break; }
@@ -2794,7 +2934,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               // a provider error while a stopped process dies is part of the Stop, not an error card (STOP1)
               if (message && !stopRequested) {
                 lastProviderError = providerLine(String(message));
-                noteMissingLogin(lastProviderError);
+                if (!providerError && answerLimit(lastProviderError)) break;
+                // Codex can recover a retry. Only a failed turn gets the sign-in card.
+                if (loginRefused(lastProviderError) || (p.willRetry === true && loginRefused(p.error?.additionalDetails))) break;
                 reportedBudget ||= Boolean(providerError);
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: lastProviderError, providerError, ...(providerError?.fluxDecision ? {fluxDecision:providerError.fluxDecision,httpStatus:providerError.httpStatus,gatewayResetsAt:providerError.fluxResetsAt} : {}) });
                 if (isFluxTerminal(providerError?.fluxDecision)) void settle(false, "flux_refusal");
@@ -2807,12 +2949,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const handleStdoutLine = (line: string) => {
         // a completion earlier in the same read ends the turn: later lines
         // from that read are not this turn's output
-        if (abandoned || state.settled) return;
+        if (abandoned || (state.settled && !refusalDrain)) return;
         if (!line.trim()) return;
         let msg: any;
         try {
           msg = registerBusyloopPayloadSite("read", JSON.parse(line));
         } catch {
+          return;
+        }
+        if (state.settled) {
+          // The refused request may be a helper thread: its id, not the thread, says which one was taken.
+          if ((msg?.method === "serverRequest/resolved" && msg.params?.requestId === turnOwner.fenced?.requestId) ||
+              (msg?.method === "turn/completed" && msg.params?.threadId === codexThreadId && msg.params.turn?.id === codexTurnId)) refusalDrain?.cancel();
           return;
         }
         stderrSinceOutput.reset();
@@ -2842,6 +2990,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             msg.error ? pend.reject(new CodexRpcErrorAnswer(msg.error)) : pend.resolve(msg.result);
           }
         } else if (msg.id !== undefined && msg.method) {
+          startHookClock?.();
           // Rule 68c: an approval request on a gated process waits for the hook's proof; unproven, it is never answered (the refusal
           // closes the process with the turn)
           if (hookGate && !refusal.hookLive) void proveLiveness().then(() => { if (!abandoned) return handleServerRequest(msg, "codex.dispatch.gated"); });
@@ -3134,7 +3283,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const fluxSelected = Boolean(flux?.applied && !providerBinding && selection.modelProvider === FLUX_CODEX_PROVIDER);
         if (fluxSelected) selection.modelProvider = fluxProvider;
         const usageTable = !Object.keys(usageTags).length || process.env.MURAGE_CLOUD_ROLE === "home" ? null
-          : fluxSelected ? { provider: fluxProvider, headers: FLUX_CODEX_TABLE_HEADERS[fluxProvider] }
+          : fluxSelected ? { provider: fluxProvider, headers: context.page ? fluxMemory.headers : FLUX_CODEX_TABLE_HEADERS[fluxProvider] }
           : providerBinding?.modelProvider && turn.providerRoute?.preset === "flux" ? { provider: providerBinding.modelProvider, headers: fluxMemory.headers }
           : null;
         const threadConfig = usageTable ? { config: { [`model_providers.${usageTable.provider}.http_headers`]: { ...usageTable.headers, ...usageTags } } } : {};
@@ -3322,6 +3471,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // an attempt the close path retired (or a turn that settled) during the wait writes nothing (Astra r1 #1)
           if (abandoned || state.settled || cancelledBeforeStart()) return;
         }
+        // under a held write lock the fence below could not record the prompt it releases: nothing is written until the turn is accepted
+        if (handedBack && turn.whenAccepted) {
+          await gate.step(entry, turn.whenAccepted());
+          if (abandoned || state.settled || cancelledBeforeStart()) return;
+        }
         // The submission fence (SendTurnInput.beforeSubmit), on every
         // attempt: no await separates it from the turn/start write below. A
         // refusal writes nothing. Before sendTurn resolved the harness stops
@@ -3359,7 +3513,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // Dispatch to here is the readiness boundary of the gate's timing row.
         readyMs = Date.now() - dispatchAt;
         if (!turn.prewarm) console.info(`codex turn-ready thread=${threadId} process=${turnProcess} ms=${readyMs}`);
-        // Rule 68c: the bound runs from before turn/start, so nothing the turn starts is answered before the hook is proven
+        // Rule 68c: the check runs from before turn/start, so nothing the turn starts is answered before the hook is proven
         if (hookGate && !refusal.hookLive && (method === "turn/start" || method === "review/start")) void proveLiveness();
         // The turn is written to the engine: the memory worker's hold for it ends (turn-hold.ts).
         queueMicrotask(() => notePromptSent(turn.threadId));
@@ -3457,7 +3611,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         const failure = e instanceof Error ? e : { text: String(e) };
         const message = e instanceof Error ? e.message : String(e);
-        const needsAuth = /(?:\b401\b|unauthorized|missing bearer|authentication required)/i.test(message);
+        const needsAuth = !isProxyAuthChallenge(message) && CODEX_AUTH_ERROR.test(message);
         const providerError = cliFluxBudget(registerBusyloopPayloadSite("classify", e), budgetRoute);
         const decision = providerError?.fluxDecision;
         const verdict = classifyError(failure);
@@ -3483,7 +3637,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // CXG: a turn already fenced (its refusal's close went to the lease, so it is not settled yet) ends memory-refused here: its engine
         // failure is neither retried nor shown as an error card.
         if (turnOwner.fenced) { if (!state.settled) settleFenced(); return; }
-        if (!state.settled) noteMissingLogin(message);
         const pastStartupCap = slowHandshakeRelaunched && attempt > 0 && Date.now() >= startupCapAt;
         if (!state.settled && ownsProcess && !mounted && !turn.prewarm && (!needsAuth || decision) && !submitted && (decision ? !isFluxTerminal(decision) && decision.action !== "PASS" : verdict.transient) && attempt < (decision?.action === "RETRY_ONCE" ? 1 : RETRY_MAX_ATTEMPTS - 1) && state.sawStreamDelta === false && !pastStartupCap) {
           const delayMs = decision ? (typeof decision.wait === "number" ? decision.wait * 1000 : Math.min(20_000, 5_000 * 2 ** attempt)) : computeBackoff(attempt);
@@ -3503,17 +3656,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         }
         if (!state.settled) {
+          const loginRequired = needsAuth && official && !decision;
+          const line = loginRequired && ownLogin ? codexSignInWords(message) : needsAuth && !loginRequired ? providerLine(message) : message;
           emit({
             ...base(threadId, turnId),
             type: "runtime.error",
-            message: earlyToolActivity ? `${message} ${CODEX_TOOL_MAY_HAVE_RUN}` : message,
+            message: earlyToolActivity ? `${line} ${CODEX_TOOL_MAY_HAVE_RUN}` : line,
             ...(earlyToolActivity ? { stepsMayHaveRun: true as const } : {}),
             ...(workSeen ? { workSeen: true as const } : {}),
             providerError,
             ...(decision ? {fluxDecision:decision,httpStatus:providerError?.httpStatus,gatewayResetsAt:providerError?.fluxResetsAt} : {}),
-            ...(needsAuth && !decision ? { setup: true, authRequired: ownLogin } : {}),
+            ...(loginRequired ? { setup: true, authRequired: ownLogin, ...(CODEX_401.test(message) ? { httpStatus: 401 } : {}) } : {}),
           });
-          settle(false, needsAuth ? "auth_required" : "rpc_error");
+          settle(false, loginRequired ? "auth_required" : "rpc_error");
         }
       }
     };
@@ -3572,13 +3727,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   // Upstream #3433: a slow probe keeps the last version; only a real miss reads as not installed.
   const snapshotVersionOf = cliVersionReader(config.cli);
   const snapshot = async (): Promise<ProviderSnapshot> => {
-    if (catalogError) return { state: "unavailable", reason: catalogError.message, setupAction: catalogError.setupAction, version: catalogError.version };
     const env = childEnv();
+    if (catalogError && failedCatalogIdentity !== cliSig(config.cli, env)) await refreshModels();
+    if (catalogError instanceof CodexVersionUnverified) return { state: "unavailable", authUnverified: true };
+    if (catalogError) return { state: "unavailable", reason: catalogError.message, setupAction: catalogError.setupAction, version: catalogError.version };
     const probed = await cachedCliVersion(config.cli, env, execCli);
     const probe = snapshotVersionOf(probed.error, probed.stdout);
-    if (!("version" in probe)) return { state: "unavailable", ...probe };
+    if (!("version" in probe)) return cliVersionUnanswered(probed.error, probed.stdout)
+      ? { state: "unavailable", authUnverified: true }
+      : { state: "unavailable", ...probe };
     const { version } = probe;
-    const { authenticated, mode } = await probeCodexLogin(config.cli, env);
+    const account = await accountOf();
+    const { authenticated, mode } = account.unread ? {} : await probeCodexLogin(config.cli, account.env);
     // childEnv drops OPENAI_API_KEY; desktop billing follows the verified CLI login mode. On a home
     // the launcher knows whether an API key (C store) or a ChatGPT sign-in pays for the turns.
     // On a home the probe above runs outside any bot's sign-in store, so it reads "not signed in" even when
@@ -3586,7 +3746,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     // Off a home this reads undefined, so the desktop keeps its own reading (authUnverified when unread).
     const signedInOnHome = (await cloudEngineSignedInSomewhere(DRIVER_KIND)) === true;
     if (signedInOnHome) return { state: "available", version, authenticated: true, setUpOnHome: true, billing: await codexCloudBilling() };
-    return { state: "available", version, ...(authenticated === undefined ? { authUnverified: true as const } : { authenticated }), ...(process.env.MURAGE_CLOUD_ROLE === "home" ? { billing: await codexCloudBilling() } : mode === "subscription" || mode === "metered" ? { billing: mode } : {}) };
+    const signIn = mode === "subscription" && process.env.MURAGE_CLOUD_ROLE !== "home" ? codexSignInMark(env) : undefined;
+    return { state: "available", version, ...(signIn ? { signIn } : {}), ...(authenticated === undefined ? { authUnverified: true as const } : { authenticated }), ...(process.env.MURAGE_CLOUD_ROLE === "home" ? { billing: await codexCloudBilling() } : mode === "subscription" || mode === "metered" ? { billing: mode } : {}) };
   };
 
   return withRequestDelivery(withCliMemoryLearning({
@@ -3599,6 +3760,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       return models;
     },
     refreshModels: () => refreshModels(),
+    accountEnvironment: async () => (await accountOf()).env,
     snapshot,
     adapter: {
       provider: DRIVER_KIND,

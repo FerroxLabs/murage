@@ -84,9 +84,9 @@ export function unindexClosed(db: DatabaseSync, rows: ReadonlyArray<Record<strin
  * and end date, above every stored and every tombstoned version of the id (a restored older backup never reuses a denied version), resting on
  * V's own evidence and derivation parents. Only V that is its id's newest version, active or archived, and not forgotten whole gets one.
  * Answers the successor's version, or 0 when the record ended with no successor. */
-export function writeLineSuccessor(db: DatabaseSync, id: string, version: number, cut: string, epoch: number, now = Date.now()): number {
+export function writeLineSuccessor(db: DatabaseSync, id: string, version: number, cut: string, epoch: number, now = Date.now(), selectedKey?: string): number {
   const v = db.prepare("SELECT scope_id AS scope,kind,assertion,state,owner_pinned AS pin,valid_to AS until,supersedes_id AS sup,(SELECT max(n.version) FROM memory_records n WHERE n.id=r.id) AS newest FROM memory_records r WHERE id=? AND version=?").get(id, version) as Record<string, unknown> | undefined;
-  db.prepare("INSERT OR IGNORE INTO memory_tombstones VALUES(?,'record',?,?,NULL,?,'forgotten-copy',?)").run(randomUUID(), id, version, epoch, now);
+  db.prepare("INSERT OR IGNORE INTO memory_tombstones VALUES(?,'record',?,?,?,?,'forgotten-copy',?)").run(randomUUID(), id, version, selectedKey ?? null, epoch, now);
   db.prepare("UPDATE memory_records SET text='',state='deleted',owner_pinned=0 WHERE id=? AND version=?").run(id, version);
   db.prepare("UPDATE memory_projection_receipts SET lexical_status='delete-pending',embedding_status='delete-pending' WHERE record_id=? AND record_version=? AND lexical_status!='deleted'").run(id, version);
   if (!v || (v.state !== "active" && v.state !== "archived") || Number(v.newest) !== version || !/\S/.test(cut)) return 0;

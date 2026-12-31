@@ -69,3 +69,16 @@ it("S-restart-live a queued candidate cannot use the old session even before the
   f.boot(); client.players[0].ended(); await vi.waitFor(() => expect(client.controller.snapshot.status).toBe("disconnected")); expect(f.payloads).toHaveLength(1); expect(client.players).toHaveLength(1);
   const fresh = await f.client("second"); expect(f.payloads).toHaveLength(1); f.settle("own-c"); await vi.waitFor(() => expect(fresh.players).toHaveLength(1)); expect(f.payloads).toHaveLength(2);
 });
+
+it("Flux credit spoken reply leaves the manual action usable", async () => {
+  const f = await fixture(), { controller, players } = await f.client("first");
+  f.synthesize.mockResolvedValueOnce(Response.json({ error: { code: "credit_unresolved" } }, { status: 402 }))
+    .mockResolvedValueOnce(new Response("audio", { headers: { "content-type": "audio/mpeg" } }));
+  f.settle("example");
+  await vi.waitFor(() => expect(controller.snapshot.notice).toBeTruthy());
+  expect(controller.snapshot.notice).toBe("unresolved");
+  expect(f.synthesize).toHaveBeenCalledOnce();
+  controller.manual({ threadId: "thread", messageId: "example" });
+  await vi.waitFor(() => expect(players).toHaveLength(1));
+  expect(f.synthesize).toHaveBeenCalledTimes(2);
+});

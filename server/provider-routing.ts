@@ -13,7 +13,7 @@ import { keepFuigoTurnLogs } from "./fuigo-turn-logs.ts";
 import { fuigoRoutedHomeFor } from "./drivers/acp/fuigo-memory-permission.ts";
 import { isFluxUrl } from "./flux-memory-headers.ts";
 import { FUIGO_HOST_TITLE_PIN } from "./drivers/acp/fuigo-no-limits.ts";
-import { codexProviderTableArgs } from "./flux-routing.ts";
+import { codexProviderTableArgs, fluxClaudeDefaults } from "./flux-routing.ts";
 import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER, FLUX_MEMORY_CAPTURE_HEADER } from "./flux-memory-wire.ts";
 import { z } from "zod";
 import { looksLikeFlux } from "./cloud-home/engine-flux-guard.ts";
@@ -175,7 +175,9 @@ export function applyProviderRoute(driver: string, env: NodeJS.ProcessEnv, route
     return { ...result, model, identity };
   }
   if (driver === "claudeAgent") {
-    Object.assign(env, { ANTHROPIC_BASE_URL: routeEndpoint(driver, route), ANTHROPIC_API_KEY: route.apiKey, ANTHROPIC_AUTH_TOKEN: route.apiKey, ANTHROPIC_MODEL: route.model }); return result;
+    Object.assign(env, { ANTHROPIC_BASE_URL: routeEndpoint(driver, route), ANTHROPIC_API_KEY: route.apiKey, ANTHROPIC_AUTH_TOKEN: route.apiKey, ANTHROPIC_MODEL: route.model });
+    if (route.preset === "flux") Object.assign(env, fluxClaudeDefaults(env, route.apiKey, route.model));
+    return result;
   }
   if (driver === "codex") {
     const provider = routedProviderId(route); env.MURAGE_PROVIDER_API_KEY = route.apiKey;

@@ -1,16 +1,17 @@
 // Private directory-stage builder for the versioned archive/restore workflow.
 // This is not a portable archive or an activated restored installation.
+import { INLINE_FILES, OWNER_STREAM, ownerInventory, ownerStream } from "./installation-owner-files.ts";
 import { BotTurnState, type CheckpointBot } from "./bot-turn-state.ts";
 import { fileDisplayOf } from "../shared/file-display.ts";
 import { hermesProfileCarry } from "../shared/hermes-profile-name.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync, writeSync } from "./counted-fs.ts";
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_LISTED_SKIPS, MAX_RESTORABLE_PATH_BYTES, type BackupSkipReason } from "../shared/backup-limits.ts";
 import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { InstallationSnapshotError, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
+import { InstallationSnapshotError, mkdtempLongSync, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
 import { assertInstallationRecords } from "./installation-record-validation.ts";
 import { claimCopyScratch } from "./settle-copy.ts";
 import { safeBackupProgress, type BackupProgressReport } from "../shared/backup-progress.mjs";
@@ -24,7 +25,7 @@ import { classifyDataDirEntryForBackup, DATA_DIR_RECORDS, classifyDataDirEntry }
 // name that list does not know).
 const JSON_COMPONENTS = new Set(DATA_DIR_RECORDS);
 const isProjectedRecord = (path: string) => JSON_COMPONENTS.has(path) || classifyDataDirEntry(path)?.backup === "record";
-const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch", "webRead"] as const;
+const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "automationsPaused", "spend", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch", "webRead"] as const;
 type JsonObject = Record<string, unknown>;
 function object(value: unknown): value is JsonObject { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function fail(code: string, path?: string): never { throw new InstallationSnapshotError(code, path ? { path } : undefined); }
@@ -45,6 +46,8 @@ export interface StateSnapshotManifest {
   names?: Array<{ path: string; name: string }>;
   skipped?: Array<{ path: string; reason: BackupSkipReason }>;
   skippedCount?: number;
+  ownerSkipped?: number;
+  packedFiles?: number;
 }
 
 // skills.ts and procedure-bundles.ts link every enabled skill into each bot
@@ -108,7 +111,15 @@ const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 /** A bot's folder, one team's, project's or room's folder, `threads`, or one task's folder, by its stored path. */
 const WORK_ROOT = /^workspaces\/[^/]+(?:(?<=\.(?:teams|projects|rooms))\/[^/]+)?(?:\/(?:project-)?threads(?:\/[^/]+)?)?$/;
 const isFile = (path: string): boolean => { try { return lstatSync(path).isFile(); } catch { return false; } };
-const isCacheTag = (path: string): boolean => { try { return isFile(path) && readFileSync(path, "latin1").startsWith(CACHE_SIGNATURE); } catch { return false; } };
+function isCacheTag(path: string): boolean {
+  if (!isFile(path)) return false;
+  let input: number | undefined;
+  try {
+    input = openSync(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
+    const prefix = Buffer.alloc(CACHE_SIGNATURE.length);
+    return readSync(input, prefix, 0, prefix.length, 0) === prefix.length && prefix.toString("latin1") === CACHE_SIGNATURE;
+  } catch { return false; } finally { if (input !== undefined) closeSync(input); }
+}
 const listed = (path: string): string[] => { try { return readdirSync(path); } catch { return []; } };
 /** The files an environment's packages list as theirs, by path, with the sum each had when it was installed (every installer writes a
  * package's list, `*.dist-info/RECORD`: path,sha256=sum,size), and the package folders that hold such a list. */
@@ -141,6 +152,34 @@ function hasSum(path: string, sum: string): boolean {
     return hash.digest("base64url") === sum;
   } catch { return false; } finally { if (input !== undefined) closeSync(input); }
 }
+
+/** The live estimate and the stage must agree about caches and installed packages. */
+export function workspaceExclusions(root: string, omitted?: (path: string) => void) {
+  const installed = new Map<string, string>(), packageFolders: string[] = [];
+  return {
+    skipFolder(absolute: string, source: string) {
+      if (!source.startsWith("workspaces" + sep)) return false;
+      const workRoot = WORK_ROOT.test(portable(source));
+      if (rebuildableFolder(absolute, portable(source))) {
+        if (!packageFolders.some(folder => absolute.startsWith(folder + sep))) omitted?.(source);
+        return true;
+      }
+      if (isFile(join(absolute, "pyvenv.cfg"))) {
+        const { sums, folders } = environmentFiles(absolute);
+        for (const [path, sum] of sums) if (path.startsWith(absolute + sep)) installed.set(path, sum);
+        packageFolders.push(...folders);
+        // A bot's or task's own folder still holds work. Only its package folders are listed.
+        for (const folder of workRoot ? folders : [absolute]) omitted?.(relative(root, folder));
+      }
+      return false;
+    },
+    skipFile(absolute: string) {
+      const sum = installed.get(absolute);
+      return sum !== undefined && hasSum(absolute, sum);
+    },
+  };
+}
+
 // EBUSY: on Windows a file another program holds open (a sharing violation;
 // Kimi audit #5) is left out and listed like an unreadable one.
 const deniedRead = (error: unknown) => ["EACCES", "EPERM", "EBUSY"].includes(String((error as NodeJS.ErrnoException)?.code));
@@ -163,9 +202,32 @@ export function projectWebReadPermission(webSearch: unknown, webRead: unknown, i
   return { enabled: stored !== false && legacy !== false };
 }
 
+// The monthly reminder is an owner choice. Account identities and provider refusals belong to the old sign-in.
+export function projectOwnerPreferences(config: JsonObject, invalid: "INVALID_CONFIG_COMPONENT" | "INVALID_RESTORE_CONFIG"): JsonObject {
+  const { settingsDefaultMode, automationsPaused, spend } = config;
+  const prefs: JsonObject = {};
+  if (settingsDefaultMode !== undefined) {
+    if (settingsDefaultMode !== "simple" && settingsDefaultMode !== "advanced") fail(invalid);
+    prefs.settingsDefaultMode = settingsDefaultMode;
+  }
+  if (automationsPaused !== undefined) {
+    if (typeof automationsPaused !== "boolean") fail(invalid);
+    prefs.automationsPaused = automationsPaused;
+  }
+  if (object(spend) && spend.monthlyLimitUsd !== undefined) {
+    const limit = spend.monthlyLimitUsd;
+    if (limit !== null && !(typeof limit === "number" && limit > 0 && limit <= 1_000_000)) fail(invalid);
+    prefs.spend = { monthlyLimitUsd: limit };
+  }
+  return prefs;
+}
+
 function projectConfig(value: unknown, omit: (path: string, reason: string) => void): JsonObject {
   if (!object(value)) fail("INVALID_CONFIG_COMPONENT");
-  const projected: JsonObject = {};
+  const projected = projectOwnerPreferences(value, "INVALID_CONFIG_COMPONENT");
+  if (object(value.spend)) for (const key of Object.keys(value.spend)) {
+    if (key !== "monthlyLimitUsd") omit(`config.json/spend/${key}`, "Account or runtime state excluded");
+  }
   const webSearch = projectWebSearchPermission(value.webSearch, "INVALID_CONFIG_COMPONENT");
   if (webSearch) projected.webSearch = webSearch;
   const webRead = projectWebReadPermission(value.webSearch, value.webRead, "INVALID_CONFIG_COMPONENT");
@@ -199,10 +261,6 @@ function projectConfig(value: unknown, omit: (path: string, reason: string) => v
   if (value.hermesProfilesPinned !== undefined) {
     if (typeof value.hermesProfilesPinned !== "boolean") fail("INVALID_CONFIG_COMPONENT");
     projected.hermesProfilesPinned = value.hermesProfilesPinned;
-  }
-  if (value.settingsDefaultMode !== undefined) {
-    if (value.settingsDefaultMode !== "simple" && value.settingsDefaultMode !== "advanced") fail("INVALID_CONFIG_COMPONENT");
-    projected.settingsDefaultMode = value.settingsDefaultMode;
   }
   if (value.language !== undefined) {
     if (typeof value.language !== "string") fail("INVALID_CONFIG_COMPONENT");
@@ -333,31 +391,44 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
   const maxFiles = options.maxFiles ?? MAX_BACKUP_FILES;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BACKUP_BYTES || !Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > MAX_BACKUP_FILES) fail("INVALID_SNAPSHOT_LIMITS");
     if (!lstatSync(root).isDirectory()) fail("INSTALLATION_MISSING");
-    const stage = mkdtempSync(join(parent, ".murage-state-snapshot-"));
+    const stage = mkdtempLongSync(join(parent, ".murage-state-snapshot-"));
     // the stage lives on in the caller until the archive is written: claimed, so that write's own scratch sweep leaves it alone
     claimCopyScratch(stage);
     let published = false;
     let bytes = 0;
-    /** Restorable items: files, stored shortcuts and extra names. One place
-     * is kept for the conversation database, copied last. */
-    let items = 1;
+    // Reserve all the databases before owner folders spend the remaining slots.
+    let items = 0;
     const observed = new Map<string, Stats>();
-    const directories = new Map<string, string[]>();
-    /** Files read in place, by stored path: where they are and what they were. */
-    const inPlace = new Map<string, { absolute: string; identity: Stats }>();
+    let index: ReturnType<typeof ownerInventory> | undefined;
+    let packed: ReturnType<typeof ownerStream> | undefined;
+    const inventory = () => index ??= ownerInventory(stage, root);
+    const seal = () => {
+      try { index?.close(); } finally { packed?.close(); }
+    };
+    const buffer = Buffer.alloc(64 * 1024);
+    let inline = 0;
+    /** Only the bounded ZIP prefix needs individual source handles. */
+    const inPlace = new Map<string, { absolute: string; identity: Stats; frozen?: string }>();
     const manifest: StateSnapshotManifest = {
       format: "murage.installation-stage", version: 1, snapshotId: randomUUID(), createdAt: new Date().toISOString(), restorePolicy: "paused-review-required",
       files: [], omitted: [], missing: [], database: { status: "absent" },
     };
-    const links: NonNullable<StateSnapshotManifest["links"]> = [], copies: NonNullable<StateSnapshotManifest["copies"]> = [], names: NonNullable<StateSnapshotManifest["names"]> = [];
+    const links: NonNullable<StateSnapshotManifest["links"]> = [], copies: NonNullable<StateSnapshotManifest["copies"]> = [], names = new Map<string, string>();
     const skipped: NonNullable<StateSnapshotManifest["skipped"]> = [];
-    let skippedCount = 0;
+    let skippedCount = 0, ownerSkipped = 0;
     // Shown to the person, so a name with a control character or of absurd
     // length is made printable here rather than refused later.
     const shown = (path: string) => { const text = portable(path).replace(/[\x00-\x1f\x7f]/g, "?"); return text.length > 1000 ? text.slice(0, 999) + "…" : text; };
-    const skip = (path: string, reason: BackupSkipReason) => { skippedCount++; if (skipped.length < MAX_LISTED_SKIPS) skipped.push({ path: shown(path), reason }); };
-    /** What the Python environments met so far list as installed, and the package folders told of as left out. */
-    const installed = new Map<string, string>(), packageFolders: string[] = [];
+    const skip = (path: string, reason: BackupSkipReason) => {
+      skippedCount++;
+      if (reason !== "rebuildable") ownerSkipped++;
+      if (skipped.length < MAX_LISTED_SKIPS) skipped.push({ path: shown(path), reason });
+      else if (reason !== "rebuildable") {
+        const replace = skipped.findIndex(item => item.reason === "rebuildable");
+        if (replace >= 0) skipped[replace] = { path: shown(path), reason };
+      }
+    };
+    const workspace = workspaceExclusions(root, path => skip(path, "rebuildable"));
     /** First stored name of each multiply-linked file, by device and inode. */
     const firstName = new Map<string, string>();
     const omission = (path: string, reason: string) => manifest.omitted.push({ path, reason });
@@ -368,29 +439,24 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       manifest.files.push({ path, bytes: size, sha256 });
     };
     /** Copy one regular file from `source` (real, relative) to `stored` (archive spelling). */
-    const copy = (source: string, stored: string) => {
+    const copy = (source: string, stored: string, owner = false) => {
       check();
       const absolute = join(root, source);
       const before = lstatSync(absolute);
-      observed.set(absolute, before);
+      if (!owner) observed.set(absolute, before);
       if (!before.isFile()) fail("UNSAFE_SNAPSHOT_ENTRY", source);
       if (before.size > maxBytes - bytes) fail("SNAPSHOT_LIMIT_EXCEEDED", source);
-      // Only Murage's projected records are written into the stage; every
-      // other file is read in place, hashed now and streamed into the archive
-      // later from the same, unchanged file (openFile below). Copying them
-      // made a backup folder on a USB stick need room for a plaintext copy of
-      // the whole workspace beside the encrypted one, and wrote every small
-      // file twice (audit W-A2).
+      const stream = owner && inline >= INLINE_FILES && before.nlink === 1 && portable(source) === stored;
       const projected = !stored.includes("/") && isProjectedRecord(stored);
       const to = join(stage, "state", ...stored.split("/"));
       if (projected) mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
       const hash = createHash("sha256");
       let size = 0;
       const input = openSync(absolute, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
-      const opened = fstatSync(input);
-      if (opened.ino !== before.ino || opened.dev !== before.dev || !opened.isFile()) { closeSync(input); fail("SOURCE_CHANGED", source); }
       let output: number | undefined;
       try {
+        const opened = fstatSync(input);
+        if (opened.ino !== before.ino || opened.dev !== before.dev || !opened.isFile()) fail("SOURCE_CHANGED", source);
         if (projected) {
           output = openSync(to, "wx", 0o600);
           if (before.size > 64 * 1024 ** 2) fail("JSON_COMPONENT_TOO_LARGE", source);
@@ -419,33 +485,62 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
           let offset = 0;
           while (offset < buffer.length) offset += writeSync(output, buffer, offset, buffer.length - offset);
         } else {
-          const buffer = Buffer.alloc(64 * 1024);
-          for (;;) {
-            check();
-            const length = readSync(input, buffer, 0, buffer.length, null);
-            if (!length) break;
-            size += length;
-            if (size > maxBytes - bytes) fail("SNAPSHOT_LIMIT_EXCEEDED", source);
-            hash.update(buffer.subarray(0, length));
+          const read = (write: (chunk: Buffer) => void) => {
+            for (;;) {
+              check();
+              const length = readSync(input, buffer, 0, buffer.length, null);
+              if (!length) break;
+              size += length;
+              if (size > maxBytes - bytes) fail("SNAPSHOT_LIMIT_EXCEEDED", source);
+              write(buffer.subarray(0, length));
+            }
+            if (size !== before.size) fail("SOURCE_CHANGED", source);
+          };
+          if (stream) {
+            packed ??= ownerStream(join(stage, OWNER_STREAM));
+            packed.append(stored, before.size, read);
+          } else if (owner) {
+            const frozen = join(stage, "owner-" + inline);
+            output = openSync(frozen, "wx", 0o600);
+            read(chunk => {
+              hash.update(chunk);
+              let offset = 0;
+              while (offset < chunk.length) offset += writeSync(output!, chunk, offset, chunk.length - offset);
+            });
+            inPlace.set(stored, { absolute, identity: before, frozen });
+            inline++;
+          } else {
+            read(chunk => hash.update(chunk));
+            inPlace.set(stored, { absolute, identity: before });
           }
-          if (size !== before.size) fail("SOURCE_CHANGED", source);
-          inPlace.set(stored, { absolute, identity: before });
         }
       } catch (error) {
+        if (owner && output !== undefined) {
+          closeSync(output); output = undefined;
+          rmSync(join(stage, "owner-" + inline), {force:true});
+        }
         if (error instanceof InstallationSnapshotError && !error.path) throw new InstallationSnapshotError(error.code, { path: source });
         throw error;
       } finally { try { if (output !== undefined) closeSync(output); } finally { closeSync(input); } }
       const after = lstatSync(absolute);
       if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeMs !== before.mtimeMs) fail("SOURCE_CHANGED", source);
-      add(stored, size, hash.digest("hex"), source);
+      if (owner) inventory().observe(absolute, before);
+      if (stream) bytes += size;
+      else add(stored, size, hash.digest("hex"), source);
     };
     /** One item inside a folder of owner work. `source` is its real relative
      * path, `stored` its archive spelling. */
     const walk = (source: string, stored: string, depth: number) => {
       check();
       const absolute = join(root, source);
-      const before = lstatSync(absolute);
-      const bot = source.split(sep)[0] === "workspaces";
+      let before: Stats;
+      try { before = lstatSync(absolute); }
+      catch (error) {
+        if (!deniedRead(error)) throw error;
+        if (depth && items < maxFiles) { inventory().defer(source, stored); items++; }
+        else skip(source, "unreadable");
+        return;
+      }
       // A path another computer can't hold is left out and listed, so a
       // restore never meets one (second audit #2; MAX_RESTORABLE_PATH_BYTES).
       if (Buffer.byteLength(stored) > MAX_RESTORABLE_PATH_BYTES) { skip(source, "path-too-long"); return; }
@@ -460,7 +555,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         if (process.platform === "win32" && !isAbsolute(target) && !/^[\\/]/.test(target)) target = target.replaceAll("\\", "/");
         let type: "file" | "dir" = "file";
         try { if (statSync(absolute).isDirectory()) type = "dir"; } catch { /* A dangling shortcut is kept as one. */ }
-        observed.set(absolute, before);
+        inventory().observe(absolute, before);
         links.push({ path: stored, target, type }); items++;
         // A shortcut to a folder outside the data folder is kept, and listed:
         // what it points at is not in the backup.
@@ -472,52 +567,39 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         return;
       }
       if (before.isDirectory()) {
-        if (depth > 0 && bot && rebuildableFolder(absolute, portable(source))) {
-          if (!packageFolders.some(folder => absolute.startsWith(folder + sep))) skip(source, "rebuildable");
-          return;
-        }
-        if (depth > 0 && bot && isFile(join(absolute, "pyvenv.cfg"))) {
-          const { sums, folders } = environmentFiles(absolute);
-          for (const [path, sum] of sums) if (path.startsWith(absolute + sep)) installed.set(path, sum);
-          packageFolders.push(...folders);
-          // Told once, whatever stayed: its own python is a link out of the data folder, so it is set up again after a restore. Of a folder
-          // that is the bot's or a task's own, only the package folders are told of.
-          for (const folder of WORK_ROOT.test(portable(source)) ? folders : [absolute]) skip(relative(root, folder), "rebuildable");
-        }
+        if (workspace.skipFolder(absolute, source)) return;
         if (depth > 64) { skip(source, "too-deep"); return; }
-        let entries: string[];
-        try { entries = readdirSync(absolute).sort(); } catch (error) { if (deniedRead(error)) { skip(source, "unreadable"); return; } throw error; }
-        directories.set(absolute, entries);
-        // Names are stored under a spelling unique in this folder even where
-        // case is ignored; the real name goes in `names`.
-        const taken = new Set<string>();
-        for (const name of entries) {
+        let folder;
+        try { folder = inventory().folder(absolute, check); }
+        catch (error) { if (deniedRead(error)) { skip(source, "unreadable"); return; } throw error; }
+        for (const row of folder.entries) {
+          const name = String(row.name);
           let spelled = safePart(name) ? name : portableSpelling(name);
-          for (let attempt = 2; taken.has(spelled.toLowerCase()); attempt++) spelled = portableSpelling(name) + "%23" + attempt;
-          taken.add(spelled.toLowerCase());
+          for (let attempt = 2; !folder.take(spelled); attempt++) spelled = portableSpelling(name) + "%23" + attempt;
           const childStored = stored + "/" + spelled;
           const before = manifest.files.length + links.length + copies.length;
           walk(join(source, name), childStored, depth + 1);
           // Only an entry the archive holds (or a folder above one) keeps its
           // real name here; an empty folder is not stored at all.
-          if (spelled !== name && manifest.files.length + links.length + copies.length > before) names.push({ path: childStored, name });
+          if (spelled !== name && manifest.files.length + links.length + copies.length > before) names.set(childStored, name);
         }
         return;
       }
       if (!before.isFile()) { skip(source, "special"); return; }
-      const sum = installed.get(absolute);
-      if (sum !== undefined && hasSum(absolute, sum)) return;
+      if (workspace.skipFile(absolute)) return;
       if (items >= maxFiles) { skip(source, "file-limit"); return; }
       if (before.nlink > 1) {
         const key = `${before.dev}:${before.ino}`, first = firstName.get(key);
-        if (first) { observed.set(absolute, before); copies.push({ path: stored, from: first }); items++; return; }
-        firstName.set(key, stored);
+        if (first) { inventory().observe(absolute, before); copies.push({ path: stored, from: first }); items++; return; }
       }
-      try { copy(source, stored); }
+      try { copy(source, stored, true); }
       catch (error) {
-        if (!(error instanceof InstallationSnapshotError) && deniedRead(error)) { firstName.forEach((value, key) => { if (value === stored) firstName.delete(key); }); skip(source, "unreadable"); return; }
-        throw error;
+        if (!deniedRead(error) || ((error as NodeJS.ErrnoException).path && (error as NodeJS.ErrnoException).path !== absolute)) throw error;
+        inventory().defer(source, stored);
+        items++;
+        return;
       }
+      if (before.nlink > 1) firstName.set(`${before.dev}:${before.ino}`, stored);
       items++;
     };
     try {
@@ -525,7 +607,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       const rootNames = readdirSync(root).sort();
       // SQLite may create/remove these exact auxiliary files while taking its
       // own consistent backup. All other membership and file checks remain.
-      const rootMembership=(entries:string[])=>entries.filter(name=>name!=="search.db"&&name!=="search.db-wal"&&name!=="search.db-shm"&&name!=="messages.db-wal"&&name!=="messages.db-shm"&&name!=="connected-app-ledger.db-wal"&&name!=="connected-app-ledger.db-shm"&&name!=="phone-calls.db-wal"&&name!=="phone-calls.db-shm"&&name!=="phone-calls.db-journal"&&name!=="memcore.db-wal"&&name!=="memcore.db-shm"&&name!=="memcore.db-journal"&&name!=="memory-set-aside.db-wal"&&name!=="memory-set-aside.db-shm"&&name!=="memory-set-aside.db-journal");
+      const rootMembership=(entries:string[])=>entries.filter(name=>name!=="search.db"&&name!=="search.db-wal"&&name!=="search.db-shm"&&name!=="messages.db-wal"&&name!=="messages.db-shm"&&name!=="connected-app-ledger.db-wal"&&name!=="connected-app-ledger.db-shm"&&!/^morning-brief\.db-(wal|shm|journal)$/.test(name)&&name!=="phone-calls.db-wal"&&name!=="phone-calls.db-shm"&&name!=="phone-calls.db-journal"&&name!=="memcore.db-wal"&&name!=="memcore.db-shm"&&name!=="memcore.db-journal"&&name!=="memory-set-aside.db-wal"&&name!=="memory-set-aside.db-shm"&&name!=="memory-set-aside.db-journal");
       if (rootNames.length > maxFiles) fail("SNAPSHOT_LIMIT_EXCEEDED");
       // One list decides every top-level name (data-dir-inventory.ts).
       const kinds = new Map<string, NonNullable<ReturnType<typeof classifyDataDirEntry>>>();
@@ -533,6 +615,7 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         const entry = classifyDataDirEntryForBackup(name);
         if (entry.backup === "refused") fail(entry.code ?? "BACKUP_UNCLASSIFIED_COMPONENT", name);
         kinds.set(name, entry);
+        if (entry.backup === "database") items++;
       }
       // Records and single owner files first, so the owner's folders can
       // never crowd them out of the file limit.
@@ -552,10 +635,37 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
           if (skipReason) skip(name, skipReason);
         }
       }
+      if (index) {
+        for (const row of index.retries()) {
+          const source = String(row.source), stored = String(row.stored);
+          try { copy(source, stored, true); }
+          catch (error) {
+            if (!deniedRead(error) || ((error as NodeJS.ErrnoException).path && (error as NodeJS.ErrnoException).path !== join(root,source))) throw error;
+            skip(source, "unreadable");
+            continue;
+          }
+          // A deferred child can be the first stored entry under several renamed folders.
+          const parts = portable(source).split("/");
+          let path = stored;
+          while (parts.length > 1) {
+            const name = parts.pop()!;
+            const slash = path.lastIndexOf("/");
+            if (path.slice(slash + 1) !== name) names.set(path, name);
+            path = path.slice(0, slash);
+          }
+        }
+      }
+      if (packed) {
+        const { count, bytes: packedBytes, sha256 } = packed.finish();
+        if (count) {
+          manifest.packedFiles = count;
+          manifest.files.push({ path: OWNER_STREAM, bytes: packedBytes, sha256 });
+        }
+      }
       for (const name of JSON_COMPONENTS) if (!rootNames.includes(name)) manifest.missing.push(name);
       if (links.length) manifest.links = links;
       if (copies.length) manifest.copies = copies;
-      if (names.length) manifest.names = names;
+      if (names.size) manifest.names = Array.from(names, ([path, name]) => ({ path, name }));
       if (skippedCount) { manifest.skipped = skipped; manifest.skippedCount = skippedCount; }
       mkdirSync(join(stage, "state"), { recursive: true, mode: 0o700 });
       // A conversation row the backup could not read is left out and listed with the other items a backup leaves out (1.0.22): the
@@ -569,11 +679,17 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       for (const name of foreign ?? []) skip(`messages.db/${name}`, "unrecognised");
       // A memory row that failed memory's own proof is left out of the copy and named; every other memory row is kept.
       for (const item of memoryAside ?? []) skip(`messages.db/memory/${item}`, "unreadable");
-      for (const row of setAside ?? []) skip(`messages.db/conversation ${row.thread || "?"}/message ${row.id || "?"}`, "unreadable");
+      for (const row of setAside ?? []) {
+        const path = `messages.db/conversation ${row.thread || "?"}/message ${row.id || "?"}`;
+        // Keep the 1.0.26 skip entry, but distinguish a repaired selection from an omitted message.
+        if (row.reason === "INVALID_ACTIVE_BRANCH" && skipped.length < MAX_LISTED_SKIPS) omission(shown(path), row.reason);
+        skip(path, "unreadable");
+      }
       skipped.push(...files.slice(0, MAX_LISTED_SKIPS - skipped.length));
       // GitHub #50: said here in full, not as a skip reason: 1.0.26 refuses a manifest with a reason it does not know.
       for (const name of recovered ?? []) omission(`messages.db/${name}`, RECOVERED_ROWS_NOTICE);
       if (skippedCount) { manifest.skipped = skipped; manifest.skippedCount = skippedCount; }
+      if (skippedCount > MAX_LISTED_SKIPS) manifest.ownerSkipped = ownerSkipped;
       if (manifest.database.status === "copied") add("messages.db", manifest.database.bytes, manifest.database.sha256, "messages.db");
       else manifest.missing.push("messages.db");
       safeBackupProgress(options.onProgress)("ledger");
@@ -582,8 +698,10 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       const ledger = await installation.snapshotConnectedLedger(join(stage, "state", "connected-app-ledger.db"));
       if (ledger.status === "copied") add("connected-app-ledger.db", ledger.bytes, ledger.sha256, "connected-app-ledger.db");
       // Bot phone calls: call history, owner-only transcripts and caller settings (BOT-CALLS-1020).
-      const phone = await installation.snapshotPhoneCalls(join(stage, "state", "phone-calls.db"));
-      if (phone.status === "copied") add("phone-calls.db", phone.bytes, phone.sha256, "phone-calls.db");
+      for (const component of ["phone-calls.db", "morning-brief.db"] as const) {
+        const copy = await installation.snapshotChecked(join(stage, "state", component), component);
+        if (copy.status === "copied") add(component, copy.bytes, copy.sha256, component);
+      }
       // The memory core, whole: its notes with its bring-over row, so a restore brings the 1.0.24 records over at most once (MAIN-RULING :12105).
       const memcore = await installation.snapshotMemcore(join(stage, "state", "memcore.db"));
       if (memcore.status === "copied") add("memcore.db", memcore.bytes, memcore.sha256, "memcore.db");
@@ -598,27 +716,28 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
           const after = lstatSync(path);
           if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) fail("SOURCE_CHANGED", relative(root, path));
         }
-        for (const [path, entries] of directories) {
-          let now: string[];
-          try { now = readdirSync(path).sort(); } catch { fail("SOURCE_CHANGED", relative(root, path)); }
-          if (JSON.stringify(now) !== JSON.stringify(entries)) fail("SOURCE_CHANGED", relative(root, path));
-        }
+        index?.verify(check);
       };
+      seal();
       assertSourceUnchanged();
       writeFileSync(join(stage, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600, flag: "wx", flush: true });
       // Return an owned private stage, not a published archive. This avoids
       // a directory rename-to-user-name race: portable file publication will
       // use no-replace linking when archive serialization is implemented.
       published = true;
-      /** A stream of one stored file: the staged copy for a projected record
-       * or the database, otherwise the original, refused unless it is still
-       * the very file that was hashed. */
+      /** Frozen project bytes, projected records and databases live only in scratch. */
       const openFile = (stored: string) => {
         const held = inPlace.get(stored);
         if (!held) {
-          const path = join(stage, "state", ...stored.split("/"));
+          const path = stored === OWNER_STREAM ? join(stage, OWNER_STREAM) : join(stage, "state", ...stored.split("/"));
           const fd = openSync(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
           return createReadStream(path, { fd, autoClose: true });
+        }
+        if (held.frozen) {
+          const now = lstatSync(held.absolute), was = held.identity;
+          if (now.dev !== was.dev || now.ino !== was.ino || now.size !== was.size || now.mtimeMs !== was.mtimeMs || !now.isFile()) fail("SOURCE_CHANGED", portable(relative(root, held.absolute)));
+          const fd = openSync(held.frozen, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
+          return createReadStream(held.frozen,{fd,autoClose:true});
         }
         const fd = openSync(held.absolute, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
         const now = fstatSync(fd), was = held.identity;
@@ -634,5 +753,9 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       // A plain filesystem error still names the item it was about.
       const path = (error as NodeJS.ErrnoException)?.path;
       throw new InstallationSnapshotError("STATE_SNAPSHOT_FAILED", { cause: error, ...(typeof path === "string" && path.startsWith(root + sep) ? { path: relative(root, path) } : {}) });
-    } finally { if (!published) rmSync(stage, { recursive: true, force: true }); }
+    } finally {
+      if (!published) {
+        try { seal(); } finally { rmSync(stage, { recursive: true, force: true }); }
+      }
+    }
 }

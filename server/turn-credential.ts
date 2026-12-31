@@ -20,7 +20,9 @@ export function turnSecret(name: string, env: Record<string, string | undefined>
   if (!file) return env[name] ?? "";
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    const section = (parsed as Record<string, unknown> | null)?.[env[CRED_SERVER_ENV] ?? ""];
+    const server = env[CRED_SERVER_ENV] ?? "";
+    if (!parsed || !Object.hasOwn(parsed, server)) return "";
+    const section = (parsed as Record<string, unknown>)[server];
     const value = (section as Record<string, unknown> | undefined)?.[name];
     return typeof value === "string" ? value : "";
   } catch {
@@ -33,4 +35,13 @@ export function turnSecret(name: string, env: Record<string, string | undefined>
  * this, never `turnSecret`, because the file is empty between turns. */
 export function turnSecretWired(name: string, env: Record<string, string | undefined> = process.env): boolean {
   return Boolean(env[CRED_FILE_ENV] || env[name]);
+}
+
+/** A transport started by a proxy does not act on the proxy's behalf. */
+export function transportChildEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (/^MURAGE_RELEASE_/i.test(name) || ["MURAGE_CONTROL_TOKEN", CRED_FILE_ENV, CRED_SERVER_ENV].includes(name.toUpperCase())) delete env[name];
+  }
+  return env;
 }

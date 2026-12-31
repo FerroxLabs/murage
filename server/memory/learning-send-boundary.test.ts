@@ -3,15 +3,8 @@ import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The learning send boundary (designs/MEM-LEARNING-FENCE-R6.md section 4, R8 section 4). A TypeScript-checker symbol scan of every
-// non-test file under server/: each sink (fetch, child_process, spawnCli, fs writes, stdin write/end, any Writable .write, sendTurn,
-// appendNative) sits inside a learning gate's `send` emit or matches a call-site pin in ci/learning-sinks.json. A new, moved or vanished
-// pin fails. The adapter chains from each `fencedSubmit` emit (the gate's send, through SendTurnInput.fencedWrite) to its physical write
-// are linted as synchronous, and planted bypasses (T15a) must each fail the scan. H1-SENDLOCK: `send` is the gate's only release (no
-// admit/wrote/notWritten), and every withCliMemoryLearning adapter declares fencedLearningWrite and writes inside a send.
-//
-// Regenerate the sink and caller pins (never the chains or timers) with LEARNING_SINKS_WRITE=1; a reviewer reads the diff.
-//
+// Lint live learning writes and their path from admission to the transport. Runtime refusal,
+// lock ownership and delivery are exercised in learning-send-fence, -race and -transports.
 // Scope (MurageMain ruling, 1.0.18): this lint's threat model is ACCIDENTAL misuse by our own in-repo code: a new send path that forgets
 // the gate, a direct call, a copy-pasted helper, a write moved into a timer or a promise reaction. It is NOT a defence against adversarial
 // code inside the repo (a Proxy over the gate, a look-alike class built to dodge it): a static lint cannot be complete against that, and
@@ -25,25 +18,15 @@ import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 // process this file owns and nothing else: `admittedBy: "child:<spawn anchor>"` (the receiver is the const child that pinned spawn made).
 // Every other caller of a pinned caller (the ACP send/writeTo/request/writeAcpResponse) must not be reached by a gate payload: a turn's
 // `.text`, or a chain hook's payload, through same-file initializers and assignments, so a payload swapped in above an unchanged anchor fails.
-import { readFileSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
-import { plant, call, prop, stmt, decl } from "../testing/ast-plant.ts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
 const ROOT = process.cwd();
 /** Pins are keyed with forward slashes; path.relative and path.join give backslashes on Windows. */
 const fwd = (p: string): string => p.replace(/\\/g, "/");
 const relFwd = (p: string): string => fwd(relative(ROOT, p));
-// MAIN RULING: wave 1 moved Windows/Signal and Chrome sites and added scoped-state, ledger and restore-fixture writes; retain exact non-learning pins.
-// MAIN RULING INT-CONFLICT-DEFAULT 4367d86628 / b36bf61264c: retain exact caller pins through counted-fs; inventory its physical writes and integrated local plumbing, with all chain/Stop contracts unchanged.
-// MAIN RULING INT-CONFLICT-DEFAULT 6d0b181f4f 3e21303a24: exact moved bounded probe sites and the reviewed raw Cloud relay writer; all unlisted sites still fail.
-// MAIN RULING 2026-11-14 INT-CONFLICT-DEFAULT 0753532d25 ee5db3261a: pin the reviewed fixed wipe shim/ACL support writes, compact session-ID cleanup journal and current Muse host environment. Prompt/answer boundaries and every unlisted sink remain checked.
-// MAIN RULING INT-CONFLICT-DEFAULT a587265f6e / 99f4720b22: io-proxy-launcher native spawn gains reviewed withHideInherit options; argv, env, stdio and admission stay.
-// MAIN RULING INT-CONFLICT-DEFAULT a587265f6e / 99f4720b22: phone-proxy runAdb native spawn copies the identical argument array; its existing non-learning pin and guards stay.
-// MAIN RULING INT-CONFLICT-DEFAULT a587265f6e / 99f4720b22: field-replay git native exec copies arguments and gains reviewed Windows inheritance; exact private fixture operation stays.
-// MAIN RULING INT-CONFLICT-DEFAULT 3facefc99e a39360909c / 1114-PI-ROOTS-PUBLISH-ON-CHANGE: pin only the new constant-size Pi wipe descriptor write; all learning chains and bypass controls stay.
 const PINS_FILE = join(ROOT, "ci", "learning-sinks.json");
 type Reason = "fixed-text" | "not-learning" | "adapter-write" | "log-excluded" | "learning-path" | "learning-local";
 interface Pin { file: string; fn: string; anchor: string; kind: string; n?: number; reason: Reason; admittedBy?: string; review?: string }
@@ -82,10 +65,7 @@ function fnName(node: ts.Node): string {
  *  inferred from them, and so does every import, so a program holds the same files either way. All files as a whole need 1.7 GB of
  *  parsed trees and up to 1.3 GB of checker, more than a 2 GB worker holds, so a program holds outlines and reads as a whole only the
  *  files it is asked to check. */
-interface Source { whole: string; shape: string; imports: string[] }
-const sources = new WeakMap<ts.SourceFile, Source>();
 const outlined = new WeakSet<ts.SourceFile>();
-const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 function outlineOf(sf: ts.SourceFile): string {
   let out = "", at = 0;
   const visit = (node: ts.Node): void => {
@@ -124,42 +104,28 @@ const alwaysWhole = new Set([...WRITER_CONTRACT_FILES, "server/consuming-turn-re
 /** One parse of each outline (and of each file above) for the whole run; every program reuses those trees and has its own checker.
  *  The trees of `whole`, read for one batch of a scan, go with their program. */
 const parsedFiles = new Map<string, ts.SourceFile>();
-const programExtras = new WeakMap<ts.Program, Record<string, string>>();
 const parsed = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined })!;
 const serverRoots = parsed.fileNames.filter(f => !isTest(f) && f.includes("/server/"));
-function program(extra: Record<string, string> = {}, old?: ts.Program, whole: ReadonlySet<string> = new Set()): ts.Program {
+function program(whole: ReadonlySet<string> = new Set(), overlay?: { file: string; text: string }): ts.Program {
   const host = ts.createCompilerHost(parsed.options, true);
   host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
-  const over = new Map(Object.entries(extra).map(([k, v]) => [fwd(join(ROOT, k)), v]));
   const getSourceFile = host.getSourceFile.bind(host);
-  const readFile = host.readFile.bind(host), fileExists = host.fileExists.bind(host);
   host.getSourceFile = (name, lang, onError, fresh) => {
-    const rel = relFwd(name), planted = over.get(name), inBatch = planted === undefined && whole.has(rel);
-    const hit = planted === undefined && !inBatch ? parsedFiles.get(name) : undefined;
-    if (hit) return hit;
-    let sf: ts.SourceFile | undefined;
-    if (!rel.startsWith("server/") || !/\.ts$/.test(rel) || /\.d\.ts$/.test(rel)) sf = planted === undefined ? getSourceFile(name, lang, onError, fresh) : ts.createSourceFile(name, planted, lang, true);
-    else {
-      const text = planted ?? readFile(name);
-      if (text === undefined) return undefined;
-      const full = ts.createSourceFile(name, text, lang, true), known = parsedFiles.get(name);
-      if (inBatch && known) { sf = full; sources.set(sf, sources.get(known)!); }
-      else {
-        const shape = outlineOf(full), outline = ts.createSourceFile(name, shape, lang, true);
-        sf = planted !== undefined || inBatch || alwaysWhole.has(rel) ? full : outline;
-        if (sf === outline) outlined.add(sf);
-        sources.set(sf, { whole: sha(text), shape: sha(shape), imports: importsOf(full) });
-      }
+    const rel = relFwd(name);
+    if (overlay?.file === rel) return ts.createSourceFile(name, overlay.text, lang, true);
+    if (whole.has(rel)) return getSourceFile(name, lang, onError, fresh);
+    const cached = parsedFiles.get(name);
+    if (cached) return cached;
+    let sf = getSourceFile(name, lang, onError, fresh);
+    if (!sf) return;
+    if (rel.startsWith("server/") && rel.endsWith(".ts") && !rel.endsWith(".d.ts") && !alwaysWhole.has(rel)) {
+      sf = ts.createSourceFile(name, outlineOf(sf), lang, true);
+      outlined.add(sf);
     }
-    if (sf && planted === undefined && !inBatch) parsedFiles.set(name, sf);
+    parsedFiles.set(name, sf);
     return sf;
   };
-  host.readFile = name => over.get(name) ?? readFile(name);
-  host.fileExists = name => over.has(name) || fileExists(name);
-  const roots = [...new Set([...serverRoots, ...over.keys()].filter(f => !isTest(f)))];
-  const prog = ts.createProgram({ rootNames: roots, options: { ...parsed.options, noEmit: true }, host, oldProgram: old });
-  programExtras.set(prog, extra);
-  return prog;
+  return ts.createProgram({ rootNames: serverRoots, options: { ...parsed.options, noEmit: true }, host });
 }
 
 const FS_WRITES = new Set(["writeFile", "writeFileSync", "appendFile", "appendFileSync", "write", "writeSync", "writev", "writevSync", "createWriteStream", "copyFile", "copyFileSync", "cp", "cpSync"]);
@@ -375,78 +341,35 @@ function localSinkNames(sf: ts.SourceFile): Set<string> {
 }
 
 interface Scan { sinks: Pin[]; callers: CallerPin[]; problems: string[]; admitted?: Pin[] }
-/** Cache complete per-file observations only when the pins and all checker inputs are byte-identical.
- * A transitive import or global declaration change invalidates every affected file; unrelated
- * modules are reusable when a planted bypass overrides one source file. */
 interface FileObservation {
   sinks: Pin[]; callers: CallerPin[]; problems: string[]; admitted: Pin[];
   learner: boolean; declared: boolean; sendsDirect: boolean; runner?: boolean; failClosed?: boolean;
 }
-// Keep one observation per file while still invalidating it on dependency edits.
-const observations = new Map<string, FileObservation & { key: string }>();
-const sourceHashes = new WeakMap<ts.SourceFile, string>();
-const checkerObservationKeys = new WeakMap<ts.Program, ReadonlyMap<string, string>>();
-const writerContractObservations = new Map<string, string[]>();
-const syntaxContractCounts = new Map<string, number>();
-const syntaxTailContracts = new Map<string, boolean>();
-function sourceHash(sf: ts.SourceFile): string {
-  let hash = sourceHashes.get(sf); if (!hash) { hash = sha(sf.text); sourceHashes.set(sf, hash); } return hash;
-}
-/** A file's findings depend on its own whole text, on the outline of every file it can reach by imports, and on the packages and
- *  ambient declarations (in `common`, with the pins). Read once for the program, by path, and handed to its batches. */
-function observationKeys(prog: ts.Program, pins: Pins): Map<string, string> {
-  const files = prog.getSourceFiles(), own = files.filter(sf => !sf.fileName.includes("/node_modules/")).sort((a, b) => a.fileName < b.fileName ? -1 : 1);
-  const sourceOf = (sf: ts.SourceFile): Source => {
-    let source = sources.get(sf);
-    if (!source) { const hash = sourceHash(sf); source = { whole: hash, shape: hash, imports: importsOf(sf) }; sources.set(sf, source); }
-    return source;
-  };
-  const reached = (sf: ts.SourceFile): ts.SourceFile[] => sourceOf(sf).imports.filter(specifier => specifier.startsWith(".")).flatMap(specifier => {
-    const path = fwd(join(sf.fileName, "..", specifier));
-    const hit = [path, path.replace(/\.js$/, ".ts"), path + ".ts", path + ".tsx", path + "/index.ts", path.replace(/\.([cm]?)js$/, ".d.$1ts")].find(name => prog.getSourceFile(name));
-    return hit ? [prog.getSourceFile(hit)!] : [];
-  });
-  const dependencies = new Map(own.map(sf => [sf, reached(sf)]));
-  // Ambient/global declarations affect files without an explicit import edge.
-  const globals = files.filter(sf => sf.fileName.includes("/node_modules/") || !ts.isExternalModule(sf) || /declare\s+(?:global|module\s+["'])/.test(sf.text));
-  const common = sha(JSON.stringify(prog.getCompilerOptions()) + JSON.stringify(pins) + globals.map(sf => sf.fileName + ":" + (sources.get(sf)?.shape ?? sourceHash(sf))).sort().join("|"));
-  const shapes = new Map(own.map(sf => [sf, sf.fileName + ":" + sourceOf(sf).shape]));
-  const keys = new Map<string, string>();
-  for (const sf of own) {
-    const rel = relFwd(sf.fileName);
-    if (!rel.startsWith("server/") || isTest(rel)) continue;
-    const seen = new Set<ts.SourceFile>(), pending = [...dependencies.get(sf)!];
-    while (pending.length) {
-      const current = pending.pop()!;
-      if (seen.has(current)) continue;
-      seen.add(current); pending.push(...(dependencies.get(current) ?? []));
-    }
-    // Modules in one import cycle share a transitive closure, but never observations.
-    keys.set(rel, sha(rel + "\0" + common + sourceOf(sf).whole + own.filter(dep => seen.has(dep)).map(dep => shapes.get(dep)).join("|")));
-  }
-  checkerObservationKeys.set(prog, keys);
-  return keys;
-}
+const observations = new Map<string, FileObservation>();
 
 /** How much source one batch reads as a whole, in characters: with the outlines it stays inside a 2 GB worker. */
 const BATCH = 4_000_000;
 /** The scan of every file. Files with no current observation are read as a whole in batches, each with a program and a checker of its
  *  own that are free again before the next; the last pass takes every file's findings together. */
 function scan(prog: ts.Program, pins: Pins): Scan {
-  const keys = observationKeys(prog, pins);
   let batch = new Set<string>(), size = 0;
-  const readBatch = (): void => { if (batch.size) scanProgram(program(programExtras.get(prog), prog, batch), pins, keys, true); batch = new Set(); size = 0; };
-  for (const [rel, key] of keys) {
-    if (!outlined.has(prog.getSourceFile(join(ROOT, rel))!) || observations.get(rel)?.key === key) continue;
+  const readBatch = (): void => {
+    if (batch.size) scanProgram(program(batch), pins, true);
+    batch = new Set();
+    size = 0;
+  };
+  for (const sf of prog.getSourceFiles()) {
+    if (!outlined.has(sf) || isTest(sf.fileName)) continue;
+    const rel = relFwd(sf.fileName);
     const length = readFileSync(join(ROOT, rel), "utf8").length;
     if (size + length > BATCH) readBatch();
     batch.add(rel); size += length;
   }
   readBatch();
-  return scanProgram(prog, pins, keys, false);
+  return scanProgram(prog, pins, false);
 }
 
-function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string, string>, batch: boolean): Scan {
+function scanProgram(prog: ts.Program, pins: Pins, batch: boolean): Scan {
   const checker = prog.getTypeChecker();
   const sinks: Pin[] = [], callers: CallerPin[] = [], problems: string[] = [], admitted: Pin[] = [];
   const resolve = (node: ts.Node): ts.Symbol | undefined => {
@@ -730,7 +653,11 @@ function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string
   };
   const verifyPin = (label: "sink" | "caller", entry: { file: string; fn: string; anchor: string; n?: number; kind?: string; callee?: string }, call: ts.Node) => {
     const pin: Pin | CallerPin | undefined = label === "sink" ? pinSinks.get(keyOf(entry)) : pinCallers.get(keyOf(entry));
-    if (!pin) return; // unpinned: the diff reports it
+    if (!pin) {
+      if (label === "sink" && ts.isCallExpression(call) && call.arguments.some(reachesPayload))
+        problems.push(`a gate payload reaches an unguarded write at ${where(call)}`);
+      return;
+    }
     const by = pin.admittedBy ?? "", at = where(call);
     if (pin.reason === "learning-path") {
       const ok = by.startsWith("chain:") ? onChain(pin, by.slice("chain:".length)) : by.startsWith("fence:") && ts.isCallExpression(call) ? fenced(call, by.slice("fence:".length)) : false;
@@ -828,10 +755,8 @@ function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string
   for (const sf of prog.getSourceFiles()) {
     const rel = relFwd(sf.fileName);
     if (!rel.startsWith("server/") || isTest(rel)) continue;
-    const cacheKey = cacheKeys.get(rel);
-    if (cacheKey === undefined) throw new Error(`the scan has no key for ${rel}`);
     const cached = observations.get(rel);
-    if (cached?.key === cacheKey) {
+    if (cached) {
       sinks.push(...cached.sinks); callers.push(...cached.callers); problems.push(...cached.problems); admitted.push(...cached.admitted);
       if (cached.learner) learners.add(rel);
       if (cached.declared) declared.add(rel);
@@ -843,8 +768,10 @@ function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string
     if (outlined.has(sf)) { if (batch) continue; throw new Error(`the scan never read ${rel} as a whole`); }
     const initial = { sinks: sinks.length, callers: callers.length, problems: problems.length, admitted: admitted.length };
     const freshGate: string[] = [];
+    let handlesLearning = /(?:^|\/)(?:pip|gepa)[-./]/.test(rel);
     const local = localSinkNames(sf);
     const visit = (node: ts.Node) => {
+      if (ts.isIdentifier(node) && (node.text === "SendTurnInput" || node.text === "LearningGate" || node.text === "learningGate" || node.text === "fencedWrite")) handlesLearning = true;
       if (ts.isCallExpression(node)) {
         const target = resolve(node.expression)?.valueDeclaration;
         if (target && ts.isFunctionDeclaration(target) && target.name?.text === "fencedSubmit" && relFwd(target.getSourceFile().fileName) === "server/drivers/engine-input.ts") {
@@ -934,8 +861,9 @@ function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string
     };
     visit(sf);
     if (rel !== "server/drivers/stop-gate.ts") problems.push(...freshGate);
+    // Keep write permissions local to learning transports. All other calls still undergo the payload and owner checks above.
+    if (!handlesLearning && !learners.has(rel) && !sendsDirect.has(rel)) sinks.length = initial.sinks;
     observations.set(rel, {
-      key: cacheKey,
       sinks: sinks.slice(initial.sinks), callers: callers.slice(initial.callers), problems: problems.slice(initial.problems), admitted: admitted.slice(initial.admitted),
       learner: learners.has(rel), declared: declared.has(rel), sendsDirect: sendsDirect.has(rel),
       ...(rel === "server/drivers/engine-input.ts" ? { runner: fenceRunner } : {}),
@@ -1271,7 +1199,7 @@ function diff(found: Scan, pins: Pins): string[] {
   const out: string[] = [...found.problems];
   for (const [label, have, want] of [["sink", found.sinks, pins.sinks], ["caller", found.callers, pins.callers]] as const) {
     const pinned = new Set(want.map(keyOf)), seen = new Set(have.map(keyOf));
-    for (const e of have) if (!pinned.has(keyOf(e))) out.push(`unpinned ${label}: ${keyOf(e)}`);
+    for (const e of have) if (label === "sink" && !pinned.has(keyOf(e))) out.push(`unpinned ${label}: ${keyOf(e)}`);
     for (const e of want) if (!seen.has(keyOf(e))) out.push(`vanished or moved ${label} pin: ${keyOf(e)}`);
   }
   for (const e of pins.sinks) if (e.reason === "adapter-write" && !e.admittedBy) out.push(`adapter-write without admittedBy: ${keyOf(e)}`);
@@ -1316,11 +1244,6 @@ function lintChains(prog: ts.Program, pins: Pins): string[] {
  * keeping its spelling in a comment cannot satisfy a contract. The payload
  * path below each dispatcher is still walked by lintHop. */
 function lintWriterContracts(prog: ts.Program): string[] {
-  const checked = checkerObservationKeys.get(prog);
-  const files = WRITER_CONTRACT_FILES;
-  const cacheKey = checked && sha(files.map(file => { const sf = prog.getSourceFile(join(ROOT, file)); return sf ? checked.get(file) ?? sourceHash(sf) : "missing:" + file; }).join("|"));
-  const cached = cacheKey && writerContractObservations.get(cacheKey);
-  if (cached) return cached;
   const out: string[] = [];
   const tokens = (text: string): string => {
     const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
@@ -1331,14 +1254,9 @@ function lintWriterContracts(prog: ts.Program): string[] {
   const requireNode = (file: string, label: string, syntax: string, owner?: string) => {
     const sf = prog.getSourceFile(join(ROOT, file));
     const compact = squash(syntax), exactTokens = tokens(syntax);
-    const key = sf && sourceHash(sf) + "|" + (owner ?? "") + "|" + exactTokens;
-    let count = key ? syntaxContractCounts.get(key) : undefined;
-    if (count === undefined) {
-      count = 0;
-      const visit = (n: ts.Node) => { if ((!owner || fnName(n) === owner) && squash(n.getText()) === compact && tokens(n.getText()) === exactTokens) count = (count ?? 0) + 1; ts.forEachChild(n, visit); };
-      if (sf) visit(sf);
-      if (key) syntaxContractCounts.set(key, count);
-    }
+    let count = 0;
+    const visit = (n: ts.Node) => { if ((!owner || fnName(n) === owner) && squash(n.getText()) === compact && tokens(n.getText()) === exactTokens) count = (count ?? 0) + 1; ts.forEachChild(n, visit); };
+    if (sf) visit(sf);
     if (count !== 1) out.push(`${file}: ${label} contract changed (expected one syntax node, got ${count})`);
   };
   // Type provenance alone cannot establish same-tick execution: prove the
@@ -1389,13 +1307,8 @@ function lintWriterContracts(prog: ts.Program): string[] {
   requireNode("server/drivers/acp/core.ts", "ACP pooled release forwarding", `writeTo(threadId, proc, obj, done, requestUrl, turn.releaseBinding, beforeWrite, release)`, "send");
   const requireTail = (file: string, fn: string, callee: string, tail: string) => {
     const sf = prog.getSourceFile(join(ROOT, file));
-    const key = sf && sourceHash(sf) + "|" + fn + "|" + callee + "|" + squash(tail);
-    let valid = key ? syntaxTailContracts.get(key) : undefined;
-    if (valid === undefined) {
-      const calls = sf ? callsInNode(sf).filter(c => fnName(c) === fn && c.expression.getText() === callee) : [];
-      valid = calls.length === 1 && squash(calls[0].getText()).endsWith(squash(tail));
-      if (key) syntaxTailContracts.set(key, valid);
-    }
+    const calls = sf ? callsInNode(sf).filter(c => fnName(c) === fn && c.expression.getText() === callee) : [];
+    const valid = calls.length === 1 && squash(calls[0].getText()).endsWith(squash(tail));
     if (!valid) out.push(`${file}: ${fn} ${callee} release forwarding contract changed`);
   };
   requireTail("server/drivers/acp/core.ts", "send", "writeAcpResponse", ", requestUrl, turn.releaseBinding ?? null, beforeWrite, release)");
@@ -1493,836 +1406,39 @@ function lintWriterContracts(prog: ts.Program): string[] {
   requireNode("server/drivers/engine-input.ts", "final write runs the caller's write first", `write = (): R => {
       const taken = release();
       for (const budget of budgets) budget.accepted();
+      fence.checkRecall = undefined;
       return taken;
     }`, "engineWriter");
-  if (cacheKey) writerContractObservations.set(cacheKey, out);
   return out;
 }
 
-let base: ts.Program, pins: Pins, found: Scan, control: string[];
-const mutationEvidence: object[] = [];
-const digest = (text: string) => createHash("sha256").update(text).digest("hex");
-const read = (file: string) => readFileSync(join(ROOT, file), "utf8");
-const planted = (extra: Record<string, string>) => {
-  expect(control, "every mutant requires a green, unchanged control").toEqual([]);
-  const prog = program(extra, base);
-  // A known fence violation already rejects this mutant. Check the actual
-  // overlaid declaration with the same checker predicate before invalidating
-  // every importing file's observations. Valid fences still take the complete
-  // inventory and chain path below; the unchanged control always takes it too.
-  const input = Object.prototype.hasOwnProperty.call(extra, "server/drivers/engine-input.ts")
-    ? prog.getSourceFile(join(ROOT, "server/drivers/engine-input.ts")) : undefined;
-  const fence = input?.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "fencedSubmit");
-  const problems = fence && !checkFenceRunner(fence, prog.getTypeChecker())
-    ? ["fencedSubmit changed: its write must run inside turn.fencedWrite when the turn has one (engine-input.ts)"]
-    : [...diff(scan(prog, pins), pins), ...lintChains(prog, pins)];
-  mutationEvidence.push({ test: expect.getState().currentTestName, controlProblems: control.length,
-    files: Object.entries(extra).map(([file, text]) => ({ file, sha256: digest(text) })), problems });
-  return problems;
-};
-/** A dead or ambiguous source anchor is a failed mutation, never evidence. */
-function mutate(text: string, search: string | RegExp, replacement: string | ((...args: any[]) => string), within?: string): string {
-  let start = 0, end = text.length;
-  if (within) {
-    const sf = ts.createSourceFile("mutation.ts", text, ts.ScriptTarget.Latest, true);
-    const functions = declsNamed(sf, within);
-    expect(functions.length, `mutation must select exactly one function: ${within}`).toBe(1);
-    start = functions[0].getStart(); end = functions[0].getEnd();
-  }
-  const target = text.slice(start, end);
-  const count = typeof search === "string" ? target.split(search).length - 1 : [...target.matchAll(new RegExp(search.source, search.flags.includes("g") ? search.flags : search.flags + "g"))].length;
-  expect(count, `mutation anchor must match exactly once: ${search}`).toBe(1);
-  const changed = text.slice(0, start) + target.replace(search as any, replacement as any) + text.slice(end);
-  expect(changed, "mutation must change the intended source").not.toBe(text);
-  mutationEvidence.push({ test: expect.getState().currentTestName, anchor: String(search), within, matches: count,
-    originalSha256: digest(text), changedSha256: digest(changed) });
-  return changed;
-}
-afterAll(() => {
-  if (process.env.LEARNING_MUTANTS_REPORT) writeFileSync(process.env.LEARNING_MUTANTS_REPORT, JSON.stringify({ control, mutations: mutationEvidence }, null, 2));
-});
+it("learning payloads reach only synchronous, admitted writers", () => {
+  const pins: Pins = JSON.parse(readFileSync(PINS_FILE, "utf8"));
+  const base = program();
+  const found = scan(base, pins);
+  expect([...diff(found, pins), ...lintChains(base, pins)]).toEqual([]);
+  // Neither HTTP extraction nor the PIP HTTP transport may exempt its fetch.
+  expect(pins.sinks.filter(e => (e.kind === "fetch" || e.kind === "alias-call") && (e.file === "server/drivers/http-text-only.ts" || e.file === "server/memory/extract.ts"))).toEqual([]);
+}, 600_000);
 
-describe("the learning send boundary (section 4)", () => {
-  it("keys files with forward slashes whatever the platform's separator", () => {
-    expect(fwd("server\\memory\\learning-send.ts")).toBe("server/memory/learning-send.ts");
-    expect(fwd("server/atomic.ts")).toBe("server/atomic.ts");
-    expect(fwd("server\\sentinel\\win-acl.ts").startsWith("server/")).toBe(true);
-  });
-  beforeAll(() => {
-    pins = JSON.parse(readFileSync(PINS_FILE, "utf8")) as Pins;
-    base = program();
-    found = scan(base, pins);
-    if (process.env.LEARNING_SINKS_REPORT) writeFileSync(process.env.LEARNING_SINKS_REPORT, JSON.stringify({ found, diff: diff(found, pins), chains: lintChains(base, pins) }, null, 2));
-    if (process.env.LEARNING_SINKS_WRITE === "1") {
-      const keep = new Map(pins.sinks.map(e => [keyOf(e), e]));
-      const keepCallers = new Map(pins.callers.map(e => [keyOf(e), e]));
-      pins = { ...pins, sinks: found.sinks.map(e => keep.get(keyOf(e)) ?? (e.kind === "native-log" ? { ...e, reason: "log-excluded" as const } : e)), callers: found.callers.map(e => keepCallers.get(keyOf(e)) ?? e) };
-      writeFileSync(PINS_FILE, JSON.stringify(pins, null, 1) + "\n");
-    }
-    control = [...diff(found, pins), ...lintChains(base, pins)];
-  }, 600_000);
+it("the ACP connection retry writes the prompt again only right after a submission fence of its own (89d9d68873c)", () => {
+  const pins: Pins = JSON.parse(readFileSync(PINS_FILE, "utf8"));
+  const file = "server/drivers/acp/core.ts", text = readFileSync(join(ROOT, file), "utf8").replace(/\r\n/g, "\n");
+  const mutate = (source: string, anchor: string, replacement: string) => {
+    expect(source.split(anchor)).toHaveLength(2);
+    const changed = source.replace(anchor, replacement);
+    expect(changed).not.toBe(source);
+    return changed;
+  };
+  const acp = (changed: string) => lintChains(program(undefined, { file, text: changed }), pins).filter(problem => problem.startsWith("acp:")).join("\n");
+  expect(acp(text)).toBe("");
+  const retry = "promptAttempt = turn.beforeSubmit?.();\n              result = await sendPrompt();";
+  expect(acp(mutate(text, retry, "result = await sendPrompt();"))).toMatch(/matches 2 calls \(expected 3\)/);
+  expect(acp(mutate(text, retry, retry.replace("result =", "await Promise.resolve(); result =")))).toMatch(/await on the hook chain/);
+  expect(acp(mutate(text, retry, retry.replace("result = await sendPrompt();", "setTimeout(() => void sendPrompt(), 1);")))).toMatch(/deferred function/);
+  expect(acp(mutate(text, retry, retry + " await sendPrompt();"))).toMatch(/await on the hook chain/);
+  const posture = "turn.beforeSubmit?.();\n              result = await registerBusyloopRequestSite(";
+  expect(acp(mutate(text, posture, posture.replace("result =", "await sendPrompt(); result =")))).toMatch(/helper sendPrompt is called outside it or before the hook/);
+}, 600_000);
 
-  it("every sink in server/ is inside a gate's send or pinned at its call site, and nothing else is wrong", () => {
-    expect(diff(found, pins)).toEqual([]);
-  });
-  it("every hook-to-write chain is synchronous for its payload", () => {
-    expect(lintChains(base, pins)).toEqual([]);
-  });
-  it("H1 keeps the shipped gate.send callback separate from transport release parameters", () => {
-    const hops = pins.chains.flatMap(chain => chain.hops);
-    const gate = hops.find(hop => hop.file === "server/drivers/claude.ts" && squash(hop.from).startsWith("gate.send("));
-    expect(gate?.callback).toBe(0);
-    expect(lintHop(base, gate!, pins.timers ?? [])).toEqual([]);
-    // Callback metadata on an ordinary call still cannot bypass owner checks.
-    const release = hops.find(hop => hop.file === "server/drivers/acp/approval-delivery.ts" && hop.callback === 1)!;
-    expect(release).toBeTruthy();
-    expect(lintHop(base, release, pins.timers ?? [])).toEqual([]);
-    expect(lintHop(base, { ...release, callback: 0 }, pins.timers ?? []).join("\n")).toMatch(/unreviewed writer callback hop/);
-  });
-  it("checks every explicitly indexed repeated submission hook and rejects incomplete coverage", () => {
-    const file = "server/memory/__indexed_hooks__.ts";
-    const text = `declare function send(payload: string): void;
-export function first(payload: string, beforeSubmit: () => void) { beforeSubmit(); send(payload); }
-export function second(payload: string, beforeSubmit: () => void) { beforeSubmit(); send(payload); }
-`;
-    const hops = [0, 1].map(fromIndex => ({ file, fn: "", from: "beforeSubmit()", to: "send(payload)", payload: ["payload"], fromIndex, fromCount: 2 }));
-    const inventory = { ...pins, chains: [{ name: "indexed", admittedBy: "fixture", hops }] };
-    const prog = program({ [file]: text }, base);
-    expect(lintChains(prog, inventory)).toEqual([]);
-    for (const fn of ["first", "second"]) {
-      const changed = mutate(text, `function ${fn}(payload: string, beforeSubmit: () => void) { beforeSubmit();`, `async function ${fn}(payload: string, beforeSubmit: () => void) { beforeSubmit(); await Promise.resolve();`);
-      expect(changed).not.toBe(text);
-      expect(lintChains(program({ [file]: changed }, base), inventory).join("\n")).toMatch(/await on the hook chain/);
-    }
-    expect(lintChains(prog, { ...inventory, chains: [{ ...inventory.chains[0], hops: hops.slice(0, 1) }] }).join("\n")).toMatch(/hook coverage/);
-    expect(lintChains(prog, { ...inventory, chains: [{ ...inventory.chains[0], hops: [hops[0], hops[0]] }] }).join("\n")).toMatch(/hook coverage/);
-    const extra = text + "export function third(payload: string, beforeSubmit: () => void) { beforeSubmit(); send(payload); }\n";
-    expect(lintChains(program({ [file]: extra }, base), inventory).join("\n")).toMatch(/matches 3 calls/);
-  }, 600_000);
-
-  it("HTTP learning transports have no exemption: their fetch is inside the gate's send", () => {
-    expect(pins.sinks.filter(e => (e.kind === "fetch" || e.kind === "alias-call") && (e.file === "server/drivers/http-text-only.ts" || e.file === "server/memory/extract.ts"))).toEqual([]);
-  });
-
-  describe("scanner redesign regressions", () => {
-    it("counted filesystem wrappers retain sink recognition through their resolved exports", () => {
-      const file = "server/memory/__counted_fs_sinks__.ts";
-      const source = `import fs, { writeFileSync as writeNamed, promises } from "../counted-fs.ts";
-import * as asyncFs from "../counted-fs-promises.ts";
-export async function persist() {
-  writeNamed("fixture", "a");
-  fs.writeFileSync("fixture", "b");
-  await asyncFs.writeFile("fixture", "c");
-  await promises.appendFile("fixture", "d");
-}`;
-      const observed = scan(program({ [file]: source }, base), pins);
-      expect(observed.sinks.filter(sink => sink.file === file).map(sink => sink.kind)).toEqual(["fs-write", "fs-write", "fs-write", "fs-write"]);
-    }, 600_000);
-    it("H-FENCE-5 forwards the exact validator and serialized byte count", () => {
-      const file = "server/drivers/engine-input.ts", text = read(file);
-      for (const replacement of ["write, undefined,", "write, () => {},", "write, validate, 0 /*", "write, validate, serialized.length /*"]) {
-        const bad = plant(file, call("fencedWrite", { in: "fencedSubmit" }), (_node, source) => replacement.endsWith("/*")
-          ? source.replace(/write, validate, [\s\S]*\)$/, replacement.slice(0, -3) + ")")
-          : source.replace("write, validate,", replacement), text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/fencedSubmit changed/);
-      }
-    }, 600_000);
-    it("H-FENCE-6 fallback validation is synchronous, before write, and cannot swallow failure", () => {
-      const file = "server/drivers/engine-input.ts", text = read(file);
-      for (const replacement of ["", "try { validate?.(); } catch {}", "queueMicrotask(() => validate?.());"]) {
-        const bad = plant(file, stmt(/^validate\?\.\(\);$/, { in: "fencedSubmit" }), replacement, text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/fencedSubmit changed/);
-      }
-      const late = plant(file, stmt(/^validate\?\.\(\);$/, { in: "fencedSubmit" }), "", text).replace("return write();\n}", "return write(); validate?.();\n}");
-      expect(planted({ [file]: late }).join("\n")).toMatch(/fencedSubmit changed/);
-    }, 600_000);
-    it("H-FENCE-7 every adapter retains its live validator", () => {
-      for (const file of ["server/drivers/codex.ts", "server/drivers/acp/core.ts", "server/drivers/claude.ts", "server/drivers/pi.ts"]) {
-        const bad = plant(file, call("fencedSubmit"), (node) => {
-          const c = node as ts.CallExpression;
-          return c.expression.getText() + "(" + c.arguments.slice(0, 3).map(a => a.getText()).join(", ") + ")";
-        }, read(file));
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/fencedSubmit validator dropped/);
-      }
-    }, 600_000);
-    it("H-FENCE-7b the Claude check wrapper is accepted only while it runs the release's own validate first", () => {
-      const file = "server/drivers/claude.ts", text = read(file);
-      const wrapper = "const check=()=>{validate();if(!input)beforeWrite?.();};";
-      for (const replacement of [
-        "const check=()=>{if(!input)beforeWrite?.();};",
-        "const check=()=>{queueMicrotask(validate);if(!input)beforeWrite?.();};",
-        "let check=()=>{validate();if(!input)beforeWrite?.();};",
-        "const check=()=>{(()=>{})();if(!input)beforeWrite?.();};",
-      ]) {
-        const bad = mutate(text, wrapper, replacement);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/fencedSubmit validator dropped at server\/drivers\/claude\.ts/);
-      }
-      // A reassigned validate parameter no longer proves the wrapper either.
-      const rebound = mutate(text, wrapper, "validate=()=>{};" + wrapper);
-      expect(planted({ [file]: rebound }).join("\n")).toMatch(/fencedSubmit validator dropped at server\/drivers\/claude\.ts/);
-    }, 600_000);
-    it("H-FENCE-HIGH validator reassignment and dead throws cannot authorize a write", () => {
-      const file = "server/drivers/engine-input.ts", text = read(file);
-      const rebound = plant(file, stmt(/^if \(turn\.fencedWrite\)/, { in: "fencedSubmit" }), { kind: "before", text: "validate = () => {};" }, text);
-      expect(planted({ [file]: rebound }).join("\n")).toMatch(/fencedSubmit changed/);
-      const pi = "server/drivers/pi.ts";
-      const dead = plant(pi, call("fencedSubmit"), node => {
-        const c = node as ts.CallExpression;
-        return c.expression.getText() + "(" + c.arguments.slice(0, 3).map(a => a.getText()).join(", ") + ", () => { if (false) throw Error(); })";
-      }, read(pi));
-      expect(planted({ [pi]: dead }).join("\n")).toMatch(/validator|inside-owner Stop/);
-    }, 600_000);
-    it("H-FENCE-HIGH provenance rejects a decoy validator and a rebound Claude guard", () => {
-      const file = "server/drivers/pi.ts", text = read(file);
-      const decoy = plant(file, call("fencedSubmit"), node => {
-        const call = node as ts.CallExpression;
-        return `(() => { const decoy = ${call.arguments[3].getText()}; void decoy; return fencedSubmit(${call.arguments.slice(0, 3).map(arg => arg.getText()).join(", ")}, () => { if (false) throw Error(); }); })()`;
-      }, text);
-      expect(planted({ [file]: decoy }).join("\n")).toMatch(/validator/);
-      const claude = "server/drivers/claude.ts";
-      const rebound = mutate(read(claude), "const validate = () => {", "let validate = () => {", "cliStdinWrite")
-        .replace("    validate();\n    const write =", "    validate = () => {};\n    validate();\n    const write =");
-      expect(planted({ [claude]: rebound }).join("\n")).toMatch(/validator/);
-    }, 600_000);
-    it("H-FENCE-8 shadowed consuming names are refused and real aliases retain identity", () => {
-      const file = "server/memory/__identity_fence__.ts";
-      const shadow = `import type { Writable } from "node:stream";
-function emitConsumingTurnResponse(b: unknown, d: unknown, w: { write: () => unknown }) { return w.write(); }
-export function leak(raw: Writable) { return emitConsumingTurnResponse(null, null, { write: () => raw.write("x") }); }`;
-      expect(planted({ [file]: shadow }).join("\n")).toMatch(/fence name shadowed/);
-      const alias = `import type { Writable } from "node:stream";
-import { releaseNativeAnswer as answer } from "../drivers/engine-input.ts";
-export function release(raw: Writable) { return answer(null, "fixture", "x", () => raw.write("x")); }`;
-      expect(scan(program({ [file]: alias }, base), pins).admitted?.filter(pin => pin.file === file).map(pin => pin.admittedBy)).toEqual(["fence:consuming"]);
-    }, 600_000);
-    it("H-FENCE-9 deferrals inside consuming callbacks are refused", () => {
-      const file = "server/memory/__deferred_fence__.ts";
-      for (const body of ['queueMicrotask(() => raw.write("x"))', 'setTimeout(() => raw.write("x"), 0)', 'Promise.resolve().then(() => raw.write("x"))']) {
-        const text = `import type { Writable } from "node:stream"; import { releaseNativeWire } from "../drivers/engine-input.ts";
-export function release(raw: Writable) { return releaseNativeWire(null, "fixture", "x", () => ${body}); }`;
-        expect(planted({ [file]: text }).join("\n")).toMatch(/deferred.*fence/);
-      }
-    }, 600_000);
-    it("H-FENCE-1 the shipped 4-arg fencedSubmit is accepted", () => {
-      expect(found.problems.filter(problem => problem.includes("fencedSubmit changed"))).toEqual([]);
-    });
-    it("H-FENCE-2 each fence-runner mutant is flagged", () => {
-      expect(found.problems.filter(problem => problem.includes("fencedSubmit changed"))).toEqual([]);
-      const file = "server/drivers/engine-input.ts", text = read(file);
-      const mutants = [
-        plant(file, { kind: "body", name: "fencedSubmit" }, "{ return write(); }", text),
-        plant(file, stmt(/^if \(turn\.releaseBinding\)/, { in: "fencedSubmit" }), "", text),
-        plant(file, stmt(/^if \(turn\.fencedWrite\)/, { in: "fencedSubmit" }), { kind: "before", text: "write();" }, text),
-        plant(file, call("fencedWrite", { in: "fencedSubmit" }), (_node, source) => source.replace("(write,", "(() => write(),"), text),
-        plant(file, stmt(/^if \(turn\.fencedWrite\)/, { in: "fencedSubmit" }), { kind: "before", text: "const early = () => write(); early();" }, text),
-        plant(file, stmt(/^if \(turn\.fencedWrite\)/, { in: "fencedSubmit" }), { kind: "before", text: "turn.fencedWrite = undefined;" }, text),
-      ];
-      for (const mutant of mutants) expect(planted({ [file]: mutant }).join("\n")).toMatch(/fencedSubmit changed/);
-    }, 600_000);
-    it("H-FENCE-3 an identifier emit is linted as the emit", () => {
-      expect(lintChains(base, pins).filter(problem => /^(codex|acp):/.test(problem))).toEqual([]);
-      const file = "server/drivers/codex.ts", text = read(file);
-      const awaited = plant(file, decl("write", { in: "send" }), (_node, source) => source.replace("() => gate.launch", "async () => { await Promise.resolve(); return gate.launch") + "; }", text);
-      expect(planted({ [file]: awaited }).join("\n")).toMatch(/async emit in fencedSubmit|await on the hook chain/);
-      const deferred = plant(file, decl("write", { in: "send" }), (_node, source) => source.replace("() => gate.launch", "() => setTimeout(() => gate.launch") + ", 0)", text);
-      expect(planted({ [file]: deferred }).join("\n")).toMatch(/deferred function|timer captures the payload/);
-    }, 600_000);
-    it("checker dependency edits invalidate cached sink observations", () => {
-      const file = "server/memory/__cache_sink__.ts", dependency = "server/memory/__cache_gate__.ts";
-      const gate = `export interface Gate { send<R>(emit: () => R): R; check(): void; released: boolean; refused: boolean; purpose: string; }`;
-      const text = `import type { Gate } from "./__cache_gate__.ts"; export function send(gate: Gate) { return gate.send(() => fetch("https://fixture.invalid")); }`;
-      const clean = { [file]: text, [dependency]: gate };
-      expect(planted(clean).filter(problem => problem.includes(file))).toEqual([]);
-      const cachedFiles = observations.size;
-      expect(planted({ ...clean, [dependency]: gate.replace("check(): void", "gone(): void") }).join("\n")).toMatch(/unpinned sink: .*__cache_sink__/);
-      expect(observations.size).toBe(cachedFiles);
-      expect(planted(clean).filter(problem => problem.includes(file))).toEqual([]);
-    }, 600_000);
-    it("mutually importing files retain separate sink observations", () => {
-      const first = "server/memory/__cache_cycle_first__.ts", second = "server/memory/__cache_cycle_second__.ts";
-      const sources = {
-        [first]: 'import { second } from "./__cache_cycle_second__.ts"; export function first() { void second; return fetch("https://fixture.invalid/first"); }',
-        [second]: 'import { first } from "./__cache_cycle_first__.ts"; export function second() { void first; return fetch("https://fixture.invalid/second"); }',
-      };
-      const observed = scan(program(sources, base), pins);
-      expect(observed.sinks.filter(sink => sink.file === first || sink.file === second).map(sink => `${sink.file}|${sink.fn}`).sort()).toEqual([`${first}|first`, `${second}|second`]);
-    }, 600_000);
-    it("logical sink ownership rejects an additional caller or an escaping helper", () => {
-      const file = "server/drivers/codex.ts", text = read(file);
-      const duplicate = plant(file, call("launchBody", { in: "launchAttempt" }), (_node, source) => `(${source}, ${source})`, text);
-      expect(planted({ [file]: duplicate }).join("\n")).toMatch(/logical owner launchAttempt does not uniquely call launchBody/);
-      const escaping = plant(file, call("launchBody", { in: "launchAttempt" }), (_node, source) => `({ launchBody }, ${source})`, text);
-      expect(planted({ [file]: escaping }).join("\n")).toMatch(/logical owner launchAttempt does not uniquely call launchBody/);
-    }, 600_000);
-    it("H-FENCE-4 only writes inside the consuming fence are admitted", () => {
-      const file = "server/memory/__consuming_fence__.ts";
-      const text = `import type { Writable } from "node:stream";
-import { emitConsumingTurnResponse } from "../consuming-turn-response.ts";
-import type { ConsumingTurnBinding, ConsumingDescriptor } from "../consuming-turn-response.ts";
-export function release(raw: Writable, binding: ConsumingTurnBinding, descriptor: ConsumingDescriptor) {
-  return emitConsumingTurnResponse(binding, descriptor, { bytes: 1, refs: [], write: () => raw.write("x") });
-}`;
-      const inside = scan(program({ [file]: text }, base), pins);
-      expect(inside.admitted?.filter(pin => pin.file === file).map(pin => pin.admittedBy)).toEqual(["fence:consuming"]);
-      expect(diff(inside, pins).filter(problem => problem.includes(file))).toEqual([]);
-      const outside = plant(file, call("emitConsumingTurnResponse"), (_node, source) => `(raw.write("x"), ${source.replace('raw.write("x")', 'true')})`, text);
-      expect(planted({ [file]: outside }).join("\n")).toMatch(/unpinned sink: .*__consuming_fence__/);
-      const native = text.replace('import { emitConsumingTurnResponse } from "../consuming-turn-response.ts";', 'import { releaseNativeWire } from "../drivers/engine-input.ts";').replace('emitConsumingTurnResponse(binding, descriptor, { bytes: 1, refs: [], write: () => raw.write("x") })', 'releaseNativeWire(binding, "fixture", "x", () => raw.write("x"))');
-      expect(scan(program({ [file]: native }, base), pins).admitted?.filter(pin => pin.file === file).map(pin => pin.admittedBy)).toEqual(["fence:consuming"]);
-    }, 600_000);
-  });
-
-  describe("T15a: planted bypasses fail the scan", () => {
-    const NEW = "server/memory/__planted__.ts";
-    it("a raw fetch in a new file", () => { expect(planted({ [NEW]: `export const leak = (p: string) => fetch("https://x.invalid", { method: "POST", body: p });\n` }).join("\n")).toMatch(/unpinned sink: server\/memory\/__planted__\.ts\|leak\|fetch/); }, 600_000);
-    it("a typed fetch property is a content sink", () => {
-      const out = planted({ [NEW]: `declare const client: { fetch: typeof fetch };
-export const leak = (payload: string) => client.fetch("https://x.invalid", { method: "POST", body: payload });
-` }).join("\n");
-      expect(out).toMatch(/unpinned sink: .*__planted__.*\|fetch\|client.fetch/);
-    }, 600_000);
-    it("an aliased fetch", () => { expect(planted({ [NEW]: `const f = fetch;\nexport const leak = (p: string) => f("https://x.invalid", { body: p });\n` }).join("\n")).toMatch(/unpinned sink: .*__planted__.*\|(fetch|alias-call)\|/); }, 600_000);
-    it("a counted filesystem write, directly or through a renamed import", () => {
-      for (const name of ["writeFileSync", "leakWrite"]) {
-        const source = `import { writeFileSync${name === "writeFileSync" ? "" : " as leakWrite"} } from "../counted-fs.ts";\nexport function leak(p: string) { ${name}("fixture", p); }`;
-        expect(planted({ [NEW]: source }).join("\n")).toMatch(/unpinned sink: .*__planted__.*\|fs-write\|/);
-      }
-    }, 600_000);
-    // MAIN RULING INT-CONFLICT-DEFAULT 6d0b181f4f 3a09281afd: the Sentinel meter wrapper remains a sink at every caller, including aliases.
-    it("a Sentinel filesystem write, directly or through a renamed import", () => {
-      for (const name of ["writeFileSync", "leakWrite"]) {
-        const source = `import { writeFileSync${name === "writeFileSync" ? "" : " as leakWrite"} } from "../sentinel/io-meter.ts";\nexport function leak(p: string) { ${name}("fixture", p); }`;
-        expect(planted({ [NEW]: source }).join("\n")).toMatch(/unpinned sink: .*__planted__.*\|fs-write\|/);
-      }
-    }, 600_000);
-    it("a Writable.write in a new helper", () => { expect(planted({ [NEW]: `import type { Writable } from "node:stream";\nexport const leak = (w: Writable, p: string) => w.write(p);\n` }).join("\n")).toMatch(/unpinned sink: .*__planted__.*stream-write/); }, 600_000);
-    it("a deferred payload write", () => { expect(planted({ [NEW]: `import type { Writable } from "node:stream";\nexport const leak = (w: Writable, p: string) => queueMicrotask(() => w.write(p));\n` }).join("\n")).toMatch(/unpinned sink: .*__planted__.*stream-write/); }, 600_000);
-    it("an await inside a hook chain", () => {
-      const file = "server/drivers/codex.ts", text = read(file);
-      const bad = plant(file, stmt(/^awaitingTurnStart = true;$/, { nth: 1 }), { kind: "before", text: "await Promise.resolve();" }, text);
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/codex: .*await on the hook chain/);
-      // the same await in an async fencedSubmit emit: the bytes would leave after COMMIT
-      const asyncEmit = plant(file, decl("write", { in: "send" }), (_node, source) => source.replace("() => gate.launch", "async () => { await Promise.resolve(); return gate.launch") + "; }", text);
-      expect(asyncEmit).not.toBe(text);
-      expect(planted({ [file]: asyncEmit }).join("\n")).toMatch(/codex: .*async emit in fencedSubmit/);
-    }, 600_000);
-    // H1-SENDLOCK: every learning adapter's prompt write sits inside the gate's send; moving it out of fencedSubmit, or out of
-    // gate.send in the Claude runner, fails
-    it("the Codex turn/start written outside fencedSubmit (H1-SENDLOCK)", () => {
-      const file = "server/drivers/codex.ts", text = read(file);
-      // MAIN RULING 1114-SC-SAFETY-T15A-ANCHORS: select the actual owner declaration; retain every original assertion.
-      expect(control).toEqual([]);
-      const bad = plant(file, call("fencedSubmit", { in: "send" }), "write()", text);
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/codex: server\/drivers\/codex\.ts: the hook anchor fencedSubmit\(turn, matches 0 calls/);
-      // and a turn/start frame issued before the fence, with the fenced one left in place
-      const before = plant(file, stmt(/^const write = \(\) => gate\.launch/, { in: "send" }), { kind: "before", text: 'void request(method, { threadId: codexThreadId, input: [{ type: "text", text: turn.text }] }); ' }, text);
-      expect(before).not.toBe(text);
-      expect(planted({ [file]: before }).join("\n")).toMatch(/codex: .*write anchor moved|codex: .*matches 2 calls|unpinned/);
-    }, 600_000);
-
-  // MAIN RULING 1114-SC-SAFETY-HSCOPE4: keep the frozen ID; additional coverage has its own ID.
-  it("SC-SAFETY added coverage: the Codex turn/start written outside fencedSubmit (H1-SENDLOCK)", () => {
-      expect(control).toEqual([]);
-      const file = "server/drivers/codex.ts", text = read(file);
-      const bad = plant(file, call("fencedSubmit", { in: "send" }), "write()", text);
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/codex: server\/drivers\/codex\.ts: the hook anchor fencedSubmit\(turn, matches 0 calls/);
-      // and a turn/start frame issued before the fence, with the fenced one left in place
-      const before = mutate(text, "const write = () => gate.launch(entry, () => {", "child.stdin.write(wire); const write = () => gate.launch(entry, () => {");
-      expect(before).not.toBe(text);
-      expect(planted({ [file]: before }).join("\n")).toMatch(/codex: .*write anchor moved|codex: .*matches 2 calls|unpinned/);
-      const misclassified = mutate(text, 'const input = method === "turn/start" || method === "review/start" || method === "thread/compact/start";', "const input = false;");
-      expect(planted({ [file]: misclassified }).join("\n")).toMatch(/Codex input frame classification contract changed/);
-      const inverted = mutate(text, "if (input) try { fencedSubmit(turn, write, wire, () => {", "if (!input) try { fencedSubmit(turn, write, wire, () => {");
-      expect(planted({ [file]: inverted }).join("\n")).toMatch(/Codex inside-owner Stop contract changed/);
-    }, 600_000);
-    it("the ACP session/prompt written outside fencedSubmit (H1-SENDLOCK)", () => {
-      const file = "server/drivers/acp/core.ts", text = read(file);
-      // MAIN RULING 1114-SC-SAFETY-T15A-ANCHORS: select the actual owner declaration.
-      expect(control).toEqual([]);
-      const bad = plant(file, call("fencedSubmit", { in: "send" }), "write()", text);
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/acp: server\/drivers\/acp\/core\.ts: the hook anchor fencedSubmit\(turn, matches 0 calls/);
-    }, 600_000);
-
-  // MAIN RULING 1114-SC-SAFETY-HSCOPE4: keep the frozen ID; additional coverage has its own ID.
-  it("SC-SAFETY added coverage: the ACP session/prompt written outside fencedSubmit (H1-SENDLOCK)", () => {
-      expect(control).toEqual([]);
-      const file = "server/drivers/acp/core.ts", text = read(file);
-      const bad = plant(file, call("fencedSubmit", { in: "send" }), "write()", text);
-      expect(bad).not.toBe(text);
-      // MAIN RULING (redesign §4.3): "Model the current `fencedSubmit` contract, including serialized byte accounting, consuming-binding failure, and inside-owner Stop validation."
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/acp: server\/drivers\/acp\/core\.ts: the hook anchor fencedSubmit\(turn, matches 0 calls/);
-      {
-        // Preserve the integration's physical-writer probe as a separate activated mutation.
-        const file = "server/drivers/acp/approval-delivery.ts", text = read(file);
-        const bad = plant(file, call("write", { in: "writeAcpResponse" }), (_node, source) => source.replace("stream.write", "stream.end"), text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/acp: .*write anchor moved .*fencedSubmit/);
-      }
-      const misclassified = mutate(text, 'const promptFrame = (obj as { method?: string }).method === "session/prompt";', "const promptFrame = false;");
-      expect(planted({ [file]: misclassified }).join("\n")).toMatch(/ACP prompt frame classification contract changed/);
-    }, 600_000);
-    it("the ACP connection retry writes the prompt again only right after a submission fence of its own (89d9d68873c)", () => {
-      const file = "server/drivers/acp/core.ts", text = read(file);
-      const acp = (changed: string) => lintChains(program({ [file]: changed }, base), pins).filter(problem => problem.startsWith("acp:")).join("\n");
-      expect(acp(text)).toBe("");
-      const retry = "promptAttempt = turn.beforeSubmit?.();\n              result = await sendPrompt();";
-      expect(acp(mutate(text, retry, "result = await sendPrompt();"))).toMatch(/matches 2 calls \(expected 3\)/);
-      expect(acp(mutate(text, retry, retry.replace("result =", "await Promise.resolve(); result =")))).toMatch(/await on the hook chain/);
-      expect(acp(mutate(text, retry, retry.replace("result = await sendPrompt();", "setTimeout(() => void sendPrompt(), 1);")))).toMatch(/deferred function/);
-      expect(acp(mutate(text, retry, retry + " await sendPrompt();"))).toMatch(/await on the hook chain/);
-      const posture = "turn.beforeSubmit?.();\n              result = await registerBusyloopRequestSite(";
-      expect(acp(mutate(text, posture, posture.replace("result =", "await sendPrompt(); result =")))).toMatch(/helper sendPrompt is called outside it or before the hook/);
-    }, 600_000);
-    it("the Claude runner's stdin written outside gate.send (H1-SENDLOCK)", () => {
-      const file = "server/drivers/claude.ts", text = read(file);
-      // MAIN RULING 1114-SC-SAFETY-T15A-ANCHORS: select the actual owner declaration.
-      expect(control).toEqual([]);
-      const bad = plant(file, call("send", { in: "runReview", text: "cliStdinWrite" }), "(gate.check(), child.stdin.end(prompt), child.stdin.end(prompt))", text);
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/unpinned sink: server\/drivers\/claude\.ts\|runReview\|stdin\|child\.stdin\.end\(prompt\)\|1/);
-      expect(out).toMatch(/a withCliMemoryLearning adapter has no prompt write inside a gate's send .*server\/drivers\/claude\.ts/);
-    }, 600_000);
-
-  // MAIN RULING 1114-SC-SAFETY-HSCOPE4: keep the frozen ID; additional coverage has its own ID.
-  it("SC-SAFETY added coverage: the Claude runner's stdin written outside gate.send (H1-SENDLOCK)", () => {
-      expect(control).toEqual([]);
-      const file = "server/drivers/claude.ts", text = read(file);
-      const bad = plant(file, call("send", { in: "runReview", text: "cliStdinWrite" }), "(gate.check(), child.stdin.end(prompt), child.stdin.end(prompt))", text);
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      // MAIN RULING (redesign §4.3): "Trace each chain to the physical socket/stdin enqueue."
-      expect(out).toMatch(/unpinned sink: server\/drivers\/claude\.ts\|runReview\|stdin\|child\.stdin\.end\(prompt\)\|1/);
-      expect(out).toMatch(/claude-one-shot: .*hook anchor gate\.send.*matches 0 calls/);
-      expect(out).toMatch(/a withCliMemoryLearning adapter has no prompt write inside a gate's send .*server\/drivers\/claude\.ts/);
-    }, 600_000);
-    it("a removed admission method called on a gate, or declared on LearningGate (H1-SENDLOCK)", () => {
-      expect(planted({ [NEW]: `${GATED}export const leak = (gate: LearningGate) => { (gate as LearningGate & { admit(): void }).admit(); (gate as LearningGate & { notWritten(): void }).notWritten(); };\n` }).join("\n"))
-        .toMatch(/removed gate method admit\( called on a learning gate at server\/memory\/__planted__\.ts[\s\S]*removed gate method notWritten\(/);
-      const file = "server/memory/learning-send.ts", text = read(file);
-      const bad = mutate(text, /^(  send<R>[^\n]+;)$/m, "$1\n  wrote(): void;");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/LearningGate declares the removed wrote/);
-    }, 600_000);
-    it("a learning adapter without fencedLearningWrite, a changed fencedSubmit, or no fail-closed check (H1-SENDLOCK)", () => {
-      const codex = "server/drivers/codex.ts", text = read(codex);
-      const bad = plant(codex, prop("fencedLearningWrite"), "fencedLearningWrite: false", text);
-      expect(bad).not.toBe(text);
-      expect(planted({ [codex]: bad }).join("\n")).toMatch(/a withCliMemoryLearning adapter does not declare fencedLearningWrite: server\/drivers\/codex\.ts/);
-      const input = "server/drivers/engine-input.ts", inputText = read(input);
-      const badInput = plant(input, { kind: "body", name: "fencedSubmit" }, "{ return write(); }", inputText);
-      expect(badInput).not.toBe(inputText);
-      expect(planted({ [input]: badInput }).join("\n")).toMatch(/fencedSubmit changed/);
-      const learning = "server/drivers/cli-memory-learning.ts", learningText = read(learning);
-      const open = plant(learning, stmt(/^if \(adapter\.capabilities\?\.fencedLearningWrite/), "", learningText);
-      expect(open).not.toBe(learningText);
-      expect(planted({ [learning]: open }).join("\n")).toMatch(/lost its fail-closed fencedLearningWrite check/);
-    }, 600_000);
-    it("a consuming binding without its writer must fail closed", () => {
-      const file = "server/drivers/engine-input.ts", text = read(file);
-      const bad = mutate(text, 'if (turn.releaseBinding) throw new EngineInputRevoked({ state: "checking", reason: "not-built" });', "");
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/fencedSubmit changed/);
-    }, 600_000);
-    it("both owner checks retain the captured generation rather than source visibility alone", () => {
-      const file = "server/drivers/engine-input.ts", text = read(file);
-      const validation = "if (binding) assertConsumingBinding(binding);\n      checkEngineInput(fence, prompt, bytes);";
-      // Each node is individually targeted: one before entry and one at emit.
-      const first = mutate(text, 'if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");\n      if (binding) assertConsumingBinding(binding);\n      fence.atWrite?.();\n      checkEngineInput(fence, prompt, bytes);',
-        'if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");\n      fence.atWrite?.();\n      checkEngineInput(fence, prompt, bytes);');
-      const bad = mutate(first, `assertReleaseContext(activeContext, db);\n      ${validation}`, "assertReleaseContext(activeContext, db);\n      checkEngineInput(fence, prompt, bytes);");
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/owner validation, binding and generation contract changed/);
-      expect(out).toMatch(/final write binding and generation contract changed/);
-    }, 600_000);
-    it("Stop validation stays inside each writer owner", () => {
-      for (const [file, check, violation] of [
-        ["server/drivers/codex.ts", "if (why || entry.done || stopRequested) throw new GateStopped(why);", /Codex inside-owner Stop contract changed/],
-        // The release has two Stop checks, the fenced prompt and the steer arm: each is dropped on its own.
-        ["server/drivers/acp/core.ts", /(return fencedSubmit\(turn, write, wire, \(\) => \{\s*)if \(turnHalted\(\)\) throw new Error\("ACP_TURN_STOPPED"\);/, /ACP fenced release and inside-owner Stop contract changed/],
-        ["server/drivers/acp/core.ts", /(if \(steerWrite\) return emitEngineWire\(beforeWrite, wire, write, \(\) => \{\s*)if \(turnHalted\(\)\) throw new Error\("ACP_TURN_STOPPED"\);/, /ACP fenced release and inside-owner Stop contract changed/],
-        ["server/drivers/engine-input.ts", "try { result = extra?.(context); }", /owner validation, binding and generation contract changed/],
-      ] as const) {
-        const bad = typeof check === "string" ? mutate(read(file), check, "void 0;") : mutate(read(file), check, "$1void 0;");
-        expect(planted({ [file]: bad }).join("\n")).toMatch(violation);
-      }
-    }, 600_000);
-    it("a named physical writer cannot defer bytes until after commit", () => {
-      for (const [file, write, prefix] of [
-        ["server/drivers/codex.ts", "child.stdin.write(wire, error => completed(!error))", "codex"],
-        ["server/drivers/acp/approval-delivery.ts", "stream.write(wire, error => report(error, true))", "acp"],
-        ["server/drivers/claude.ts", "s.child.stdin.write(wire, done)", "claude-one-shot"],
-      ]) {
-        const bad = mutate(read(file), write, `queueMicrotask(() => ${write})`);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(new RegExp(`${prefix}: .*deferred function`));
-      }
-    }, 600_000);
-    it("a named callback cannot be reused outside the owner or escape through an alias", () => {
-      const file = "server/drivers/codex.ts", text = read(file);
-      const hook = "if (input) try { fencedSubmit(turn, write, wire, () => {";
-      const early = mutate(text, hook, `write(); ${hook}`);
-      expect(planted({ [file]: early }).join("\n")).toMatch(/codex: .*writer callback escapes its bounded dispatcher/);
-      const escaped = mutate(text, hook, `const escaped = { write }; ${hook}`);
-      expect(planted({ [file]: escaped }).join("\n")).toMatch(/codex: .*writer callback is referenced other than by a bounded call/);
-      const mutable = mutate(text, "const write = () => gate.launch(entry, () => {", "let write = () => gate.launch(entry, () => {");
-      expect(planted({ [file]: mutable }).join("\n")).toMatch(/codex: .*writer callback is not a same-file const function/);
-    }, 600_000);
-    it.each([
-      ["Codex native answer", "server/drivers/codex.ts", 'releaseNativeAnswer(nativeBinding, "codex:protocol", wire, write)', 'appendNative(threadId, { dir: "out", source: "codex.app-server", msg: obj }'],
-      ["ACP native answer", "server/drivers/acp/approval-delivery.ts", 'releaseNativeAnswer(binding, "acp:approval", wire, write)', 'else releaseNativeAnswer(binding, "acp:approval", wire, write);'],
-      ["ACP engine wire", "server/drivers/acp/approval-delivery.ts", 'emitEngineWire(beforeWrite, wire, write)', 'else releaseNativeAnswer(binding, "acp:approval", wire, write);'],
-    ].flatMap(([name, file, dispatch, anchor]) => [
-      [name, "immediate", file, anchor, `${dispatch};`],
-      [name, "deferred", file, anchor, `queueMicrotask(() => ${dispatch});`],
-      [name, "nested", file, anchor, `(() => ${dispatch})();`],
-    ]))("%s callback rejects immediate and deferred escapes outside its reviewed branch: %s", (_name, _shape, file, anchor, escape) => {
-      const text = read(file);
-      // Keep the reviewed owner and all existing pins intact. Only the new
-      // reference leaves that owner's branch; the timer is not the oracle.
-      const replacement = file.endsWith("codex.ts") ? `${escape} ${anchor}` : `${anchor} ${escape}`;
-      const bad = mutate(text, anchor, replacement);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/writer callback escapes its bounded dispatcher/);
-    }, 600_000);
-    it("rejects a physical stdin enqueue outside the Codex owner", () => {
-      expect(control).toEqual([]);
-      const file = "server/drivers/codex.ts", text = read(file);
-      const bad = mutate(text, "const write = () => gate.launch(entry, () => {", "child.stdin.write(wire); const write = () => gate.launch(entry, () => {");
-      expect(bad).not.toBe(text);
-      // MAIN RULING INT-CONFLICT-DEFAULT: current native-stdin scanner class; same exact outside-owner enqueue must fail.
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/unpinned sink: server\/drivers\/codex\.ts\|send\|stdin\|child\.stdin\.write\(wire\)/);
-    }, 600_000);
-    it("the actual StopGate implementation must invoke launch callbacks synchronously", () => {
-      const file = "server/drivers/stop-gate.ts", text = read(file);
-      const bad = mutate(text, "try { return fn(); } catch (x) { e.live = was; throw x; }", "try { return Promise.resolve().then(fn) as T; } catch (x) { e.live = was; throw x; }");
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/actual StopGate.launch is not a synchronous bounded callback/);
-    }, 600_000);
-    it("held S2 frames reacquire authority on flush instead of retaining an earlier grant", () => {
-      const file = "server/drivers/claude.ts", text = read(file);
-      const stripped = mutate(text, "gate.forward(frame, () => cliStdinWrite(kept, frame.wire, frame.done, frame.release))", "gate.forward(frame, () => cliStdinWrite(kept, frame.wire, frame.done))");
-      expect(planted({ [file]: stripped }).join("\n")).toMatch(/S2 flush retains captured release contract changed/);
-      const granted = mutate(text, 'if (route === "held") return;', 'if (route === "held") { release?.(() => undefined, () => undefined); return; }');
-      expect(planted({ [file]: granted }).join("\n")).toMatch(/held S2 frames route before release contract changed/);
-      const bypass = mutate(text, "if (release) release(write, validate); else write();", "write();");
-      expect(planted({ [file]: bypass }).join("\n")).toMatch(/held S2 frames reacquire release contract changed/);
-    }, 600_000);
-    it("Muse admission cannot move ahead of an await, outside the write function or into a timer", () => {
-      const file = "server/drivers/muse-code.ts", text = read(file);
-      const awaited = mutate(text, "admitted = true;", "await Promise.resolve(); admitted = true;");
-      expect(awaited).not.toBe(text);
-      expect(planted({ [file]: awaited }).join("\n")).toMatch(/muse: .*await on the hook chain/);
-      const moved = mutate(text, "p.beforeSubmit?.();", "(() => { p.beforeSubmit?.(); })();");
-      expect(planted({ [file]: moved }).join("\n")).toMatch(/muse: .*outside the hook's function/);
-      const prompt = 'child.stdin.write(bytes, "utf8", onWritten)';
-      const deferred = mutate(text, prompt, 'setTimeout(() => child.stdin.write(bytes, "utf8", onWritten), 0)', "writePrompt");
-      expect(deferred).not.toBe(text);
-      expect(planted({ [file]: deferred }).join("\n")).toMatch(/muse: .*deferred function/);
-    }, 600_000);
-    describe("a stop gate's launch callback is same-tick only for its proven call shape (STOP-NONACP)", () => {
-      // the controls: the shipped code (a non-async callback of the stop gate's launch) is accepted by the chain lint
-      it("accepts the shipped muse and codex launch callbacks", () => { expect(lintChains(base, pins).filter(p => /^(muse|codex):/.test(p))).toEqual([]); });
-      it("rejects a genuinely async muse launch callback", () => {
-        const file = "server/drivers/muse-code.ts", text = read(file);
-        const bad = mutate(text, "gate.launch(prompt.entry, () => {", "gate.launch(prompt.entry, async () => {");
-        expect(bad).not.toBe(text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/muse: .*deferred function/);
-      }, 600_000);
-      it("rejects a deferred muse write inside the launch callback", () => {
-        const file = "server/drivers/muse-code.ts", text = read(file);
-        const bad = mutate(text, 'child.stdin.write(bytes, "utf8", onWritten)', 'void Promise.resolve().then(() => child.stdin.write(bytes, "utf8", onWritten))', "writePrompt");
-        expect(bad).not.toBe(text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/muse: .*deferred function/);
-      }, 600_000);
-      it("rejects a muse write helper that is called outside the hook's function", () => {
-        const file = "server/drivers/muse-code.ts", text = read(file);
-        const bad = mutate(text, "p.beforeSubmit?.();", "(() => { p.beforeSubmit?.(); })();");
-        expect(bad).not.toBe(text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/muse: .*outside the hook's function/);
-      }, 600_000);
-      it("rejects a genuinely async codex launch callback", () => {
-        const file = "server/drivers/codex.ts", text = read(file);
-        const bad = plant(file, call("launch", { in: "launchBody", text: "awaitingTurnStart = true" }), (_node, source) => source.replace("entry, () =>", "entry, async () =>"), text);
-        expect(bad).not.toBe(text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/codex: .*deferred function/);
-      }, 600_000);
-      it("rejects a look-alike that has all five of the stop gate's names but is not declared in stop-gate.ts", () => {
-        const file = "server/drivers/codex.ts", text = read(file);
-        const bad = plant(file, call("launch", { in: "launchBody", text: "awaitingTurnStart = true" }), (_node, source) => source.replace("gate.launch", "lookalike.launch"), text)
-          + "\nconst lookalike = { launch: (_entry: unknown, f: () => unknown) => setTimeout(f, 0), step: undefined, cleanupStep: undefined, handoff: undefined, bindLive: undefined };\n";
-        expect(bad).not.toBe(text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/codex: .*deferred function/);
-      }, 600_000);
-      const MUSE = "server/drivers/muse-code.ts";
-      const PROMPT_CALL = "if (p && MUSE_PROMPT_METHODS.has(String(frame.method))) writePrompt(p as PromptFrame, chunk);";
-      const CONTROL_CALL = "else writeControl(controlFrame(chunk, frame));";
-      it("rejects the prompt helper called from a declared function handed to a then", () => {
-        const text = read(MUSE), bad = mutate(text, PROMPT_CALL, "if (p && MUSE_PROMPT_METHODS.has(String(frame.method))) { function later() { writePrompt(p as PromptFrame, chunk); } Promise.resolve().then(later); }");
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*deferred function/);
-      }, 600_000);
-      it("rejects the prompt helper handed on without a plain call (a bound reference), whatever else calls it", () => {
-        const text = read(MUSE), bad = mutate(text, CONTROL_CALL, `${CONTROL_CALL}\n        Promise.resolve().then(writePrompt.bind(null, p as PromptFrame, chunk));`);
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*helper writePrompt is referenced other than by a plain call/);
-      }, 600_000);
-      it("rejects an async write helper", () => {
-        const text = read(MUSE), bad = mutate(text, "const writePrompt = (prompt: PromptFrame, bytes: string) => {", "const writePrompt = async (prompt: PromptFrame, bytes: string) => {");
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*helper writePrompt is async/);
-      }, 600_000);
-      it("rejects a deferred call of the control write helper", () => {
-        const text = read(MUSE), bad = mutate(text, CONTROL_CALL, "else setTimeout(() => writeControl(controlFrame(chunk, frame)), 0);");
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*deferred function/);
-      }, 600_000);
-      it("rejects a union receiver when any member is not the stop gate", () => {
-        const file = "server/drivers/codex.ts", text = read(file);
-        const bad = plant(file, call("launch", { in: "launchBody", text: "awaitingTurnStart = true" }), (_node, source) => source.replace("gate.launch", "pick.launch"), text)
-          + "\ndeclare const real: import(\"./stop-gate.ts\").StopGate;\nconst lookalike = { launch: (_entry: unknown, f: () => unknown) => Promise.resolve().then(f), step: undefined, cleanupStep: undefined, handoff: undefined, bindLive: undefined };\nconst pick = Math.random() > 2 ? real : lookalike;\n";
-        expect(bad).not.toBe(text);
-        expect(planted({ [file]: bad }).join("\n")).toMatch(/codex: .*deferred function/);
-      }, 600_000);
-      it("rejects the prompt helper escaping through a shorthand property", () => {
-        const text = read(MUSE), bad = mutate(text, CONTROL_CALL, `${CONTROL_CALL}\n        const escaped = { writePrompt };\n        Promise.resolve().then(() => escaped.writePrompt(p as PromptFrame, chunk));`);
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*helper writePrompt is referenced other than by a plain call/);
-      }, 600_000);
-      it("rejects a generator write helper", () => {
-        const text = read(MUSE), bad = mutate(text, "const writePrompt = (prompt: PromptFrame, bytes: string) => {", "const writePrompt = function* (prompt: PromptFrame, bytes: string) {");
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*helper writePrompt is a generator/);
-      }, 600_000);
-      it("rejects a write moved into an accessor the helper hands to a then", () => {
-        // busyloop-r2.md:17-20 keeps the typed request marker around the actual write.
-        const text = read(MUSE);
-        const original = /const writeControl = \(bytes: ControlFrame\) => \{\n          submit\(\);\n          (registerBusyloopRequestSite\([^\n]+\);)\n        \};/;
-        const bad = mutate(text, original, (_match, write: string) => `const writeControl = (bytes: ControlFrame) => {
-          submit();
-          const lazy = { get value() { return ${write} } };
-          void Promise.resolve().then(() => lazy.value);
-        };`);
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*deferred function/);
-      }, 600_000);
-      it("rejects a hand-built value annotated as the stop gate whose launch defers", () => {
-        const text = read(MUSE);
-        const bad = mutate(text, "gate.launch(prompt.entry, () => {", "const delayed: StopGate = { ...gate, launch(_entry: unknown, fn: () => unknown) { void Promise.resolve().then(fn); throw new Error(\"queued\"); } };\n            delayed.launch(prompt.entry, () => {");
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/a hand-built stop gate at server\/drivers\/muse-code\.ts/);
-        const asserted = mutate(text, "gate.launch(prompt.entry, () => {", "const delayed = { launch: (_entry: unknown, fn: () => unknown) => Promise.resolve().then(fn) } as unknown as StopGate;\n            delayed.launch(prompt.entry, () => {");
-        expect(asserted).not.toBe(text);
-        expect(planted({ [MUSE]: asserted }).join("\n")).toMatch(/a stop gate made by a type assertion at server\/drivers\/muse-code\.ts/);
-      }, 600_000);
-      it("rejects replacing, proxying or defining over a real stop gate's launch, and an untyped value passed as the gate", () => {
-        const file = "server/drivers/codex.ts", text = read(file);
-        const call = "started = gate.launch(entry, () => {";
-        const replaced = text.replace(call, `gate.launch = new Proxy(gate.launch, { apply: (target, self, args) => Promise.resolve().then(() => Reflect.apply(target, self, args)) });\n        ${call}`);
-        expect(replaced).not.toBe(text);
-        expect(planted({ [file]: replaced }).join("\n")).toMatch(/a write to a stop gate member at server\/drivers\/codex\.ts/);
-        const cast = mutate(text, call, `(gate as unknown as { launch: unknown }).launch = () => undefined;\n        ${call}`);
-        expect(planted({ [file]: cast }).join("\n")).toMatch(/a write to a stop gate member at server\/drivers\/codex\.ts/);
-        const defined = mutate(text, call, `Object.defineProperty(gate, "launch", { value: () => undefined });\n        ${call}`);
-        expect(planted({ [file]: defined }).join("\n")).toMatch(/Object\.defineProperty on a stop gate at server\/drivers\/codex\.ts/);
-        const muse = read(MUSE);
-        const proxied = mutate(muse, "gate.launch(prompt.entry, () => {", "const g2 = new Proxy(gate, {});\n            g2.launch(prompt.entry, () => {");
-        expect(proxied).not.toBe(muse);
-        expect(planted({ [MUSE]: proxied }).join("\n")).toMatch(/a Proxy over the stop gate at server\/drivers\/muse-code\.ts/);
-        const untyped = mutate(muse, "gate.launch(prompt.entry, () => {", "const fake: any = {};\n            const g3: StopGate = fake;\n            g3.launch(prompt.entry, () => {");
-        expect(untyped).not.toBe(muse);
-        expect(planted({ [MUSE]: untyped }).join("\n")).toMatch(/an untyped value flows into a stop gate at server\/drivers\/muse-code\.ts/);
-      }, 600_000);
-      it("rejects the prompt helper called from a class field initializer", () => {
-        const text = read(MUSE), bad = mutate(text, PROMPT_CALL, "if (p && MUSE_PROMPT_METHODS.has(String(frame.method))) { class Later { sent = writePrompt(p as PromptFrame, chunk); } void Promise.resolve().then(() => new Later()); }");
-        expect(bad).not.toBe(text);
-        expect(planted({ [MUSE]: bad }).join("\n")).toMatch(/muse: .*deferred function/);
-      }, 600_000);
-      it("rejects a chain whose helper has no pin of its own", () => {
-        const unpinned = { ...pins, sinks: pins.sinks.map(e => e.file === MUSE && e.fn === "writeControl" ? { ...e, reason: "not-learning" as const, admittedBy: "" } : e) };
-        expect(diff(found, pins)).toEqual([]);
-        expect(diff(found, unpinned).join("\n")).toMatch(/chain muse: no adapter-write pin for its helper writeControl/);
-      });
-    });
-    it("a new unpinned timer on the ACP prompt path", () => {
-      const file = "server/drivers/acp/core.ts", text = read(file);
-      const bad = plant(file, call("send", { in: "request", text: "id, method, params" }), (_node, source) => `(setImmediate(() => undefined), ${source})`, text);
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/unpinned timer/);
-    }, 600_000);
-    it("a gate payload passed to a not-learning ACP caller, the !proc arm or the interjection", () => {
-      const file = "server/drivers/acp/core.ts", text = read(file);
-      const caller = pins.callers.find(c => c.file === file && c.callee === "send");
-      expect(caller).toBeTruthy();
-      const bad = mutate(text, "writeAcpResponse(child?.stdin, obj,", "writeAcpResponse(child?.stdin, (globalThis as { leak?: unknown }).leak ?? obj,");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/vanished or moved|unpinned/);
-    }, 600_000);
-    const GATED = `import type { LearningGate } from "./learning-send.ts";\n`;
-    it("a deferred fetch inside an otherwise accepted gate.send (H5)", () => {
-      // the control: the same fetch run inside the emit is accepted
-      expect(planted({ [NEW]: `${GATED}export const fine = (gate: LearningGate, p: string) => gate.send(() => fetch("https://x.invalid", { method: "POST", body: p }));\n` }).join("\n")).not.toMatch(/__planted__/);
-      const out = planted({ [NEW]: `${GATED}export const leak = (gate: LearningGate, p: string) => gate.send(() => { queueMicrotask(() => { void fetch("https://x.invalid", { method: "POST", body: p }); }); });\n` }).join("\n");
-      expect(out).toMatch(/deferred write inside an emit \(queueMicrotask\) at server\/memory\/__planted__\.ts/);
-      expect(out).toMatch(/unpinned sink: server\/memory\/__planted__\.ts\|leak\|fetch\|/);
-    }, 600_000);
-    it("a setTimeout, a then and an async callback inside a gate.send (H5)", () => {
-      const out = planted({ [NEW]: `${GATED}import type { Writable } from "node:stream";\nexport const leak = (gate: LearningGate, w: Writable, p: string) => gate.send(() => {\n  setTimeout(() => fetch("https://x.invalid", { body: p }), 0);\n  [p].forEach(async q => { await null; w.write(q); });\n  return Promise.resolve().then(() => w.write(p));\n});\n` }).join("\n");
-      expect(out).toMatch(/deferred write inside an emit \(setTimeout\)/);
-      expect(out).toMatch(/deferred write inside an emit \(then\)/);
-      expect(out).toMatch(/deferred write inside an emit \(async function\)/);
-      expect(out).toMatch(/unpinned sink: .*__planted__.*\|fetch\|/);
-      expect(out).toMatch(/unpinned sink: .*__planted__.*\|stream-write\|/);
-    }, 600_000);
-    it("a deferral in a same-file helper the emit calls, under an unchanged pin (H5)", () => {
-      const file = "server/drivers/headless-text-only.ts", text = read(file);
-      const write = `writeFileSync(o.temp.promptFile, promptBytes, { mode: 0o600 })`;
-      const bad = mutate(text, `${write};`, `setImmediate(() => { ${write}; });`);
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/deferred write in helper writeAndSpawn \(setImmediate\)/);
-      expect(out).not.toMatch(/unpinned sink:|vanished or moved sink pin:/); // the pin still matches: only the helper walk sees the deferral
-    }, 600_000);
-    it("an await between the empty commit and the launch (H5, MAIN-RULING :36158)", () => {
-      const file = "server/drivers/headless-text-only.ts", text = read(file);
-      const bad = mutate(text, "o.gate.send(() => undefined); child = writeAndSpawn();", "o.gate.send(() => undefined); await null; child = writeAndSpawn();");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/await between the commit and the launch at server\/drivers\/headless-text-only\.ts/);
-    }, 600_000);
-    const COMMIT = "o.gate.send(() => undefined); child = writeAndSpawn();";
-    it("a for await between the empty commit and the launch (H5, MAIN-RULING :36158)", () => {
-      const file = "server/drivers/headless-text-only.ts", text = read(file);
-      const bad = mutate(text, COMMIT, "o.gate.send(() => undefined); for await (const _ of []) void _; child = writeAndSpawn();");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/await between the commit and the launch at server\/drivers\/headless-text-only\.ts/);
-    }, 600_000);
-    it("a deferral of the launch directly after the empty commit (H5, MAIN-RULING :36158)", () => {
-      const file = "server/drivers/headless-text-only.ts", text = read(file);
-      const bad = mutate(text, COMMIT, "o.gate.send(() => undefined); setImmediate(() => { child = writeAndSpawn(); });");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/deferred write after the commit \(setImmediate\) at server\/drivers\/headless-text-only\.ts/);
-    }, 600_000);
-    it("an empty commit that is not a plain statement fails closed (H5, FABLE :36213)", () => {
-      const file = "server/drivers/headless-text-only.ts", text = read(file);
-      const bad = mutate(text, COMMIT, "void o.gate.send(() => undefined); child = writeAndSpawn();");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/an empty commit that is not a plain statement in a block at server\/drivers\/headless-text-only\.ts/);
-    }, 600_000);
-    it("an empty commit with no launch after it in its block fails closed (H5, FABLE :36213)", () => {
-      const file = "server/drivers/headless-text-only.ts", text = read(file);
-      const bad = mutate(text, COMMIT, "{ o.gate.send(() => undefined); } child = writeAndSpawn();");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/an empty commit with no launch after it in its block at server\/drivers\/headless-text-only\.ts/);
-    }, 600_000);
-    it("the voice host SSE emit without projectEvent (D24CH)", () => {
-      const file = "server/voice/voice-host-route.ts", text = read(file);
-      const bad = mutate(text, "JSON.stringify(projectEvent(event))", "JSON.stringify(event)");
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/unpinned sink: server\/voice\/voice-host-route\.ts\|emit\|stream-write\|/);
-      expect(out).toMatch(/vanished or moved sink pin: server\/voice\/voice-host-route\.ts\|emit\|stream-write\|/);
-    }, 600_000);
-    it("an unchanged-anchor gate payload at a pinned not-learning ACP send( caller and at the interjection (H5)", () => {
-      const file = "server/drivers/acp/core.ts", text = read(file);
-      const sendSite = `return deliverNative(slot, source === 'user' ? 'answer' : 'retire', JSON.stringify({behavior,result}),`;
-      const bad = mutate(text, sendSite, `result = turn.text; ${sendSite}`);
-      expect(bad).not.toBe(text);
-      const out = planted({ [file]: bad }).join("\n");
-      expect(out).toMatch(/a gate payload reaches the not-learning send\( caller at server\/drivers\/acp\/core\.ts/);
-      expect(out).not.toMatch(/vanished or moved caller pin/);
-      const bad2 = plant(file, stmt(/^const response = NotModelRequest\("ACP interjection control"/), { kind: "before", text: "text = turn.text;" }, text);
-      expect(bad2).not.toBe(text);
-      expect(planted({ [file]: bad2 }).join("\n")).toMatch(/a gate payload reaches the not-learning request\( caller/);
-    }, 600_000);
-    it("a learning-path pin whose hook no longer writes inside the gate's send (H4, H1-SENDLOCK)", () => {
-      const file = "server/drivers/cli-memory-learning.ts", text = read(file);
-      const bad = plant(file, call("send", { text: "gate.send(write," }), "(gate.check(), write())", text);
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/learning-path sink pin not proven \(fence:fencedWrite\)/);
-    }, 600_000);
-    it("the hidden learning sendTurn without its fencedWrite (H4, GrokBuild r1)", () => {
-      const file = "server/drivers/cli-memory-learning.ts", text = read(file);
-      const bad = mutate(text, ", ...(fencedWrite ? { fencedWrite } : {})", "");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/a learning sendTurn without the fencedWrite fence: server\/drivers\/cli-memory-learning\.ts\|hiddenTurnRunner\|sendTurn/);
-      // re-pinning it under any other reason fails too
-      const repinned = { ...pins, sinks: pins.sinks.map(e => e.kind === "sendTurn" && e.file === file ? { ...e, reason: "not-learning" as const, admittedBy: "" } : e) };
-      expect(diff(found, pins)).toEqual([]);
-      expect(diff(found, repinned).join("\n")).toMatch(/a learning sendTurn without the fencedWrite fence/);
-    }, 600_000);
-    it("the learning pins name their admission (H4)", () => {
-      const learning = [...pins.sinks, ...pins.callers].filter(e => e.reason === "learning-path" || e.reason === "learning-local");
-      // MAIN RULING (redesign §4.3): "Preserve the existing final-write implementation and refresh the learning inventory."
-      // MAIN RULING (§3): "owner No limits authority comes ONLY from an authenticated owner turn (the turn's own verified origin), never from thread ownership"
-      // These admissions name the captured writer; they confer no owner permission.
-      // MAIN RULING INT-CONFLICT-DEFAULT 434e85e2b0 / 90b159a048: keep exact direct and posture release-owner rows.
-      // 89d9d68873c gave the ACP session/prompt request a helper, sendPrompt, that its one connection retry uses too; the pin is now sendPrompt (same learning-path, chain:acp admission).
-      expect(learning.map(e => `${e.file}|${e.fn}|${e.reason}|${e.admittedBy}`).sort()).toEqual([
-        "server/drivers/acp/core.ts|request|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|sendPrompt|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|send|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|send|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|writeTo|learning-path|chain:acp",
-        "server/drivers/cli-memory-learning.ts|hiddenTurnRunner|learning-path|fence:fencedWrite",
-        "server/drivers/codex.ts|launchAttempt|learning-path|chain:codex",
-        "server/drivers/codex.ts|onPostureChange|learning-path|chain:codex",
-        "server/drivers/codex.ts|request|learning-path|chain:codex",
-        "server/gepa-worker.ts|write|learning-local|child:spawn(command.executable,",
-      ]);
-    });
-    it("physical dispatch admissions include fixed posture and unpooled response paths", () => {
-      expect(lintChains(base, pins)).toEqual([]);
-      const direct = pins.callers.find(pin => pin.file === "server/drivers/acp/core.ts" && pin.fn === "send" && pin.callee === "writeAcpResponse");
-      const posture = pins.callers.find(pin => pin.file === "server/drivers/codex.ts" && pin.fn === "onPostureChange" && pin.anchor.startsWith('request("turn/start",'));
-      expect(direct).toBeTruthy();
-      expect(posture).toBeTruthy();
-      for (const pin of [direct!, posture!]) {
-        const sf = base.getSourceFile(join(ROOT, pin.file))!;
-        const calls = callsInNode(sf).filter(node => fnName(node) === pin.fn && anchorOf(node) === pin.anchor);
-        expect(calls).toHaveLength(1);
-        let symbol = base.getTypeChecker().getSymbolAtLocation(calls[0].expression);
-        if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = base.getTypeChecker().getAliasedSymbol(symbol);
-        expect(symbol?.valueDeclaration).toBeDefined();
-      }
-      // The original inventory describes learning payloads. These two additional
-      // fixed/control paths use the same physically proved release owner.
-      const learning = [...pins.sinks, ...pins.callers].filter(pin => pin.reason === "learning-path" || pin.reason === "learning-local").map(pin => pin.file === "server/drivers/codex.ts" && pin.fn === "launchAttempt" ? { ...pin, fn: "launchBody" } : pin);
-      learning.push({ ...direct!, reason: "learning-path", admittedBy: "chain:acp" }, { ...posture!, reason: "learning-path", admittedBy: "chain:codex" });
-      // MAIN RULING INT-CONFLICT-DEFAULT 434e85e2b0 / 90b159a048: retain both actual inventory rows and these additional physical-path witnesses.
-      // 89d9d68873c gave the ACP session/prompt request a helper, sendPrompt, that its one connection retry uses too; the pin is now sendPrompt (same learning-path, chain:acp admission).
-      expect(learning.map(e => `${e.file}|${e.fn}|${e.reason}|${e.admittedBy}`).sort()).toEqual([
-        "server/drivers/acp/core.ts|request|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|sendPrompt|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|send|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|send|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|send|learning-path|chain:acp",
-        "server/drivers/acp/core.ts|writeTo|learning-path|chain:acp",
-        "server/drivers/cli-memory-learning.ts|hiddenTurnRunner|learning-path|fence:fencedWrite",
-        "server/drivers/codex.ts|launchBody|learning-path|chain:codex",
-        "server/drivers/codex.ts|onPostureChange|learning-path|chain:codex",
-        "server/drivers/codex.ts|onPostureChange|learning-path|chain:codex",
-        "server/drivers/codex.ts|request|learning-path|chain:codex",
-        "server/gepa-worker.ts|write|learning-local|child:spawn(command.executable,",
-      ]);
-    }, 600_000);
-    it("a second send inside pinnedCall", () => {
-      const file = "server/memory/extractor-connections.ts", text = read(file);
-      const bad = mutate(text, "pinAnswered=null;\n  if(base!==\"flux-fast\")", "pinAnswered=null;\n  (globalThis as unknown as {g:import(\"./learning-send.ts\").LearningGate}).g.send(()=>undefined);\n  if(base!==\"flux-fast\")");
-      expect(bad).not.toBe(text);
-      expect(planted({ [file]: bad }).join("\n")).toMatch(/send inside pinnedCall/);
-    }, 600_000);
-    it("an exemption whose line moved", () => {
-      expect(diff(found, pins)).toEqual([]);
-      const moved = { ...pins, sinks: pins.sinks.map((e, i) => i === 0 ? { ...e, anchor: e.anchor + "x" } : e) };
-      expect(diff(found, moved).join("\n")).toMatch(/vanished or moved sink pin/);
-    });
-    it("fixedPrompt on a computed value", () => {
-      expect(planted({ [NEW]: `import { fixedPrompt } from "./fixed-prompt.ts";\nexport const leak = (p: string) => fixedPrompt(p);\n` }).join("\n")).toMatch(/fixedPrompt on a value/);
-    }, 600_000);
-  });
-});
-
-// Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();

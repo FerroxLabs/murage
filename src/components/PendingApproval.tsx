@@ -16,7 +16,7 @@ import { BotCallFields } from './BotCallFields';
 // rules the chat card and the call screens need live in
 // src/lib/pending-approval.ts and are re-exported here.
 import { LayerSurface } from "@/components/LayerSurface";
-import { memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, useStore, useStoreIfAny, type Bot, type GrantHolders } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -35,6 +35,8 @@ import { useDecisionFeedback, type DecisionHooks } from "@/lib/approval-feedback
 import { ApprovalBusyLabel, ApprovalConfirmLine, PRESSED, approvalButton } from "@/components/ApprovalFeedback";
 import { type QueueStatus } from "@/lib/approval-queue";
 import { GrantRequestRows, RoutineGrantChoice } from "@/components/RoutineGrantParts";
+import { ROUTINE_UNSAVED } from "../../shared/routine-request";
+import { parseRoutineScriptKey } from "../../shared/exact-command";
 import { noteRoutineSaved } from "@/lib/routine-grant-saved";
 import { routineChoiceElsewhereWords } from "@/lib/routine-grant-words";
 import { BellOff, ChevronDown } from "lucide-react";
@@ -95,6 +97,24 @@ function useFoldRows(pending: Pending, threadId: string, bot: Bot | undefined) {
 const STOP_ASKING_BUTTON = "inline-flex min-h-11 items-center gap-1.5 rounded-full border border-accent/50 px-3 text-[13px] font-medium text-accent hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
 
 
+function scriptCard(pending: Pending) {
+  const card = pending.message.card;
+  const saved = parseRoutineScriptKey(card?.routineAllowKey);
+  const why = card?.why;
+  const { command, cwd } = why?.params ?? {};
+  if (!saved && !(typeof command === "string" && typeof cwd === "string" && (why?.key?.startsWith("ux.l1.why.script") || why?.key === "ux.l1.why.outsideContent"))) return;
+  return { outside: why?.key === "ux.l1.why.outsideContent", command: saved?.command ?? command, cwd: saved?.cwd ?? cwd, canSave: !!saved };
+}
+
+// The buttons learn that the standing choice was refused; the panel above them must stop describing it.
+const saveRefused = new Map<string, string>();
+const saveListeners = new Set<() => void>();
+const onSaveRefused = (listener: () => void) => { saveListeners.add(listener); return () => { saveListeners.delete(listener); }; };
+
+function useSaveRefusal(id: string) {
+  return useSyncExternalStore(onSaveRefused, () => saveRefused.get(id), () => undefined);
+}
+
 export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   pending,
   who,
@@ -119,7 +139,10 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   const routine = isRoutineApproval(pending);
   // The desktop's panel offers the way into the fold under the why-line; on
   // the phone bar the fold rows sit in the Details sheet instead.
-  const stopAsking = !bar && rows.length > 0;
+  const script = scriptCard(pending);
+  const refused = useSaveRefusal(pending.requestId);
+  const canSave = !!script?.canSave && rows.length > 0 && !refused;
+  const stopAsking = !script && !bar && rows.length > 0;
   return (
     <div
       role="region"
@@ -129,20 +152,34 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
       className="min-h-10 flex-1 overflow-y-auto overscroll-contain px-4 pb-1 pt-3 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
     >
       <h2 aria-live="polite" data-approval-title className={cn("break-words font-semibold text-ink", bar ? "text-[15px] leading-snug" : "text-[15px]")}>
-        {approvalTitle(pending, who)}
+        {script ? script.outside ? t("ux.l1.why.scriptOutside") : why || t("ux.l1.why.scriptFirst") : approvalTitle(pending, who)}
       </h2>
-      {why && <p data-why-line className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{why}</p>}
-      {noFold && <p data-no-fold className="mt-1 text-[12.5px] leading-relaxed text-ink-secondary">{t(noFold)}</p>}
+      {!script && why && <p data-why-line className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{why}</p>}
+      {script && (
+        <div className="mt-2 space-y-1 break-words text-[13px] leading-relaxed text-ink-secondary">
+          <code className="block whitespace-pre-wrap text-ink">{script.command}</code>
+          <p dir="auto">{script.cwd}</p>
+          {canSave && <p>{t("ux.l1.why.scriptMail")}</p>}
+          <p>{t("ux.l1.why.scriptLimits")}</p>
+          {canSave && (
+            <details>
+              <summary className="cursor-pointer text-accent">{t("ux.l1.card.details")}</summary>
+              <p>{t("ux.l1.why.scriptDetails")}</p>
+            </details>
+          )}
+        </div>
+      )}
+      {!script && noFold && <p data-no-fold className="mt-1 text-[12.5px] leading-relaxed text-ink-secondary">{t(noFold)}</p>}
       {stopAsking && (
         <button type="button" data-stop-asking onClick={() => openGrantFold(pending.requestId)} className={cn(STOP_ASKING_BUTTON, "mt-2")}>
           <BellOff size={14} aria-hidden="true" />
           {t("ux.l1.card.stopAsking")}
         </button>
       )}
-      {held && <CollapsibleText text={held} className="mt-1 text-[12.5px] text-warning" />}
+      {!script && held && <CollapsibleText text={held} className="mt-1 text-[12.5px] text-warning" />}
       <OutsideEngineNote card={pending.message.card} bot={bot} />
       {!held && needsRoutineReview(pending) && <p className="mt-2 text-[12px] text-warning">This older routine request needs a fresh review. Cancel it and ask the bot to propose it again.</p>}
-      {!bar && (
+      {!bar && !script && (
         <>
           {/* every argument is one tap away; long commands wrap and scroll */}
           {ownWordsBody(pending, why ? pending.held : undefined) ?? (
@@ -328,6 +365,8 @@ export function PendingApprovalActions({
   const feedback = useDecisionFeedback();
   // Rule 83b: an answer that failed (not a cancelled device prompt) stays on
   // this card with its retry; the next press clears it.
+  const [stale, setStale] = useState<string>();
+  const onceOnly = useSaveRefusal(pending.requestId);
   const [failed, setFailed] = useState<string | null>(null);
   // 1021: an answer the server says can never be delivered (`delivery_failed_terminal`) closes the card at once: its plain
   // line, no buttons to press again. The server's card patch removes it; until then nothing here offers a retry.
@@ -387,7 +426,12 @@ export function PendingApprovalActions({
       onDevicePrompt: hooks.devicePrompt,
       onSuccess: () => hooks.succeed(),
       onError: (error: string, code?: string) => {
-        if (hooks.live() && code === "delivery_failed_terminal") setClosed(error || "The tool permission could not be delivered. Nothing was confirmed.");
+        if (hooks.live() && script && code === "script_changed") setStale(error);
+        else if (hooks.live() && script && code === "script_once") {
+          saveRefused.set(pending.requestId, error);
+          for (const listener of saveListeners) listener();
+        }
+        else if (hooks.live() && code === "delivery_failed_terminal") setClosed(error || "The tool permission could not be delivered. Nothing was confirmed.");
         else if (hooks.live() && code !== "cancelled") setFailed(code === "delivery_pending" ? "Your earlier answer is still being delivered." : error || "This answer could not be delivered. Please try again.");
         hooks.settle();
       },
@@ -395,17 +439,19 @@ export function PendingApprovalActions({
   };
 
   const base = "inline-flex min-h-11 items-center justify-center rounded-full px-3.5 py-1.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
-  const hasFold = rows.length > 0;
+  const script = scriptCard(pending);
+  const scriptRow = script?.canSave ? rows.find(row => row.scope === "routine") : undefined;
+  const hasFold = !scriptRow && rows.length > 0;
   // A remote surface that is not on the bar (a wide browser pairing) keeps
   // today's link and sheet; the desktop app has the caret; the bar has Details.
   const phoneSheet = desktop !== true;
   const foldId = `grant-fold-${pending.requestId}`;
   const level = bot ? levelName(permissionModeOf(bot)) : "";
   const narrowWipe = card?.options?.length === 2 && card.options[0] === 'Run' && card.options[1] === "Don't";
-  const primaryLabel = isLibraryAdd ? "Add" : narrowWipe ? 'Run' : isSkillRequest
+  const primaryLabel = script ? t("ux.l1.why.scriptOnce") : isLibraryAdd ? "Add" : narrowWipe ? 'Run' : isSkillRequest
     ? isSkillSwitchAction(card?.skillRequest?.action) ? (skillSwitchAllowLabel(card?.skillRequest, card?.options) ?? "") : card?.skillRequest?.action === "update" ? "Update" : "Enable"
     : isRoutineRequest ? "Confirm" : hostConsent ? "Allow for this bot" : eventLimit ? "Allow" : verbLabel;
-  const denyLabel = isLibraryAdd ? "Not now" : narrowWipe ? "Don't" : isSkillSwitchAction(card?.skillRequest?.action) ? "Deny" : isRoutineRequest || isSkillRequest ? "Cancel" : hostConsent ? "Don't allow" : eventLimit ? "Not now" : dontWord(verb ?? "allow");
+  const denyLabel = script ? t("ux.l1.why.scriptDeny") : isLibraryAdd ? "Not now" : narrowWipe ? "Don't" : isSkillSwitchAction(card?.skillRequest?.action) ? "Deny" : isRoutineRequest || isSkillRequest ? "Cancel" : hostConsent ? "Don't allow" : eventLimit ? "Not now" : dontWord(verb ?? "allow");
   const primaryDisabled = (isSkillRequest && !reviewedSha256) || (isSkillSwitchAction(card?.skillRequest?.action) && (!primaryLabel || !reviewedVerdictHash)) || needsRoutineReview(pending);
   const cancelTurn = !durableRequest && (
     <button onClick={onCancelTurn} className={cn(base, PRESSED, "text-ink-secondary hover:bg-control hover:text-ink", !bar && "mr-auto")}>
@@ -478,6 +524,15 @@ export function PendingApprovalActions({
       </div>
     );
   }
+  if (stale) return (
+    <div data-script-stale role="group" className="flex flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-3">
+      <p role="alert" className="w-full text-[13px] text-danger">{stale}</p>
+      {failed && <p role="alert" className="w-full text-[13px] text-danger">{failed}</p>}
+      <button type="button" onClick={() => decide("deny", "deny")} {...btn("deny", cn(base, "border text-ink"))}>
+        {t("ux.l1.why.scriptClose")}
+      </button>
+    </div>
+  );
   if (closed) return (
     <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} data-approval-closed className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1">
       <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{closed}</p>
@@ -487,7 +542,7 @@ export function PendingApprovalActions({
     <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1" aria-busy={feedback.busy !== null}>
       {card?.taskAllowSuggested && <p className="w-full whitespace-pre-wrap break-words">You said: “{card.taskAllowSuggested.ownerWords}”<br />Allow for this task is selected.</p>}
       {card?.botAuthority && <BotCallFields authority={card.botAuthority} />}
-      {bar ? (
+      {script ? null : bar ? (
         <button ref={detailsButton} type="button" data-approval-details aria-haspopup="dialog" aria-expanded={sheetOpen} onClick={() => setSheetOpen(true)} className={cn(base, PRESSED, "mr-auto px-2 text-accent hover:bg-control")}>
           {t("ux.l1.card.details")}
         </button>
@@ -501,7 +556,14 @@ export function PendingApprovalActions({
       )}
       {computerOnly && <ComputerOnlyNotice className="w-full text-right text-[13px] text-ink-secondary" />}
       <ApprovalConfirmLine prompting={feedback.prompting} className="w-full text-right text-[13px] text-ink-secondary" />
-      {failed && <div role="alert" className="w-full text-right text-[13px] text-danger">{failed}</div>}
+      {failed && (failed !== ROUTINE_UNSAVED || card?.held !== failed) && <div role="alert" className="w-full text-right text-[13px] text-danger">{failed === ROUTINE_UNSAVED ? t("automations.routineUnsaved") : failed}</div>}
+      {onceOnly && <p role="alert" className="w-full text-right text-[13px] text-danger">{onceOnly}</p>}
+      {scriptRow && !onceOnly && !allowHidden && (
+        <button type="button" onClick={() => decide(scriptRow.id, "allow", scriptRow)}
+          {...btn(scriptRow.id, cn(base, "border border-accent/50 font-medium text-accent hover:bg-accent/10"))}>
+          <ApprovalBusyLabel busy={feedback.busy === scriptRow.id}>{t("ux.l1.why.scriptSave")}</ApprovalBusyLabel>
+        </button>
+      )}
       {denyButton()}
       {!allowHidden && (
         <span className="inline-flex items-stretch" data-approval-primary>

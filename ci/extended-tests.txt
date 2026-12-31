@@ -19,6 +19,7 @@ companion/test/tailscale-search.test.ts	extended
 electron/android-device.test.mjs	extended
 electron/approval-notification-silent.test.mjs	extended
 electron/assemblyai-copy.test.mjs	extended
+electron/backup-proof.test.mjs	extended
 electron/browser-click-after-screenshot.electron.test.mjs	extended
 electron/browser-connection-sync.test.mjs	extended
 electron/browser-control-sync.test.mjs	extended
@@ -73,8 +74,6 @@ scripts/generate-locale.test.mjs	extended
 scripts/import-wayland-role-skills.test.mjs	delete (pending review; runs here until then)
 scripts/import-wayland-skills.test.mjs	delete (pending review; runs here until then)
 scripts/installer-terms.test.mjs	delete (pending review; runs here until then)
-scripts/issue-template.test.mjs	delete (pending review; runs here until then)
-scripts/library-packages-branding.test.mjs	delete (pending review; runs here until then)
 scripts/mac-minos-report.test.mjs	extended
 scripts/mainstream-profiles.test.mjs	extended
 scripts/model-vision-table.test.mjs	delete (pending review; runs here until then)
@@ -149,8 +148,6 @@ server/browser-extension-paths.test.ts	extended
 server/browser-extension-proof-regressions.test.ts	extended
 server/browser-extension-read-wiring.test.ts	extended
 server/browser-extension-refusals.test.ts	extended
-server/browser-extension-round2.test.ts	extended
-server/browser-extension-round5.test.ts	delete (pending review; runs here until then)
 server/browser-extension-snapshot.test.ts	extended
 server/browser-floor-recipients.test.ts	extended
 server/browser-is-the-place.test.ts	extended
@@ -287,7 +284,6 @@ server/drivers/codex-catalog.test.ts	extended
 server/drivers/codex-home.test.ts	extended
 server/drivers/codex-mcp-names.test.ts	extended
 server/drivers/codex-subagents.test.ts	extended
-server/drivers/create-bot-lead.test.ts	extended
 server/drivers/dweb-proxy.test.ts	extended
 server/drivers/engine-memory-off.test.ts	extended
 server/drivers/env-ms.test.ts	delete (pending review; runs here until then)
@@ -599,7 +595,6 @@ server/memory/status-cost.test.ts	extended
 server/memory/status-scan-idle.test.ts	extended
 server/memory/status-split.test.ts	extended
 server/memory/status-upgrade-figures.test.ts	extended
-server/memory/strip-only-syntax.test.ts	extended
 server/memory/testing/answer-cohorts.test.ts	extended
 server/memory/testing/b34-evaluator-adapter.test.ts	extended
 server/memory/testing/b34-extractor-adapter.test.ts	extended
@@ -615,7 +610,6 @@ server/memory/upgrade-status.test.ts	extended
 server/memory/waiting-push.test.ts	extended
 server/memory/wasm-parity.test.ts	extended
 server/memory/worker-backoff.test.ts	extended
-server/memory/worker-boot-order.test.ts	delete (pending review; runs here until then)
 server/memory/worker-checkpoint.test.ts	extended
 server/memory/worker-io.test.ts	extended
 server/memory/worker-log.test.ts	extended
@@ -684,7 +678,6 @@ server/project-budget-period.test.ts	extended
 server/project-card-start.test.ts	extended
 server/project-channel.test.ts	extended
 server/project-close-guard-api.test.ts	extended
-server/project-create-start-api.test.ts	extended
 server/project-decisions.test.ts	delete (pending review; runs here until then)
 server/project-defaults.test.ts	extended
 server/project-digest.test.ts	extended
@@ -731,7 +724,6 @@ server/reply-habits-api.test.ts	extended
 server/reply-speaker-guard.test.ts	extended
 server/report-unread-chat.test.ts	extended
 server/room-clock.test.ts	extended
-server/room-context-pinned.test.ts	extended
 server/room-cwd.test.ts	extended
 server/room-failure-line-api.test.ts	extended
 server/room-mention-chain.test.ts	extended
@@ -845,6 +837,7 @@ server/turn-image-dispatch.test.ts	extended
 server/turn-image-prompt-agreement.test.ts	extended
 server/turn-room-bounded-api.test.ts	extended
 server/turn-start-bounded-api.test.ts	extended
+server/parallel-turns.perf.test.ts	extended
 server/turn-start-scale-api.test.ts	extended
 server/turn-trace.test.ts	extended
 server/turn-watchdog-wiring.test.ts	extended
@@ -855,6 +848,7 @@ server/turnctx-r5.test.ts	extended
 server/two-size.test.ts	delete (pending review; runs here until then)
 server/use-my-chrome-chromereal.test.ts	extended
 server/user-chrome.test.ts	extended
+server/user-chrome.real-chrome.test.ts	extended
 server/visible-threads.test.ts	extended
 server/voice/call-note.test.ts	extended
 server/voice/channel-transcribe.test.ts	extended
@@ -937,7 +931,6 @@ shared/turn-helpers.test.ts	extended
 shared/unreachable-endpoint.test.ts	extended
 shared/usage-month.test.ts	extended
 shared/workspace-files.test.ts	extended
-src/App.test.ts	delete (pending review; runs here until then)
 src/action-feedback.test.ts	extended
 src/components/AboutMeSettings.test.ts	extended
 src/components/ActionButton.test.ts	extended
@@ -952,7 +945,6 @@ src/components/Avatar.test.ts	extended
 src/components/BackupRemoteSettings.test.ts	extended
 src/components/BackupSettings.test.ts	extended
 src/components/BackupsSection.test.ts	extended
-src/components/BotAppearanceDefault.test.ts	delete (pending review; runs here until then)
 src/components/BotAvatarViewer.test.ts	extended
 src/components/BotImageApproval.test.ts	extended
 src/components/BotIntakeCard.test.ts	extended
@@ -984,15 +976,12 @@ src/components/ClaudeUpdatePrompt.test.ts	extended
 src/components/CollapsibleText.test.ts	extended
 src/components/CommAvatar.test.ts	extended
 src/components/CompanionSection.test.ts	extended
-src/components/Composer.focus-on-open.test.ts	delete (pending review; runs here until then)
-src/components/ComposerCopy.test.ts	delete (pending review; runs here until then)
 src/components/ComposerInjectNow.test.ts	extended
 src/components/ComposerMentions.test.ts	extended
 src/components/ComposerQueuedMessages.test.ts	extended
 src/components/ComposerSendNotice.test.ts	extended
 src/components/ComputerOnlyNotice.test.ts	extended
 src/components/ComputerPanel.test.ts	extended
-src/components/ComputerPanelVmLink.test.ts	extended
 src/components/ConnectedAppsLock.test.ts	extended
 src/components/ConnectedAppsSurfaces.polish1021.test.ts	extended
 src/components/ConnectionDetail.test.ts	extended
@@ -1015,7 +1004,6 @@ src/components/FluxRouterConnection.test.ts	extended
 src/components/FullAccessWarning.test.ts	extended
 src/components/GoalRunCard.test.ts	extended
 src/components/GroupCallView.test.ts	extended
-src/components/GroupView.sender-label.test.ts	extended
 src/components/HeldAfterRestore.test.ts	extended
 src/components/HermesImport.test.ts	extended
 src/components/HouseRulesSettings.test.ts	extended
@@ -1105,7 +1093,6 @@ src/components/RoutineRunDivider.test.ts	extended
 src/components/RoutineSavedNotice.test.ts	extended
 src/components/RuntimeErrorCard.test.ts	extended
 src/components/SettingsL4Pages.test.ts	extended
-src/components/SettingsNavScroll.test.ts	delete (pending review; runs here until then)
 src/components/SettingsPrimitives.test.ts	extended
 src/components/SettingsSearch.test.ts	extended
 src/components/SettingsShell.test.ts	extended
@@ -1120,6 +1107,7 @@ src/components/SidebarSharedRows.test.ts	extended
 src/components/SignedOutCard.test.ts	extended
 src/components/SkillAffordances.test.ts	extended
 src/components/StartupPictureWriter.dom.test.ts	extended
+src/components/StartupNotice.dom.test.ts	extended
 src/components/StartupSettings.test.ts	extended
 src/components/StoppedRow.test.ts	extended
 src/components/StorageListView.test.ts	extended
@@ -1127,12 +1115,9 @@ src/components/SubscriptionSignIn.test.ts	extended
 src/components/TaskDeleteConfirm.test.ts	extended
 src/components/TaskPicker.test.ts	extended
 src/components/TeamLibraryPanel.test.ts	extended
-src/components/TeamMapPage.test.ts	extended
 src/components/TeamSettingsDialog.test.ts	extended
 src/components/TelegramSettings.test.ts	extended
 src/components/ThreadFollowControls.test.ts	extended
-src/components/TranscriptRows.test.ts	extended
-src/components/TranscriptWidth.test.ts	delete (pending review; runs here until then)
 src/components/UnifiedBrowserPanel.test.ts	extended
 src/components/UpdateDot.test.ts	extended
 src/components/usage-and-skill-removal.test.ts	extended
@@ -1164,7 +1149,6 @@ src/components/bot-settings-sections.test.ts	extended
 src/components/channel-responder-auto.test.ts	extended
 src/components/channels-projects-ui.test.ts	extended
 src/components/chat-dir-auto.test.ts	extended
-src/components/chat-timestamp-gap.test.ts	delete (pending review; runs here until then)
 src/components/cloud/cloud-components.test.ts	extended
 src/components/copy-failure-banner.test.ts	extended
 src/components/delegation-label.test.ts	extended
@@ -1182,13 +1166,10 @@ src/components/skills/ChiefGuideCard.test.ts	extended
 src/components/skills/SkillEditor.test.ts	extended
 src/components/skills/SkillReader.test.ts	extended
 src/components/skills/TopicSelect.test.ts	extended
-src/components/transcript-follow.test.ts	delete (pending review; runs here until then)
 src/components/use-reply-pop.test.ts	extended
 src/components/voice-picker-library.test.ts	extended
 src/components/voice-picker-model.test.ts	extended
 src/copy-0160.test.ts	delete (pending review; runs here until then)
-src/copy-0161.test.ts	delete (pending review; runs here until then)
-src/copy-102.test.ts	delete (pending review; runs here until then)
 src/copy-rules.test.ts	extended
 src/e2e/evidence.test.ts	extended
 src/e2e/fake-llama-completion.test.ts	delete (pending review; runs here until then)
@@ -1455,7 +1436,6 @@ src/lib/usage-card.test.ts	extended
 src/lib/usage-routines.test.ts	extended
 src/lib/usage.test.ts	extended
 src/lib/use-action.test.ts	extended
-src/lib/use-active-skin.test.ts	extended
 src/lib/use-keyboard-hints.test.ts	extended
 src/lib/use-project-board.test.ts	extended
 src/lib/user-facing-copy.test.ts	extended
@@ -1558,7 +1538,6 @@ server/memory/turnstart-r14-confirm.test.ts	extended
 server/memory/turnstart-r14-gate.test.ts	extended
 server/memory/turnstart-r14-l3.test.ts	extended
 server/memory/turnstart-r14-real-entry.test.ts	extended
-server/memory/turnstart-r14-structure.test.ts	extended
 server/memory/turnstart-r15-l2b.test.ts	extended
 server/memory/turnstart-r15-l2c3.test.ts	extended
 server/memory/turnstart-r15-preconditions.test.ts	extended
@@ -1878,6 +1857,7 @@ scripts/release-canary/learn-run-api-credit.test.mjs	extended	H114 a booted serv
 scripts/release-canary/learn-run-api-fallback.test.mjs	extended	H114 a booted server's run-ID fallback episode earns no teaching credit and fails the learning-off controls
 scripts/release-canary/learn-yesterday-api.test.mjs	extended	H114 owner-day canary finds the evening fact and excludes a UTC-only control through the mounted thread search
 server/delegation-pack-chip-1026-api.test.ts	extended	H27 booted server: the hand-off chip names its pack only once lines were lent; the owner route answers them
+server/memory/forgetstart-api.test.ts	extended
 server/memory/forgetheadings-c-1026-api.test.ts	extended	q1026-forgetheadings option C (MAIN-RULING :19871, DESIGN-FORGETHEADINGS-1026) a forgotten line of any kind leaves every notebook copy, the chunk is replaced and its other lines stay recalled; N=1000 rows
 server/memory/forgetscope-w16-1026-api.test.ts	extended	q1026-forgetscope FORGET-DESIGN-1222 W16(a) (A15/B8, Astra r5 pass 2 High 4): a Settings Forget of a source removes the core pins the bring-over made of its records, exact versions and derivation children, also worded otherwise
 server/forget-next-prompt-1026-api.test.ts	extended	q1026-l5revokewalk M18 (MAIN-RULING n4:22652 (4)): a turn begun after a Forget through POST /api/memory/action is never given the forgotten line (owner direct turn and room turn RED-proven by the forget-commit DROP mutant at :101 and :116; resumed session :102/:117 by the r30 session-proof-off receipt)
@@ -1892,6 +1872,7 @@ server/owedreboot-release-1026.test.ts	extended	real server + real kill -9 + rea
 server/downgrade-1025-gate.test.ts	extended (H100 downgrade gate: public ffc62f8bb9 or DOWNGRADE_1025_OLD_BUILD)
 server/downgrade-1026-gate.test.ts	extended	H100 the step back to 1.0.26: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
 server/downgrade-1027-gate.test.ts	extended	H100 the step back to 1.0.27: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
+server/downgrade-1028-gate.test.ts	extended	H100 the step back to 1.0.28: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
 server/memory/revokestorm-bindpass-route-1026.test.ts	extended	Protects deletion cleanup on the booted app: three conversations deleted by the owner's DELETE route run one bindings pass between their queued jobs and every copied binding is revoked (q1026-revokestorm M03, ASTRA n4:23414)
 server/memory/revokestorm-lessonwords-route-1026.test.ts	extended	Protects forgetting on the booted app: a conversation deleted by the owner's DELETE route erases the words of every lesson row resting on it and of every copy, in any state or version, and Keep after it answers 409 (q1026-revokestorm M23, MAIN-RULING n4:23564)
 server/memory/revokestorm-lessonfan-route-1026.test.ts	extended	Protects forgetting on the booted app: a conversation deleted by the DELETE route erases a lesson's copies one page a runner step, and no row keeps words after an owner Undo or edit through the lesson routes or an app restart between two pages, at 10 and 1000 copies (q1026-revokestorm M23, MAIN-RULING n4:23564 (4))
@@ -1989,3 +1970,4 @@ server/stop-every-engine-1028-api.test.ts	extended	a Stop on every engine, in a 
 src/components/chat-surfaces.dom.test.ts	extended
 src/components/missing-folder-1028.dom.test.ts	extended	Missing working folder from a real turn through the card and held handoff retry
 server/failed-replies.http.test.ts	extended	Failed replies in Needs you across chats, rooms, phones and restart
+server/memory/forget-similar-api.test.ts	extended	Owner Settings Forget selection across notebook and memory places

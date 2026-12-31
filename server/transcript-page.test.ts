@@ -338,7 +338,20 @@ it("only the owner's settled question exposes picked handles, never answer text 
   const show = (value: object, ownerOnly = true) => (sanitizeBotDisplayMessage(
     { id: "row", role: "bot", kind: "options", card: value }, { authorship: "bot", ownerOnly }).card as any).answers;
   expect(show(card)).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.0"] }]);
+  const quick = { ...card, answerAsSend: false };
+  expect(show(quick)).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.0"] }]);
+  expect(show(quick, false)).toBeUndefined();
+  expect(show({ ...quick, questions: [{ ...quick.questions[0], secret: true }] })).toBeUndefined();
   expect(show(card, false)).toBeUndefined();
   expect(show({ ...card, answered: "" })).toBeUndefined();
   expect(show({ ...card, questions: [{ ...card.questions[0], secret: true }] })).toBeUndefined();
+});
+
+it("only the owner's view of a size card links the combined queue", () => {
+  const tool = { stepTooLarge: true, sourceMessageIds: ["opening", "appendix"] };
+  const display = (ownerOnly: boolean) => sanitizeBotDisplayMessage({
+    role: "bot", kind: "activity", tool,
+  }, { authorship: "bot", ownerOnly }).tool;
+  expect(display(true)).toEqual(tool);
+  expect(display(false)).toEqual({ stepTooLarge: true });
 });

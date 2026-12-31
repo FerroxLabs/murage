@@ -5,7 +5,8 @@ import { legacyEmailDecisionFixture } from "./testing/legacy-decision-fixture.ts
 //
 // Every send transition (design 9.1) and the failures F1 to F11, F25, F27 against a scripted fake Flux. In-memory SQLite, injected clock.
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as pagePolicy from "../flux-page-policy.ts";
 import { installFluxStartGate } from "../flux-start-gate.ts";
 import type { SpendGate } from "../spend-gate.ts";
 import { FluxEmailClient } from "./flux-email-client.ts";
@@ -13,6 +14,7 @@ import { emailCredentialProvider } from "./email-secrets.ts";
 import { EmailStore, type SendRow } from "./email-store.ts";
 import { EmailSendService, HOLD_LIFETIME_MS, type EmailOutcomeEvent } from "./send-service.ts";
 import { EmailBindingService } from "./binding-service.ts";
+import { dispatch, extension } from "../testing/flux-turn.ts";
 import { emailCardView } from "./cards.ts";
 import type { EmailDraft } from "./canonical.ts";
 import { FakeFlux, fluxError, type FakeReply } from "../testing/fake-flux-email.ts";
@@ -25,7 +27,7 @@ let service: EmailSendService;
 let outcomes: EmailOutcomeEvent[];
 let refusals: string[];
 
-async function setup(policy: "ask" | "auto" = "auto") {
+async function setup(policy: "ask" | "auto" = "auto", apiBase = "https://api.flux.test") {
   const authority = await legacyEmailDecisionFixture();
   clock = 1_800_000_000_000;
   fake = new FakeFlux();
@@ -33,7 +35,7 @@ async function setup(policy: "ask" | "auto" = "auto") {
   const secrets = createMemoryEmailSecrets();
   secrets.setOwner({ token: "owner-token", keyId: "key_owner" });
   secrets.setBotKey("b1", { token: "bot-token", keyId: "key_b1" });
-  const client = new FluxEmailClient({ fetch: fake.fetch, apiBase: "https://api.flux.test", appBase: "https://app.flux.test", credentials: emailCredentialProvider(secrets, () => null), timeoutMs: 100 });
+  const client = new FluxEmailClient({ fetch: fake.fetch, apiBase, appBase: "https://app.flux.test", credentials: emailCredentialProvider(secrets, () => null), timeoutMs: 100 });
   outcomes = []; refusals = [];
   let n = 0;
   service = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, coldAuthority: (_botId, _threadId, _sendId, run) => run(authority) /* H82 */, installId: "inst", now: () => clock, newId: () => `send-${++n}`, onOutcome: event => outcomes.push(event), onRefusal: code => refusals.push(code) });
@@ -53,6 +55,16 @@ const row = (id: string): SendRow => store.getSend(id)!;
 beforeEach(async () => { await setup(); });
 
 describe("dispatch without the owner (auto, approved address)", () => {
+  it("request policy / email", async ({ onTestFinished }) => {
+    const policy = vi.spyOn(pagePolicy, "fluxPageHeaderEnabled").mockReturnValue(true);
+    onTestFinished(() => { policy.mockRestore(); });
+    await setup("auto", "https://api.fluxrouter.ai");
+    dispatch("t1", { integrations: extension });
+    fake.on("POST", /\/messages$/, sentOk());
+    expect(await submit()).toMatchObject({ status: "accepted", row: { state: "sent" } });
+    expect(fake.requests[0].headers["x-flux-no-retain"]).toBe("1");
+  });
+
   it("200: sent, with Idempotency-Key :1, client_reference = send_id and the key id of the attempt", async () => {
     fake.on("POST", /\/messages$/, sentOk());
     const result = await submit();

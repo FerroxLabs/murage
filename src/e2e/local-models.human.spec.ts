@@ -325,6 +325,8 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
   // V3 — "model · server" on every local row; the failed one is marked.
   await trigger.click();
   await expect(picker).toBeVisible();
+  await picker.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(picker.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
   const local = picker.locator('[data-account="local"] > button.mp-section');
   await expect(local).toContainText("On this computer");
   if (await local.getAttribute("aria-expanded") === "false") await local.click();
@@ -367,7 +369,8 @@ for (const skin of skins) for (const width of widths) test(`Picker: the Local ra
     await expect(picker).toHaveCount(0);
     await trigger.click();
     await expect(picker).toBeVisible();
-    await page.waitForTimeout(500);
+  await picker.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(picker.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
     return picker.locator("[data-current-unavailable]").filter({ hasText: `still uses ${TOOL_MODEL} · local server unavailable, which is not in this list now.` }).count();
   }, { timeout: 20_000 }).toBe(1);
   await page.screenshot({ path: testInfo.outputPath(`picker-4-server-removed-${width}-${skin}.png`) });

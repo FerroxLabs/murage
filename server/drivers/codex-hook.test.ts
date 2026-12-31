@@ -576,6 +576,32 @@ describe("T100d: the script can only allow, deny or exit 2", () => {
     expect(await held).toMatchObject({ code: 0, stdout: "" });
   });
 
+  it("retries a SessionStart connection once before sending any bytes", async () => {
+    const sessions: string[] = [];
+    arm({ decision: "allow" }, [], sessions);
+    const preload = join(dir, "connect.cjs");
+    const attempts = join(dir, "attempts");
+    writeFileSync(preload, `
+      const net = require("node:net"), connect = net.connect;
+      let first = true;
+      net.connect = path => {
+        require("node:fs").appendFileSync(${JSON.stringify(attempts)}, "x");
+        if (!first && !process.env.ALWAYS_MISSING) return connect(path);
+        first = false;
+        return connect(path + ".missing");
+      };
+    `);
+    const env = { ...process.env, [HOOK_ENV_VAR]: envPath, MURAGE_CODEX_HOOK_ENV_SHA256: fixtureEnvHashes.get(envPath), NODE_OPTIONS: `--require="${preload}"` };
+    const result = await run(home, { hook_event_name: "SessionStart", session_id: "one" }, env);
+    expect({ attempts: readFileSync(attempts, "utf8"), sessions, code: result.code }).toEqual({ attempts: "xx", sessions: ["one"], code: 0 });
+    writeFileSync(attempts, "");
+    const failed = await run(home, { hook_event_name: "SessionStart", session_id: "two" }, { ...env, ALWAYS_MISSING: "1" });
+    expect({ attempts: readFileSync(attempts, "utf8"), sessions, code: failed.code }).toEqual({ attempts: "xx", sessions: ["one"], code: 2 });
+    writeFileSync(attempts, "");
+    expect((await run(home, pre(), env)).stdout).toContain('"permissionDecision":"deny"');
+    expect(readFileSync(attempts, "utf8")).toBe("x");
+  });
+
   it("posts the SessionStart liveness with the session id and prints nothing", async () => {
     const sessions: string[] = [];
     arm({ decision: "allow" }, [], sessions);
@@ -901,8 +927,13 @@ describe("T86 and T103: a Codex delivery as a decision", () => {
     expect(routeDelivery(delivery("mcp__my_crm__lookup", {}), twin)).toMatchObject({ route: "ask" });
   });
 
-  it("lets exactly update_plan through as an ordinary local tool, judges view_image like a read, and denies the rest", () => {
-    expect(CODEX_LOCAL_ORDINARY).toEqual(["update_plan"]);
+  it("limits ordinary local tools to planning, discovery and waits, judges view_image like a read, and denies the rest", () => {
+    expect(CODEX_LOCAL_ORDINARY).toEqual([
+      "update_plan", "clockcurr_time", "clocksleep", "list_agent_models", "tool_search", "collaborationlist_agents", "collaborationwait_agent",
+    ]);
+    for (const name of CODEX_LOCAL_ORDINARY) {
+      expect(routeDelivery(delivery(name, {}), ctx({ noLimits: true }))).toMatchObject({ route: "ask", tool: name });
+    }
     expect(routeDelivery(delivery("update_plan", { plan: [] }), ctx())).toEqual({ route: "allow", final: true, why: "local-ordinary" });
     writeFileSync(join(project, "shot.png"), "x");
     writeFileSync(join(project, ".env"), "KEY=1");

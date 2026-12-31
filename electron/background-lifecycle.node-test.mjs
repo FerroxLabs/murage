@@ -16,9 +16,9 @@ function fixture(platform="win32",stored={}){
   const lifecycle=createBackgroundLifecycle(options);
   return {lifecycle,events,options,menu:()=>menu,stored:()=>stored,loseTray:()=>{trayReady=false;},visible:()=>visible};
 }
-test("preserves unset Mac residency and defaults other platforms off; explicit off wins",()=>{
+test("keeps running by default on Mac, Windows and Linux; explicit off wins",()=>{
   assert.equal(backgroundPreferences({},"darwin").keepRunning,true);
-  for(const platform of ["win32","linux"])assert.equal(backgroundPreferences({},platform).keepRunning,false);
+  for(const platform of ["win32","linux"])assert.equal(backgroundPreferences({},platform).keepRunning,true);
   assert.equal(backgroundPreferences({keepRunning:false},"darwin").keepRunning,false);
 });
 test("close explanation happens once and retained window can reopen through Inbox",async()=>{
@@ -183,4 +183,193 @@ test("a change notice that lands while a tray read is in flight is not lost",asy
   clock+=5000;tick();for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reads,3,"the next beat reads again rather than waiting a minute");
   lifecycle.dispose();
+});
+
+for(const platform of ["win32","linux"])test(`A1 ${platform} inherits close to tray, explains once, opens and quits`,async()=>{
+  for(const stored of [{},{closeExplained:true}]){
+    const f=fixture(platform,stored);
+    await f.lifecycle.start();
+    for(let i=0;i<2;i++){
+      let prevented=false;
+      f.lifecycle.handleClose({preventDefault(){prevented=true;}});
+      await f.lifecycle.settledClose();
+      assert.deepEqual([prevented,f.visible(),f.lifecycle.keepAliveWithoutWindows()],[true,false,true]);
+      f.menu().find(item=>item.label==="Open Murage").click();
+      assert.equal(f.visible(),true);
+    }
+    assert.equal(f.events.filter(event=>event==="explain").length,stored.closeExplained?0:1);
+    assert.equal(f.stored().keepRunning,undefined);
+    f.menu().find(item=>item.label==="Quit Murage").click();
+    assert.equal(f.events.at(-1),"quit");
+    assert.equal(f.lifecycle.keepAliveWithoutWindows(),false);
+    f.lifecycle.dispose();
+  }
+  const off=fixture(platform,{keepRunning:false});await off.lifecycle.start();
+  assert.equal(off.lifecycle.handleClose({preventDefault(){assert.fail();}}),false);
+  assert.equal(off.lifecycle.status().defaultInherited,false);off.lifecycle.dispose();
+});
+
+const phones=count=>({enabled:true,devices:Array.from({length:count},()=>({id:"phone"}))});
+for(const event of ["routine","phone"])for(const idle of [false,true])test(`A2 first ${event} registers once and Undo survives close and restart${idle?" after last deletion":""}`,async()=>{
+  const f=fixture("win32",idle?{}:{loginChoice:"fresh"});let routine="none";
+  f.options.automationStatus=async()=>({paused:false,startupRoutine:routine,freshInstall:idle,hasRoutines:routine!=="none"});
+  await f.lifecycle.start();
+  f.lifecycle.observePhones?.(phones(0));
+  assert.deepEqual(f.events,idle?["save"]:[]);
+  if(event==="routine")routine="enabled";else f.lifecycle.observePhones?.(phones(1));
+  await f.lifecycle.refresh();
+  assert.equal(f.lifecycle.status().login.openAtLogin,true);
+  assert.equal(f.lifecycle.status().loginNotice,"enabled");
+  if(idle){routine="none";f.lifecycle.observePhones(phones(0));}
+  await f.lifecycle.refresh();assert.equal(f.lifecycle.status().login.openAtLogin,true);
+  assert.equal(f.lifecycle.status().loginUnused,idle);assert.equal(f.lifecycle.status().loginNotice,idle?undefined:"enabled");
+  assert.deepEqual(f.events.filter(x=>x==="login"),["login"]);
+  await f.lifecycle.update({startAtLogin:false});
+  assert.equal(f.lifecycle.status().login.openAtLogin,false);
+  await f.lifecycle.update({keepRunning:true});
+  f.lifecycle.handleClose({preventDefault(){}});await f.lifecycle.settledClose();
+  f.lifecycle.dispose();
+  const next=fixture("win32",f.stored());
+  if(idle)routine="enabled";next.options.automationStatus=f.options.automationStatus;
+  await next.lifecycle.start();next.lifecycle.observePhones?.(phones(0));next.lifecycle.observePhones?.(phones(1));await next.lifecycle.refresh();
+  assert.equal(next.lifecycle.status().loginNotice,undefined);
+  assert.ok(!next.events.includes("login"));next.lifecycle.dispose();
+});
+
+for(const event of ["routine","phone"])test(`A2 existing ${event} offers once without changing sign-in`,async()=>{
+  const f=fixture("linux");
+  f.options.automationStatus=async()=>({paused:false,startupRoutine:event==="routine"?"existing":"none"});
+  await f.lifecycle.start();if(event==="phone")f.lifecycle.observePhones?.(phones(1));
+  await f.lifecycle.refresh();
+  assert.equal(f.lifecycle.status().loginNotice,"offer");
+  assert.ok(!f.events.includes("login"));f.lifecycle.dispose();
+  const next=fixture("linux",f.stored());next.options.automationStatus=f.options.automationStatus;
+  await next.lifecycle.start();next.lifecycle.observePhones?.(phones(1));await next.lifecycle.refresh();
+  assert.equal(next.lifecycle.status().loginNotice,undefined);
+  assert.ok(!next.events.includes("login"));next.lifecycle.dispose();
+});
+
+test("A2 explicit off before any routine survives another preference write",async()=>{
+  const f=fixture();await f.lifecycle.start();
+  await f.lifecycle.update({startAtLogin:false});await f.lifecycle.update({keepRunning:false});
+  assert.equal(f.stored().loginChoice,"off");
+  const next=fixture("linux",f.stored());
+  next.options.automationStatus=async()=>({paused:false,startupRoutine:"enabled"});
+  await next.lifecycle.start();assert.equal(next.lifecycle.status().login.openAtLogin,false);
+  assert.equal(next.lifecycle.status().loginNotice,undefined);next.lifecycle.dispose();f.lifecycle.dispose();
+});
+
+test("A1 first close gives one line without a choice",async()=>{
+  const {readFileSync}=await import("node:fs");
+  const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const explain=source.slice(source.indexOf("explainClose:"),source.indexOf("automationStatus:",source.indexOf("explainClose:")));
+  const calls=[];
+  const dialog={showMessageBox:async(_win,options)=>{calls.push(options);return {response:0};}};
+  const f=fixture("linux",{keepRunning:true});
+  f.options.explainClose=new Function("dialog","closeMessage",`return ({${explain}}).explainClose;`)(dialog,()=>"Murage keeps running.");
+  await f.lifecycle.start();f.lifecycle.handleClose({preventDefault(){}});await f.lifecycle.settledClose();
+  assert.equal(calls.length,1);
+  assert.match(calls[0].message,/keeps .*running/i);
+  assert.deepEqual([calls[0].detail,calls[0].buttons?.length??1],[undefined,1]);f.lifecycle.dispose();
+});
+
+test("A2 a late phone baseline, quit and failed persistence cannot race an automatic write",async()=>{
+  for(const stop of ["existing","quit","disk"]){
+    const f=fixture();
+    const lifecycle=createBackgroundLifecycle({...f.options,expectPhones:true,
+      automationStatus:async()=>({paused:false,startupRoutine:"enabled",freshInstall:true}),
+      savePreferences:value=>{if(stop==="disk")throw Error("disk");f.options.savePreferences(value);}});
+    await lifecycle.start();
+    assert.ok(!f.events.includes("login"));
+    if(stop==="quit")lifecycle.beginQuit();
+    lifecycle.observePhones(phones(stop==="existing"?1:0));await lifecycle.refresh();
+    assert.ok(!f.events.includes("login"));
+    if(stop==="existing")assert.equal(lifecycle.status().loginNotice,"offer");
+    if(stop==="disk")assert.ok(f.events.includes("disk"));
+    lifecycle.dispose();
+  }
+});
+
+test("A2 approval, declined writes and dismissal never loop or claim a confirmed login",async()=>{
+  for(const approval of [true,false]){
+    const f=fixture("darwin");let writes=0;
+    f.options.automationStatus=async()=>({paused:false,startupRoutine:"enabled",freshInstall:true});
+    f.options.login={read:()=>({supported:true,openAtLogin:false,requiresApproval:approval&&writes>0}),write:()=>{writes++;}};
+    await f.lifecycle.start();await f.lifecycle.refresh();
+    assert.equal(f.lifecycle.status().loginNotice,approval?"approval":"failed");
+    await f.lifecycle.update({dismissLoginNotice:true});await f.lifecycle.refresh();
+    assert.equal(f.lifecycle.status().loginNotice,undefined);assert.equal(writes,1);
+    f.lifecycle.dispose();
+  }
+});
+
+for(const failure of [null,{enabled:true,error:"unavailable",devices:[]}])test(`A2 remembered phone ${failure?"error":"failed start"} lets the first routine register`,async()=>{
+  const f=fixture();let startupRoutine="none";
+  const lifecycle=createBackgroundLifecycle({...f.options,expectPhones:true,automationStatus:async()=>({paused:false,startupRoutine,freshInstall:true,hasRoutines:startupRoutine!=="none"})});
+  await lifecycle.start();
+  lifecycle.observePhones(failure);
+  startupRoutine="enabled";await lifecycle.refresh();
+  assert.equal(lifecycle.status().login.openAtLogin,true);
+  startupRoutine="none";await lifecycle.refresh();
+  assert.equal(lifecycle.status().login.openAtLogin,true);
+  assert.equal(lifecycle.status().loginUnused,false);
+  lifecycle.observePhones(phones(0));await lifecycle.refresh();
+  assert.equal(lifecycle.status().login.openAtLogin,true);assert.equal(lifecycle.status().loginUnused,true);
+  lifecycle.dispose();
+});
+
+test("A2 fresh eligibility lasts until the first routine on a later launch",async()=>{
+  const f=fixture("linux");
+  f.options.automationStatus=async()=>({paused:false,startupRoutine:"none",freshInstall:true});
+  await f.lifecycle.start();await f.lifecycle.update({keepRunning:false});f.lifecycle.dispose();
+  const next=fixture("linux",f.stored());
+  next.options.automationStatus=async()=>({paused:false,startupRoutine:"enabled",freshInstall:false});
+  await next.lifecycle.start();
+  assert.equal(next.lifecycle.status().login.openAtLogin,true);
+  assert.equal(next.lifecycle.status().keepRunning,false);
+  next.lifecycle.dispose();
+});
+
+test("A2 a manual choice supersedes automatic login and a failed routine read proves nothing",async()=>{
+  const f=fixture();let startupRoutine="enabled";
+  f.options.automationStatus=async()=>{if(!startupRoutine)throw Error("offline");return {paused:false,startupRoutine,freshInstall:true};};
+  await f.lifecycle.start();assert.equal(f.lifecycle.status().login.openAtLogin,true);
+  startupRoutine=undefined;await f.lifecycle.refresh();
+  assert.equal(f.lifecycle.status().login.openAtLogin,true);
+  await f.lifecycle.update({startAtLogin:true});
+  startupRoutine="none";await f.lifecycle.refresh();
+  assert.equal(f.lifecycle.status().login.openAtLogin,true);
+  f.lifecycle.dispose();
+});
+
+test("A2 a thrown remembered companion launch releases the routine baseline",async()=>{
+  const {createCompanionRestarter}=await import("./companion-restart.mjs");
+  const {readFileSync}=await import("node:fs");
+  const main=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const launch=main.slice(main.indexOf("if (serverReady && companionEnabledAtRest())"),main.indexOf("const background=initializeBackgroundLifecycle()"));
+  const f=fixture(),lifecycle=createBackgroundLifecycle({...f.options,expectPhones:true,
+    automationStatus:async()=>({paused:false,startupRoutine:"enabled",freshInstall:true})});
+  await lifecycle.start();
+  assert.equal(lifecycle.status().login.openAtLogin,false);
+  const restarter=createCompanionRestarter({start:async()=>{throw Error("unavailable");},shuttingDown:()=>false});
+  new Function("companionRestarter","backgroundLifecycle","serverReady","companionEnabledAtRest",launch)(restarter,lifecycle,true,()=>true);
+  await new Promise(resolve=>setImmediate(resolve));await lifecycle.refresh();
+  assert.equal(lifecycle.status().login.openAtLogin,true);
+  lifecycle.dispose();
+});
+
+test("A2 a remaining disabled routine keeps login and a refused removal is reported",async()=>{
+  const f=fixture();let hasRoutines=true;
+  f.options.automationStatus=async()=>({paused:false,startupRoutine:"none",hasRoutines,freshInstall:true});
+  await f.lifecycle.start();f.lifecycle.observePhones(phones(0));f.lifecycle.observePhones(phones(1));
+  await f.lifecycle.refresh();f.lifecycle.observePhones(phones(0));await f.lifecycle.refresh();
+  assert.equal(f.lifecycle.status().login.openAtLogin,true);
+  assert.equal(f.lifecycle.status().loginUnused,false);
+  let attempts=0;f.options.login.write=()=>{attempts++;};hasRoutines=false;
+  await f.lifecycle.refresh();await f.lifecycle.refresh();
+  assert.equal(attempts,0);assert.equal(f.lifecycle.status().loginUnused,true);
+  await assert.rejects(f.lifecycle.update({startAtLogin:false}),/did not confirm/);
+  assert.equal(f.lifecycle.status().loginNotice,"failed");
+  assert.equal(attempts,1);
+  f.lifecycle.dispose();
 });

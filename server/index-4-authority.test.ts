@@ -69,7 +69,7 @@ describe("internal capability authority", () => {
       const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as any[];
       expect(messages.some((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("You allowed"))).toBe(false);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
   });
 
@@ -107,7 +107,7 @@ describe("internal capability authority", () => {
       expect(await youAllowed()).toBe(false);
       await stopFixtureTurn(bot.id, { dump: launch });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
   });
 
@@ -133,7 +133,7 @@ describe("internal capability authority", () => {
       const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as any[];
       expect(messages.some((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("You allowed"))).toBe(false);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
   });
 
@@ -167,7 +167,7 @@ describe("internal capability authority", () => {
       const state = (await desktopApi("GET", "/api/bots")).body.bots.find((item: { id: string }) => item.id === bot.id);
       expect(state.messages.filter((message: { artifactIds?: string[] }) => message.artifactIds?.includes(id))).toHaveLength(1);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
   });
@@ -201,7 +201,7 @@ describe("internal capability authority", () => {
       expect((await fetch(`${BASE}/api/internal/tool-result`, { method: "POST", headers, body: JSON.stringify({ text: "p".repeat(200_000) }) })).status).toBe(400);
     } finally {
       for (const bot of [owner, other]) {
-        await api("POST", `/api/bots/${bot.id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${bot.id}`);
       }
     }
@@ -229,6 +229,20 @@ describe("internal capability authority", () => {
     const workspace = join(home, ".murage", "workspaces", bot.id, "threads", bot.threadId);
     return { bot, cards, turn, receipts, workspace };
   };
+
+  it("opens a file written by the file tool in the chat folder", async () => {
+    const f = await outputFixture("File tool");
+    try {
+      await f.turn("__fixture_finish_turn__ __fixture_file_tool__ __fixture_write_output__:shopping-list.txt");
+      const content = readFileSync(join(f.workspace, "shopping-list.txt"), "utf8");
+      await expect.poll(async () => (await f.cards()).map((card: { text: string }) => card.text)).toContain("Saved file: shopping-list.txt");
+      const [card] = await f.cards();
+      const preview = await desktopApi("GET", `/api/artifacts/${card.artifactIds[0]}/preview`);
+      expect(preview.body).toMatchObject({ content, artifact: { name: "shopping-list.txt", threadId: f.bot.threadId } });
+    } finally {
+      await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
+    }
+  });
 
   it("publishes a shell-written outputs/ report without register_artifact as one saved file and one persisted card", async () => {
     const f = await outputFixture("Output publication fixture");
@@ -267,7 +281,7 @@ describe("internal capability authority", () => {
       } finally { db.close(); }
       expect(f.receipts()).toEqual([{ stage: "registered", path_token: "outputs/weekly/report.html", artifact_id: id, message_id: card.id }]);
     } finally {
-      await api("POST", `/api/bots/${f.bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${f.bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
     }
   });
@@ -282,7 +296,7 @@ describe("internal capability authority", () => {
       expect((await desktopApi("GET", `/api/artifacts?botId=${f.bot.id}`)).body.total).toBe(0);
       expect(readFileSync(join(f.workspace, "outputs", "draft.html"), "utf8")).toContain("Fixture report");
     } finally {
-      await api("POST", `/api/bots/${f.bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${f.bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${f.bot.id}`);
     }
   });
@@ -344,7 +358,7 @@ describe("internal capability authority", () => {
       expect(read.status).not.toBe(403);
     } finally {
       for (const id of ids) {
-        await api("POST", `/api/bots/${id}/interrupt`);
+        await desktopApi("POST", `/api/bots/${id}/interrupt`);
         await desktopApi("DELETE", `/api/bots/${id}`);
       }
     }
@@ -526,7 +540,7 @@ describe("internal capability authority", () => {
       expect(retired.status).toBe(401);
       expect(await retired.json()).toEqual({ error: "internal turn owner is unavailable" });
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       await desktopApi("PATCH", "/api/config", { features: { browser: false } });
     }
@@ -573,7 +587,10 @@ describe("internal capability authority", () => {
       expect(await heldCall.json()).toMatchObject({ code: "browser_held" });
       expect((await desktopApi("POST", panel, { action: "release", generation: taken.body.generation, ...browserOwnerFields(taken.body) })).status).toBe(200);
       expect((await request()).status).toBe(200);
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(await api("POST", `/api/bots/${bot.id}/interrupt`)).toMatchObject({ status: 200, body: { unconfirmed: true } });
+      const stopped = await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(stopped.status).toBe(200);
+      expect(stopped.body.unconfirmed).not.toBe(true);
       expect((await request()).status).toBe(401);
       // Turn retirement revokes only its claim; the owner can still view the
       // profile. Feature disable owns closing that exact native session.
@@ -583,7 +600,7 @@ describe("internal capability authority", () => {
         { operation: "close", session: browserSession(bot.id) },
       ]);
     } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("POST", `/api/bots/${bot.id}/interrupt`);
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
       await desktopApi("PATCH", "/api/config", { features: { browser: false } });
     }

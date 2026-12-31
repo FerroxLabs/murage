@@ -23,6 +23,8 @@ vi.mock("@/state/store", async (importOriginal) => {
 import type { Bot, Message } from "@/state/store";
 import type { CardClass } from "../../shared/fold-scopes";
 import { cardFoldRows } from "@/lib/fold-words";
+import { setLocale } from "@/lib/i18n";
+import { plainError } from "@/lib/plain-error";
 import { loadPlainApproval } from "@/lib/plain-approval";
 import { ApprovalCard } from "./ApprovalCard";
 import { ApprovalDetailsSheet, PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingOf, type Pending } from "./PendingApproval";
@@ -410,4 +412,42 @@ describe("(7) Astra r1: the named request, the sheet's keyboard, the sheet's rea
       expect(html.replace(fold![0], ""), card.tool).not.toContain(card.subtitle);
     }
   });
+});
+
+it("a failed routine save shows the retry message and a usable Confirm in all eight languages", async () => {
+  const held = "This routine isn't set up yet. Try again.";
+  const lines = new Set<string>();
+  try {
+    for (const language of ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {
+      await setLocale(language);
+      const p = pending({ tool: "schedule_routine", held, routineRequest: { operation: { action: "create" } }, routineProposalDigest: "a".repeat(64) });
+      const line = plainError(held).line;
+      expect(line).toBeTruthy();
+      if (language === "en") expect(line).toBe(held);
+      expect(panel(p)).toContain(line.replaceAll("'", "&#x27;"));
+      expect(actions(p)).toMatch(/<button(?![^>]*disabled=)[^>]*>[^<]*Confirm/);
+      expect(lines.has(line), language).toBe(false);
+      lines.add(line);
+    }
+  } finally { await setLocale("en"); }
+});
+
+it.each(["no-grant", "always-ask"] as const)("offers the exact routine script beside Allow with mail and script limits in view (%s)", reason => {
+  const command = "python3 intake/desk.py pending";
+  const routineAllowKey = "routine-script-mail-v1:" + JSON.stringify(["local", "/project", command, "1:2", "a".repeat(64)]);
+  const p = pending({ subtitle: command, routineId: "daily", routineAllowKey,
+    cardClass: cls({ reason, ...(reason === "always-ask" ? { rule: "unreadable" as const } : {}), automated: true, routine: { routineId: "daily" }, keys: ["routineAllowKey"] }) });
+  const html = panel(p) + actions(p);
+  expect(html).toContain("Run without asking from now on");
+  expect(html).toContain("Run once");
+  expect(html).toContain("Don&#x27;t run");
+  expect(html).toContain("This routine wants to run a script.");
+  expect(html).toContain("A script can change or delete files.");
+  expect(html).toContain("also after this routine has read your mail");
+  expect(html).toContain("what the script does inside");
+  expect(html).toContain("which other files it loads");
+  expect(html).toContain(command);
+  expect(html).toContain("/project");
+  expect(html).not.toContain("a".repeat(64));
+  expect(html).not.toMatch(/Terminal|bytes|hash|Stop asking for this/);
 });

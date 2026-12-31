@@ -13,6 +13,9 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { ensureForgetTable } from "./harness/event-log.ts";
 import { initializeImageOperations } from "./image-operations-schema.ts";
+import { downgradePhoneObjectsTo108 } from "./installation-app-schema-downgrade.ts";
+import { writeInstallationArchive } from "./installation-archive.ts";
+import { prepareInstallationRestore } from "./installation-restore-preparation.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
 import { initializeMobilePush } from "./mobile-push-store.ts";
 import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
@@ -70,6 +73,25 @@ describe("a backup taken with the phone flags on", () => {
 });
 
 describe("a backup from a build without the four tables (the 1.0.8 shape)", () => {
+  it("keeps revoked devices and ask generations when only the downgrade files remain", async () => {
+    const f = backupFixture();
+    try {
+      withPhoneTables(f.db);
+      downgradePhoneObjectsTo108(f.db);
+      f.db.close();
+      const archive = join(f.parent, "phones.zip");
+      await writeInstallationArchive(f.data, archive);
+      const restored = await prepareInstallationRestore(archive, f.parent);
+      const db = new DatabaseSync(join(restored.stateDirectory, "messages.db"));
+      try {
+        initializePhones(db);
+        new AskRevocations(db);
+        expect.soft(db.prepare("SELECT device_id,reason FROM phone_revocations").all()).toEqual([{ device_id: "dev-b", reason: "removed" }]);
+        expect(db.prepare("SELECT device_id,through FROM phone_ask_revocations").all()).toEqual([{ device_id: "dev-a", through: 3 }]);
+      } finally { db.close(); }
+    } finally { if (f.db.isOpen) f.db.close(); removeTempDirSync(f.parent); }
+  });
+
   it("still passes the restore check", async () => {
     const f = backupFixture();
     try {

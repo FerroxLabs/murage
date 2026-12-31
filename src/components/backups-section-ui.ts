@@ -6,7 +6,7 @@ import { DEFAULT_BACKUP_TIME, enabledSchedule, scheduleDraft, scheduleError, sch
 import { BACKUP_UNAVAILABLE_SENTENCES, backupSizeWords, backupWaitSentence, captureFailureSentence, type BackupTranslate } from "../../shared/backup-capture-failure.mjs";
 import { localeCode, t } from "@/lib/i18n";
 import type { backupWords } from "./backup-words";
-import { backupLeftOut, backupListRead, backupSkippedLines } from "../../shared/backup-skipped.mjs";
+import { incompleteBackup, backupLeftOut, backupListRead, backupSkippedLines } from "../../shared/backup-skipped.mjs";
 import { backupWaitingNames, backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
 
 /** Display-only size: decimal units, one decimal below ten ("1.2 GB"). */
@@ -150,6 +150,7 @@ export interface BackupSummary { last: string; schedule: string; offsite: string
  * the active language; every other line is unchanged. */
 export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number) => string = (ms) => new Date(ms).toLocaleString(), translate: BackupTranslate = t): BackupSummary {
   const { schedule: s, remote: r } = input;
+  const incomplete = incompleteBackup(s?.lastSkipped);
   const last = s?.lastVerified
     ? `${formatTime(s.lastVerified.verifiedAt)} · ${formatBackupSize(s.lastVerified.bytes)}`
     : !input.scheduleBridge ? "Not available in this window" : s ? "No verified backup on this computer yet" : "Checking…";
@@ -161,7 +162,7 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
       : "Off";
   let offsite = !input.remoteBridge ? "Not available in this window" : !r ? "Checking…" : !r.supported ? r.checking ? SCHEDULE_CHECKING : "Not available in this app" : offsiteLabels[r.state] ?? "Needs review";
   if (r?.supported && r.configured) {
-    if (r.lastUpload?.state === "verified") offsite += " · last copy verified";
+    if (r.lastUpload?.state === "verified") offsite += incomplete ? " · " + incomplete : " · last copy verified";
     if (r.automaticUpload?.enabled && r.automaticUpload.state === "enabled") offsite += " · automatic uploads on";
   }
   const attention: string[] = [];
@@ -214,7 +215,8 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
   if (r?.supported && (r.state === "needs-review" || r.state === "initializing")) attention.push("The off-site copy needs review.");
   if (r?.serverCheck === "host-key-changed") attention.push("The off-site server's identity changed since you trusted it. Off-site copies are refused until you check it.");
   if (r?.serverCheck === "key-refused") attention.push("The off-site server did not accept Murage's key. Add the key to the server again.");
-  if (r?.lastUpload?.state === "needs-review") attention.push("The last off-site upload needs review.");
+  if (r?.automaticUpload?.state === "waiting") attention.push(input.words?.remoteWaiting ?? "Murage could not confirm the off-site copy. It will try again while open.");
+  else if (r?.lastUpload?.state === "needs-review") attention.push("The last off-site upload needs review.");
   if (r?.lastUpload?.lockRelease === "unconfirmed") attention.push("Your storage provider didn't confirm the off-site lock was released.");
   if (r?.automaticUpload?.state === "needs-review") attention.push(input.words?.autoPaused ?? "Automatic off-site uploads are paused for review.");
   if (r?.retention && r.retention.state !== "complete") attention.push("Cleaning up old off-site copies needs review.");
@@ -617,6 +619,7 @@ export function backupHeadline(status: BackupScheduleStatus | null, now: number 
   const why = status.captureFailure?.code ?? status.error ?? "";
   const changed = () => say("need", "Backups stopped: the folder, the key or Murage's data is not what it was at set-up.", ["Murage can't tell which of these changed.", past],
     `${review ? "Choose Clear and try again, turn" : "Turn"} daily backups off, then choose Use a key I already have. Pick the same folder and key.`);
+  if (why.includes("BACKUP_WINDOWS_SIZE_LIMIT")) return say("need", scheduleError(why), [past]);
   if (why.includes("BACKUP_REFERENCE_CHANGED")) return changed();
   if (status.captureFailure?.code === "DATABASE_INTEGRITY_FAILED") return say("need", "The last backup was not made: Murage's chat data failed its own check.", ["Murage does not copy data it can't trust into a backup.", past], "Save a diagnostics file in Settings, About & help, and send it to support.");
   if (review && status.retryAt !== undefined) return say("warning", t("settings.backups.unfinished"), [t("settings.backups.retryAt", { time: new Date(status.retryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }), past]);
@@ -697,6 +700,8 @@ export function backupLeftOutLine(status: BackupScheduleStatus | null | undefine
   if (!status?.lastVerified) return null;
   if (!backupListRead(status.lastSkipped)) return "Murage has no list of what the last checked backup left out.";
   const out = backupLeftOut(status.lastSkipped);
+  const warning = incompleteBackup(status.lastSkipped);
+  if (warning) return out?.messages ? `${warning} That includes ${things(out.messages, "message")}.` : warning;
   return out && `The last checked backup left out ${things(out.count, "thing")}${out.messages ? `, among them ${things(out.messages, "message")}` : ""}.`;
 }
 /** The folder and key a restore may name: only while the desktop app says that they are the ones of this backup. Otherwise
@@ -728,8 +733,8 @@ export function backupFacts({ status, closed, remote, keyCopy, canSaveKey }: { s
 
 const OTHER_KINDS: Record<string, string> = {
   "linked-folder": "shortcuts to folders outside Murage's data", special: "things that are not ordinary files", unrecognised: "files Murage doesn't recognise",
-  "file-limit": "things past the 100,000-item limit of one backup", "too-deep": "things too many folders deep", "path-too-long": "things whose path is too long for another computer",
-  "recovered-rows": "recovered database fragments",
+  "file-limit": "things past the item limit of one backup", "too-deep": "things too many folders deep", "path-too-long": "things whose path is too long for another computer",
+  "recovered-rows": "recovered database fragments", "vm-workspace": "Local VM folders",
 };
 export interface BackupLeftOutGroup { kind: "unreadable" | "other" | "rebuildable"; count: number; title: string; detail: string }
 /** What was left out, in three groups by what is known, and the line under them. */

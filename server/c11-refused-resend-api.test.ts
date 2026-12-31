@@ -160,10 +160,12 @@ beforeAll(async () => {
       };
       if(input.environment.FAKE_C11_DUPLICATE){const subscribe=instance.adapter.onEvent.bind(instance.adapter);instance.adapter.onEvent=listener=>subscribe((event,source)=>{listener(event,source);if(event.type==='turn.completed'){listener(event,source);setTimeout(()=>{listener(event,source);fs.writeFileSync(input.environment.FAKE_C11_LOG+'.duplicated','');},50);}});}
       instance.adapter.sendTurn=async turn=>{
-        const value=await send({...turn,...(input.environment.FAKE_C11_UNCONFIRMED?{onEngineWrite:undefined,attemptWritten:undefined}:{})});
         const gate=input.environment.FAKE_C11_HANDBACK;
         // roomnohandback: only the instance's first turn is held at its handback (the refused one); later turns hand back at once
-        if(gate&&!fs.existsSync(gate)&&!(input.environment.FAKE_C11_HANDBACK_ONCE&&fs.existsSync(gate+'.waiting'))){fs.writeFileSync(gate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(poll);resolve();}},5);});}
+        const holding=gate&&!fs.existsSync(gate)&&!(input.environment.FAKE_C11_HANDBACK_ONCE&&fs.existsSync(gate+'.waiting'));
+        // The fake engine accepts the turn now. Only its reply to the server is delayed.
+        const value=await send({...turn,...(holding?{whenAccepted:undefined}:{}),...(input.environment.FAKE_C11_UNCONFIRMED?{onEngineWrite:undefined,attemptWritten:undefined}:{})});
+        if(holding){fs.writeFileSync(gate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(poll);resolve();}},5);});}
         // earlystopnever: the engine's child exits before it hands the turn id back: the close resolves now (no handback, no timer)
         if(gate&&fs.existsSync(gate)&&fs.readFileSync(gate,'utf8')==='close'){turn.admissionNotLaunched?.();throw new Error('engine closed before handback');}
         return value;

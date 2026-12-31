@@ -27,7 +27,9 @@ mount its agents, memory, computer, phone or app tools on Pi.
   LM Studio at `:1234`, llama.cpp (or oMLX) at `:8080`, vLLM at `:8000`,
   SGLang at `:30000`, EXO at `:52415` and Unsloth at `:8888`. A server that
   answers shows up on its own, with its models and the context each one
-  loaded. If nothing answers, the section says where it looked.
+  loaded. Choose **Add a key** on that server to save a key for its address.
+  If a server needs a key before it answers, use **Add a server** with the
+  same address and key. If nothing answers, the section says where it looked.
 - **Add a server.** For a server on another port, on your home network, on
   your tailnet or behind https, choose **Add a server** and enter its address,
   e.g. `192.168.1.20:8080` or `https://gpu.example.com`. Murage detects the
@@ -75,7 +77,7 @@ Either:
 
 - choose **Create a 64k copy** on the model in Local models, which runs
   `ollama create` with `num_ctx 65536` for you (Murage checks the copy
-  really has it, and shows the exact steps if your Ollama is too old), or
+  really has it, and shows the Modelfile and command if it cannot confirm the copy), or
 - start Ollama with `OLLAMA_CONTEXT_LENGTH=65536` to raise it for every model.
 
 **KV cache.** Extreme KV-cache quantization (`q4_0`) noticeably degrades tool
@@ -91,6 +93,14 @@ your own MCP servers, each call through your normal approvals. Murage's built-in
 is available in chats and rooms where you're the only person, when it's on for both Murage and the bot. It has no shell
 or file tools of its own; for those on a local model, pick an agent engine such
 as Fuigo, pi or OpenCode under Local models above.
+
+A local model that writes its calls as text can put `<tool_call>` blocks in its
+answer, with or without other words around them. Each block contains a JSON
+object with the mounted tool's `name` and an `arguments` or `parameters` object.
+A call shown in a code block, inline code or a quote block stays in the answer
+and doesn't run, and neither does a call copied word for word from a message or
+tool result. If the bot had already started work in that turn, the turn then
+ends incomplete. The usual approvals apply to every call that runs.
 
 Every model a Local models server offers is listed here, whether or not it
 passed the tools test. A model that refuses tools is remembered and answers in
@@ -199,6 +209,7 @@ Cline has its own engine (`"driver": "clineAgent"`), so you do not need a
 a terminal with `cline auth`, then pick Cline for a bot. Murage always starts it
 as `cline --acp --auto-approve false`, so Murage's approval levels decide what
 it may do, and it runs on the provider and model you chose in `cline auth`.
+When you save a model there, the picker shows only that model for Cline.
 Murage reads only the selected provider from Cline's saved settings
 (`~/.cline/data/settings/providers.json`), hands a saved key to the Cline
 process alone, and never stores it.
@@ -247,17 +258,32 @@ The limit store uses atomic writes and directory synchronization where supported
 The engine CI gate runs `node scripts/ci-opencode-pinned.mjs` with `MURAGE_OPENCODE_PINNED_BIN` set to the verified 1.19.6 executable. The gate fails if the variable is missing. Running the test file directly without the variable explicitly skips its real-binary cases. All provider captures use isolated loopback fixtures.
 ## Choose models per bot with a custom ACP engine
 
-Sign in to your own CLI in a terminal first. Open a bot's model picker, look
-at the engine under the accounts on the left, and choose **Refresh** in the search
-box to read the models it advertises. Select a model and, when offered, its **Thinking** choice. Bot defaults and
-individual conversation overrides are saved independently. Changing models
+Sign in to your CLI first. Open a bot's model picker and choose the engine
+under the accounts on the left. Choose a model and, if offered, its **Thinking**
+level. Murage saves the bot default and each chat’s override separately. Changing models
 clears the old thinking choice. **Agent default** leaves the native session's
 model unchanged, including agents that advertise no model catalog.
+
+Murage checks for new models at startup and every six hours. To check sooner,
+choose **Refresh** in the model picker or **Check for new models** in
+**Settings → Models & engines**. The check reads the engine's list without
+sending a message or changing your selection.
+
+If a service stops listing a model, your chat keeps its connection, including
+for messages already waiting to send. If the service refuses the model, the
+message stops there. In Claude Code, choosing a newly listed name under
+**Engine models** uses Claude's sign-in even if a local server offers that name.
+A new bot that copies the Chief's choice keeps that route. If a saved backup
+is disabled, has ended or is missing from the service's current list, it
+cannot take over at a limit. The chat offers the available choices instead.
+Each connection keeps up to 5,000 current and previous models in total, with
+up to 4 MiB of history. The oldest history goes first. Saved picks stay put.
 
 Discovery opens a temporary ACP session without sending a prompt. It grants
 no file access, terminal access, tools, MCP servers or permissions. Thinking
 choices belong to the model that confirmed them. A failed refresh keeps the
-last catalog. Cached choices survive a restart; opening the picker refreshes
-them. No discovery process runs merely because the instance was created.
+last catalog. On restart, the picker can show saved choices while the engine
+checks for new ones. The saved list holds up to 128 models plus Agent default
+for a custom ACP engine. The latest list takes priority when the cache is full.
 
 See [the isolated verification recipe](verification/custom-acp-models.md).
