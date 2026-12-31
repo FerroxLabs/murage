@@ -5,6 +5,7 @@
 // The page hosts MemorySection once (one status, one history, one revision) and each card is a slot the section sends its
 // piece to (PartsHost), so every control keeps its shipped component, key and default. memory.limit (the monthly learning
 // limit) is SETPAGES-B's: it moved to Usage, and the section keeps sending that piece to a `memory.limit` slot.
+import { isSimpleCard } from "@/lib/settings-simple-cards";
 import type { ReactNode } from "react";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/state/store";
@@ -25,7 +26,7 @@ function MemoryBrowserSlot({ children }: { children: ReactNode }) {
 
 export function memoryCards({ desktop }: Pick<SettingsPageProps, "desktop">): SettingsPageCard[] {
   const card = (name: string, anchor: string, render: () => ReactNode): SettingsPageCard => ({
-    id: `memory.${name}`, anchor, simple: false, render: () => deviceGate(desktop, anchor, render),
+    id: `memory.${name}`, anchor, simple: isSimpleCard(`memory.${name}`), render: () => deviceGate(desktop, anchor, render),
   });
   const slot = (name: string, surface = false) => () => <PartSlot id={`memory.${name}`} card={surface} />;
   return [

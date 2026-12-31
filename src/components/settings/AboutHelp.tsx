@@ -4,8 +4,8 @@
 // About & help, redrawn (settings-page-2 DESIGN.md sections 2 and 6, picture 08): the version and where its update stands
 // at the top, then help, news and the rare parts under More. AboutPage decides who gets it; every action is the one today's
 // rows have (pages/about-rows.tsx).
-import { useEffect, useState } from "react";
-import { ArrowUpCircle, Bug, Check, CircleAlert, CircleCheck, Keyboard, Loader2, Mail, Megaphone, RotateCcw, Stethoscope, X, Zap } from "lucide-react";
+import { useContext, useEffect, useId, useState } from "react";
+import { ArrowUpCircle, Bug, Check, CircleAlert, CircleCheck, Keyboard, Loader2, Mail, Megaphone, RotateCcw, X, Zap } from "lucide-react";
 import { openKeyboardShortcuts, openWhatsNew } from "@/lib/app-events";
 import { openFirstRun } from "@/lib/first-run";
 import { localeCode, t } from "@/lib/i18n";
@@ -20,7 +20,7 @@ import { PreviousVersionRow } from "../PreviousVersionRow";
 import { UpdateActionButton, updatesStatusLine } from "../SettingsModal";
 import { chiefName } from "../SettingsStub";
 import { Button } from "../ui/Button";
-import { SetInAdvancedLine } from "./PageCards";
+import { RevealedSetting } from "./AdvancedModeCard";
 import { SourceCodeRow, useDiagnostics, useUpdatesEarly, useVersionCopy } from "./pages/about-rows";
 import { SavedSwitch, SetFold, SetGroup, SetRow, landing } from "./SettingRows";
 import { StateBlock, type StateBlockProps } from "./StateBlock";
@@ -51,15 +51,25 @@ const UPDATE_LOOK = "contents [&>button]:h-[var(--lk-h)] [&>button]:rounded-[var
 
 export function AboutHelp({ mode, arrival }: { mode: SettingsMode; arrival: string | null }) {
   const { state, dispatch } = useStore();
-  const advanced = mode === "advanced";
+  const [more, setMore] = useState(false);
+  const extra = useId();
+  const advanced = mode === "advanced" || more;
+  const { id } = useContext(RevealedSetting);
+  const visible = (name: string) => advanced || id === `about.${name}`;
   const { state: update, version, copied, copyFailed, copy } = useVersionCopy();
+  const status = versionState(version, update);
   const early = useUpdatesEarly();
   const canGoBack = typeof window.muragebox?.updater?.preparePreviousVersion === "function";
   const leave = (then: () => void) => { dispatch({ type: "toggleAppSettings", open: false }); then(); };
+  const source = <SetFold title={t("settings.about.sourceTitle")} value={sw("settings.help.open")}>
+    <p className="mb-3 text-ink-secondary [font:var(--lk-t-body)]">{t("settings.about.sourceNote")}</p>
+    <SourceCodeRow />
+  </SetFold>;
   return (
     <div data-about-help="" className="flex min-w-0 flex-col gap-5">
       <div id="about-version-heading">
-        <StateBlock {...versionState(version, update)}
+        <StateBlock {...status}
+          hint={status.title.includes(version) || status.text?.includes(version) ? undefined : t("settings.about.versionTitle", { version })}
           primary={<span id="updates-heading" className={UPDATE_LOOK}><UpdateActionButton state={update} /></span>}
           second={<>
             <span id="whats-new-heading" className="contents"><Button kind="quiet" {...landing("whats-new-heading")} onClick={() => leave(openWhatsNew)}>{t("settings.about.whatsNewTitle")}</Button></span>
@@ -77,28 +87,22 @@ export function AboutHelp({ mode, arrival }: { mode: SettingsMode; arrival: stri
         </div>
       )}
 
-      {advanced && (
-        <SetGroup title={sw("settings.help.help")}>
-          <SetRow id="health-heading" icon={Stethoscope} title={sw("settings.help.health")} onOpen={() => dispatch({ type: "showHealth" })} />
-          <SetRow id="shortcuts-heading" icon={Keyboard} title={t("settings.about.shortcutsTitle")} text={t("settings.about.shortcutsNote")} onOpen={() => leave(openKeyboardShortcuts)} />
-          <Diagnostics />
-          <SetRow id="setup-heading" icon={RotateCcw} title={sw("settings.help.setup")} text={sw("settings.help.setupText", { bot: chiefName(state.bots) })} onOpen={() => leave(openFirstRun)} />
-        </SetGroup>
-      )}
-      {advanced && <News arrival={arrival} />}
+      <div id={extra} className="space-y-5">
+        {(visible("shortcuts") || visible("diagnostics") || visible("setup")) && <SetGroup title={sw("settings.help.help")}>
+          {visible("shortcuts") && <SetRow id="shortcuts-heading" icon={Keyboard} title={t("settings.about.shortcutsTitle")} text={t("settings.about.shortcutsNote")} onOpen={() => leave(openKeyboardShortcuts)} />}
+          {visible("diagnostics") && <Diagnostics />}
+          {visible("setup") && <SetRow id="setup-heading" icon={RotateCcw} title={sw("settings.help.setup")} text={sw("settings.help.setupText", { bot: chiefName(state.bots) })} onOpen={() => leave(openFirstRun)} />}
+        </SetGroup>}
+        {visible("news") && <News arrival={arrival} />}
+      </div>
 
       {(advanced || canGoBack) && (
         <SetGroup title={sw("settings.phone.more")}>
           {canGoBack && <SetFold id="previous-version-heading" title={sw("settings.help.back")} holds={["previous-version-heading"]} arrival={arrival}><PreviousVersionRow inline /></SetFold>}
-          {advanced && (
-            <SetFold title={t("settings.about.sourceTitle")} value={sw("settings.help.open")}>
-              <p className="mb-3 text-ink-secondary [font:var(--lk-t-body)]">{t("settings.about.sourceNote")}</p>
-              <SourceCodeRow />
-            </SetFold>
-          )}
+          {advanced && source}
         </SetGroup>
       )}
-      {!advanced && <SetInAdvancedLine count={1} focusTarget={() => document.querySelector<HTMLElement>("#health-heading button")} />}
+      {mode === "simple" && <Button kind="quiet" className="self-start" data-settings-more aria-expanded={more} aria-controls={extra} onClick={() => setMore(!more)}>{more ? sw("settings.view.fewer") : t("artifactCard.showMore")}</Button>}
     </div>
   );
 }

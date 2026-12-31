@@ -9,22 +9,24 @@
 import type { InstanceInfo } from "@/state/store";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   dispatch: vi.fn(),
   refresh: vi.fn(async () => {}),
+  subject: "",
+  settings: false,
   instances: [] as { instanceId: string; snapshot: { authenticated?: boolean } }[],
   features: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock("@/state/store", () => ({
   api: mocks.api,
-  useStore: () => ({ state: { instances: mocks.instances, config: { features: mocks.features } }, dispatch: mocks.dispatch, refreshAfterKey: mocks.refresh }),
+  useStore: () => ({ state: { settingsFrame: true, settingsOpen: mocks.settings, instances: mocks.instances, config: { features: mocks.features, profile: { subject:mocks.subject } } }, dispatch: mocks.dispatch, refreshAfterKey: mocks.refresh }),
 }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => true }));
 vi.mock("@/lib/first-run-gate", () => ({ identifyEmail: () => {}, setEmailGateDone: () => {} }));
-vi.mock("@/lib/trusted-html", () => ({ trustedPreviewDocument: () => "", trustedSvg: () => "", useSanitizerReady: () => false }));
+vi.mock("@/lib/trusted-html", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/trusted-html")>(), trustedPreviewDocument: () => "", useSanitizerReady: () => false }));
 
 const { FirstRunCard } = await import("./FirstRunCard");
 const { forgetSetupView, readSetupView, useRefreshSetupOnBotChange, BOT_CHANGE_REREAD_MS } = await import("./FirstRunChrome");
@@ -78,16 +80,21 @@ async function render(settled: boolean): Promise<void> {
 }
 const close = () => act(async () => root.unmount());
 
-beforeEach(() => {
+beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { setDraftSubject } = await import("@/lib/drafts");
+  mocks.subject = crypto.randomUUID();
+  setDraftSubject(mocks.subject);
+  Object.defineProperty(navigator, "locks", {configurable:true, value:{ request:async (_:string, work:()=>unknown) => work() }});
   mocks.instances = [];
+  mocks.settings = false;
   mocks.features = undefined;
   view = { steps: [], agents: [], signedOutAgents: [], ownerName: "Alex", nothingToThinkWith: true };
   proof = { modelCount: 3 };
   saved = false;
   for (const mock of [mocks.api, mocks.dispatch, mocks.refresh, start, cancel]) mock.mockReset();
   mocks.api.mockImplementation(async (path: string) =>
-    path === "/api/setup" ? view : path === "/api/flux-connection" ? { configured: saved, revision: "rev-1" } : path === "/api/flux-connection/test" ? proof : {});
+    path === "/api/setup" ? view : path === "/api/flux-connection" ? { configured: saved, revision: saved ? "rev-2" : "rev-1" } : path === "/api/flux-connection/test" ? proof : {});
   start.mockImplementation(() => new Promise<Result>((resolve, reject) => { settle = (result) => { if (result.ok) saved = true; resolve(result); }; refuse = reject; }));
   // The desktop ends an open flow as "cancelled"; with none open it does nothing.
   cancel.mockImplementation(async () => { if (start.mock.calls.length) settle(CANCELLED); });
@@ -100,6 +107,8 @@ afterEach(async () => {
   await close();
   // The refused key is remembered for the window, not for one card: the next row starts without it.
   await recheckFluxSignin({ request: async () => ({ configured: true, modelCount: 1 }), refresh: async () => {}, answer: async () => {} });
+  Reflect.deleteProperty(navigator, "locks");
+  (await import("@/lib/drafts")).setDraftSubject();
   document.body.replaceChildren();
   delete (window as { muragebox?: unknown }).muragebox;
   vi.restoreAllMocks();
@@ -115,6 +124,7 @@ describe("the first run signs in to Flux Router in the browser", () => {
     expect(field()).toBeNull();
     expect(find("I need a key")).toBeUndefined();
     expect(text()).toContain("Smart routing");
+    expect(text()).toContain("Murage saves private chats to Flux only if you turn on memory in both Murage and your Flux account.");
   });
 
   it("waiting, then connected: the key is proved, the step is answered, and no key passes through here", async () => {
@@ -473,30 +483,6 @@ it("FIRSTJOBS an address edit with the same model id cannot leave a location in 
   expect(text()).toContain("This chat uses Pi · small.");
 });
 
-it.each([false, true])("FIRSTJOBS research after an acknowledged send adds no location, saved key %s", async fluxReady => {
-  view = { ...view, ...cached, fluxReady, steps: [{ id: "chat", note: "research", done: true }] };
-  mocks.dispatch.mockImplementation(action => action.onSent());
-  forgetSetupView();
-  root = createRoot(host);
-  vi.useFakeTimers();
-  try {
-    await act(async () => root.render(createElement(FirstRunCard, {
-      bot: chief as never,
-      message: { role: "bot", kind: "options", card: { title: "Setup", options: [], setup: { step: "flow", variant: "do-it", key: setupCardKey("flow", "do-it") } } } as never,
-    })));
-    const box = host.querySelector("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Weather patterns");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await press("Go on then");
-    await act(async () => { await vi.advanceTimersByTimeAsync(2300); });
-    expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "send", text: "Weather patterns" }));
-    expect(find("Take something else off my plate")).toBeDefined();
-    expect(text()).not.toMatch(/local model|this computer|\bhere\b|Flux Router/i);
-  } finally { vi.useRealTimers(); }
-});
-
 it.each([
   ["detect", "found", "Found small running on this computer"],
   ["hello", "welcome", "Found small running on this computer"],
@@ -526,6 +512,244 @@ it.each([
   await show("here");
   expect(text()).toContain(claim);
   expect(calls("/api/setup")).toHaveLength(reads);
+});
+
+it("the job connection opens browser sign-in before any key field", async () => {
+  view = { ...view, steps: [{ id: "chat", note: "brief", done: true }], nothingCanAnswer: true, connectedJobApps: [] };
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  await act(async () => root.render(createElement(FirstRunDoItCard, { bot: { id: "chief", threadId: "t" } as never, settled: false })));
+  const connect = host.querySelector("li button") as HTMLButtonElement;
+  expect(connect).toBeTruthy();
+  expect(host.querySelectorAll("li button")).toHaveLength(1);
+  await act(async () => connect.click());
+  expect(start).toHaveBeenCalledOnce();
+  expect(host.querySelector('input[type="password"]')).toBeNull();
+  await act(async () => settle(DONE));
+  expect(bodies("/api/connectors/googlecalendar/authorize")).toEqual([{ alias: "personal", flux: "rev-2" }]);
+});
+
+it("continues from Flux to Gmail when Calendar is already present", async () => {
+  view = { ...view, steps: [{ id: "chat", note: "brief", done: true }], nothingCanAnswer: true, connectedJobApps: ["googlecalendar"] };
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  await act(async () => root.render(createElement(FirstRunDoItCard, { bot: { id: "chief", threadId: "t" } as never, settled: false })));
+  const connect = host.querySelector("li button") as HTMLButtonElement;
+  expect(connect).toBeTruthy();
+  expect(host.querySelectorAll("li button")).toHaveLength(1);
+  await act(async () => connect.click());
+  expect(start).toHaveBeenCalledOnce();
+  expect(host.querySelector('input[type="password"]')).toBeNull();
+  await act(async () => settle(DONE));
+  expect(bodies("/api/connectors/gmail/authorize")).toEqual([{ alias: "personal", flux: "rev-2" }]);
+});
+
+it("Connect on a job signs in only on a press, under a free label, and asks for another when that one is taken", async () => {
+  view = { ...view, steps: [{ id: "chat", note: "brief", done: true }], agents: ENGINE, nothingToThinkWith: false, nothingCanAnswer: false, fluxReady: true, connectedJobApps: ["googlecalendar"] };
+  const usual = mocks.api.getMockImplementation()!;
+  mocks.api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path !== "/api/connectors/gmail/authorize") return usual(path, init);
+    if (JSON.parse(init!.body as string).alias === "personal") throw Object.assign(new Error('Account alias "personal" is already in use'), { status: 409 });
+    throw new Error("Not now");
+  });
+  const asked = () => bodies("/api/connectors/gmail/authorize").map(body => body.alias);
+  const form = () => host.querySelector<HTMLFormElement>('[data-connect-label-form="gmail"]');
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  await act(async () => root.render(createElement(FirstRunDoItCard, { bot: { id: "chief", threadId: "t" } as never, settled: false })));
+  const connect = host.querySelector<HTMLButtonElement>("li button")!;
+  expect({ asked: asked(), form: !!form() }).toEqual({ asked: [], form: false });
+  await act(async () => connect.click());
+  expect({ asked: asked(), filled: form()?.querySelector("input")?.value, says: form()?.querySelector('[role="alert"]')?.textContent })
+    .toEqual({ asked: ["personal"], filled: "personal", says: "That label is already in use. Try another." });
+  const label = form()!.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(label, "work");
+    label.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(asked()).toEqual(["personal"]);
+  await act(async () => form()!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(asked()).toEqual(["personal", "work"]);
+});
+
+it.each([
+  ["left for Something else says nothing on the card", true],
+  ["still belongs to its job after a look at Settings", false],
+])("a Google sign-in that ends late %s", async (_name, other) => {
+  view = { ...view, steps: [{ id: "chat", note: "brief", done: true }], agents: ENGINE, nothingToThinkWith: false, nothingCanAnswer: false, fluxReady: true, connectedJobApps: ["googlecalendar"] };
+  const usual = mocks.api.getMockImplementation()!;
+  const late = Promise.withResolvers<never>();
+  mocks.api.mockImplementation(async (path: string, init?: RequestInit) => path === "/api/connectors/gmail/authorize" ? late.promise : usual(path, init));
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  const draw = () => act(async () => root.render(createElement(FirstRunDoItCard, { bot: { id: "chief", threadId: "t" } as never, settled: false })));
+  await draw();
+  await act(async () => host.querySelector<HTMLButtonElement>("li button")!.click());
+  expect(bodies("/api/connectors/gmail/authorize")).toHaveLength(1);
+  expect(find("Something else")!.disabled).toBe(true);
+  mocks.settings = true;
+  await draw();
+  mocks.settings = false;
+  await draw();
+  if (other) {
+    await press("Something else");
+    expect(bodies("/api/setup/reopen")).toContainEqual({ step: "chat" });
+  }
+  await act(async () => late.reject(new Error("Not now")));
+  expect(!!host.querySelector('[role="alert"]')).toBe(!other);
+});
+
+it("the short welcome offers one name and skip without asking for email", async () => {
+  const { installDOMHarness } = await import("../testing/dom-harness");
+  onTestFinished(installDOMHarness());
+  await import("./EmberStart");
+  view = { ...view, shortStart:true, chiefBotId:chief.id, next:"hello", ownerName:"" };
+  forgetSetupView();
+  await readSetupView(true);
+  root = createRoot(host);
+  await act(async () => root.render(createElement(FirstRunCard, { bot: chief as never,
+    message: { role:"bot",kind:"options",card:{ title:"Setup",options:[],setup:{ step:"hello",variant:"welcome",key:"hello:welcome" } } } as never })));
+  expect(host.querySelector("input")).toBeTruthy();
+  expect(host.querySelector('input[type="email"]')).toBeNull();
+  expect(host.querySelector("dialog.ember-start input")).toBeTruthy();
+  await press("Skip");
+  await act(async () => { await expect.poll(() => bodies("/api/setup/skip")).toEqual([{ step:"hello" },{step:"chat"}]); });
+  expect(calls("/api/subscribe")).toHaveLength(0);
+});
+
+it("a short morning can start with one press and no typed homework", async () => {
+  view = { ...view, shortStart:true, steps:[{ id:"chat",note:"brief",done:true }], nothingCanAnswer:true, connectedJobApps:[] };
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  await act(async () => root.render(createElement(FirstRunDoItCard, { bot:chief as never, settled:false })));
+  await act(async () => host.querySelector("button")!.click());
+  expect(find("Sign in with Flux Router")).toBeDefined();
+  expect(bodies("/api/bots/chief/messages")).toEqual([]);
+});
+
+it("offline text and the selected job survive a remount without sending anything", async () => {
+  online(false);
+  view = { ...view, shortStart:true, steps:[{ id:"chat", note:"notes", done:true }], nothingCanAnswer:false, connectedJobApps:[] };
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  const show = () => act(async () => root.render(createElement(FirstRunDoItCard, { bot:chief as never, settled:false })));
+  await show();
+  const words = "  Call tomorrow\nReview slides\nCall tomorrow  ";
+  await act(async () => {
+    const input = host.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(input,words);
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  await act(async () => host.querySelector("button")!.click());
+  expect(host.querySelector("textarea")?.value).toBe(words);
+  await act(async () => root.render(null));
+  await show();
+  expect(host.querySelector("textarea")?.value).toBe(words);
+  expect(bodies("/api/bots/chief/messages")).toEqual([]);
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("keeps an unsubmitted offline edit for its owner only and forgets it with the thread", async () => {
+  const { setDraftSubject, persistPendingDrafts, forgetDeletedDrafts } = await import("@/lib/drafts");
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  onTestFinished(() => setDraftSubject());
+  online(false);
+  view = { ...view, shortStart:true, steps:[{ id:"chat", note:"notes", done:true }], nothingCanAnswer:true, connectedJobApps:[] };
+  forgetSetupView();
+  await readSetupView(true);
+  root = createRoot(host);
+  const show = async (owner:string) => {
+    await act(async () => root.render(null));
+    setDraftSubject(owner);
+    await act(async () => root.render(createElement(FirstRunDoItCard,{bot:chief as never,settled:false})));
+    return host.querySelector("textarea")!;
+  };
+  const input = await show("first");
+  expect(input).toBeTruthy();
+  const words = "  Agenda\nNext steps  ";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(input,words);
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  await persistPendingDrafts();
+  expect((await show("second")).value).toBe("");
+  expect((await show("first")).value).toBe(words);
+  await forgetDeletedDrafts({threadId:chief.threadId});
+  expect((await show("first")).value).toBe("");
+  expect(calls("/api/setup/job").filter(([,init]) => init?.body)).toEqual([]);
+  expect(start).not.toHaveBeenCalled();
+});
+
+async function editField(input: HTMLTextAreaElement | HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("keeps an erased note erased across remounts", async () => {
+  const { setDraftSubject, persistPendingDrafts } = await import("@/lib/drafts");
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  setDraftSubject("note-owner");
+  onTestFinished(() => setDraftSubject());
+  view = { ...view, shortStart:true,nothingCanAnswer:true,connectedJobApps:[],steps:[{ id:"chat",note:"notes",done:true }] };
+  const old = mocks.api.getMockImplementation()!;
+  let draft:any;
+  mocks.api.mockImplementation(async (path:string,init?:RequestInit) => {
+    if (path !== "/api/setup/job") return old(path,init);
+    if (init?.body && JSON.parse(String(init.body)).action==="keep") draft = {...JSON.parse(String(init.body)),id:"saved"};
+    return {draft};
+  });
+  forgetSetupView();
+  await readSetupView(true);
+  root = createRoot(host);
+  const show = async () => {
+    await act(async () => root.render(createElement(FirstRunDoItCard,{bot:chief as never,settled:false})));
+    return host.querySelector("textarea")!;
+  };
+  await editField(await show(),"Private notes");
+  await act(async () => host.querySelector("button")!.click());
+  await press("Back");
+  const input = host.querySelector("textarea")!;
+  expect(input.value).toBe("Private notes");
+  await editField(input,"");
+  await persistPendingDrafts();
+  await act(async () => root.render(null));
+  expect((await show()).value).toBe("");
+});
+
+it("a failed business install shows the refusal and the way back", async () => {
+  view = { ...view,...cached,steps:[{id:"chat",note:"business",done:true}] };
+  const old = mocks.api.getMockImplementation()!;
+  mocks.api.mockImplementation(async (path:string,init?:RequestInit) => {
+    if (path === "/api/starter-profiles") throw new Error("Crew unavailable");
+    return old(path,init);
+  });
+  forgetSetupView();
+  await readSetupView(true);
+  const { FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(createElement(FirstRunDoItCard,{bot:chief as never,settled:false})));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2300); });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Crew unavailable");
+    await press("Take something else off my plate");
+    expect(bodies("/api/setup/reopen")).toContainEqual({step:"chat"});
+    expect(bodies("/api/setup/answer")).toEqual([]);
+  } finally { vi.useRealTimers(); }
 });
 
 async function openReport(variant: "found" | "bare" | "signed-out" | "notify" | "hire") {
@@ -573,4 +797,205 @@ it.each([true, false])("A13 first start offers only a found folder (%s) and leav
   }
   expect(bodies("/api/claude-code-import")).toEqual([{ checkFolder: true }]);
   expect(calls("/api/config")).toHaveLength(0);
+});
+
+
+it("discovery names the selected chat engine over the bot's Flux default", async () => {
+  const { EmberDiscovery } = await import("./EmberDiscovery");
+  const reading = { ...view, agents:ENGINE, chiefUsesFlux:true, fluxReady:true };
+  root = createRoot(host);
+  await act(async () => root.render(createElement(EmberDiscovery, {
+    view:reading as never, name:"", bot:{ ...chief, modelSelection:{instanceId:"claude",model:"default"} } as never, paid:vi.fn(),
+  })));
+  expect(host.querySelector(".ember-ai")?.textContent).toBe("Claude");
+  expect(text()).toContain("I found Claude on this computer.");
+});
+
+it("discovery shows the Flux Router wordmark when the chat uses its account", async () => {
+  const { EmberDiscovery } = await import("./EmberDiscovery");
+  root = createRoot(host);
+  await act(async () => root.render(createElement(EmberDiscovery, {
+    view:{ ...view, fluxReady:true } as never, name:"",
+    bot:{ ...chief, modelSelection:{instanceId:"fuigo",model:"default",connectionId:"legacy-flux"} } as never, paid:vi.fn(),
+  })));
+  const brand = host.querySelector<HTMLImageElement>('.ember-ai img[alt="Flux Router"]');
+  expect(brand?.getAttribute("src")).toBeTruthy();
+});
+
+it("the welcome uses a late hello answer and never the account name", async () => {
+  const { installDOMHarness } = await import("../testing/dom-harness");
+  onTestFinished(installDOMHarness());
+  const { default: EmberStart } = await import("./EmberStart");
+  root = createRoot(host);
+  const show = (welcome:boolean) => act(async () => root.render(createElement(EmberStart, {
+    view:{...view, next:welcome ? null : "chat", steps:welcome ? [{id:"hello", note:"Mika"}] : []} as never,
+    bot:chief as never, welcome,
+  })));
+  await show(false);
+  expect(text()).not.toContain("Alex");
+  await press("Something else");
+  await show(true);
+  expect(text()).toContain("Welcome, Mika. I'm Ember.");
+});
+
+it("Enter remains available while the language change is saving", async () => {
+  const { installDOMHarness } = await import("../testing/dom-harness");
+  onTestFinished(installDOMHarness());
+  const { default: EmberStart } = await import("./EmberStart");
+  root = createRoot(host);
+  await act(async () => root.render(createElement(EmberStart, {
+    view:{...view,next:"chat"} as never, bot:chief as never, welcome:false,
+  })));
+  const input = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(input,"Keep my words");
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  expect(input.value).toBe("Keep my words");
+  const select = host.querySelector("select")!;
+  mocks.api.mockImplementation((path:string) => path === "/api/config" ? new Promise(() => {}) : Promise.reject(new Error("offline")));
+  await act(async () => {
+    select.value="de";
+    select.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  expect(calls("/api/config")).toHaveLength(1);
+  await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})); });
+  expect({words:input.value,alert:!!host.querySelector('[role="alert"]')}).toEqual({words:"Keep my words",alert:true});
+});
+
+it.each([
+  { name: "WebKit candidate confirmation", key: { keyCode: 229, isComposing: false }, sendByClick: false },
+  { name: "active composition", key: { keyCode: 13, isComposing: true }, sendByClick: false },
+  { name: "Shift+Enter", key: { keyCode: 13, shiftKey: true }, sendByClick: true },
+])("Ember keeps the first draft through $name until Send", async ({ key, sendByClick }) => {
+  const { installDOMHarness } = await import("../testing/dom-harness");
+  onTestFinished(installDOMHarness());
+  const { default: EmberStart } = await import("./EmberStart");
+  const { useStartConnection } = await import("@/lib/start-connect");
+  const { word } = await import("@/lib/ember-start");
+  let pending: ReturnType<typeof useStartConnection>;
+  function ObserveHandoff() {
+    pending = useStartConnection(chief.id, chief.threadId, true);
+    return null;
+  }
+  root = createRoot(host);
+  await act(async () => root.render(createElement("div", null,
+    createElement(EmberStart, { view: { ...view, ...cached, next: "chat" } as never, bot: chief as never, welcome: false }),
+    createElement(ObserveHandoff),
+  )));
+
+  const input = host.querySelector("textarea")!;
+  const enter = async (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+    await act(async () => { input.dispatchEvent(event); });
+    return event;
+  };
+  await enter({ keyCode: 13 });
+  expect(calls("/api/setup/skip")).toHaveLength(0);
+  const draft = "明日の予定";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, draft);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(pending).toBeUndefined();
+  const candidate = await enter(key);
+  expect({ setupAdvances: calls("/api/setup/skip").length, handedOff: pending?.text }).toEqual({ setupAdvances: 0, handedOff: undefined });
+  expect(candidate.defaultPrevented).toBe(false);
+  expect(input.value).toBe(draft);
+
+  if (sendByClick) {
+    await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="${word("send")}"]`)!.click(); });
+  } else {
+    expect((await enter({ keyCode: 13 })).defaultPrevented).toBe(true);
+  }
+  expect(bodies("/api/setup/skip")).toEqual([{ step: "chat" }]);
+  expect(pending).toMatchObject({ text: draft, reason: "ready" });
+});
+
+it("discovery shows a slow engine checking until its answer arrives", async () => {
+  const { EmberDiscovery } = await import("./EmberDiscovery");
+  root = createRoot(host);
+  const show = (checking:boolean) => act(async () => root.render(createElement(EmberDiscovery, {
+    view:{ ...view, ...cached, agents:checking ? [] : cached.agents, pendingAgents:checking ? [pick.instanceId] : [] } as never,
+    name:"", bot:chief as never, paid:vi.fn(),
+  })));
+  await show(true);
+  expect(text()).toContain("Checking the connection");
+  expect(text()).not.toContain("didn't find an AI");
+  await show(false);
+  expect(text()).toContain("Pi");
+  expect(text()).not.toContain("Checking the connection");
+});
+
+it.each(["jobs","connect"])("a still checking engine keeps Flux off the legacy %s screen", async screen => {
+  const { FirstRunJobsCard, FirstRunDoItCard } = await import("./FirstRunJobsCard");
+  view = { ...view, ...cached, steps:[{ id:"chat",note:"notes",done:true }], agents:[],
+    nothingCanAnswer:true, nothingToThinkWith:true, pendingAgents:[pick.instanceId] };
+  forgetSetupView();
+  await readSetupView(true);
+  root = createRoot(host);
+  const props = { bot:chief as never, settled:false };
+  await act(async () => root.render(screen === "jobs" ? createElement(FirstRunJobsCard, props) : createElement(FirstRunDoItCard, props)));
+  expect({checking:text().includes("Checking the connection"), flux:text().includes("Flux Router")}).toEqual({checking:true,flux:false});
+  view = { ...view, ...cached, pendingAgents:[] };
+  await act(async () => { await readSetupView(true); });
+  expect(text()).not.toContain("Checking the connection");
+  expect(host.querySelector(screen === "jobs" ? 'input[type="checkbox"]:enabled' : "textarea:enabled")).toBeTruthy();
+});
+
+// One press sends once. Whatever ends that press ends it for good, however late the engine check answers.
+it.each([
+  ["nothing", {text:"Private words",reason:"ready"}], ["Back", {}], ["leaving", {}], ["other words", {}],
+  ["another AI", {}], ["another AI elsewhere", {}], ["I pay for another AI", {text:"",reason:"paid"}],
+])("a send that waits for a slow engine check: %s in between", async (change, sent) => {
+  const { installDOMHarness } = await import("../testing/dom-harness");
+  onTestFinished(installDOMHarness());
+  const [{ default: EmberStart }, { useStartConnection, endConnection }, { draftKey, setComposerDraftText }, { word }] = await Promise.all([
+    import("./EmberStart"), import("@/lib/start-connect"), import("@/lib/drafts"), import("@/lib/ember-start")]);
+  const row = (id:string, name:string) => ({ instanceId:id, driverKind:"claudeAgent", displayName:name, models:{default:"default",options:[]}, snapshot:{authenticated:true} });
+  mocks.instances = [row("claude","Claude Code"), row("second","Second")];
+  const agents = [{ ...ENGINE[0], driverKind:"claudeAgent" }, { id:"second", name:"Second", installed:true, driverKind:"claudeAgent" }];
+  let job: ReturnType<typeof useStartConnection>;
+  const Sent = () => { job = useStartConnection("chief", "t", true); return null; };
+  const show = (instanceId = "claude", here = true) => act(async () => root.render(createElement("div", null,
+    here && createElement(EmberStart, { view:{...view,agents,next:"chat"} as never, welcome:false,
+      bot:{id:"chief",threadId:"t",name:"Ember",modelSelection:{instanceId,model:"default"}} as never }),
+    createElement(Sent))));
+  root = createRoot(host);
+  await show();
+  const old = mocks.api.getMockImplementation()!;
+  const late: (() => void)[] = [];
+  mocks.api.mockImplementation((path:string, init?:RequestInit) => path === "/api/setup/skip" ? new Promise(done => late.push(() => done({}))) : old(path, init));
+  const write = (text:string) => act(async () => { setComposerDraftText(draftKey("bot:chief:t"), text); });
+  await write("Private words");
+  await act(async () => { host.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true})); });
+  expect(bodies("/api/setup/skip")).toEqual([{step:"chat"}]);
+  let usable = true;
+  if (change === "Back") {
+    await act(async () => { host.querySelector<HTMLButtonElement>(`[aria-label="${word("backB")}"]`)!.click(); });
+    usable = !!host.querySelector(".ember-name input:enabled");
+  }
+  if (change === "leaving") await show("claude", false);
+  if (change === "other words") { await write("Other words"); await write("Private words"); }
+  if (change === "another AI") {
+    await act(async () => { host.querySelector<HTMLButtonElement>(".ember-ai")!.click(); });
+    await press("Second");
+  }
+  if (change === "another AI elsewhere") { await show("second"); await show("claude"); }
+  if (change === "I pay for another AI") await press(change);
+  await act(async () => { for (const answer of late) answer(); await new Promise(done => setTimeout(done, 20)); });
+  const result = job && { text:job.text, reason:job.reason };
+  await act(async () => { if (job) endConnection(job); });
+  expect({ usable, ...result }).toEqual({ usable:true, ...sent });
+});
+
+it.each([["question",""],["widget","w"]])("a hidden %s with a box in it does not move the tick to another task", async (kind, prefix) => {
+  const { ChatMarkdown } = await import("./ChatMarkdown");
+  const written = `Pick one:\n\n\`\`\`murage-${kind}\n{"title":"- [ ] draft"}\n\`\`\`\n\n$$E[X]$$\n\n- [ ] Bean tacos\n- [ ] Tomato pasta`;
+  const ticked = vi.fn();
+  root = createRoot(host);
+  await act(async () => root.render(createElement(ChatMarkdown, { text:written, questionCards:prefix + "0", onTaskChange:ticked })));
+  expect(text()).not.toContain("draft");
+  await act(async () => { host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]!.click(); });
+  expect(ticked).toHaveBeenCalledExactlyOnceWith(written.indexOf("[ ] Tomato") + 1, true);
 });

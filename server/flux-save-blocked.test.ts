@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // LINUX-NOKEYRING-ENV-KEY: the Flux status says why no key can be saved on a desktop with no unlocked keyring.
-import { readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { stripWorkspaceCredentialEnv } from "./config.ts";
 import { fluxSaveBlocked } from "./flux-connection-apply.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
+import { SHELL_MCP_COMMIT_TOKEN, startDesktopShell, type DesktopShell } from "./testing/desktop-shell.ts";
 
 describe("Flux status on a desktop with no unlocked keyring", () => {
   const desktop = { MURAGE_DESKTOP_PARENT: "1", MURAGE_SECRET_SAVE_REFUSED: "keyring" };
@@ -18,14 +22,29 @@ describe("Flux status on a desktop with no unlocked keyring", () => {
     expect(fluxSaveBlocked(desktop, true, true), "Cloud home").toEqual({});
     for (const value of [undefined, "", "storage", "KEYRING", "sk-flux-FAKE"]) expect(fluxSaveBlocked({ ...desktop, MURAGE_SECRET_SAVE_REFUSED: value }, false, true)).toEqual({});
   });
-  it("is spread into the one status wrapper the Flux routes answer with (source check)", () => {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    expect(source).toMatch(/const fluxSaveBlockedAtBoot = fluxSaveBlocked\(process\.env, Boolean\(cloudHome\), Boolean\(utilityParentPort\)\);/);
-    // every Flux status route answers through the wrapper
-    const routes = source.split("\n").filter(line => /\/api\/flux-connection/.test(line) && /json\(res, 200,/.test(line));
-    expect(routes.length).toBeGreaterThan(0);
-    for (const line of routes) expect(line).toMatch(/fluxConnectionStatus\(/);
-    expect(source).toMatch(/const fluxConnectionStatus = [^\n]*\.\.\.fluxSaveBlockedAtBoot \}\);/);
+  it("answers with the keyring reason when the desktop reads or commits Flux status", async () => {
+    const home = mkdtempSync(join(tmpdir(), "flux-save-blocked-"));
+    let shell: DesktopShell | undefined;
+    try {
+      shell = await startDesktopShell({
+        home, env: { ...desktop, MURAGE_WORKSPACE_SECRETS_VIA: "parent" },
+        parentMessages: [{ type: "murage:launch-secret", name: "MURAGE_WORKSPACE_SECRETS",
+          value: JSON.stringify({ MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: SHELL_MCP_COMMIT_TOKEN }) }],
+      });
+      const { status, body } = await shell.desktop("GET", "/api/flux-connection");
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ configured: false, saveBlocked: "keyring" });
+      const replace = "/api/flux-connection/replace";
+      const begun = await shell.commit("POST", replace, { phase: "begin", input: { action: "disconnect", revision: body.revision } });
+      expect(begun.status).toBe(200);
+      const { lease } = begun.body;
+      const committed = await shell.commit("POST", replace, { phase: "commit", lease });
+      expect(committed.status).toBe(200);
+      expect(committed.body).toMatchObject({ configured: false, saveBlocked: "keyring" });
+      expect((await shell.commit("POST", replace, { phase: "finish", lease })).status).toBe(200);
+    } finally {
+      try { await shell?.stop(); } finally { removeTempDirSync(home); }
+    }
   });
   it("the workspace credential strip drops the offered shell key (helper check; engine builders call this strip)", () => {
     const engine: Record<string, string | undefined> = { PATH: "/bin", MURAGE_FLUX_AMBIENT_KEY: "sk-flux-FAKE_SHELL", MURAGE_SECRET_SAVE_REFUSED: "keyring" };

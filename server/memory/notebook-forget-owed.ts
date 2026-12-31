@@ -14,5 +14,7 @@ export function initializeNotebookForgetOwed(db: DatabaseSync): void { db.exec(N
 /** The start step: a left row holds forgotten words, so it is deleted with its freed pages zeroed. No notebook is read or written. */
 export function dropNotebookForgetOwed(db: DatabaseSync): void {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='notebook_forget_owed'").get()) return;
+  if (db.prepare("SELECT 1 FROM notebook_forget_owed LIMIT 1").get())
+    db.exec("INSERT OR IGNORE INTO transcript_index_state VALUES('notebook_review',0,0,0)");
   db.exec("DELETE FROM notebook_forget_owed");
 }

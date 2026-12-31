@@ -2,7 +2,7 @@
 // Owners: wg-wiring owns driver env; wg-callback owns callback API; wg-int owns integration and S1 credit.
 import { accessSync, constants, existsSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
-import { systemPathPort, canonicalPath } from '../wipe/roots.ts';
+import { systemPathPort, canonicalPath, windowsSystemFolders } from '../wipe/roots.ts';
 import { registeredWipeProjects } from '../wipe/registry.ts';
 import { mountedRoots, refreshMountsForWipe } from '../wipe/mounts.ts';
 import { parse } from '../wipe/invocation.ts';
@@ -78,6 +78,7 @@ export function ownerNoLimitsWipeTurn(turn: SendTurnInput): boolean {
 export function wipeGuardRootPaths(ctx: WipeContext, extra: readonly string[] = [], platform: NodeJS.Platform = process.platform): string[] {
   const system = platform === 'win32'
     ? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(drive => `${drive}:/`).concat([
+      ...windowsSystemFolders(ctx),
       ctx.env?.SystemRoot ?? ctx.env?.SYSTEMROOT ?? 'C:/Windows',
       ctx.env?.ProgramFiles ?? 'C:/Program Files', ctx.env?.['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)',
       ctx.env?.ProgramData ?? 'C:/ProgramData',

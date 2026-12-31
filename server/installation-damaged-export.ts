@@ -9,7 +9,7 @@ import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { portableArchivePath, type ArchiveLimits } from "./installation-archive.ts";
 import { InstallationSnapshotError, withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { classifyDataDirEntry, DATA_DIR_RECORDS } from "./data-dir-inventory.ts";
-import { rebuildableFolder } from "./installation-state-snapshot.ts";
+import { rebuildableFolder } from "./backup-workspace.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { claimCopyScratch, removeCopy, SettleCopySpaceError, settleFtsCopy, sweepStaleCopyScratch } from "./settle-copy.ts";
 

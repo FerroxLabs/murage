@@ -46,7 +46,7 @@ export interface GroupOptions {
 /** A notice the transcripts render as their own row: a stop, a folder-trust notice, a turn that ran without its browser or with
  * only some of its images, a routine marker, a call the engine never ran, a reply without remembered context. Never a step. */
 function isQuietNote(name: string, message: Message): boolean {
-  if (routineRunMarker(message) || message.folderPrompt || message.tool?.notRun) return true;
+  if (routineRunMarker(message) || message.folderPrompt || message.tool?.notRun || staleWrite(message.tool)) return true;
   if (message.memoryNote === "without-memory" || message.memoryNote === "resend") return true;
   if (hostStoppedReason(name) || name === TURN_STOPPED_NOTE || isStoppedMidDesktopAction(name)) return true;
   return Boolean(folderTrustNotice(name)) || Boolean(browserUnavailableReason(name)) || Boolean(readBrowserNote(message)) || imagesLeftOutCount(name) !== undefined || Boolean(imagesNotSent(name));
@@ -69,6 +69,10 @@ export function isStep(message: Message): boolean {
   if (message.delegationWait || message.delegationHeld || message.routineRunAgain) return false;
   if (Array.isArray(tool.steps) || tool.imageRecord || tool.handoff || tool.continuation || tool.notice || tool.busy || hasDoneWhenLine(tool.doneWhen)) return false;
   return !tool.name.startsWith("error:") && !HOST_LINE.test(tool.name) && !isQuietNote(tool.name, message);
+}
+
+export function staleWrite(tool: Message["tool"]): boolean {
+  return tool?.ok === false && !!tool.errorDetails?.trimEnd().endsWith(" changed since you last read or wrote it. Read it again before overwriting it.");
 }
 
 export const NOTE_MAX = 160;

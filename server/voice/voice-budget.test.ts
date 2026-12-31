@@ -1,3 +1,4 @@
+import { creditAnswers } from "../testing/flux-credit-answers.ts";
 import { beforeEach, expect, it, vi } from "vitest";
 import { warmVoiceHost, type VoiceHostEvent, type VoiceHostState } from "./voice-host.ts";
 import { runVoiceBrief, runVoiceHostTurn } from "../testing/protected-host.ts";
@@ -14,6 +15,15 @@ const text = { choices: [{ delta: { content: "Let me check. " } }] };
 const tool = { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "quick_lookup", arguments: '{"query":"weather"}' } }] } }] };
 const shapes = [{ error: { code: "budget_exceeded", message: "spent" } }, { error: "key_budget_reached", message: "spent" }, { error: "Payment required", code: "key_budget_reached" }];
 beforeEach(resetUnavailable);
+for (const lookupTurn of [true, false]) it.each(creditAnswers)(`Flux credit voice host lookup=${lookupTurn} $name`, async ({ chat, reason }) => {
+  const fetchImpl = vi.fn(async () => Response.json(chat, { status: 402 }));
+  if (lookupTurn) fetchImpl.mockResolvedValueOnce(sse(tool));
+  const events = await collect(runVoiceHostTurn({ ...options, fetchImpl }));
+  expect(events.at(-1)).toMatchObject({ type: "error", reason: reason === "credit" ? "budget" : reason });
+  expect(isBudgetReached(host)).toBe(reason === "credit");
+  expect(fetchImpl).toHaveBeenCalledTimes(lookupTurn ? 2 : 1);
+});
+
 for (const shape of shapes) {
   it(`stops HTTP 402 and memoizes ${JSON.stringify(shape)}`, async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify(shape), { status: 402 }));
@@ -147,4 +157,20 @@ it("a concurrent warm-up refusal prevents the host first-token retry", async () 
     expect(await pending).toContainEqual(expect.objectContaining({ reason: "budget" }));
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
+});
+
+it("Flux credit header survives warm-up and brief", async () => {
+  const fetchImpl = vi.fn(async () => new Response(null, { status: 402, headers: { "X-Flux-Hold-Reason": "credit_unresolved" } }));
+  await warmVoiceHost(host, fetchImpl);
+  expect(isBudgetReached(host)).toBe(false);
+  expect(await collect(runVoiceBrief({ host, state, answer: "answer", fetchImpl }))).toMatchObject([{ type: "error", reason: "unresolved" }]);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+it("Flux credit stream stops before a paid tool", async () => {
+  const fetchImpl = vi.fn(async () => sse(tool, { error: { status: 402, code: "credit_unresolved" } }, tool));
+  const events = await collect(runVoiceHostTurn({ ...options, fetchImpl }));
+  expect(events.at(-1)).toMatchObject({ type: "error", reason: "unresolved" });
+  expect(isBudgetReached(host)).toBe(false);
+  expect(fetchImpl).toHaveBeenCalledOnce();
 });

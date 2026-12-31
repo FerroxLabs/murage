@@ -130,10 +130,15 @@ describe("one answer path, after first paint", () => {
   });
   it("the Inbox and Today read a waiting card through ONE helper", () => {
     const request = read("../InboxRequest.tsx");
+    const transcript = read("../../lib/request-card.ts");
     expect(request).toContain("export async function readRequestCard(");
-    expect(request.match(/\/messages\?around=\$\{/g)).toHaveLength(1);
+    expect(request).toContain("await requestCardNow(link, signal)");
+    expect(transcript.match(/\/messages\?around=\$\{/g)).toHaveLength(1);
     const inbox = read("../Inbox.tsx");
+    const today = read("./TodayQuickAnswer.tsx");
     expect(inbox).toContain("readRequestCard(item.link, controller.signal)");
-    expect(inbox).not.toContain("/messages?around=");
+    expect(today).toContain("readRequestCard({ threadId, messageId }, controller.signal)");
+    for (const caller of [inbox, today]) expect(caller).not.toContain("/messages?around=");
+    expect(request).not.toMatch(/\/messages\?around=\$\{/);
   });
 });

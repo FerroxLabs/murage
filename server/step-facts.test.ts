@@ -86,6 +86,24 @@ const complete = (rows: StepRows, end: never) => {
 };
 
 describe("what a step's end changes", () => {
+  it("only a uniquely identified call can keep the argument refusal", () => {
+    const rows = new StepRows();
+    const tool = "phone_timer_set";
+    const start = (id: string) => rows.started(startOf(id, { title: "mcp__phoneJobs__" + tool }));
+    start("first");
+    rows.invalidArguments({ ...OF, turnId: "other" }, tool);
+    rows.invalidArguments(OF, "phone_alarm_set");
+    expect(rows.completed(endOf("first", false))).not.toHaveProperty("invalidArgs");
+    start("second");
+    rows.invalidArguments(OF, tool);
+    expect(rows.completed(endOf("first", false))).not.toHaveProperty("invalidArgs");
+    rows.written(endOf("first", false));
+    rows.invalidArguments(OF, tool);
+    const second = rows.completed(endOf("second", false));
+    expect(cleanStep(second)).toMatchObject({ ended: "failed", invalidArgs: true });
+    expect(cleanStep({ ...second, invalidArgs: "true" })).not.toHaveProperty("invalidArgs");
+    expect(rows.completed(endOf("second", true))).not.toHaveProperty("invalidArgs");
+  });
   it("whatever its call names and its result says, the row has its kind, its time and its ending", () => {
     const rows = new StepRows(), endedAt = Date.parse("2026-12-25T10:00:00.000Z");
     const step = (id: string, start: Record<string, unknown>, end: Record<string, unknown> = {}) => { rows.started(startOf(id, start)); return complete(rows, endOf(id, true, end)); };

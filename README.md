@@ -119,6 +119,7 @@ Combined with managed memory, this gives the team an evolving working playbook: 
 - **Recall useful context.** Search by keywords and, after the optional local-model download on supported platforms, by meaning. Bounded context keeps a growing history from becoming one ever-larger prompt.
 - **Keep audiences separate.** Bot, conversation, channel, team and project scopes determine what can be recalled. Private notes do not automatically become shared team knowledge.
 - **See where a memory came from.** Inspect source excerpts and versions. Review candidates, correct a record, or pin an important constraint.
+- **Save once.** At Full access or No limits, if your bot saves the same text again during one reply in your own chat, it can reuse the active memory. A tool question closes when its turn ends.
 - **Share deliberately.** Approve knowledge for a different audience instead of silently pooling everything every agent knows.
 - **Forget and recover.** Forgetting excludes affected material from future recall. Authoritative memory is included in installation backups; derived indexes can be rebuilt.
 - **Bring existing notes forward.** Preview and import existing notebooks or team briefs while preserving the original files.

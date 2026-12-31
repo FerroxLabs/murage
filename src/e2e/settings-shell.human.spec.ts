@@ -1,6 +1,5 @@
 // SETTINGS-SHELL-CONTRACT-1019 (slice B, the shell): the real SettingsModal on the real store with seven bots.
-// What a person sees: Simple by default with eleven pages, five bot rows and Browse bots, the one Advanced mode
-// switch on General's first card, the breadcrumb with its one Copy link, and the same shell on a phone-width window.
+// What a person sees: Simple by default with every page, five bot rows and Browse bots, the mode bar under each title, the breadcrumb with its one Copy link, and the same shell on a phone-width window.
 import { test, expect, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import { fileURLToPath } from "node:url";
@@ -10,6 +9,7 @@ import { join } from "node:path";
 import tailwindcss from "./scoped-tailwind";
 import { freePortBlock } from "../../server/testing/ports";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
+import { SECTION_PAGES } from "../lib/settings-pages";
 
 let server: ViteDevServer;
 let origin: string;
@@ -45,6 +45,7 @@ test.beforeAll(async () => {
           import React from 'react';
           import { createRoot } from 'react-dom/client';
           import { StoreProvider, useStore } from '/src/state/store.tsx';
+          import { LazyOverlay } from '/src/components/LazyOverlay.tsx';
           import { SettingsModal } from '/src/components/SettingsModal.tsx';
           import { BotSettingsDialog } from '/src/components/BotSettingsDialog.tsx';
           import '/src/styles.css';
@@ -54,7 +55,7 @@ test.beforeAll(async () => {
             if (!state.bots.length) return React.createElement('output', {}, 'loading');
             // The app mounts the bot opener when a bot's page is asked for (App.tsx), and the app window otherwise.
             const settingsBot = state.settingsOpen ? state.bots.find((each) => each.id === state.settingsBotId) : undefined;
-            return React.createElement(React.Fragment, {}, React.createElement('output', {}, 'ready'), settingsBot ? React.createElement(BotSettingsDialog, { key: settingsBot.id, bot: settingsBot }) : React.createElement(SettingsModal));
+            return React.createElement(React.Fragment, {}, React.createElement('output', {}, 'ready'), React.createElement(LazyOverlay, { name: 'settings', kind: 'window', covers: 'always', onDismiss: () => {}, onRetry: () => {} }, settingsBot ? React.createElement(BotSettingsDialog, { key: settingsBot.id, bot: settingsBot }) : React.createElement(SettingsModal)));
           }
           createRoot(document.getElementById('root')).render(React.createElement(StoreProvider, {}, React.createElement(Probe)));
         `;
@@ -90,6 +91,12 @@ async function mount(page: Page, mode?: "simple" | "advanced") {
     if (path === "/api/routines") return json({ routines: [], runs: [] });
     if (path === "/api/webhooks") return json({ webhooks: [], attempts: [] });
     if (path === "/api/provider-connections") return json({ connections: [] });
+    if (path === "/api/memory/status") return json({
+      mode: "active", policyRevision: 1, deletionEpoch: 0, configuration: { excludedThreadIds: [], extractorInstanceId: null },
+      scopes: [], extractors: [], backlog: { pending: 0, leased: 0, deferred: 0, failed: 0 }, records: { active: 0, candidate: 0, archived: 0 },
+      model: { state: "ready", bytesDownloaded: 0, totalBytes: 0 }, deletion: { pending: 0 }, semantic: { state: "ready", done: 0, total: 0 },
+    });
+    if (path === "/api/memory/action") return json({ events: [], nextCursor: null, notes: [], waiting: [], records: [], subjects: [], total: 0, later: 0, links: [], items: [], bindings: [], shares: [] });
     if (path === "/api/about-me") return json({ text: "", saved: false, chars: 0, maxChars: 4000, suggestion: "" });
     return json({});
   });
@@ -102,58 +109,59 @@ const nav = (page: Page) => dialog(page).getByRole("navigation", { name: "Settin
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 const labels = (scope: ReturnType<Page["locator"]>) => scope.getByRole("button").allInnerTexts();
 
-test("Simple is the start: bot rows and Browse bots, the mode card first on General", async ({ page }) => {
+test("Simple is the start: bot rows and Browse bots, the header switch beside Search", async ({ page }) => {
   await mount(page);
   await expect(dialog(page)).toBeVisible();
   const groups = nav(page).getByRole("group");
-  // 1.0.26 H17 (Sean 11-20 decision 5): the five approved headings in the v10 rail order, Overview on its own (no heading),
-  // each bot's rows under Bots even though Simple hides the Bots pages.
-  await expect(groups).toHaveCount(6);
+  // R5 order A, with Overview on its own and the bot rows after the Bots pages.
+  await expect(groups).toHaveCount(7);
   expect(await labels(nav(page).getByRole("group", { name: "Settings" }))).toEqual(["Overview"]);
-  expect(await labels(nav(page).getByRole("group", { name: "Keys & engines" }))).toEqual(["Models & engines", "Usage"]);
-  expect(await labels(nav(page).getByRole("group", { name: "Tools & access" }))).toEqual(["Connected apps", "Computer & browser"]);
-  expect(await labels(nav(page).getByRole("group", { name: "Phone & messaging" }))).toEqual(["Messaging apps", "Phone and other devices"]);
-  expect(await labels(nav(page).getByRole("group", { name: "This app" }))).toEqual(["General", "Backups", "About & help"]);
+  expect(await labels(nav(page).getByRole("group", { name: "AI", exact: true }))).toEqual(["Flux Router", "AI subscriptions", "Usage and cost", "Who pays", "API keys", "Engines", "Local models"]);
+  expect(await labels(nav(page).getByRole("group", { name: "What bots can use" }))).toEqual(["Connected apps", "Skills", "Browser", "Computer", "Web and built-in tools", "MCP servers"]);
+  expect(await labels(nav(page).getByRole("group", { name: "Reach your bots" }))).toEqual(["Your phone", "Your other computers", "Messaging apps", "Voice and calls"]);
+  expect(await labels(nav(page).getByRole("group", { name: "This app" }))).toEqual(["General", "Backups and storage", "About and updates"]);
+  expect(await labels(nav(page).getByRole("group", { name: "Help", exact: true }))).toEqual(["Health and repair"]);
   await expect(nav(page).getByRole("group", { name: "Bots" }).locator("[data-settings-bot]")).toHaveCount(5);
   await expect(nav(page).locator("[data-settings-bot]")).toHaveCount(5);
   await expect(nav(page).locator("[data-settings-bot]").first()).toContainText("Nova");
   await expect(nav(page).getByRole("button", { name: "Browse bots (7)", exact: true })).toBeVisible();
-  await expect(nav(page).locator("[data-set-in-advanced]")).toBeVisible();
-  // General: the mode card is the first card, Off
-  const mode = dialog(page).getByRole("switch", { name: "Advanced mode" });
+  await expect(nav(page).locator("[data-set-in-advanced], [data-settings-mode-footer]")).toHaveCount(0);
+  const mode = dialog(page).getByRole("switch", { name: "Advanced settings", exact: true });
   await expect(mode).toHaveAttribute("aria-checked", "false");
-  const first = await dialog(page).locator("[data-settings-page-body] > div").first().getAttribute("id");
-  expect(first).toBe("advanced-mode-heading");
-  await expect(dialog(page).getByText("Nothing is deleted either way.")).toBeVisible();
+  await expect(dialog(page).locator("[data-settings-page-body] #advanced-mode-heading")).toHaveCount(0);
+  await expect(dialog(page).locator("header #settings-search")).toBeVisible();
+  await expect(dialog(page).locator("#language-heading")).toBeVisible();
+  await expect(dialog(page).locator("#bring-your-ai-heading")).toHaveCount(0);
   await shot(page, "simple-general-1280x800");
 });
 
-test("the mode switch shows all 17 sidebar pages and the footer line brings a person back to it", async ({ page }) => {
+test("the mode switch keeps every sidebar page and stays in the header across navigation", async ({ page }) => {
   await mount(page);
-  await dialog(page).getByRole("switch", { name: "Advanced mode" }).click();
-  await expect(nav(page).getByRole("group")).toHaveCount(6);
+  await dialog(page).locator('#advanced-mode-heading').click();
+  await expect(nav(page).getByRole("group")).toHaveCount(7);
   const pages = nav(page).locator("[data-settings-section]:not([data-settings-section='browseBots'])");
-  await expect(pages).toHaveCount(17);
-  await expect(nav(page).getByRole("button", { name: "Calls", exact: true })).toBeVisible();
-  await expect(nav(page).locator("[data-settings-mode-footer]")).toContainText("Advanced mode is on");
-  await nav(page).getByRole("button", { name: "Usage", exact: true }).click();
-  await nav(page).locator("[data-settings-mode-footer]").click();
-  await expect(dialog(page).getByRole("switch", { name: "Advanced mode" })).toHaveAttribute("aria-checked", "true");
+  await expect(pages).toHaveCount(SECTION_PAGES.length);
+  await expect(nav(page).getByRole("button", { name: "Voice and calls", exact: true })).toBeVisible();
+  await expect(nav(page).locator("[data-settings-mode-footer]")).toHaveCount(0);
+  await nav(page).getByRole("button", { name: "Usage and cost", exact: true }).click();
+  await expect(dialog(page).locator("header #advanced-mode-heading")).toBeInViewport();
+  await expect(dialog(page).locator('#advanced-mode-heading')).toHaveAttribute("aria-checked", "true");
   await shot(page, "adv-general-1280x800");
-  await dialog(page).getByRole("switch", { name: "Advanced mode" }).click();
-  await expect(pages).toHaveCount(11);
-  // H17 (board :19832) puts the bot defaults page under Bots in the v10 rail.
-  await expect(nav(page).getByRole("group", { name: "Bots" }).getByRole("button", { name: "How every bot behaves", exact: true })).toBeVisible();
-  await expect(nav(page).getByRole("group")).toHaveCount(6);
+  await dialog(page).locator('#advanced-mode-heading').click();
+  await expect(pages).toHaveCount(SECTION_PAGES.length);
+  await expect(nav(page).getByRole("group", { name: "Bots" }).getByRole("button", { name: "Rules for every bot", exact: true })).toBeVisible();
+  await expect(nav(page).getByRole("group")).toHaveCount(7);
 });
 
-test("a link to a page Simple does not list turns Advanced on and lands there", async ({ page }) => {
+test("a Memory link keeps Simple and lands on the page", async ({ page }) => {
   await mount(page);
-  await expect(nav(page).getByRole("button", { name: "Memory", exact: true })).toHaveCount(0);
+  await expect(nav(page).getByRole("button", { name: "Memory", exact: true })).toBeVisible();
   await page.evaluate(() => (window as unknown as { __settings: { open: (s: string) => void } }).__settings.open("memory"));
   await expect(nav(page).getByRole("button", { name: "Memory", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(nav(page).getByRole("group")).toHaveCount(6);
-  await shot(page, "adv-memory-1280x800");
+  await expect(nav(page).getByRole("group")).toHaveCount(7);
+  await expect(dialog(page).locator('#advanced-mode-heading')).toHaveAttribute("aria-checked", "false");
+  await expect(dialog(page).locator("#memory-heading")).toBeVisible();
+  await shot(page, "simple-memory-1280x800");
 });
 
 test("Browse bots lists every bot, filters, and opens one", async ({ page }) => {
@@ -202,7 +210,7 @@ test("a phone-width window keeps the shell: a strip of pages, nothing wider than
   const select = nav(page).getByRole("combobox", { name: "Settings page", exact: true });
   await expect(select).toHaveValue("general");
   expect((await select.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  await expect(nav(page).locator("#settings-search")).toBeInViewport();
+  await expect(dialog(page).locator("header #settings-search")).toBeInViewport();
   await expect(nav(page).getByRole("button", { name: "General", exact: true })).toBeHidden();
   await shot(page, "simple-general-390x844");
 });

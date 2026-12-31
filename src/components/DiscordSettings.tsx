@@ -182,7 +182,7 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   const manageLabel = status && (status.configured || status.botConfigured) ? "Manage" : "Set up Discord";
   return <section aria-labelledby="discord-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="discord-settings-name"className="text-[15px] font-semibold text-ink">Discord</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? "Message your Chief from a Discord direct message." : "Message your Chief from one approved Discord direct message. Keep Murage running to receive messages; messages missed while it is stopped may not be recovered. Long replies are previews with the full result in Murage. Approvals stay in Murage."}</p>
+    {!piped && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Message your Chief from one approved Discord direct message. Keep Murage running to receive messages; messages missed while it is stopped may not be recovered. Long replies are previews with the full result in Murage. Approvals stay in Murage.</p>}
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{discordHealth(status, expired)}</p>
     <InAdvanced slot="discord-setup"><div className="rounded-xl bg-card p-4 text-[12px] text-ink-secondary">
       <h4 className="text-[13px] font-medium text-ink">Private Discord app setup</h4>

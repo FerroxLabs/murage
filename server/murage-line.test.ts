@@ -13,6 +13,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isEngineOutput } from "./message-db.ts";
+import { DAY_WATCH_NAME, DAY_WATCH_NOTICE } from "./day-watch.ts";
+import { DAY_WATCH_KEEP } from "../shared/day-watch-offer.ts";
 import { murageLine } from "./murage-line.ts";
 import { recoveredSteerLine, sendNoticeLine } from "./send-store.ts";
 import { appendDelegationRow } from "./delegations.ts";
@@ -47,6 +49,12 @@ function topLevel(text: string): string[] {
     const c = text[i];
     if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; continue; }
     if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+    if (c === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i + 2);
+      if (end < 0) break;
+      i = end;
+      continue;
+    }
     if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) { if (depth === 0) return [...parts, text.slice(from, i)]; depth--; }
     else if (c === "," && depth === 0) { parts.push(text.slice(from, i)); from = i + 1; }
@@ -109,6 +117,9 @@ function murageLines(source: string): { line: number; row: string }[] {
 
 /** Model-text keys whose value is Murage's own fixed words, each read and proven here (by file and the property's first 60 characters). */
 const OWN_WORDS: Record<string, string> = {
+  "index.ts :: text: DAY_WATCH_NOTICE": "day-watch.ts fixed sentence with only the shared brief time",
+  "index.ts :: text: keep ? DAY_WATCH_KEEP : DAY_WATCH_NAME": "two fixed offer sentences",
+  "index.ts :: title: keep ? DAY_WATCH_KEEP : DAY_WATCH_NAME": "two fixed offer sentences",
   "browser-extension-approvals.ts :: held: input.scope === \"site\" ? \"Allow remembers site access ": "the card's fixed note: two literal sentences and a literal suffix",
 };
 
@@ -182,6 +193,9 @@ const MARKED_FORWARDS: Record<string, string> = {
 const ROW_KEY = 100;
 /** Marked rows with a text field whose words Murage composes itself (fixed copy, a bot's or skill's name, a status line): each read and proven. */
 const MURAGE_COPY: Record<string, string> = {
+  "index.ts :: { role: \"bot\", kind: \"text\", text: redactSecretsInText(report), senderSubject: profileSubject, notTu": "publishRecords formats checked sources, separate from the run's engine reply (day-watch-1026-api.test.ts)",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: built.answer, senderSubject: profileSubject, artifactIds: [artifa": "buildMorningBrief assembles the paper and its Files notice outside a chat turn (day-watch-1026-api.test.ts)",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: report, senderSubject, notTurnInput: true }": "the brief answer route reports delivery and draft status without starting a chat turn (day-watch-1026-api.test.ts)",
   "host-computer-consent.ts :: { role: \"bot\", kind: \"options\", card: { title: `Let @${bot.name} use this computer?`, subtitle: `@${": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "handoff-reply.ts :: { role: \"bot\", kind: \"text\", inboundKind: \"action\", text: outboundWords(line), murage: { kind: \"stat": "Murage composes these words (the no-answer status line, a kept status); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: line, setupEcho: echo }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
@@ -211,6 +225,17 @@ const MURAGE_COPY: Record<string, string> = {
 const OPEN_GAPS: Record<string, string> = {};
 
 describe("every row Murage writes in its own voice goes through one rule", () => {
+  it("proves the brief offer and notice contain only fixed words", () => {
+    const rows = murageLines(readFileSync(join(ROOT, "index.ts"), "utf8")).filter(({ row }) => row.includes("DAY_WATCH_"));
+    expect(rows).toHaveLength(2);
+    expect(DAY_WATCH_NAME).toBe("Keep an eye on my day");
+    expect(DAY_WATCH_KEEP).toBe("Shall I keep writing your morning note at 7:00?");
+    expect(DAY_WATCH_NOTICE).toBe("I'll keep an eye on your day with a daily brief at 08:00. To stop it, pause it in Routines.");
+    expect(rows.map(({ row }) => provenMurageLine(row, "index.ts"))).toEqual(["Murage's own words", "Murage's own words"]);
+    expect(provenMurageLine(rows[0]!.row.replace("DAY_WATCH_NOTICE", "message.text"), "index.ts")).toBeUndefined();
+    expect(provenMurageLine(rows[1]!.row.replaceAll("DAY_WATCH_KEEP", "message.text"), "index.ts")).toBeUndefined();
+  });
+
   it("every call that appends a row writes one marked as Murage's or one provably the engine output of the turn it names", () => {
     const unproven: string[] = [];
     const forwarded = new Set<string>();

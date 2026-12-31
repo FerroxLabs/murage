@@ -128,6 +128,19 @@ describe("an engine's files are changed only while that engine is closed", () =>
     expect(run(fx, planned).failed).toEqual([]);
   });
 
+  it("logs the failed Fuigo process enumeration without logging local paths", () => {
+    const fx = buildFixture("fuigo", scratch);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    fake.onProcesses = () => {
+      throw Object.assign(new Error(fx.root), { code: "EACCES" });
+    };
+    const planned = planEngineHistory(job(fx));
+    expect(planned.homeReasons?.[key(fx)]).toBe("engine-unchecked");
+    expect(writes()).toEqual([]);
+    expect(warn.mock.calls.flat().join("\n")).toContain("fuigo engine-unchecked: enumeration (EACCES)");
+    expect(warn.mock.calls.flat().join("\n")).not.toContain(fx.root);
+  });
+
   it("who counts as the engine: its program, its package under node or python, its bundle; not this process, not another user's, not a bystander", () => {
     const node = (script: string) => proc("/usr/local/bin/node", ["/usr/local/bin/node", script]);
     const closed = (engine: string, list: NativeProcess[]) => processState(engine, list, 1);

@@ -96,15 +96,30 @@ describe("Needs you", () => {
     const unsure = await open();
     for (const line of ["The accounts your bots use", "No connected app has", "Murage knows of no newer version"]) expect(unsure.text()).not.toContain(line);
   });
-  it("an account a bot uses, never an archived bot's, and it leads to Models & engines", async () => {
+  it("an account a bot uses, never an archived bot's, and both sign-in links lead to AI subscriptions", async () => {
     signOutGrok();
     const page = await open();
     expect(page.text()).toContain("Needs you · 1");
     expect(page.text()).toContain("Grok needs you to sign in");
     expect(page.text()).toContain("Bear's usual model is Grok.");
     expect(page.text()).not.toContain("Gone");
-    await press("Sign in to Grok");
-    expect(store.sent).toEqual([{ type: "toggleAppSettings", open: true, section: "models" }]);
+    const links = [...page.box.querySelectorAll<HTMLButtonElement>('button[aria-label="Sign in to Grok"]')];
+    expect(links).toHaveLength(2);
+    for (const link of links) await act(async () => link.click());
+    expect(store.sent).toEqual(links.map(() => ({ type: "toggleAppSettings", open: true, section: "subscriptions" })));
+  });
+  it("opens API keys from both actions for a refused named key", async () => {
+    store.state = { ...store.state, bots: [bot("Bear", "grokAgent", { modelSelection: { instanceId: "grokAgent", model: "m", connectionId: "key-1" } })] };
+    store.answers["/api/provider-connections"] = { storage: "encrypted", connections: [{
+      id: "key-1", preset: "openai", label: "Work key", enabled: true, configured: true, keyRejected: true,
+      catalog: { connectionId: "key-1", models: [], stale: false, assurance: "catalog-only" },
+    }] };
+    const page = await open();
+    expect(page.text()).toContain("Key refused. Open API keys to replace it.");
+    const links = [...page.box.querySelectorAll<HTMLButtonElement>('button[aria-label="Open Work key"]')];
+    expect(links).toHaveLength(2);
+    for (const link of links) await act(async () => link.click());
+    expect(store.sent).toEqual(links.map(() => ({ type: "toggleAppSettings", open: true, section: "providers", anchor: "replace-key-1" })));
   });
   it("apps signed out, a phone link that stopped, and an update that is ready", async () => {
     store.reconnect = [{ slug: "gmail", label: "Gmail", accounts: [] }, { slug: "slack", label: "Slack", accounts: [] }];
@@ -115,7 +130,7 @@ describe("Needs you", () => {
     expect(page.text()).toContain("An account of Gmail and Slack is no longer signed in.");
     await press("Show them");
     expect(store.sent.at(-1)).toMatchObject({ section: "connections" });
-    await press("Open Phone");
+    await press("Open Your phone");
     expect(store.sent.at(-1)).toMatchObject({ section: "companion" });
     expect(update.install).not.toHaveBeenCalled();
     await press("Update");

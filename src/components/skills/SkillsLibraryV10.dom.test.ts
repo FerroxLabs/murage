@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // Settings v10 A9-skills: the Skills page over /api/skills/query and /api/skills/bulk.
+import "@/lib/settings-copy";
 import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount } from "../../testing/dom-harness";
-import { SkillsLibraryV10, CLAUDE_CODE_COPY_NOTE } from "./SkillsLibraryV10";
+import { SkillsLibraryV10 } from "./SkillsLibraryV10";
 
 const fixture = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn(), state: { bots: [{ id: "b1", name: "Tess" }, { id: "b2", name: "Dax" }], groups: [], instances: [] } }));
 vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }), useStoreIfAny: () => ({ state: fixture.state, dispatch: fixture.dispatch }) }));
@@ -23,8 +24,8 @@ beforeEach(() => {
     if (url.pathname === "/api/skills") return { yours: [], library: [], builtins: [{}, {}, {}, {}], categories: [], libraryReady: true };
     if (url.pathname === "/api/skills/query") {
       const rid = url.searchParams.get("rid") ?? "";
-      if (url.searchParams.get("show") === "onBots") return { rid, rows: [], yours: [], total: 31, facets, next: null };
       if (url.searchParams.get("q") === "zebra") return { rid, rows: [], yours: [], total: 0, facets: [], next: null, widen: { all: 4 } };
+      if (url.searchParams.get("show") === "onBots") return { rid, rows: [], yours: [], total: 31, facets, next: null };
       const yours = Array.from({ length: 11 }, (_, i) => ({ ...row(900 + i), kind: "collection", ref: `collection:mine-${i}`, name: `mine-${i}` }));
       return { rid, rows: rows.slice(0, 60), yours: url.searchParams.get("show") === "mine" || !url.searchParams.has("q") ? yours : [], total: 2247, facets, next: "cursor" };
     }
@@ -41,22 +42,55 @@ function type(value: string) {
   act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
 }
 
-it("A9: counts the tabs from the index, states the total, says what Claude Code copies do, and opens a row's own sheet", async () => {
+it("A9: counts the tabs from the index, states the total, and opens a row's own sheet", async () => {
   const app = mount(h(SkillsLibraryV10, { advanced: false })); await flush();
+  expect(button("In use")?.getAttribute("aria-pressed")).toBe("true");
+  await click("Look in all skills");
   const text = document.body.textContent ?? "";
   expect(text).toContain("All 2,262");
-  expect(text).toContain("On a bot 31");
-  expect(text).toContain("Yours 11");
+  expect(text).toContain("In use 31");
+  expect(text).toContain("Taught by you");
+  expect(text).toContain("Your bots use 31 of 2,262 skills.");
   expect(text).toContain("2,258 skills · 4 built in");
-  expect(text).toContain(CLAUDE_CODE_COPY_NOTE);
+  expect(document.querySelectorAll('button[aria-label^="Bots with mine-"]')).toHaveLength(11);
   expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
   await click("skill-003");
   expect(document.querySelector('[aria-label="Read skill"]')?.textContent).toBe("library:skill-003");
   app.unmount?.();
 });
 
+it("opens the bots for a skill directly from the Simple search results", async () => {
+  const inner = fixture.api.getMockImplementation()!;
+  fixture.api.mockImplementation(async (path: string) => {
+    const answer = await inner(path);
+    const url = new URL(path, "http://fixture");
+    if (url.searchParams.get("q") !== "Plan") return answer;
+    return { ...answer, rows: [{ ...row(3), usedBy: [{ botId: "b2", botName: "Dax", enabled: true }] }] };
+  });
+  mount(h(SkillsLibraryV10, { advanced: false })); await flush();
+  type("Plan"); await flush();
+  expect(document.body.textContent).toContain("Used by Dax");
+  await click("Bots with skill-003");
+  expect(document.querySelector('[aria-label="Read skill"]')?.textContent).toBe("library:skill-003");
+});
+
+it("shows recordings in Taught by you and filters them without mislabeling imports", async () => {
+  const inner = fixture.api.getMockImplementation()!;
+  fixture.api.mockImplementation((path: string) => path === "/api/skills/taught"
+    ? Promise.resolve({ skills: [{ id: "weekly-summary", name: "Weekly summary", description: "Summarize the week", botNames: ["Dax"], bots: ["b2"] }] })
+    : inner(path));
+  mount(h(SkillsLibraryV10, { advanced: false })); await flush();
+  await click("Taught by you");
+  expect(document.body.textContent).toContain("Weekly summary");
+  expect(document.body.textContent).toContain("Only Dax");
+  expect(document.body.textContent).not.toContain("mine-0");
+  type("plan"); await flush();
+  expect(document.body.textContent).not.toContain("Weekly summary");
+  expect(document.body.textContent).toContain("No taught skills match.");
+});
+
 it("A9: the header box selects exactly the first 60 rows shown and says so", async () => {
-  mount(h(SkillsLibraryV10, { advanced: true })); await flush();
+  mount(h(SkillsLibraryV10, { advanced: true })); await flush(); await click("All");
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label^="Select skill-"], input[aria-label^="Select mine-"]')];
   expect(boxes()).toHaveLength(71);
   await check("Select the first 60 shown");
@@ -77,7 +111,7 @@ it("A9: a bulk result says Saved, Not saved with the recorded reason, and Could 
     if (path === "/api/skills/bulk") { sent = JSON.parse(String(init?.body)); return { op: { opId: sent!.opId, on: true, skills: ["library:skill-001"], target: { botIds: ["b1"] }, pairs } }; }
     return inner(path, init);
   });
-  mount(h(SkillsLibraryV10, { advanced: true })); await flush();
+  mount(h(SkillsLibraryV10, { advanced: true })); await flush(); await click("All");
   await check("Select skill-001");
   await check("Tess");
   await click("Apply to 1 bot");
@@ -125,7 +159,7 @@ it("A9: a lost reply is sent again as the same act (same id, same choices); an o
     }
     return inner(path, init);
   });
-  mount(h(SkillsLibraryV10, { advanced: true })); await flush();
+  mount(h(SkillsLibraryV10, { advanced: true })); await flush(); await click("All");
   await check("Select skill-001"); await check("Tess");
   await click("Apply to 1 bot");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("network lost");
@@ -155,7 +189,7 @@ it("A9: Try again after a failed Undo, and after an Undo that left a pair unknow
     if (undos === 2) return { op: { opId: body.opId, on: false, skills: ["library:skill-001"], target: {}, undoOf: origin, pairs: [pair("unknown")] } };
     return { op: { opId: body.opId, on: false, skills: ["library:skill-001"], target: {}, undoOf: origin, pairs: [pair("off")] } };
   });
-  mount(h(SkillsLibraryV10, { advanced: true })); await flush();
+  mount(h(SkillsLibraryV10, { advanced: true })); await flush(); await click("All");
   await check("Select skill-001"); await check("Tess");
   await click("Apply to 1 bot");
   await click("Undo");

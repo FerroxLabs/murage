@@ -19,7 +19,7 @@ type Read<T> = T | null | undefined;
 
 /** `known`: every read answered. `settled`: and nothing about the accounts the bots use is open.
  *  `on` false asks nothing: a Cloud window, where the accounts are not this window's to read or sign in to. */
-export function useAccounts(on = true): { accounts: SettingsAccount[]; connections: Read<PublicProviderConnection[]>; loading: boolean; known: boolean; settled: boolean } {
+export function useAccounts(on = true): { fluxStatus: Read<FluxConnectionStatus>; setFlux: (status: FluxConnectionStatus) => void; accounts: SettingsAccount[]; connections: Read<PublicProviderConnection[]>; loading: boolean; known: boolean; settled: boolean } {
   const { state } = useStore();
   const credit = creditFromHealth(useEngineHealthAnswer());
   const keyed = useModelsKeyConnections(on ? state.instances : []);
@@ -65,5 +65,5 @@ export function useAccounts(on = true): { accounts: SettingsAccount[]; connectio
     [state.instances, state.bots, connections, flux, servers, credit?.state, credit?.asOf, keyed],
   );
   const known = Boolean(connections && flux && servers);
-  return { accounts, connections, loading: connections === undefined || flux === undefined || servers === undefined, known, settled: known && accountsSettled(accounts, browsableBots(state.bots), connections!) };
+  return { fluxStatus: flux, setFlux, accounts, connections, loading: connections === undefined || flux === undefined || servers === undefined, known, settled: known && accountsSettled(accounts, browsableBots(state.bots), connections!) };
 }

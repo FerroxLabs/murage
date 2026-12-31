@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Settings > General (1.0.19 page 1 of 14; PAGES-A-astra.md). One list of cards, in the locked order; Simple shows the
-// ones SIMPLE_CARDS names, Advanced shows all. Every control is the shipped component, so no key, type or default moves.
+// everyday settings, Advanced shows all. Every control is the shipped component, so no key, type or default moves.
 import { t } from "@/lib/i18n";
 import { cloudCardHidden } from "@/lib/cloud-settings";
 import { homeMeta } from "@/lib/cloud-door";
@@ -22,9 +22,8 @@ import { ScriptAccessSettings } from "../../ScriptAccessSettings";
 import { SkinPicker } from "../../SkinPicker";
 import { StartupSettings } from "../../StartupSettings";
 import { TimeZoneSettings } from "../../TimeZoneSettings";
-import { AdvancedModeCard } from "../AdvancedModeCard";
 import { PageCards } from "../PageCards";
-import { FontRow, LanguageRow, ProfileFields, SendKeyRow, SidebarDensityRow, StarPromptRow } from "../rows/GeneralRows";
+import { FontRow, LanguageRow, ProfileFields, SendKeyRow, SidebarDensityRow, StarPromptRow, TipsRow } from "../rows/GeneralRows";
 import { Card } from "../../SettingsPrimitives";
 import type { ReactNode } from "react";
 import type { Bot } from "@/state/store";
@@ -35,7 +34,6 @@ export function generalCards({ desktop, cloud }: Pick<SettingsPageProps, "deskto
   const on = (anchor: string, node: () => ReactNode) => () => deviceGate(desktop, anchor, node);
   const card = (name: string, anchor: string, render: () => ReactNode, group?: string): SettingsPageCard => ({ id: `general.${name}`, anchor, simple: isSimpleCard(`general.${name}`), render, group });
   return [
-    card("mode", "advanced-mode-heading", () => <AdvancedModeCard />),
     card("profile", "profile-heading", () => (
       <Card title={t("settings.l4.profile.title")} subtitle={desktop === true ? t("settings.l4.profile.noteDesktop") : t("settings.l4.profile.note")}><ProfileFields /></Card>
     ), "general.about-you"),
@@ -49,6 +47,7 @@ export function generalCards({ desktop, cloud }: Pick<SettingsPageProps, "deskto
     card("send-key", "send-key-heading", () => (inNativeShell() ? stub("send-key-heading") : <SendKeyRow />)),
     // A phone has its own push controls; the computer has the desktop ones.
     card("notifications", "notifications-heading", () => (desktop === false ? <PhoneNotifications /> : deviceGate(desktop, "notifications-heading", () => <NotificationSettings />))),
+    card("tips", "tips-heading", () => <Card><TipsRow /></Card>),
     card("startup", "startup-heading", on("startup-heading", () => (cloudCardHidden("startup-heading", cloud) ? stub("startup-heading") : <StartupSettings />))),
     card("bring-your-ai", "bring-your-ai-heading", on("bring-your-ai-heading", () => <div tabIndex={-1} data-setting-control="bring-your-ai-heading" className="outline-none"><BringYourAi /></div>)),
   ];

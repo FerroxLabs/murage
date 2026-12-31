@@ -14,7 +14,8 @@ beforeAll(async()=>{
    const url=String(input);
    if(url==='https://api.anthropic.com/v1/models'){
      if(init?.headers?.['x-api-key']!=='sk-ant-FAKE_HTTP_REFUSAL_ONLY')throw new Error('Unexpected fixture key');
-     return Promise.resolve(new Response(readFileSync(join(process.env.MURAGE_DATA_DIR,'refusal-catalog.json'),'utf8')));
+     const body=readFileSync(join(process.env.MURAGE_DATA_DIR,'refusal-catalog.json'),'utf8');
+     return Promise.resolve(new Response(body,{status:JSON.parse(body).status ?? 200}));
    }
    if(url==='https://api.openai.com/v1/models'){
      if(init?.headers?.authorization!=='Bearer sk-proj-FAKE_HTTP_KEY_ONLY')throw new Error('Unexpected fixture key');
@@ -31,6 +32,13 @@ it("reports missing versus non-chat model metadata on actual sends without chang
  writeFileSync(catalogPath,JSON.stringify({data:[{id:"claude-fixture"}]}));
  const created=await api("POST","/api/provider-connections/mutate",{action:"create",preset:"anthropic",label:"Refusal fixture",key:"sk-ant-FAKE_HTTP_REFUSAL_ONLY"});expect(created.status).toBe(200);
  const connection=created.body.connections.find((row:any)=>row.label==="Refusal fixture");
+ const readRefusal=async()=> (await api("GET","/api/provider-connections")).body.connections
+   .find((row:any)=>row.id===connection.id).keyRejected;
+ for(const [status,refused] of [[403,false],[401,true],[200,false]] as const){
+  writeFileSync(catalogPath,JSON.stringify({status,data:[{id:"claude-fixture"}]}));
+  await api("POST",`/api/provider-connections/${connection.id}/refresh`,{});
+  expect(Boolean(await readRefusal()),String(status)).toBe(refused);
+ }
  for(const [rows,reason] of [[[],"not listed"],[[{id:"claude-fixture",output_modalities:["image"]}],"does not identify"]] as const){
   writeFileSync(catalogPath,JSON.stringify({data:[{id:"claude-fixture"}]}));
   expect((await api("POST",`/api/provider-connections/${connection.id}/refresh`,{})).status).toBe(200);
@@ -38,6 +46,16 @@ it("reports missing versus non-chat model metadata on actual sends without chang
   const made=await api("POST","/api/bots",{name:"Refusal only",modelSelection:selection});expect(made.status,JSON.stringify(made.body)).toBe(201);
   const bot=made.body.bot;
   writeFileSync(catalogPath,JSON.stringify({data:rows}));
+  // A genuinely missing record needs a new revision. A short list on the same revision keeps the saved route.
+  if (!rows.length) {
+   let revision=connection.revision;
+   for (const enabled of [false,true]) {
+    const changed=await api("POST","/api/provider-connections/mutate",{action:"update",id:connection.id,revision,enabled});
+    expect(changed.status).toBe(200);
+    revision=changed.body.connections.find((row:any)=>row.id===connection.id).revision;
+   }
+   expect(revision).not.toBe(connection.revision);
+  }
   expect((await api("POST",`/api/provider-connections/${connection.id}/refresh`,{})).status).toBe(200);
   const sent=await api("POST",`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:"Do not dispatch this fixture"});
   expect(sent.status).toBe(409);expect(sent.body.error).toContain(reason);expect(sent.body.error).not.toContain("FAKE_HTTP_KEY");

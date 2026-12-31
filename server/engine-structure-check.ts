@@ -23,12 +23,16 @@
 //    The options are followed through a const, a spread or an alias of the constructor: options this check cannot read could carry
 //    eval: true and are a violation too.
 //  - the three layers are tracked through the names an import gives them (`import { fsOps as f }`), not only by their own names.
+import { posix } from "node:path";
 import ts from "typescript";
+import { SUPPORT } from "./testing/engine-io-imports.ts";
+import { PINS, sha } from "./testing/wal-guard.ts";
 
-export type Role = "reader" | "loader" | "leaf" | "planner" | "helper" | "executor" | "driver" | "worker" | "offthread";
+export type Role = "support" | "reader" | "loader" | "leaf" | "planner" | "helper" | "executor" | "driver" | "worker" | "offthread";
 
 /** Which role each deletion module plays. */
 export const ENGINE_FILES: Readonly<Record<string, Role>> = {
+  ...Object.fromEntries(Object.keys(SUPPORT).map(name => [name, "support" as const])),
   "engine-fs.ts": "reader",
   "engine-writers.ts": "reader",
   "owned-directory-walk.ts": "leaf",
@@ -58,11 +62,12 @@ const WORLD = /^(?:node:)?(?:fs|fs\/promises|sqlite|zlib|child_process|vm|module
 /** The modules each file may import as a value, and nothing else. Relative names are the deletion modules and the audited
  * single-purpose leaves, which are walked like the rest. */
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  "engine-fs.ts": ["node:child_process", "node:fs", "node:os", "./sqlite-open.ts", "node:zlib", "./engine-exclusion.ts", "./engine-writers.ts", "./engine-plan-core.ts", "./owned-directory-walk.ts", "../shared/stored-root-path.mjs"],
+  "engine-fs.ts": ["node:child_process", "node:fs", "node:os", "./counted-fs.ts", "./sqlite-open.ts", "node:zlib", "./engine-exclusion.ts", "./engine-writers.ts", "./engine-plan-core.ts", "./owned-directory-walk.ts", "../shared/stored-root-path.mjs"],
   // the look at the other programs' open files on macOS, made by a short-lived process; it reads and writes only its own temp folder
   "engine-writers.ts": ["../shared/win-hide-child-process.mjs", "node:child_process", "node:fs", "node:os", "node:path"],
   "owned-directory-walk.ts": ["node:path"],
-  "engine-exclusion.ts": ["node:module", "node:fs", "node:path", "node:url"],
+  "engine-exclusion.ts": ["node:module", "node:fs", "node:path", "node:url", "node:crypto", "node:os", "node:worker_threads",
+    "./windows-code-integrity.ts", "./process-exit.ts", "./meter-copy-cleanup.ts", "./data-dir-lease.ts"],
   "engine-plan-core.ts": ["node:path", "node:crypto"],
   "engine-plan-acp.ts": ["./engine-history-deletion.ts", "./engine-plan-core.ts"],
   "engine-plan-files.ts": ["./engine-keys.ts", "./engine-plan-core.ts"],
@@ -163,6 +168,7 @@ function processEscapes(file: ts.SourceFile, ok: ReadonlySet<string> = PROCESS_O
     if (!ts.isIdentifier(node) || node.text !== "process") return;
     const parent = node.parent;
     if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
+      if (file.fileName === "observe.ts" && parent.name.text === "cpuUsage" && ts.isCallExpression(parent.parent) && parent.parent.expression === parent) return;
       if (!ok.has(parent.name.text)) out.push(`process.${parent.name.text}`);
       return;
     }
@@ -393,8 +399,16 @@ export function evalWorkerViolations(name: string, src: string, allowed: readonl
       && node.importClause.namedBindings.elements.some(item => item.name.text === "windowsHidePrelude" && !item.propertyName));
     if (hasPrelude && ts.isBinaryExpression(first) && first.operatorToken.kind === ts.SyntaxKind.PlusToken
       && ts.isIdentifier(first.left) && first.left.text === "windowsHidePrelude") first = first.right;
-    const text = ts.isStringLiteralLike(first) ? first.text : ts.isIdentifier(first) ? constants.get(first.text) : undefined;
+    let text = ts.isStringLiteralLike(first) ? first.text : ts.isIdentifier(first) ? constants.get(first.text) : undefined;
     if (text === undefined) { out.push(`${name}: starts a worker from a string that cannot be read here`); continue; }
+    // Only the independently pinned native loader may require a verified path and use its own fs namespace.
+    if (name === "wal-maintenance.ts") {
+      const worker = parse("worker.js", text);
+      const loaders = worker.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === "loadNativeMeter");
+      const loader = loaders[0];
+      if (loaders.length === 1 && loader && sha(loader.getText(worker).replace(/\s+/g, "")) === PINS.loadNativeMeter)
+        text = text.slice(0, loader.getStart(worker)) + text.slice(loader.end);
+    }
     for (const module of scriptModules(text)) if (!allowed.includes(module)) out.push(`${name}: its eval worker requires ${module}, which is not on its list (${allowed.join(", ")})`);
     const { escapes } = importsOf(text, "<eval worker>.js");
     for (const escape of escapes) if (escape !== "require") out.push(`${name}: its eval worker uses ${escape}`);
@@ -475,7 +489,14 @@ export function violations(name: string, src: string, role: Role | undefined = E
   if (!role) return [`${name}: not a known engine-history module`];
   const file = parse(name, src);
   const { modules, escapes } = importsOf(src, name);
-  if (role !== "reader") {
+  if (role === "support") {
+    for (const module of modules) if (!SUPPORT[name]?.includes(module)) out.push(`${name}: unapproved support import ${module}`);
+    for (const escape of escapes) {
+      if (escape === "globalThis" && ["counted-fs.ts", "counted-fs-promises.ts", "io-meter.ts", "sentinel/io-child-receipts.ts", "../electron/data-dir-lease.mjs"].includes(name)) continue;
+      if (["sentinel/io-meter.ts", "../electron/windows-native.mjs"].includes(name) && LOADER_ESCAPES.has(escape)) continue;
+      out.push(`${name}: uses ${escape}`);
+    }
+  } else if (role !== "reader") {
     const allowed = new Set(ALLOWED[name] ?? []);
     for (const module of modules) {
       if (allowed.has(module)) continue;
@@ -484,12 +505,25 @@ export function violations(name: string, src: string, role: Role | undefined = E
         : `${name}: imports ${module}, which is not one of the modules it is allowed (${[...allowed].join(", ") || "none"})`);
     }
     for (const escape of escapes) if (!(role === "loader" && LOADER_ESCAPES.has(escape)) && !(role === "leaf" && escape === "import.meta")) out.push(`${name}: uses ${escape}, a way around the single reader`);
-    for (const escape of processEscapes(file, role === "loader" ? PROCESS_LOADER_OK : PROCESS_OK)) out.push(`${name}: uses ${escape}, a way around the single reader`);
+    let checked = file;
+    if (name === "engine-exclusion.ts") {
+      // Only the exact loader functions reviewed by the WAL guard may access the private copy.
+      const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+      const trusted = new Set(["moduleFile", "privateCopy", "loadHandedIoMeter"]);
+      checked = ts.factory.updateSourceFile(file, file.statements.filter(node => {
+        if (!ts.isFunctionDeclaration(node) || !node.name || !trusted.delete(node.name.text)) return true;
+        return sha(printer.printNode(ts.EmitHint.Unspecified, node, file)) !== PINS[node.name.text as keyof typeof PINS];
+      }));
+    }
+    for (const escape of processEscapes(checked, role === "loader" ? PROCESS_LOADER_OK : PROCESS_OK)) out.push(`${name}: uses ${escape}, a way around the single reader`);
     if (role !== "loader") out.push(...layerViolations(name, file));
-    walk(file, (node) => {
+    walk(checked, (node) => {
       // A raw function of the file system or a database named at a call: `readFileSync(...)`, `fs.readFileSync (...)`, `new DatabaseSync(...)`.
       const target = (ts.isCallExpression(node) || ts.isNewExpression(node)) ? node.expression : undefined;
       const called = target && ts.isIdentifier(target) ? target.text : target && ts.isPropertyAccessExpression(target) ? target.name.text : undefined;
+      if (name === "engine-exclusion.ts" && called === "readSync" && ts.isCallExpression(node)
+        && node.getText(file) === "readSync(fd, buf, off, size - off, off)"
+        && (ts.findAncestor(node, ts.isFunctionDeclaration) as ts.FunctionDeclaration | undefined)?.name?.text === "readFd") return;
       if (called && RAW_CALLS.has(called)) out.push(`${name}: calls ${called} directly instead of going through engine-fs.ts`);
     });
   } else {
@@ -535,7 +569,9 @@ export function violations(name: string, src: string, role: Role | undefined = E
 export function graphViolations(sources: Readonly<Record<string, string>>): string[] {
   const out: string[] = [];
   const edges = new Map<string, string[]>();
-  for (const [name, src] of Object.entries(sources)) edges.set(name, importsOf(src, name).modules.filter((module) => module.startsWith("./")).map((module) => module.slice(2)));
+  for (const [name, src] of Object.entries(sources)) edges.set(name, importsOf(src, name).modules
+    .filter(module => module.startsWith(".") && !["../shared/win-hide-child-process.mjs", "../shared/spawned-proxies.mjs"].includes(module))
+    .map(module => posix.join(posix.dirname(name), module)));
   const reach = (from: string): Set<string> => {
     const seen = new Set<string>();
     const stack = [from];
@@ -553,7 +589,9 @@ export function graphViolations(sources: Readonly<Record<string, string>>): stri
     if (!(name in sources)) continue;
     const closure = reach(name);
     if (role === "planner" || role === "helper" || role === "leaf") for (const bad of ["engine-fs.ts", "engine-exec.ts", "engine-redo.ts", "engine-history-run.ts", "engine-exclusion.ts"]) if (closure.has(bad)) out.push(`${name}: reaches ${bad} through the modules it imports`);
-    if (name !== "engine-fs.ts" && (edges.get(name) ?? []).includes("engine-exclusion.ts")) out.push(`${name}: imports engine-exclusion.ts; only engine-fs.ts loads the native addon`);
+    if (role === "planner" || role === "helper" || role === "leaf" || role === "offthread")
+      for (const reached of closure) if (reached in SUPPORT) out.push(`${name}: reaches ${reached} outside the reader`);
+    if (name !== "engine-fs.ts" && name !== "io-meter.ts" && (edges.get(name) ?? []).includes("engine-exclusion.ts")) out.push(`${name}: imports engine-exclusion.ts; only engine-fs.ts loads the native addon for deletion`);
     if (role === "offthread") for (const reached of closure) if (reached.startsWith("engine-")) out.push(`${name}: reaches ${reached} through the modules it imports`);
     for (const reached of closure) if (!(reached in ENGINE_FILES)) out.push(`${name}: reaches ${reached}, which is not an engine-history module or an audited leaf`);
   }

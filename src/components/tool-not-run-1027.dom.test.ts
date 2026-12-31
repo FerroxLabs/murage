@@ -48,7 +48,7 @@ async function chips(rows: Message[], { room = false, show = false, phone = fals
   // the row as the transcript route hands it to a reader who is not the owner alone (a phone, a shared room)
   const messages = rows.map(item => sanitizeBotDisplayMessage(item, storedRowDisplayMetadata(item)) as unknown as Message);
   const common: any = { messages, transcript: messages, onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false };
-  mount(room ? h(Transcript, { ...common, group: { id: "room", threadId: "thread", ...group }, members }) : h(MessagesList, { ...common, bot, editingId: null, editDrafts: {}, canRetryLast: false }));
+  mount(room ? h(Transcript, { ...common, group: { id: "room", threadId: "thread", messages, ...group }, members }) : h(MessagesList, { ...common, bot, editingId: null, editDrafts: {}, canRetryLast: false }));
   await settle();
   return [...document.querySelectorAll<HTMLElement>('[data-testid="tool-chip"]')];
 }
@@ -85,4 +85,26 @@ it("the line stands between two texts itself, so no steps line is drawn for it",
   const lines = (rows: Message[]) => groupTranscript(rows).filter(item => item.kind === "steps").length;
   expect(lines([said, cut, done])).toBe(0);
   expect(lines([said, plain, done])).toBe(1);
+});
+
+it.each([false, true])("a stale write explains the refusal even with tool calls hidden (room %s)", async room => {
+  const path = "workspace/".repeat(18) + "note.txt";
+  const stale = row("stale", 2, { tool: { name: "Write note.txt", ok: false,
+    errorDetails: `${path} changed since you last read or wrote it. Read it again before overwriting it.` } });
+  await chips([said, stale, done], { room });
+  expect(document.body.textContent).toContain("The file changed. The bot needs to read it again before writing.");
+  expect(document.body.textContent).not.toContain(path);
+  expect(groupTranscript([said, stale, done]).filter(item => item.kind === "steps").length).toBe(0);
+  cleanup(); document.body.replaceChildren();
+  await chips([said, stale, done], { room, show: true });
+  expect(document.querySelector('[data-testid="tool-chip-reason"]')?.textContent).toContain("The file changed.");
+  expect(document.querySelector('[data-testid="tool-chip-detail"]')?.textContent).toBe(stale.tool!.errorDetails);
+});
+
+it("a refused saved model in a room opens that member's model settings", async () => {
+  const refused = row("error", 2, { tool: { name: 'error: Model "fixture/retired" is unavailable.', ok: false, errorKind: "model_unavailable" } });
+  await chips([refused], { room: true });
+  const button = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Use another AI"));
+  button?.click();
+  expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "model" } });
 });

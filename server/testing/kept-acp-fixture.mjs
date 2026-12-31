@@ -98,7 +98,7 @@ async function receive({ id, method, params }) {
       result({ sessionId });
       break;
     case "_fuigo/mcp/list":
-      result({ servers: [...mounts].map(([name, shim]) => ({ name, session: { status: shim.status } })) });
+      result({ servers: [...mounts].map(([name, shim]) => ({ name, session: { status: shim.status, tools: shim.tools } })) });
       break;
     case "session/prompt": {
       const text = params.prompt[0]?.text ?? "";

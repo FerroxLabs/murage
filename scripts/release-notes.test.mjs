@@ -44,6 +44,8 @@ describe("curated release notes for the update card", () => {
     expect.soft(card).not.toMatch(/removes older automatic|stay until you delete them/i);
     expect.soft(card).toMatch(/When an engine reports.*out of memory.*disk is full/);
     expect.soft(card).toMatch(/arrow next to the level.*choose Ask first/);
+    expect.soft(card).toContain("At Auto or No limits, click the level itself to open the menu.");
+    expect.soft(card).toContain("ask your Microsoft 365 admin to approve the Outlook permissions shown at sign-in");
   });
 
   it("stages 1.0.26's own changes for the update card", () => {
@@ -71,7 +73,7 @@ describe("curated release notes for the update card", () => {
     expect(bullets(site)).toEqual(app);
   });
 
-  it.each(["1.0.27", "1.0.28"])("says the same %s lines on the update card and the site changelog", (version) => {
+  it.each(["1.0.27", "1.0.28", "1.0.29"])("says the same %s lines on the update card and the site changelog", (version) => {
     const root = tree();
     mkdirSync(join(root, "release-notes"));
     copyFileSync(new URL(`../release-notes/${version}.md`, import.meta.url), join(root, curatedNotesPath(version)));
@@ -444,11 +446,11 @@ describe("curated release notes for the update card", () => {
     expect({ status: run.status, out: run.out.trim() }).toEqual({ status: 0, out: "release-notes/1.0.4.md is ready for the update card" });
   });
 
-  it.each([["1.0.26", 20], ["1.0.28", 19]])("every line of the %s What's new page follows the same copy rules", async (version, least) => {
+  it.each([["1.0.26", 20], ["1.0.28", 19], ["1.0.29", 19]])("every line of the %s What's new page follows the same copy rules", async (version, least) => {
     const page = WHATS_NEW_PAGES[version];
     expect(page, `the ${version} page exists`).toBeDefined();
     const lines = [page.hero.title, page.hero.body, page.hero.button, ...page.tiles.flatMap((t) => [t.title, t.body]), ...page.more];
-    if (version === "1.0.28") {
+    if (version === "1.0.28" || version === "1.0.29") {
       // The short page has no list. Check the artwork descriptions, headings and navigation it actually shows too.
       lines.push(page.hero.alt, page.tilesTitle, ...page.tiles.map(tile => tile.alt));
       const { createElement } = await import("react");

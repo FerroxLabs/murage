@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useFrameDraft } from "@/lib/settings-drafts";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { sw } from "@/lib/settings-words";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { WHATSAPP_CLOUD_COPY } from "@/lib/channel-credentials";
 import { api } from "@/state/store";
 import { HowThisWorks, InAdvanced, SetupArea } from "./SettingsPrimitives";
+import { RevealedSetting } from "./settings/AdvancedModeCard";
 import type { SettingsMode } from "@/lib/settings-mode";
 
 export type WhatsAppLinkState = "idle" | "verifying" | "linking" | "restarting" | "connected" | "retry" | "logged-out" | "conflict" | "blocked";
@@ -143,6 +144,7 @@ export function WhatsAppHowThisWorks({ copy = whatsappCopy(null, false) }: { cop
 }
 export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; arrivalAnchor?: string | null } = {}) {
   const piped = mode !== undefined;
+  const revealed = useContext(RevealedSetting)?.id;
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState(false), [method, setMethod] = useState<"qr" | "code">("qr"), [phone, setPhone] = useState("");
@@ -230,7 +232,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
 
   return <section aria-labelledby="whatsapp-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="whatsapp-settings-name"className="text-[15px] font-semibold text-ink">{sw("whatsapp.title")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? sw("whatsapp.simple.sentence") : sw("whatsapp.intro")}</p>
+    {!piped && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{sw("whatsapp.intro")}</p>}
     {!piped && <div className="mt-3 rounded-lg bg-inset p-3 text-[12px] leading-relaxed text-ink-secondary">
       <h4 className="text-[13px] font-medium text-ink">{sw("whatsapp.risk.title")}</h4>
       <p className="mt-1">{copy.how}</p><p className="mt-2">{sw("whatsapp.risk.unofficial")}</p>{copy.local && <p className="mt-2">{copy.local}</p>}
@@ -240,7 +242,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{whatsappMessage(status)}</p>
     {status?.setAside && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.setAside")}</p>}
     {status?.state === "connected" && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.status.chief")}</p>}
-    <SetupArea id="whatsapp-setup-area" mode={mode ?? "advanced"} label={status?.linked || status?.canUnlink ? sw("whatsapp.simple.manage") : sw("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
+    <SetupArea id="whatsapp-setup-area" mode={mode ?? "advanced"} label={status?.linked || status?.canUnlink ? sw("whatsapp.simple.manage") : sw("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink || !!status?.linked || revealed === "channels.allow-lists" || revealed === "channels.whatsapp-groups"} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
     {piped && <p className="mt-3 text-[12px] text-ink-secondary">{sw("whatsapp.risk.short")}</p>}
     {canLink && <div className="mt-3">
       {method === "code" && <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.link.phone")}

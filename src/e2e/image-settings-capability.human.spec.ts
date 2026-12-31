@@ -119,13 +119,13 @@ async function openApp(page: Page) {
   await expect(page.getByRole("button", { name: "App settings", exact: true }).first()).toBeVisible({ timeout: 60_000 });
 }
 async function openSettings(page: Page, section: string) {
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  if (!(await dialog.count())) await page.getByRole("button", { name: "App settings", exact: true }).first().click();
-  await expect(dialog).toBeVisible();
-  const entry = dialog.getByRole("navigation").getByRole("button", { name: section, exact: true });
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  if (!(await settings.count())) await page.getByRole("button", { name: "App settings", exact: true }).first().click();
+  await expect(settings).toBeVisible();
+  const entry = settings.getByRole("navigation").getByRole("button", { name: section, exact: true });
   await entry.click();
   await expect(entry).toHaveAttribute("aria-current", "page");
-  return dialog;
+  return settings;
 }
 /** The same locator the user smoke reads (user-smoke-0152.human.spec.ts, feature 6). */
 function imageRegion(settings: Locator) {
@@ -135,7 +135,7 @@ const shot = (target: Locator, name: string) => target.screenshot({ path: join(E
 
 test("a keyless install has no image connection, and claims no model capability", async ({ page }) => {
   await openApp(page);
-  const images = imageRegion(await openSettings(page, "Search, images and dictation"));
+  const images = imageRegion(await openSettings(page, "Web and built-in tools"));
   await images.scrollIntoViewIfNeeded();
   await expect(images.getByText("No supported image connections are available.", { exact: false })).toBeVisible();
   await expect(images.getByRole("button", { name: "Refresh connections", exact: true })).toBeEnabled();
@@ -147,7 +147,8 @@ test("a keyless install has no image connection, and claims no model capability"
 
 test("a Flux Router key added in Settings → Models makes Image generation state create-and-edit", async ({ page }) => {
   await openApp(page);
-  const settings = await openSettings(page, "Models & engines");
+  const settings = await openSettings(page, "Flux Router");
+  await settings.getByRole("button", { name: "Connect Flux Router", exact: true }).click();
   const field = settings.getByLabel("Flux Router key", { exact: true });
   // A Flux Router key is sk-flux- and at least 16 more characters
   // (src/lib/flux-key-paste.ts); anything else is refused before it is saved.
@@ -155,7 +156,7 @@ test("a Flux Router key added in Settings → Models makes Image generation stat
   await settings.locator("#flux-router-connection").getByRole("button", { name: "Connect", exact: true }).click();
   await expect(settings.getByText("Key saved. Test the connection to check its model catalog.")).toBeVisible();
 
-  const images = imageRegion(await openSettings(page, "Search, images and dictation"));
+  const images = imageRegion(await openSettings(page, "Web and built-in tools"));
   await images.scrollIntoViewIfNeeded();
   // The smoke's exact check, now against an install that has a connection.
   await expect(images.getByText(CAPABILITY).first()).toBeVisible({ timeout: 30_000 });
@@ -177,7 +178,7 @@ test("a Flux Router key added in Settings → Models makes Image generation stat
 test("an OpenAI image key states create-and-edit, and switching connections switches the statement", async ({ page }) => {
   expect((await fixtureRequest("/api/config?secretStorage=external", "PATCH", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
   await openApp(page);
-  const images = imageRegion(await openSettings(page, "Search, images and dictation"));
+  const images = imageRegion(await openSettings(page, "Web and built-in tools"));
   await images.scrollIntoViewIfNeeded();
   const connection = images.getByRole("combobox", { name: "Image connection" });
   await expect(connection.locator("option", { hasText: "OpenAI image key" })).toHaveCount(1);
@@ -211,7 +212,7 @@ test("every image-capable key saved in Models is an image connection", async ({ 
     expect((await fixtureRequest("/api/provider-connections/mutate", "POST", { action: "create", preset, key })).status).toBe(200);
   }
   await openApp(page);
-  const images = imageRegion(await openSettings(page, "Search, images and dictation"));
+  const images = imageRegion(await openSettings(page, "Web and built-in tools"));
   await images.scrollIntoViewIfNeeded();
   const connection = images.getByRole("combobox", { name: "Image connection" });
   for (const label of ["Flux Router · Flux credit", "OpenAI image key", "OpenAI", "xAI", "OpenRouter", "Google"]) await expect(connection.locator("option", { hasText: new RegExp(`^${label}$`) })).toHaveCount(1);

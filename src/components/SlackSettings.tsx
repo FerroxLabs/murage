@@ -183,7 +183,7 @@ export function SlackSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; ar
   const manageLabel = status && (status.configured || status.appConfigured || status.botConfigured) ? "Manage" : "Set up Slack";
   return <section aria-labelledby="slack-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="slack-settings-name"className="text-[15px] font-semibold text-ink">Slack</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? "Message your Chief from a Slack direct message." : "Message your Chief from one approved Slack direct message. Keep Murage running to receive messages. Approvals stay in Murage."}</p>
+    {!piped && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Message your Chief from one approved Slack direct message. Keep Murage running to receive messages. Approvals stay in Murage.</p>}
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{slackHealth(status, expired)}</p>
     <InAdvanced slot="slack-setup"><div className="rounded-xl bg-card p-4 text-[12px] text-ink-secondary">
       <h4 className="text-[13px] font-medium text-ink">Private Slack app setup</h4>

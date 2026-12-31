@@ -191,7 +191,7 @@ export function processState(engine: string, processes: readonly NativeProcess[]
 const CLAUDE_LOCK_STALE_MS = 10_000;
 
 /** Is a file's whole-file lock taken by someone else? Probed by taking it and letting go at once. A file that is not there is not locked. */
-function lockHeld(path: string): ClosedState {
+function lockHeld(path: string, onUnknown?: (error: unknown) => void): ClosedState {
   try {
     if (exclOps.mtimeOf(path) === null) return "closed";
     if (exclOps.mode === "win32") {
@@ -202,7 +202,7 @@ function lockHeld(path: string): ClosedState {
     }
     const fd = mutOps.openRead(path);
     try { return exclOps.lock(fd) ? "closed" : "open"; } finally { mutOps.close(fd); }
-  } catch { return "unknown"; }
+  } catch (error) { onUnknown?.(error); return "unknown"; }
 }
 
 /** A SQLite store another process is writing: BEGIN IMMEDIATE cannot be taken. */
@@ -510,11 +510,19 @@ export function anyProcessNames(needles: readonly string[]): boolean | null {
 /** Is `engine`, whose files are under `home`, closed right now? A PRIVATE scope (see above) has the private gate; any other home
  * counts only the engine processes on that home (homeScope). */
 export function engineState(engine: string, home: string, options: ClosedOptions = {}): EngineVerdict {
+  const unchecked = (via: EngineVerdict["via"], reason: string, unknownBy?: ProcessVerdict["unknownBy"]): EngineVerdict => {
+    if (engine === "fuigo") console.warn(`engine history: fuigo engine-unchecked: ${via} (${reason})`);
+    return { state: "unknown", via, ...(unknownBy ? { unknownBy } : {}) };
+  };
+  const errorCode = (error: unknown) => {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return typeof code === "string" && /^E[A-Z0-9_]{1,39}$/.test(code) ? code : "probe failed";
+  };
   let processes: NativeProcess[];
   try {
     processes = exclOps.processes();
-    if (!Array.isArray(processes) || !sane(processes)) return { state: "unknown", via: "enumeration" };
-  } catch { return { state: "unknown", via: "enumeration" }; }
+    if (!Array.isArray(processes) || !sane(processes)) return unchecked("enumeration", "incomplete process list");
+  } catch (error) { return unchecked("enumeration", errorCode(error)); }
   // the private gate: only an engine process whose arguments name this scope counts (the stated limit is at the rule above);
   // elsewhere only an engine process on THIS home counts (homeScope, ENGINE-CLOSED-SCOPE.md); one whose home cannot be told counts
   const counts = privateScopeHome(engine, home) ? namesScope(scopeKeys(home)) : homeScope(engine, home, options.dbs, options.identities, options.conversation);
@@ -529,6 +537,7 @@ export function engineState(engine: string, home: string, options: ClosedOptions
   }
   if (seen.state === "open") return withHolders({ state: "open", via: "process", ...(seen.app ? { app: seen.app } : {}) }, seen.holders ?? []);
   const states: ClosedState[] = [];
+  let lockError: unknown;
   const at = (...parts: string[]) => nodePath.join(home, ...parts);
   try {
     if (engine === "claude") {
@@ -547,14 +556,15 @@ export function engineState(engine: string, home: string, options: ClosedOptions
       const writers = at("thread-writer-locks");
       for (const name of exclOps.namesIn(writers).filter((item) => item.endsWith(".lock"))) states.push(lockHeld(nodePath.join(writers, name)));
     } else if (engine === "fuigo" || engine === "grok") {
-      states.push(lockHeld(at("logs", "unified.jsonl")));
+      states.push(lockHeld(at("logs", "unified.jsonl"), error => { lockError = error; }));
     } else if (engine === "hermes" || engine === "opencode") {
       for (const db of options.dbs ?? []) states.push(databaseBusy(db));
     }
   } catch { states.push("unknown"); }
   const fromLocks = worst(...states);
   if (fromLocks === "open") return { state: "open", via: "lock" };
-  if (seen.state === "unknown" || fromLocks === "unknown") return { state: "unknown", via: seen.state === "unknown" ? "process" : "lock", ...(seen.unknownBy ? { unknownBy: seen.unknownBy } : {}) };
+  if (seen.state === "unknown") return unchecked("process", seen.unknownBy?.slice(0, 5).map(({ pid, why }) => `${pid}:${why}`).join(", ") || "unreadable process", seen.unknownBy);
+  if (fromLocks === "unknown") return unchecked("lock", errorCode(lockError));
   return { state: "closed", via: "process" };
 }
 

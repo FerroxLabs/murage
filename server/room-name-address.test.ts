@@ -215,3 +215,10 @@ describe("a name written back with the mark", () => {
   });
   it("@everyone", () => { expect(mentionsEveryone(plainMentions("@everyone, please read this"))).toBe(true); });
 });
+
+it("attachment names stay out of peer mentions and preserve later mention positions", () => {
+  const tag = '<attached-image path="/pictures/@everyone.png" name="@Moss.png" />';
+  const text = tag + "\n@Sable";
+  expect([mentionsEveryone(tag), mentionedPeers(text, members).map(m => m.name), inertMentions(text, members)])
+    .toEqual([false, ["Sable"], tag + "\n＠Sable"]);
+});

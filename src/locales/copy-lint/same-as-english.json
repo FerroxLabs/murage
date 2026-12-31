@@ -40,6 +40,7 @@
   "de:projects.tabs.board": "4816cbfd74aa8297b9c9cdaae89e2f0d2ced6041e952dfcd114e01b4c82e9c6d",
   "de:projects.tabs.chat": "460b3a7da007b7af9d35bca54181dc91382263b2bf133ca214871ca1fed1fc1c",
   "de:providerError.said.team": "f89a7d144a9ba182897efbbad0a6fc5e2d14d49419430e62dfbaf2f28951b081",
+  "de:settings.ai.engines": "b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7",
   "de:settings.bot.browser.title": "d31de1a5c5c8ba2a210a167cf0d0dc2425c57ea7525f4b73a4b7ab934af79dfc",
   "de:settings.bot.computer.cloud": "b977b950c1ae31e5aeb9ef778cc20a66fc034eb81e738e0206104b677962c465",
   "de:settings.bot.computer.title": "76ed42d22129dc354362704eb4b54208041b68736f976932aada43bc0035f7c0",
@@ -52,7 +53,6 @@
   "de:settings.l6.usage.colRoutine": "0b5baf309897ec7e2def5db089f1f4ec5b15d5912296577d655d00ca0fc40b59",
   "de:settings.menu.allBots": "f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118",
   "de:settings.menu.bots": "f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118",
-  "de:settings.page.backups": "3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647",
   "de:settings.section.backups": "3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647",
   "de:settings.section.engines": "b9bf0c84842bfa7937024fad674df9af19acc232461e6f089fc21f1a96e916d7",
   "de:slik.scheduleLimitEngine": "8e75ebbdb21505d2f18439f43fe046abc67fc567515bb1d53b855a020a179092",
@@ -274,7 +274,6 @@
   "pt-br:settings.l6.usage.plan.m": "e1bded87ee24b702d6c1baf5edf99fccfc0d2e1d5bca603aef4937fb6c282fe2",
   "pt-br:settings.menu.allBots": "f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118",
   "pt-br:settings.menu.bots": "f17c0acbd8e50c780760bb7c6493264736305603acae6f076b1eecb0e26f5118",
-  "pt-br:settings.page.backups": "3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647",
   "pt-br:settings.section.backups": "3334fee2c77fef827371cc6c0e618fad0717a345db95b74f74a0facf51eaa647",
   "pt-br:task.link": "a6a32dbc5618ea39f6df5b0f9808e3588b19e00d5f6f96c69492e40386e5aeab",
   "pt-br:ux.l2a.door.chats": "ef5b4049bb367b05531fa2c2982dbc5b710c3dde724d9a2683747c1da9b61eac",
@@ -303,5 +302,6 @@
   "zh:publish.sites.add.placeholder": "1b05d2efefda710401553058eee0ef78f8faeb699fa06e8234944b24a62903c6",
   "zh:ux.l4a.mod.other": "e2ee2909fe279f5cbcfc09de8e6daf6c238a3af213840182b679ac4997c50eab",
   "zh:ux.l4a.screen.cloud.title": "b7ffc38fc386ea046ae7fdc44e115c5db2f26dfe767d3864877d635c74a68fa7",
-  "zh:workspacePane.kind.pdf": "1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492"
+  "zh:workspacePane.kind.pdf": "1d393b0081b632c54654eb08c345ff76b92ae4efe0768b4c0f64b9ebbe920492",
+  "de:emberStart.k9": "0072e6b934945d5ba08f9729e00847391922f2f6026a435e704634fb93bf4502"
 }

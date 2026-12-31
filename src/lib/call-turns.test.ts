@@ -264,7 +264,7 @@ describe("answerCallQuestion (callbar-rereview3.md A2)", () => {
   it("posts the request's own id and the call's frozen thread, not a route that needs the bot's current task", async () => {
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       expect(url).toBe("/api/threads/thread-a/respond");
-      expect(JSON.parse(init?.body as string)).toEqual({ requestId: "req-1", behavior: "answer", message: "Use the private draft" });
+      expect(JSON.parse(init?.body as string)).toEqual({ requestId: "req-1", behavior: "answer", message: "Use the private draft", spoken: true });
       return new Response(null, { status: 200 });
     });
     const ok = await answerCallQuestion("thread-a", "req-1", "Use the private draft", fetchImpl);

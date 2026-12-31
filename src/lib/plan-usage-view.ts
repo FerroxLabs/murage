@@ -5,12 +5,20 @@
 // reported (percent used, reset time, when it was checked). No line promises a pause, a hold or
 // spare capacity, and time alone never clears anything (GAP-PLAN-LIMITS-109 section 9).
 import { localeCode, t } from "@/lib/i18n";
+import type { SignInConnectionInfo } from "../../shared/model-signin";
 import type { PlanStatus } from "../../shared/plan-usage.ts";
 
 // The wire shape of GET /api/plan-usage (server/plan-usage-report.ts), only the fields this page reads.
 export interface PlanUsageWindowView { label: string; usedPercent: number | null; resetsAt: number | null; windowSeconds: number | null; limitReached: boolean }
 export interface PlanUsageRow { id: string; engine: string; /** Which of the engines, for a page that draws one engine at a time. */ instanceId?: string; bot: string | null; status: PlanStatus; checkedAt: number | null; freshUntil: number | null; windows: PlanUsageWindowView[]; refreshing: boolean }
 export interface PlanUsageReport { accounts: PlanUsageRow[]; serverNow: number; omitted: number; nextCursor: number | null; cloud: boolean }
+
+/** An active sign-in limit returns its provider reset. Null means no reset was reported. */
+export function signInPlanReset(signIn: SignInConnectionInfo | undefined, now: number): number | null | undefined {
+  if (signIn?.state !== "connected") return undefined;
+  const expiresAt = signIn.pausedUntil ?? signIn.retryAt;
+  return expiresAt !== undefined && expiresAt > now ? signIn.pausedUntil ?? null : undefined;
+}
 
 /** Server and device clocks further apart than this make every reset time "about". */
 export const PLAN_CLOCK_SKEW_MS = 120_000;
@@ -95,6 +103,11 @@ export interface PlanWindowLines {
 
 export function planRowStale(row: PlanUsageRow, now: number): boolean {
   return row.status === "stale" || row.status === "deferred" || (row.status === "current" && (row.freshUntil == null || now >= row.freshUntil));
+}
+
+export function currentPlanWindows(row: PlanUsageRow, now: number): PlanUsageWindowView[] {
+  if (row.status !== "current" || planRowStale(row, now)) return [];
+  return row.windows.filter((window) => window.resetsAt === null || window.resetsAt > now);
 }
 
 export function planWindowLines(row: PlanUsageRow, w: PlanUsageWindowView, now: number, uncertain: boolean, timeZone?: string): PlanWindowLines {

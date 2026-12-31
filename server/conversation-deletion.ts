@@ -50,7 +50,7 @@ import { runningAppVersion } from "./memory/app-version.ts";
 import { OPEN_PASS_ENGINES } from "./engine-history-run.ts";
 import { closeThreadLog, threadLogNames, threadSessionLines, threadTempFiles, type SessionReadOptions } from "./harness/event-log.ts";
 import { observeDeletionAttempt, observeDeletionCompleted, observeDeletionEvent, observeDeletionJournal } from "./health/deletion-observer.ts";
-import { botDeletionKey, deletedForCertain, ownerDeletedThread } from "./owner-deletions.ts";
+import { botDeletionKey, deletedForCertain, ownerDeletedThread, taskDeletionKey } from "./owner-deletions.ts";
 import { readPersistedRecords } from "./persisted-state.ts";
 
 const ID = /^[\w-]+$/;
@@ -668,6 +668,30 @@ export class ConversationDeletions {
     if (rest.length !== this.pending().length) this.save(rest);
   }
 
+  // Both Delete replies use the current cleanup proofs, even after the journal clears.
+  private localCleanupLeftovers(recordsOwed: boolean): DeletionLeftover[] {
+    const leftovers: DeletionLeftover[] = [];
+    const { memory, search } = this.cleanupStatus(recordsOwed);
+    if (memory) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
+    if (search) {
+      void runSearchRemoval().catch(error => console.warn("[search-removal] earlier search index not erased yet:", error instanceof Error ? error.message : String(error)));
+      leftovers.push({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
+    }
+    return leftovers;
+  }
+
+  async replayTask(botId: string, threadId: string): Promise<DeletionReport | undefined> {
+    await this.recovery;
+    const db = this.options.database();
+    if (this.bootIsLive?.(threadId) || !ownerDeletedThread(db, taskDeletionKey(botId, threadId)) || !deletedForCertain(db, [threadId]).length) return;
+    const entry = this.pending().find(item => !item.botIds?.length && item.threadIds.length === 1 && item.threadIds[0] === threadId);
+    if (!entry) return { leftovers: this.localCleanupLeftovers(this.isDeleting(threadId)), failed: [] };
+    // The original request still owns engine retirement until finish starts.
+    if (this.active.has(entry.id) && !this.inFlight.has(entry.id))
+      return { leftovers: this.localCleanupLeftovers(true), failed: [] };
+    return this.finish(entry);
+  }
+
   /** Remove everything the record names, then clear the record. A record still pending after the attempt (a held folder, a throw) stays
    * queued for the next start's pass (MAIN-RULING 12-01 delsimple: one attempt when the owner deletes, one pass at each start). */
   async finish(entry: PendingConversationDeletion, options: { allHomes?: boolean; unread?: boolean } = {}): Promise<DeletionReport> {
@@ -876,16 +900,8 @@ export class ConversationDeletions {
     // cleanup retries across restarts. They must never keep a removed chat in
     // the deletion journal or hold up another deletion. The WAL wait above is
     // bounded; a missing memory-worker acknowledgement is not awaited here.
-    // an earlier build's index still holds the deleted words until the removal has erased it (search-removal.ts): the in-file table, and
-    // search.db with its log when the start could not unlink them (a failed unlink is only logged there), so the delete runs the removal
-    // again and names the leftover until the files are gone (q1026-ftskeys W-SDB1, MAIN-RULER r173)
-    const retiredSearch = searchLeftoversPresent(this.options.database(), this.options.dataDir);
-    // ...and this delete drives that erase now, in process, instead of leaving it to a restart (MAIN-RULING n4:12699 H4)
-    if (retiredSearch) void runSearchRemoval().catch(error => console.warn("[search-removal] earlier search index not erased yet:", error instanceof Error ? error.message : String(error)));
-    // ...and so does a chat window purge of the core this process still owes (its words may still be in memcore.db until the retry)
     const recordsOwed = this.recordsOwed.has(entry.id);
-    if (recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed()) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
-    if (retiredSearch) leftovers.push({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
+    leftovers.push(...this.localCleanupLeftovers(recordsOwed));
     // the homes left for Murage's next update are still owed, for the same reason
     const engines = ran && deferred.length ? {
       ...ran,
@@ -1915,6 +1931,17 @@ export class ConversationDeletions {
     const wanted = name.toLowerCase();
     for (const names of this.pendingFiles.values()) if (names.has(wanted)) return true;
     return false;
+  }
+
+  /** A status read observes the same debts as DELETE, without starting another deletion. */
+  cleanupStatus(recordsOwed = this.recordsOwed.size > 0) {
+    let search = true;
+    try { search = searchLeftoversPresent(this.options.database(), this.options.dataDir); }
+    catch { /* an unreadable index is still owed */ }
+    return {
+      memory: recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed(),
+      search,
+    };
   }
 
   private memoryCleanupPending(): boolean {

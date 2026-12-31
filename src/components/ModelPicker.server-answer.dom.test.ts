@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path.endsWith("/api/config")) return Response.json({ surface: door.answer, composio: {}, sendActionContract: 1, profile: { name: "Fixture", email: "owner@example.invalid", subject: "owner" } });
-    if (path.endsWith("/api/instances")) { if (holdScan) await wait; return Response.json({ instances: [...instances, ...extraEngines] }); }
-    if (path.endsWith("/api/provider-connections")) return Response.json({ connections });
+    if (path.endsWith("/api/instances") || path.endsWith("/api/instances?fresh=1")) { if (holdScan) await wait; return Response.json({ instances: [...instances, ...extraEngines] }); }
+    if (path.endsWith("/api/provider-connections") || path.endsWith("/api/provider-connections?cached=1")) return Response.json({ connections });
     if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
     if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
     if (path.includes("/api/bots?")) return Response.json({ bots: [saved], groups: [], pendingSends: {} });
@@ -103,6 +103,21 @@ async function start(thread: boolean) {
     look: () => ({ said: document.querySelector('[role="status"].sr-only')!.textContent, chip: opener().textContent!.split(" · ")[0], error: document.querySelector("output")!.textContent }),
   };
 }
+
+it("keeps focus on Check for new models during refresh and returns it on Escape", async () => {
+  const page = await start(true);
+  const check = document.querySelector<HTMLButtonElement>('button[title="Check for new models"]')!;
+  holdScan = true;
+  await act(async () => { check.focus(); check.click(); });
+  expect(check.getAttribute("aria-disabled")).toBe("true");
+  expect(check.disabled).toBe(false);
+  expect(document.activeElement).toBe(check);
+  await act(async () => { check.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(check.isConnected).toBe(false);
+  expect(document.activeElement).toBe(opener());
+  await page.answer();
+  expect(document.activeElement).toBe(opener());
+});
 
 const gpt = { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" };
 const codex = (billing: string, options: object[]) => ({

@@ -115,11 +115,12 @@ it.each(["picker", "wall", "Inbox"])("%s shows the same signed-out actions", asy
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   expect(buttons().map(b => b.textContent)).toEqual(expect.arrayContaining([instant, "Use my Claude subscription", key]));
 });
-it("a terminal install says so and keeps the command", async () => {
+it("a manual install explains the sign-in step and keeps the command", async () => {
   engine.snapshot = { state: "unavailable" };
   await render(h(NoEngines));
   expect(node.textContent).toContain(instant);
-  expect(node.textContent).toMatch(/terminal/i);
+  expect(node.textContent).toContain("Install the engine, then sign in.");
+  expect(node.textContent).not.toMatch(/terminal/i);
   expect(node.textContent).toContain("fixture install");
 });
 it("a guest cannot change the bot or open credentials", async () => {
@@ -127,6 +128,20 @@ it("a guest cannot change the bot or open credentials", async () => {
   await render(error());
   expect(buttons().filter(b => /Fuigo|Flux|subscription|Sign in|API key/.test(b.textContent ?? ""))).toHaveLength(0);
 });
+it("a failed home lookup keeps Retry and withholds unverified sign-in options", async () => {
+  homePage();
+  const retry = vi.fn();
+  env.api.mockRejectedValueOnce(new Error("Offline"));
+  await render(h(ErrorRow, { message: "Sign in", engineName: "Claude", onRetry: retry, retryLabel: "Retry",
+    signInAgain: { bot, engine: "claudeAgent" }, providerError: { httpStatus: 401, kind: "authentication" },
+    fuigoWall: { bot, instances: [engine, fuigo], messageId: "first" }, onOpenProviderSettings: vi.fn() }));
+  expect(env.api).toHaveBeenCalledWith("/api/cloud/engine-signins");
+  expect(button("Use my Claude subscription")).toBeUndefined();
+  expect(node.querySelector("[data-flux-not-ready] h3")?.textContent).toContain("Claude");
+  await act(async () => buttons().find(b => b.textContent?.trim() === "Retry")!.click());
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it("Cloud respects the plan switch and still offers Fuigo on Codex", async () => {
   const meta = document.createElement("meta");
   meta.name = "murage-home-id"; meta.content = "fixture"; document.head.append(meta);
@@ -402,7 +417,7 @@ it.each([
     process.env.FLUX_API_KEY = ['sk','flux','f'.repeat(42)].join('-');
     for (const instance of Object.values(cfg.instances)) if (instance.driver === 'fuigoAgent') instance.enabled = false;
     cfg.instances.fuigo = {driver:'fuigoAgent', config:{cli:join(process.cwd(),'server/testing/fake-acp-cli.ts')},
-      environment:{FAKE_ACP_MODELS:'flux-auto,flux-fast', FAKE_ACP_MCP_READY:'1'}};
+      environment:{FAKE_ACP_MODELS:'flux-auto,flux-fast', FAKE_ACP_MCP_CONNECT:'1', FAKE_ACP_MCP_READY:'1', FAKE_ACP_MCP_READY_AFTER_LIST:'1'}};
     writeFileSync(file, JSON.stringify(cfg));
   ` });
   const restore = installDOMHarness();
@@ -604,12 +619,12 @@ it("CA11 a bundled engine without an installer offers Flux setup without changin
   engine.snapshot = { state: "unavailable" };
   available = [{ ...fuigo, enabled: true, snapshot: { state: "unavailable" } }];
   await render(h(NoEngines));
-  await click("Open Flux Router in Models");
+  await click("Open Flux Router");
   expect(env.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "toggleAppSettings", open: true, section: "models" }));
   expect(env.start).not.toHaveBeenCalled();
   expect(node.textContent).toContain("fixture install");
 });
-it("the signed-in card forwards reply proof and points to the message box when unsent", async () => {
+it.each([false, true])("the signed-in card forwards reply proof and points to the message box when unsent (refresh fails %s)", async fails => {
   const { EngineChoice } = await import("./EngineChoice");
   const restore = installDOMHarness();
   try {
@@ -623,12 +638,14 @@ it("the signed-in card forwards reply proof and points to the message box when u
       },
     } });
     env.api.mockResolvedValue({ notice: "Your message was not sent again." });
+    if (fails) env.refresh.mockRejectedValueOnce(new Error("Offline"));
     await render(h(EngineChoice, { bot, instance: engine, messageId: "line" }));
     await click("Use my Claude subscription");
     await act(async () => { await import("./EngineSignInDialog"); });
     expect(document.querySelector("[data-engine-signin-open]")).toBeNull();
     const posts = env.api.mock.calls.filter(([url]) => url === "/api/engine-signin-probe");
     expect(posts).toHaveLength(1);
+    expect(env.refresh).toHaveBeenCalled();
     expect.soft(JSON.parse(posts[0][1].body)).toMatchObject({ messageId: "line", replyProof: "fixture" });
     expect(document.querySelector("[data-engine-signin-dialog]")?.textContent).toContain("message box");
   } finally { await render(null); restore(); }
@@ -673,7 +690,7 @@ it.each(["deepseekAgent", "minimax", "grok", "openai-compat"])("key setup in the
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   const section = node.querySelector('[data-section="engine:agent"]')!;
   expect(section.textContent).not.toMatch(/your .* plan/i);
-  if (kind === "deepseekAgent") expect(section.textContent).toContain("DEEPSEEK_API_KEY");
+  if (kind === "deepseekAgent") expect(section.textContent).toContain("save your DeepSeek API key");
   const check = [...section.querySelectorAll("button")].find(b => /check again/i.test(b.textContent ?? ""));
   expect(check).toBeDefined();
   env.api.mockResolvedValue({ instances: [{ ...engine, snapshot: { state: "available", authenticated: true } }] });

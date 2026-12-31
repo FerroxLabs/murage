@@ -95,10 +95,10 @@ it("lists legacy credentials virtually without copying them into the named bank"
 });
 
 
-it.each(["openai","flux"] as const)("refreshes enabled %s catalogs once due at24hours and preserves keys and last-good rows", async (preset) => {
+it.each(["openai","flux"] as const)("refreshes enabled %s catalogs once due at six hours and preserves keys and last-good rows", async (preset) => {
  let now=1000;const f=fixture(preset,()=>now),bank=f.bank();
  await f.service.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(1);const first=f.service.getCatalog(f.id);
- now+=24*60*60_000-1;await f.service.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(1);
+ now+=6*60*60_000-1;await f.service.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(1);
  now++;f.fetcher.mockResolvedValueOnce(new Response("private failure",{status:401}));await f.service.refreshDue();
  expect(f.fetcher).toHaveBeenCalledTimes(2);expect(f.service.getCatalog(f.id)).toMatchObject({models:first.models,stale:true,error:{code:"unauthorized"}});
  now+=60_000;await f.service.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(2);
@@ -115,10 +115,11 @@ it.each(["openai","flux"] as const)("shares scheduled/manual %s requests and ref
  now+=24*60*60_000;await f.service.refreshDue();expect(f.fetcher).toHaveBeenCalledOnce();
  await expect(f.service.refresh(f.id)).rejects.toThrow(/Enable/);
 });
-it("respects a fresh persisted catalog on restart before the daily boundary",async()=>{
+it("checks again on restart and respects the new deadline",async()=>{
  let now=1000;const f=fixture("openai",()=>now);await f.service.refresh(f.id);now+=60_000;
- await f.make().refreshDue();expect(f.fetcher).toHaveBeenCalledOnce();
- now+=24*60*60_000;await f.make().refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(2);
+ const next=f.make();await next.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(2);
+ now+=60_000;await next.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(2);
+ now+=6*60*60_000;await next.refreshDue();expect(f.fetcher).toHaveBeenCalledTimes(3);
 });
 
 it("automatically discovers the complete per-key Flux catalog with explicit capability authority",async()=>{
@@ -284,4 +285,199 @@ it.each([["flux","forbidden"],["openai","unavailable"]] as const)("a blocked ans
  expect((await service.refresh(f.id)).error?.code).toBe(code);
  expect(onCatalogOutcome).not.toHaveBeenCalled();
  expect(service.resolve(f.id)?.enabled).toBe(true);
+});
+
+import { pickerModels } from "../src/lib/provider-model-picker.ts";
+import { modelPriceLabel } from "../src/lib/provider-model-picker-dialog.ts";
+
+it.each(["openai", "flux"] as const)("shows a new sparse %s chat model without guessing facts or losing rows on refresh", async preset => {
+ const f = fixture(preset);
+ const engine = { instanceId: "fixture", driverKind: "openai-compat", displayName: "Fixture", snapshot: { state: "available" as const }, models: { default: "", options: [] } };
+ const read = () => pickerModels(engine, f.service.list());
+ const id = preset === "flux" ? "future-choice" : "gpt-8-next";
+ const answer = async (data: unknown[]) => {
+  f.fetcher.mockResolvedValueOnce(Response.json({ data }));
+  await f.service.refresh(f.id);
+ };
+ await answer([{id, ...(preset === "flux" ? {capability:"chat"} : {})}, {id:"gpt-8-tts"}, {id:"claude-3-opus-20240229"}]);
+ const rows = read();
+ expect(rows.map(row => row.selection.model)).toContain(id);
+ const fresh = rows.find(row => row.selection.model === id)!;
+ expect(fresh.label).not.toBe(id);
+ expect(modelPriceLabel(fresh)).toBe("Price unavailable");
+ expect(fresh.contextWindow).toBeUndefined();
+ expect(fresh.capabilities?.vision).toBeUndefined();
+ expect(rows.some(row => ["gpt-8-tts","claude-3-opus-20240229"].includes(row.selection.model))).toBe(false);
+ if (preset === "flux") expect(rows.some(row => row.selection.model === "flux-auto")).toBe(true);
+ await answer([{id:"gpt-6-other"}]);
+ expect(read().map(row => row.selection.model)).toEqual(expect.arrayContaining([id,"gpt-6-other"]));
+ await answer([]);
+ expect(read().map(row => row.selection.model)).toEqual(expect.arrayContaining([id,"gpt-6-other"]));
+ expect(f.fetcher.mock.calls.every(([url,init]) => String(url) === PROVIDER_PRESETS[preset].catalogUrl && (init?.method ?? "GET") === "GET")).toBe(true);
+});
+
+it.each(["openai","flux"] as const)("keeps %s rows on an empty answer and isolates the next key",async preset=>{
+ const f=fixture(preset);
+ await f.service.refresh(f.id);
+ f.fetcher.mockResolvedValueOnce(Response.json({data:[]}));
+ await f.service.refresh(f.id);
+ expect(f.service.list()[0].catalog.models.map(row=>row.id)).toContain("gpt-5-test");
+ const current=f.service.list()[0];
+ await f.mutate({action:"update",id:f.id,revision:current.revision,enabled:false});
+ expect(f.service.list()[0].catalog.models).toEqual([]);
+});
+
+it.each(["openai","flux"] as const)("checks a fresh persisted %s catalog at service start, then exactly once per six hours",async preset=>{
+ let now=1000;
+ const f=fixture(preset,()=>now);
+ await f.service.refresh(f.id);
+ const service=f.make();
+ await service.refreshDue();
+ expect(f.fetcher).toHaveBeenCalledTimes(2);
+ now+=6*60*60_000-1;
+ await service.refreshDue();
+ expect(f.fetcher).toHaveBeenCalledTimes(2);
+ now++;
+ await service.refreshDue();
+ expect(f.fetcher).toHaveBeenCalledTimes(3);
+});
+
+it("retained Flux names are not evidence of a paid entitlement",async()=>{
+ const f=fixture("flux");
+ f.fetcher.mockResolvedValueOnce(Response.json({data:[{id:"fixture-choice",capability:"chat"}]}));
+ await f.service.refresh(f.id);
+ f.fetcher.mockResolvedValueOnce(Response.json({data:[{id:"flux-fast",capability:"chat"}]}));
+ await f.service.refresh(f.id);
+ expect(f.service.getCatalog(f.id).models.map(row=>row.id)).toEqual(["flux-fast"]);
+ expect(f.service.list()[0].catalog.models.map(row=>row.id)).toContain("fixture-choice");
+});
+
+it("catalog repair isolates omitted names after a failed legacy key change", async () => {
+ const f = fixture();
+ let revision = "first";
+ const service = new ProviderConnectionsService({ readBank: () => "[]", cacheDir: f.cacheDir, fetch: f.fetcher,
+  legacyConnections: () => [{ id: "legacy-xai", preset: "xai", label: "Existing", key: revision, enabled: true, revision, legacy: true, managedIn: "engines" }] });
+ f.fetcher.mockResolvedValueOnce(Response.json({ data: [{ id: "grok-example" }] }));
+ await service.refreshDue();
+ f.fetcher.mockResolvedValueOnce(Response.json({ data: [] }));
+ await service.refresh("legacy-xai");
+ expect(service.list()[0].catalog.models.map(row => row.id)).toEqual(["grok-example"]);
+ revision = "second";
+ f.fetcher.mockRejectedValueOnce(new Error("offline"));
+ await service.refreshDue();
+ expect(service.list()[0].catalog.models).toEqual([]);
+});
+
+it("catalog repair keeps omitted choices across a second restart", async () => {
+ const f = fixture();
+ await f.service.refreshDue();
+ f.fetcher.mockResolvedValueOnce(Response.json({data: []}));
+ await f.make().refreshDue();
+ expect(f.make().list()[0].catalog.models.map(row => row.id)).toContain("gpt-5-test");
+});
+
+it("keeps the strict 1.0.27 cache readable after same-revision disappearance", async () => {
+ const f = fixture();
+ await f.service.refreshDue();
+ const read = () => JSON.parse(readFileSync(join(f.cacheDir, f.id + ".json"), "utf8"));
+ const original = read();
+ f.fetcher.mockResolvedValueOnce(Response.json({data: [{id:"gpt-8-next"}]}));
+ const catalog = await f.service.refresh(f.id);
+ expect(catalog.models.map(row => row.id)).toEqual(["gpt-8-next"]);
+ const models = normalizeProviderModels(parseProviderBank(f.bank())[0]!, { data: [{ id: "gpt-8-next" }] }, catalog.fetchedAt!);
+ expect(read()).toEqual({revision: original.revision, catalog: {...catalog, models}});
+ const reopened = f.make();
+ expect(reopened.getCatalog(f.id).models).toEqual(catalog.models);
+ expect(reopened.getCatalog(f.id,"selection").models.map(row => row.id).sort()).toEqual(["gpt-5-test","gpt-8-next"]);
+});
+
+import { engineBilling } from "./limit-backup.ts";
+import { providerEngineProtocol } from "../shared/provider-engine.ts";
+
+it.each([...Object.keys(PROVIDER_PRESETS), "chatgpt", "supergrok"] as ProviderPreset[])(
+ "preserves the engine, account, endpoint and payer for %s across a refresh", async preset => {
+  const plan = preset === "chatgpt" || preset === "supergrok";
+  const f = fixture(plan ? "openai" : preset);
+  const service = plan ? new ProviderConnectionsService({
+   cacheDir: f.cacheDir, fetch: f.fetcher, readBank: () => "[]",
+   signIns: {
+    records: () => [{ id: f.id, preset, label: "Plan", revision: "first", enabled: true, key: "" }],
+    info: () => undefined, bearer: () => ({ accessToken: "fixture" }),
+   },
+  }) : f.service;
+  const refresh = async (id: string) => {
+   f.fetcher.mockResolvedValueOnce(Response.json({ data: [{ id, output_modalities: ["text"] }] }));
+   expect((await service.refresh(f.id)).error).toBeUndefined();
+  };
+  const routes = () => {
+   const connection = service.resolve(f.id)!;
+   return ["claudeAgent", "codex", "fuigoAgent", "openai-compat", "grok", "grokAgent", "hermesAgent", "qwenAgent"].flatMap(driverKind => {
+    const engine = { instanceId: driverKind, driverKind, displayName: "Engine", snapshot: { state: "available" as const }, models: { default: "", options: [] } };
+    return pickerModels(engine, service.list()).map(({ selection }) => ({
+     ...selection, revision: connection.revision, endpoint: connection.baseUrl,
+     protocol: providerEngineProtocol(driverKind, preset, connection.protocol),
+     payer: engineBilling(selection, { driverKind, preset }),
+    }));
+   });
+  };
+  await refresh("model-before");
+  const before = routes();
+  expect(before.some(row => row.model === "model-before")).toBe(true);
+  expect(before.every(row => row.connectionId === f.id && row.protocol && row.payer === (plan ? "own-subscription" : preset === "flux" ? "flux" : "own-key"))).toBe(true);
+  await refresh("model-after");
+  const after = routes();
+  expect(after.filter(row => row.model !== "model-after")).toEqual(before);
+  expect(after.filter(row => row.model === "model-after")).toEqual(before.filter(row => row.model === "model-before").map(row => ({ ...row, model: "model-after" })));
+ });
+
+it.each(["count", "bytes"])("refreshes past the history %s limit and keeps the newest omissions after restart", async limit => {
+ const { service, fetcher, id, make, cacheDir } = fixture("openrouter");
+ const batch = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => ({
+  id: prefix + i.toString().padStart(limit === "count" ? 4 : 190, "0"),
+  name: limit === "count" ? "Example" : "語".repeat(160),
+  pricing: { prompt: "0.001", completion: "0.002" },
+ }));
+ const refresh = async (rows: ReturnType<typeof batch>) => {
+  fetcher.mockResolvedValueOnce(Response.json({ data: rows }));
+  const result = await service.refresh(id);
+  expect([result.error?.code, result.models.length, result.models.some(m => m.id === rows[0]!.id)]).toEqual([undefined, rows.length, true]);
+ };
+ const count = limit === "count" ? 2500 : 2450;
+ const old = batch("old", count), recent = batch("recent", count);
+ await refresh(old);
+ await refresh(recent);
+ await refresh(batch("new", 1));
+ const kept = (s: ProviderConnectionsService) => s.getCatalog(id, "selection").models.map(m => m.id).sort();
+ const live = kept(service);
+ if (limit === "count") expect(live).toHaveLength(5000);
+ expect(live).toContain(recent.at(-1)!.id);
+ expect(live).toContain(old[0]!.id);
+ expect(live).not.toContain(old.at(-1)!.id);
+ expect(readFileSync(join(cacheDir, id + ".previous.json")).length).toBeLessThanOrEqual(4 * 1024 * 1024);
+ expect(kept(make())).toEqual(live);
+ await refresh(batch("latest", 1));
+ expect(kept(make())).toEqual(kept(service));
+ if (limit === "count") {
+  const full = batch("full", 5000);
+  await refresh(full);
+  expect(kept(make())).toEqual(full.map(row => row.id));
+  fetcher.mockResolvedValueOnce(Response.json({ data: batch("oversized", 5001) }));
+  expect((await service.refresh(id)).error?.code).toBe("invalid-catalog");
+  expect(kept(make())).toEqual(full.map(row => row.id));
+ }
+});
+
+it("retains a returning model if a refresh stops between the two catalog writes", async () => {
+ const { service, fetcher, id, make, cacheDir } = fixture();
+ const refresh = async (name: string) => {
+  fetcher.mockResolvedValueOnce(Response.json({ data: [{ id: name }] }));
+  expect((await service.refresh(id)).error).toBeUndefined();
+ };
+ await refresh("first");
+ await refresh("second");
+ const primary = join(cacheDir, id + ".json");
+ const before = readFileSync(primary);
+ await refresh("first");
+ writeFileSync(primary, before);
+ expect(make().getCatalog(id, "selection").models.map(m => m.id).sort()).toEqual(["first", "second"]);
 });

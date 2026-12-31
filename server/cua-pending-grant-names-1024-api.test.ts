@@ -13,6 +13,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { viewOf } from "./testing/screen-view.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
 const DRIVER_TOOLS = Object.keys(JSON.parse(readFileSync(new URL("./testing/cua-tools-0.84.1.json", import.meta.url), "utf8")).tools);
@@ -53,6 +54,8 @@ for await (const line of rl) {
 }`;
 
 const instrumentation = `
+// Keep the real host lock implementation when simulating the Mac permission prompt.
+await import(${JSON.stringify(new URL("./screen-lock.ts", import.meta.url).href)});
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 const fs = await import('node:fs');
 const path = await import('node:path');
@@ -65,6 +68,16 @@ fs.writeFileSync(path.join(dataDir, 'cua-connection.json'), JSON.stringify({ mod
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 const port = new (await import('node:events')).EventEmitter();
 process.parentPort = port;
+const macRestart = path.join(dataDir, 'mac-restart');
+setInterval(() => {
+  if (!fs.existsSync(macRestart)) return;
+  const generation = fs.readFileSync(macRestart, 'utf8');
+  port.emit("message", { data: { type: "murage:cua-restart", generation } });
+  port.emit("message", { data: { type: "murage:cua-generation", withdrawn: generation, cause: "restart" } });
+  port.emit("message", { data: { type: "murage:cua-generation", retired: generation, exitConfirmed: true } });
+  fs.writeFileSync(path.join(dataDir, 'cua-connection.json'), JSON.stringify({ mode: 'unavailable', reasonCode: 'permissions-required' }));
+  fs.unlinkSync(macRestart);
+}, 25).unref();
 port.postMessage = message => {
   fs.appendFileSync(path.join(dataDir, 'parent-messages.log'), JSON.stringify(message) + String.fromCharCode(10));
   if (message.type !== "murage:cua-previous") return;
@@ -167,7 +180,9 @@ it.runIf(DARWIN_SPOOF_HOST)("pending grant: every listed tool runs on the driver
     await expect.poll(() => toolAsks(), { timeout: 15_000 }).toBe(1);
     publishGranted();
     const answers = [{ name: names[0]!, answer: await first }];
-    for (const name of names.slice(1)) answers.push({ name, answer: await hostRpc(token, name, "tools/call", args) });
+    await hostRpc(token, "bring_to_front", "tools/call", args);
+    const screen_view = viewOf((await hostRpc(token, "get_window_state", "tools/call", args)).body);
+    for (const name of names.slice(1)) answers.push({ name, answer: await hostRpc(token, name, "tools/call", { ...args, screen_view }) });
     const unknown = answers.filter(({ answer }) => JSON.stringify(answer.body).includes("Unknown tool")).map(({ name }) => name);
     expect(unknown).toEqual([]);
     // the driver's own reply came back: "driver-ran <name>", or for a list the fake's plain app row (kept by the browser filter)
@@ -175,7 +190,7 @@ it.runIf(DARWIN_SPOOF_HOST)("pending grant: every listed tool runs on the driver
     const notRun = answers.filter(({ name, answer }) => answer.body?.isError === true || !JSON.stringify(answer.body).includes(ranText(name)));
     expect(notRun.map(({ name, answer }) => ({ name, answer: answer.body }))).toEqual([]);
     // the server's own list_windows reads are logged beside the bot's calls; every other name reaches the driver once, in order
-    expect(hostCalls().filter((name) => name !== "list_windows")).toEqual(names.filter((name) => name !== "list_windows"));
+    expect(hostCalls().filter((name) => name !== "list_windows")).toEqual([names[0], "bring_to_front", "get_window_state", ...names.slice(1)].filter((name) => name !== "list_windows"));
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
   }
@@ -256,6 +271,8 @@ it.runIf(DARWIN_SPOOF_HOST)("the bundled driver keeps old host actions, with no 
     const before = hostCalls().length;
     expect((await hostRpc(token, "double_click", "tools/call", { ...window, scope: "desktop" })).body.isError).toBe(true);
     expect(hostCalls()).toHaveLength(before);
+    await hostRpc(token, "bring_to_front", "tools/call", window);
+    const screen_view = viewOf((await hostRpc(token, "get_window_state", "tools/call", window)).body);
     for (const [name, args, expected] of [
       ["double_click", window, { name: "click", arguments: { ...window, count: 2 } }],
       ["right_click", window, { name: "click", arguments: { ...window, button: "right" } }],
@@ -264,7 +281,7 @@ it.runIf(DARWIN_SPOOF_HOST)("the bundled driver keeps old host actions, with no 
       ["set_agent_cursor_enabled", { session: "s", enabled: true }, { name: "set_agent_cursor", arguments: { session: "s", enabled: true } }],
       ["set_agent_cursor_badge", { session: "s", show_session_label: true }, { name: "set_agent_cursor", arguments: { session: "s", badge: { show_session_label: true } } }],
     ] as const) {
-      expect((await hostRpc(token, name, "tools/call", args)).body.isError).not.toBe(true);
+      expect((await hostRpc(token, name, "tools/call", { ...args, screen_view })).body.isError).not.toBe(true);
       const log = readFileSync(join(fixture.info.dataDir, "host-calls.log.args"), "utf8");
       expect(JSON.parse(log.trim().split("\n").at(-1)!)).toEqual(expected);
     }
@@ -287,18 +304,36 @@ it.runIf(DARWIN_SPOOF_HOST)("zoom leaves another bot's desktop session usable be
   const b = await turnOnScreen("working-window");
   try {
     const window = { pid: 4242, window_id: 7 };
-    expect((await hostRpc(b.token, "get_window_state", "tools/call", window)).body.content[0].type).toBe("image");
+    await hostRpc(b.token, "bring_to_front", "tools/call", window);
+    const look = await hostRpc(b.token, "get_window_state", "tools/call", window);
+    expect(look.body.content[1].type).toBe("image");
     const switching = () => parentMessages().some(m => m.type === "murage:cua-previous" && m.generation === generation);
     let answered = false;
     const zoom = hostRpc(a.token, "zoom", "tools/call", { ...window, x1: 0, y1: 0, x2: 10, y2: 10 }).finally(() => { answered = true; });
     await expect.poll(() => answered || switching()).toBe(true);
     if (switching()) publishGranted("0.73.7", "0123456789ae");
     const reply = await zoom;
-    const next = await hostRpc(b.token, "hotkey", "tools/call", { ...window, keys: ["ctrl", "a"] });
+    const next = await hostRpc(b.token, "hotkey", "tools/call", { ...window, screen_view: viewOf(look.body), keys: ["ctrl", "a"] });
     expect(next.body.content?.[0]?.text).toBe("driver-ran press_key");
     expect(switching()).toBe(false);
     expect(reply.body).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("another turn") }] });
   } finally {
     for (const { bot } of [a, b]) await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+  }
+}, 90_000);
+
+it.runIf(DARWIN_SPOOF_HOST)("a restart that ends without the permissions keeps the tools and the first-call request", async () => {
+  const generation = "0123456789af";
+  publishGranted("0.87.0", generation);
+  const restart = join(fixture.info.dataDir, "mac-restart");
+  writeFileSync(restart, generation);
+  await expect.poll(() => existsSync(restart)).toBe(false);
+  const { bot, token } = await turnOnScreen("permission-gone", "auto");
+  try {
+    const lines = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages.map((m: any) => m.text);
+    expect(lines.filter((text: string) => /computer control/i.test(text ?? ""))).toEqual([]);
+    expect((await hostRpc(token, "", "tools/list")).body.tools.length).toBeGreaterThan(0);
+  } finally {
+    await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
   }
 }, 90_000);

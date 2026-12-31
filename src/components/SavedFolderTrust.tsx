@@ -56,7 +56,7 @@ export function SavedFolderTrust({ phone = isPhoneClient() }: { phone?: boolean 
   if (phone || !result || !(result.status.records?.length || result.status.upstreamDeclines?.length || result.status.upstreamUnreadable)) return null;
   // the list names itself ("Folders you decided on") and draws nothing while there is no answer to forget
   return (
-    <section aria-label={t("folderTrust.decidedHeading")} data-testid="saved-folder-trust" className="flex flex-col gap-2 text-sm text-ink">
+    <section aria-label={t("folderTrust.decidedHeading")} data-setting-control="computer-folders-heading" data-testid="saved-folder-trust" className="flex flex-col gap-2 text-sm text-ink">
       {error && <p role="alert" className="text-danger">{error}</p>}
       <FolderTrustRecords results={[result]} busy={busy} onForgetKey={key => void forget(key)}
         onMore={() => { if (result.status.recordsNext) void read(result.status.recordsNext); }} />

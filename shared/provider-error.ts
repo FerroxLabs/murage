@@ -239,19 +239,19 @@ export function providerErrorPresentation(info: ProviderErrorInfo): { title: str
     case "spend-cap": return {
       title: `${provider} has reached its monthly spending limit`,
       summary: "The account reached the spending limit set for it this month, so no more requests will run until that limit resets or is raised.",
-      resolution: "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Models & engines.",
+      resolution: "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
     };
     case "credits": return {
       title: `${provider} needs credits`,
       summary: "Your AI service says the account has run out of credit, so this reply could not finish.",
-      resolution: "If you have already added credits, try again once the new balance shows. You can also pick another AI in Models & engines.",
+      resolution: "If you have already added credits, try again once the new balance shows. You can also pick another AI in Settings.",
       ...(info.provider === "flux-router" ? { billingUrl: FLUX_BILLING_PAGE } : {}),
     };
-    case "authentication": return { title: `${provider} did not accept the sign-in`, summary: "Your AI service did not accept the sign-in or key used for this request.", resolution: "Check this AI's sign-in or key in Models & engines, then try again." };
-    case "permission": return { title: `${provider} denied access`, summary: "Your AI service refused this request. You may still be signed in.", resolution: "Check that your account can use the model you picked, or pick another AI in Models & engines." };
-    case "rate-limit": return { title: `${provider} request limit reached`, summary: "Your AI service is limiting requests right now. This can be a short pause or a limit on the account.", resolution: "Check your AI service's limit and when it resets, then try again, or pick another AI in Models & engines." };
-    case "unavailable": return { title: `${provider} is temporarily unavailable`, summary: "Your AI service is busy right now.", resolution: "Wait a moment, then try again, or pick another AI in Models & engines." };
-    default: return { title: "Your AI service could not finish this", summary: "There are no more details saved for this error.", resolution: "Try again. If it happens again, check the AI you picked in Models & engines." };
+    case "authentication": return { title: `${provider} did not accept the sign-in`, summary: "Your AI service did not accept the sign-in or key used for this request.", resolution: "Check this AI's sign-in or key in Settings, then try again." };
+    case "permission": return { title: `${provider} denied access`, summary: "Your AI service refused this request. You may still be signed in.", resolution: "Check that your account can use the model you picked, or pick another AI in Settings." };
+    case "rate-limit": return { title: `${provider} request limit reached`, summary: "Your AI service is limiting requests right now. This can be a short pause or a limit on the account.", resolution: "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings." };
+    case "unavailable": return { title: `${provider} is temporarily unavailable`, summary: "Your AI service is busy right now.", resolution: "Wait a moment, then try again, or pick another AI in Settings." };
+    default: return { title: "Your AI service could not finish this", summary: "There are no more details saved for this error.", resolution: "Try again. If it happens again, check the AI you picked in Settings." };
   }
 }
 
@@ -314,7 +314,7 @@ const ENGINE_KIND_REASON: Record<EngineErrorCategory, string> = {
   idle_timeout: "The model went quiet for too long, so Murage stopped waiting. Try again or switch model.",
   cancelled: "This turn was cancelled before it finished. Send your message again when you are ready.",
   rate_limited: "The AI service asked for a short pause. Wait a moment and try again.",
-  auth: "The AI service did not accept the saved sign-in. Sign in again in Models & engines.",
+  auth: "The AI service did not accept the saved sign-in. Sign in again in Settings.",
   http: "The AI service could not be reached cleanly. Try again in a moment.",
   api: "The AI service reported a problem with this request. Try again or switch model.",
   max_tokens_truncation: "The reply reached the model's length limit and was cut short. Ask for a smaller piece or switch model.",

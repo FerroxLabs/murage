@@ -455,6 +455,8 @@ describe("EMAIL-ACCOUNT-CHANGE: bot email follows a Flux account change", () => 
     runtime.stop();
     fake.on("GET", /^\/v1\/email\/inboxes$/, theirInbox);
     fake.on("POST", /^\/api\/desktop\/bot-keys$/, newKey);
+    // Boot resumes the saved reconnect before checking the dead cursor against the new inbox.
+    fake.always("GET", /^\/v1\/email\/inboxes\/ibx_9$/, { status: 200, body: theirInbox.body.data[0] });
     await runtime.start();
     expect(svc().store.getBinding("b1")).toMatchObject({ state: "active", inboxId: "ibx_9", emailKeyRef: "key_new", failure: null });
     expect(svc().store.getCursor("events")).toBeNull();

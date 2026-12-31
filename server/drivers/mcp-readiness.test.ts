@@ -154,6 +154,12 @@ describe("required MCP servers", () => {
     expect(healed).toMatchObject({ missing: [], readiness: "ready", reconnected: ["muragebox"], notConnected: [] });
   });
 
+  it("waits only to the recovery deadline when the approvals broker stays absent", async () => {
+    const { io, reconnected } = fakeIo(() => ({}));
+    const result = await awaitRequiredMcp(splitMcpServers(["muragebox"]), io, budgets);
+    expect([result.waitedMs, result.missing, reconnected]).toEqual([budgets.recoveryMs, ["muragebox"], []]);
+  });
+
   it("reports every server that did not connect with its last state, an unlisted one as absent", async () => {
     const { io } = fakeIo(() => ({ muragebox: "failed", "murage-memory": "connected", computer: "failed" }));
     const result = await awaitRequiredMcp({ required: ["muragebox", "murage-memory", "agents"], optional: ["computer"] }, io, budgets);

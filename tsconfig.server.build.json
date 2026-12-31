@@ -17,6 +17,8 @@
     "server/cloud-home/engine-launch-fixture.ts",
     "server/drivers/acp/stop-fence-harness.ts",
     "server/drivers/acp/grok-win-rollback-1025.on-1025.ts",
+    "server/email/restore-data-ops-j4c-child.ts",
+    "server/engine-structure-check.ts",
     "server/memory/field-replay",
     "server/**/*.fixture.ts",
     "server/channels/signal/virtual-program.ts",

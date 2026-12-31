@@ -289,7 +289,8 @@ describe("every registered owner-only surface", () => {
   const admittedContext = <T>(store: unknown, bot: { id: string; threadId: string }, directRuns: IndependentThreadRuns<T>, extra: Record<string, unknown>) => ({
     Error, Object, Boolean, Set, Map, Promise, structuredClone, process: { platform: "fixture" },
     rebuildOf: undefined, botId: bot.id, threadId: bot.threadId, humanIsOwner: true, directOwnerAudience: true,
-    profile: bot, store, storedSender, directRuns, MAX_CONCURRENT_BOT_THREADS, DRAFT_ONLY_HANDOFF_REFUSAL: "fixture draft-only refusal",
+    limitAccount: () => undefined, limitWait: undefined, loginCurrent: () => true, routineSignInMatches: wiring(["routineSignInMatches"]).routineSignInMatches,
+    profile: bot, draftRun: false, store, storedSender, directRuns, MAX_CONCURRENT_BOT_THREADS, DRAFT_ONLY_HANDOFF_REFUSAL: "fixture draft-only refusal",
     directThreadBusy: wiring(["directThreadBusy"], { store, directRuns }).directThreadBusy,
     spendKeyForSelection: () => null, SpendGateRefusal: class extends Error {}, activeGroupTurnForBot: () => false, isOwnerOrigin: () => true,
     directRunInputs: new Map<string, readonly string[]>(), directTurnReadmitted,
@@ -437,7 +438,7 @@ describe("every registered owner-only surface", () => {
     // the session a turn resumes is keyed on the explicit bit too
     // (f6e18476c9 moved that key into directSessionAudience; the start hands it its own opts)
     expect(whole).toMatch(/directSessionAudience\(bot, threadId, opts, turnSender\)/);
-    expect(whole).toContain("const turnSender = userMessage.senderSubject ?? storedSender(store, threadId, opts?.continuationCardId);");
+    expect(whole).toContain("const turnSender = userMessage.senderSubject ?? storedSender(store, threadId, opts?.continuationCardId)\n    ?? (turnUserKind === \"SYNTHETIC\" || opts?.askerWake ? opts?.senderSubject : undefined);");
     const keyFrom = source.indexOf("function directSessionAudience(");
     expect(keyFrom).toBeGreaterThan(-1);
     expect(source.slice(keyFrom, source.indexOf("\n}\n", keyFrom))).toMatch(/turnSessionAudience\([\s\S]{0,200}opts\?\.notOwnerAudience === true/);

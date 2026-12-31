@@ -69,11 +69,11 @@ describe("claude: auto memory is off at spawn", () => {
     await oneTurn({ model });
     return JSON.parse(readFileSync(dump, "utf8")) as { env: Record<string, string | undefined> };
   };
-  it("native turn", async () => { expect((await spawn("claude-sonnet-4-5")).env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1"); });
+  it("native turn", async () => { expect((await spawn("claude-sonnet-5-5")).env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1"); });
   it("Flux turn", async () => { process.env.FLUX_API_KEY = FLUX_KEY; expect((await spawn("flux-auto")).env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1"); });
   it("a shell that turned it on does not win", async () => {
     process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "0";
-    expect((await spawn("claude-sonnet-4-5")).env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
+    expect((await spawn("claude-sonnet-5-5")).env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
   });
 });
 

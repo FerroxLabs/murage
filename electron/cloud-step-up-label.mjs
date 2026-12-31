@@ -145,6 +145,7 @@ export const STEP_UP_LABELS = Object.freeze([
   // Routines, webhooks, connectors.
   { methods: ["POST"], path: rx("/api/routines"), label: "Create a routine", summary: "settings" },
   { methods: ["POST"], path: rx(`/api/routines/${ID}/run`), label: "Run a routine now" },
+  { methods: ["POST"], path: rx(`/api/routines/${ID}/desk`), label: "Change a routine" },
   { methods: ["POST"], path: rx(`/api/routines/${ID}/always-allow(?:/remove)?`), label: "Change what a routine is always allowed to do" },
   { methods: ["PATCH"], path: rx(`/api/routines/${ID}`), label: "Change a routine", summary: "settings" },
   { methods: ["DELETE"], path: rx(`/api/routines/${ID}`), label: "Delete a routine" },

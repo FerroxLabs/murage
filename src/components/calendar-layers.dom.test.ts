@@ -696,8 +696,10 @@ describe('Routine choices', () => {
     return words;
   }
   it.each(['default', 'selected'])('keeps the sentence unsent after the %s recipient is removed', async choice => {
-    const first = { id: 'a', name: 'First', threadId: 'one' };
-    const second = { id: 'b', name: 'Second', threadId: 'two' };
+    const modelSelection = { instanceId: 'desk', model: 'local' };
+    fixture.api.mockResolvedValue({ setupModel: modelSelection, calls: [], routines: [], runs: [], entries: [] });
+    const first = { id: 'a', name: 'First', threadId: 'one', modelSelection };
+    const second = { id: 'b', name: 'Second', threadId: 'two', modelSelection };
     fixture.state.bots = [first, second];
     const props = { onBack: vi.fn(), onOpenRoom: vi.fn() };
     const app = mount(h(RoutinesPage, props)); await settle();
@@ -717,7 +719,7 @@ describe('Routine choices', () => {
     fixture.state.bots = [first, second];
     app.rerender(h(RoutinesPage, props)); await settle();
     expect(document.querySelector<HTMLSelectElement>('select[aria-label="Who does it"]')?.value).toBe('');
-    choose('Who does it', remaining.id);
+    choose('Who does it', remaining.id); await settle();
     expect(document.querySelector<HTMLSelectElement>('select[aria-label="Level"]')?.value).toBe('inherit');
     press('Enter', words); await settle();
     expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -730,7 +732,7 @@ describe('Routine choices', () => {
     fixture.state.routinesLoaded = true;
     mount(h(RoutinesPage, { onBack: vi.fn(), onOpenRoom: vi.fn() })); await settle();
     const click = (name: string) => act(() => [...document.querySelectorAll('button')].find(el => el.textContent === name)!.click());
-    click('See examples');
+    click('See examples'); await settle();
     const example = t('ux.face-g1b.example');
     const words = fillSentence('My weekly report');
     click(example);
@@ -754,11 +756,13 @@ describe('Routine choices', () => {
     expect(content).not.toContain('Stopped');
   });
   it.each(['Ask', 'editor'])('passes the chosen bot and level through %s and keeps the report optional', async path => {
-    fixture.state.bots = ['First', 'Second'].map(name => ({ id: name, name, threadId: 't', hidden: false }));
-    fixture.api.mockImplementation(async (path: string) => path === '/api/routines' ? { routine } : { timeZone: 'UTC', calls: [], entries: [] });
+    const modelSelection = { instanceId: 'desk', model: 'local' };
+    fixture.state.bots = ['First', 'Second'].map(name => ({ id: name, name, threadId: 't', hidden: false, modelSelection }));
+    fixture.api.mockImplementation(async (path: string) => path === '/api/routines' ? { routine }
+      : path.includes('?routineSetup=') ? { setupModel: modelSelection } : { timeZone: 'UTC', calls: [], entries: [] });
     mount(h(RoutinesPage, { onBack: vi.fn(), onOpenRoom: vi.fn() })); await settle();
     act(() => document.querySelector<HTMLButtonElement>('[aria-label="New routine"]')!.click()); await settle();
-    choose('Who does it', 'Second');
+    choose('Who does it', 'Second'); await settle();
     choose('Level', 'ask');
     fillSentence('every Monday at 9 send the notes');
     const click = (name: string) => act(() => [...document.querySelectorAll('button')].find(el => el.textContent === name)!.click());

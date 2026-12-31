@@ -19,10 +19,10 @@
 // when the server starts, so a crash leaves plaintext on the owner's own
 // disk, owner-only, only until then.
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { InstallationSnapshotError } from "./installation-database-snapshot.ts";
+import { InstallationSnapshotError, mkdtempLongSync } from "./installation-database-snapshot.ts";
 import { aclIsOwnerOnly, currentUserSid, readAcl, restrictToOwner } from "../electron/backup-windows-acl.mjs";
 
 const RUN = /^run-(\d{1,10})-[A-Za-z0-9]{6}$/;
@@ -77,7 +77,7 @@ export function createBackupWork(dataDir: string, { acl = windowsAcl, platform =
   const root = backupWorkRoot(dataDir);
   privateFolder(dirname(root)); ownerOnlyOnWindows(dirname(root), acl, platform); privateFolder(root);
   sweepBackupWork(dataDir);
-  const run = mkdtempSync(join(root, `run-${process.pid}-`));
+  const run = mkdtempLongSync(join(root, `run-${process.pid}-`));
   if (process.platform !== "win32") chmodSync(run, 0o700);
   return run;
 }

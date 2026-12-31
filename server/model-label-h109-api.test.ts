@@ -75,7 +75,7 @@ async function boot(): Promise<void> {
   mkdirSync(join(home, ".murage"), { recursive: true });
   mkdirSync(join(home, ".fuigo"), { recursive: true });
   writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
-  const instance = (sessionModels: string) => ({ driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: sessionModels }, config: { cli: FAKE_ACP, fullAuto: false } });
+  const instance = (sessionModels: string) => ({ driver: "fuigoAgent", environment: { FAKE_ACP_SESSION_MODELS: sessionModels, FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready" }, config: { cli: FAKE_ACP, fullAuto: false } });
   // written once: the server keeps the Connection in this file, and a restart must find it
   if (!existsSync(join(home, ".murage", "config.json"))) writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {
     // a routed turn starts the engine with -m murage_selected; the engine names that as its current model

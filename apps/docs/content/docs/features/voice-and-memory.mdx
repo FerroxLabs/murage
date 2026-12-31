@@ -6,31 +6,35 @@ icon: AudioLines
 
 ## Voice through Flux
 
-Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Models & engines. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work.
+Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Flux Router. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work.
 
-OpenAI ends its speech models on 6 January 2027. From that day an OpenAI key on its own no longer speaks. With a Flux key your bots keep their voices; without one, a bot on an OpenAI voice speaks with the computer's own voice on Mac and Windows, in calls and when it reads replies aloud. Linux has no such voice, so there Murage says that spoken replies need an online voice service. Your saved voice stays for when a Flux key is added.
+OpenAI ends its speech models on 6 January 2027. From that day an OpenAI key on its own no longer speaks. Without Flux, a bot on an OpenAI voice uses the computer's own voice on Mac and Windows for calls and spoken replies. Linux has no such voice, so there Murage says that spoken replies need an online voice service. Your saved voice stays for when a Flux key is added.
 
 Dictation on an own OpenAI key keeps its model until OpenAI ends it on 26 February 2027. From then on it uses the successor, which costs about $0.0045 a minute instead of $0.003; Settings says so.
 
 ## Default voices
 
-Every bot starts with its own voice. A new bot is given a female Grok voice (xAI's voices, through Flux), chosen so that bots on your computer sound different from each other where it can. The voice picker marks it "Default". The default is yours to change at any time, and a voice you pick is never changed for you.
+Every bot starts with its own voice. A new bot is given a female Grok voice (xAI's voices, through Flux), chosen so that bots on your computer sound different from each other where it can. The voice picker marks it "Default". You can change it at any time.
+
+When Flux replaces a saved voice and the new one is confirmed, Murage uses a similar voice through Flux. The replacement may cost a different amount. The bot’s chat tells you both names once. If Flux refuses the replacement during a call or voice note, Murage tries the original voice on the same Flux key. If neither voice works in a channel call, you can read the answer on the call screen or ask the same member to repeat it during the call. You can choose another voice in **Bot settings → Voice & alerts → Voice**.
 
 ## Change a bot's voice
 
 Each bot has its own voice. Open **Bot settings → Voice & alerts → Voice**. Under Voice engine pick the voice service for this bot: Flux, xAI, ElevenLabs, or the built-in Mac or Windows voices. Bots in one room can sound different. xAI voices work with your own xAI key or through Flux.
 
-**Settings → Search, images and dictation → Voice notes and transcription** turns speech into text for recorded skills. A bot's own voice is set under Bot settings → Voice & alerts.
+**Settings → Web and built-in tools → Voice notes and transcription** turns speech into text for recorded skills. A bot's own voice is set under Bot settings → Voice & alerts.
 
 ## Voice picker
 
-The voice picker lists every voice with its name, how it sounds and its accent, for example "Kira: Upbeat, confident, American". Flux offers 41 voices, and the Grok voices lead the list. Search voices, or narrow the list with the Female, Male and Neutral chips and the accent chips. Every voice speaks every language.
+The voice picker lists every voice with its name, how it sounds and its accent, for example Maya (Warm, friendly, American). Grok voices lead the Flux list. Search voices, or narrow the list with the Female, Male and Neutral chips and the accent chips. Every voice speaks every language.
 
 Every voice in the list has its own play button. Press it to hear a sample; it shows Loading while the sample is fetched and Stop while it plays.
 
 Switch on Read replies aloud to have the bot speak its answers as they arrive.
 
 ## Calls
+
+Closing the window to the tray keeps your call and microphone on. Reopen Murage to return to the call. Hang up or quit Murage to end it. If Murage has to replace the window, the call ends and the new window tells you why.
 
 A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.
 
@@ -44,7 +48,11 @@ A bot can send an answer as a voice note in its own voice, in the chat and on Te
 
 On WhatsApp, send your bot a voice note. Murage turns it into text with its transcription (the same one as push-to-talk, with the same hourly limit) and the bot answers as if you had typed it. The recording is deleted afterwards. A clip can be up to 4 MB. If transcription is not turned on, the bot says so (once an hour per chat) and nothing starts; the Voice notes status in Settings shows what is set up. See [messaging apps](/docs/features/messaging-apps) for the other details.
 
-In the app's own chat, hold the talk button to dictate (a clip stops itself at two minutes) into the message box, or attach an audio file and choose Transcribe with Flux (it uses credits). In both cases you review the text before anything is sent.
+## Voice typing in chat
+
+Hold the talk button to dictate into the message box. A recording lasts up to 18 minutes, less if your browser fills the upload sooner. A timer shows the last 30 seconds. Release to transcribe. If it fails, choose **Try again** in the same chat before closing the app or reloading the tab. The recording stays in memory until you discard it, sign out or get the text.
+
+You can also attach an audio file and choose **Transcribe with Flux** (it uses credits). Review the text before sending.
 
 ## Notification sounds
 
@@ -64,7 +72,7 @@ Each bot also has Notifications under **Bot settings → Voice & alerts**.
 
 Another model can receive your words to tidy them before you send. Murage tells you the first time. Turn off **Clean up dictation** in **Bot settings → Voice & alerts** to keep the raw text.
 
-The composer microphone uses Apple's local speech recognition in the macOS desktop build. Linux and Windows dictation are not currently shipped.
+The composer microphone uses Apple's local speech recognition in the macOS desktop build. Linux and Windows dictation are not currently shipped. When you hold the talk button, releasing it, leaving the chat or closing the window turns off the microphone. When you teach a skill, Stop turns it off before Murage finishes transcribing. If live transcription fails to connect or disconnects, Murage keeps recording your narration, screen and clicks. If action recording stops, the microphone and screen stay on until you press Stop. You can keep narrating and review the steps and screenshots captured so far.
 
 ## Memory
 

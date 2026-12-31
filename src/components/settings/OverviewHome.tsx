@@ -31,6 +31,7 @@ import { phonePageDoor, type CompanionState } from "../PhoneSetupFlow";
 import { useReconnectLine } from "../ReconnectAppsBanner";
 import type { OwnerTimeZone } from "../TimeZoneSettings";
 import { Button } from "../ui/Button";
+import { SettingsFlux } from "../ModelsSettings";
 import { AccountMark } from "./ModelAccounts";
 import { RowMark, SetGroup, SetRow, SetTile, SetTiles } from "./SettingRows";
 import { useAccounts } from "./use-accounts";
@@ -54,14 +55,22 @@ const count = (key: string, n: number): string => sw(`${key}${n === 1 ? "1" : ""
 /** "Europe/Lisbon" is Lisbon here; the page itself has the whole name. */
 const city = (zone: string): string => (zone.split("/").pop() ?? zone).replace(/_/g, " ");
 
+const refusedNamedKey = (account: SettingsAccount) => account.id.startsWith("key:") && account.connections.some(connection => connection.keyRejected);
+
 export function OverviewHome({ mode, cloud }: { mode: SettingsMode; cloud: boolean }) {
   const { state, dispatch } = useStore();
   const go = (section: AppSettingsSection, anchor?: string) => dispatch({ type: "toggleAppSettings", open: true, section, ...(anchor ? { anchor } : {}) });
+  const openAccount = (account: SettingsAccount) => {
+    const key = account.payer === "key" && account.connections.find(row => row.keyRejected && !row.signIn);
+    if (key) return go("providers", `replace-${key.id}`);
+    if (refusedNamedKey(account)) return go("providers");
+    go(account.fix?.action === "signIn" ? "subscriptions" : "models");
+  };
   // A block links only to a page this mode shows and this window may use.
   const page = (id: AppSettingsSection) => !cloudSectionBlocked(id, cloud) && (mode === "advanced" || SECTION_PAGES.some((each) => each.id === id && each.simple));
   const card = (name: string, anchor: string) => !cloudCardHidden(anchor, cloud) && (mode === "advanced" || isSimpleCard(`general.${name}`));
 
-  const { accounts, loading, settled, connections } = useAccounts(!cloud);
+  const { accounts, loading, settled, connections, fluxStatus, setFlux } = useAccounts(!cloud);
   const { apps: reconnect, read: appsRead } = useReconnectLine();
   const apps = useAnswer(() => preloadConnectedApps(), "apps");
   const computer = !cloud && typeof window !== "undefined" ? window.muragebox : undefined;
@@ -73,8 +82,8 @@ export function OverviewHome({ mode, cloud }: { mode: SettingsMode; cloud: boole
 
   const needs = [
     ...accounts.filter((account) => account.needsYou && !cloud).map((account) => (
-      <SetRow key={account.id} needs mark={<RowMark><AccountMark account={account} /></RowMark>} title={asTitle(account.line)} text={usualModelLine(account)}
-        actions={<Button aria-label={account.fix!.name} onClick={() => go("models")}>{account.fix!.label}</Button>} />
+      <SetRow key={account.id} needs mark={<RowMark><AccountMark account={account} /></RowMark>} title={refusedNamedKey(account) ? sw("settings.ai.overviewRefused") : asTitle(account.line)} text={usualModelLine(account)}
+        actions={<Button aria-label={account.fix!.name} onClick={() => openAccount(account)}>{account.fix!.label}</Button>} />
     )),
     ...(reconnect.length > 0 && page("connections") ? [
       <SetRow key="apps" needs icon={Plug} title={reconnect.length === 1 ? sw("settings.home.appAgain", { app: reconnect[0]!.label }) : sw("settings.home.appsAgain", { n: reconnect.length })}
@@ -115,6 +124,7 @@ export function OverviewHome({ mode, cloud }: { mode: SettingsMode; cloud: boole
 
   return (
     <div data-settings-home="" className="flex min-w-0 flex-col gap-5">
+      {!cloud && fluxStatus && <SettingsFlux page="overview" flux={fluxStatus} setFlux={setFlux} />}
       <SetGroup title={needs.length > 0 ? sw("settings.home.needsCount", { n: needs.length }) : sw("settings.home.needs")}>
         {needs.length > 0 ? needs
           : !cloud && loading ? <SetRow icon={CircleCheck} title={sw("settings.models.checking")} />
@@ -128,7 +138,7 @@ export function OverviewHome({ mode, cloud }: { mode: SettingsMode; cloud: boole
             {!cloud && accounts.filter((account) => account.id !== "computer" || account.ready).map((account) => (
               <Line key={account.id} mark={<AccountMark account={account} size={16} />} title={account.name}
                 value={account.fix && !account.ready
-                  ? <button type="button" aria-label={account.fix.name} onClick={() => go("models")} className="text-ink underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{account.fix.label}</button>
+                  ? <button type="button" aria-label={account.fix.name} onClick={() => openAccount(account)} className="text-ink underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{account.fix.label}</button>
                   : payer(account)} />
             ))}
           </Panel>

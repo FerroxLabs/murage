@@ -5,24 +5,27 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { en } from "@/locales";
+
 import { SECTION_PAGES, SETTINGS_PAGE_GROUPS } from "@/lib/settings-pages";
 import { initialState, reducer } from "@/state/store";
-import { settingsPageLabel, type AppSettingsSection } from "@/lib/settings-sections";
+import { settingsGroupLabel, settingsGroupNote, settingsPageLabel, type AppSettingsSection } from "@/lib/settings-sections";
 import { markParts } from "./SettingsSearchResults";
+import "@/lib/settings-copy";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const modal = read("./SettingsModal.tsx");
 
 describe("the sidebar", () => {
-  it("draws the 17 v10 rail pages under the five approved headings (1.0.26 H17)", () => {
-    expect(SECTION_PAGES).toHaveLength(17);
-    expect(SETTINGS_PAGE_GROUPS.map((group) => en[`settings.menu.${group}` as keyof typeof en])).toEqual(["Settings", "Keys & engines", "Tools & access", "Phone & messaging", "Bots", "Bots", "This app"]);
-    // Rules and Messaging keep their older pages' words; Overview, Bots and Tools are plain English in lib/settings-sections.ts.
+  it("draws the Settings rail under its group headings", () => {
+    expect(SECTION_PAGES).toHaveLength(25);
+    expect(SETTINGS_PAGE_GROUPS.map(settingsGroupLabel)).toEqual(["Settings", "AI", "Bots", "What bots can use", "Reach your bots", "Bots", "This app", "Help"]);
     expect(SECTION_PAGES.map((page) => settingsPageLabel(page.id))).toEqual([
-      "Overview", "Models & engines", "Search, images and dictation", "Usage", "Tools", "Connected apps", "Computer & browser", "Messaging apps", "Phone and other devices", "Calls", "Bots", "How every bot behaves", "Skills", "Memory", "General", "Backups", "About & help",
+      "Overview", "Flux Router", "AI subscriptions", "Usage and cost", "Who pays", "API keys", "Engines", "Local models",
+      "Your bots", "Rules for every bot", "Memory", "Connected apps", "Skills", "Browser", "Computer", "Web and built-in tools",
+      "MCP servers", "Your phone", "Your other computers", "Messaging apps", "Voice and calls", "General", "Backups and storage",
+      "About and updates", "Health and repair",
     ]);
-    for (const group of SETTINGS_PAGE_GROUPS) expect(en[`settings.menuNote.${group}` as keyof typeof en], group).toBeTruthy();
+    for (const group of SETTINGS_PAGE_GROUPS) expect(settingsGroupNote(group), group).toBeTruthy();
     expect(modal).toContain("SECTION_PAGES.map((entry) => ({ ...entry, icon: PAGE_ICONS[entry.id] }))");
     expect(modal).toContain("settingsPageLabel(id)");
   });
@@ -42,7 +45,7 @@ describe("the anchor in the store", () => {
     expect(reducer(initialState, { type: "toggleAppSettings", open: true, section: "nonsense" as AppSettingsSection }).appSettingsAnchor).toBeNull();
   });
 
-  it("resolves every one of the 21 ids to a page", () => {
+  it("resolves every old id to a page", () => {
     for (const id of ["general", "calls", "browseBots", "aboutMe", "botDefaults", "houseRules", "skills", "memory", "models", "engines", "images", "webSearch", "voice", "connections", "computer", "channels", "companion", "backups", "usage", "about", "experimental"] as const) {
       const state = reducer(initialState, { type: "toggleAppSettings", open: true, section: id });
       expect(state.appSettingsSection, id).toBe(id);

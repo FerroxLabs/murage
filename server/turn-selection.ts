@@ -10,8 +10,7 @@
 //   2. a limit failover whose reset passed (none known: at + 60 min) ends and
 //      the chat returns to what it was (following, or its own earlier pick);
 //   3. the chat's own pick: when it is refused for a reason the owner fixes in
-//      Settings (signed out, connection off, model not listed, disabled, not a
-//      chat model, wrong protocol) while the bot's selection runs, the bot's
+//      Settings (signed out, connection off, plan refusal, wrong protocol) while the bot's selection runs, the bot's
 //      selection runs instead, with one line; the pick is never cleared. A bot
 //      whose engine is known signed out cannot help, so the pick's own reason is
 //      what the owner reads;

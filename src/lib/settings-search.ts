@@ -24,6 +24,7 @@ import { SETTINGS_CARDS, cardLabel, cardNameWords } from "./settings-card-regist
 import { SETTINGS_EXPLAINERS, SETTINGS_INDEX, type ExplainerIndexEntry, type SettingsIndexEntry } from "./settings-index";
 import { findStem, findTokens, queryTokens, withinOneEdit } from "./palette-rank";
 import { t } from "./i18n";
+import "./settings-copy";
 import { BOT_SETTINGS_SECTIONS, botSettingsSectionLabel, botSettingsSectionWords } from "@/components/bot-settings-sections";
 import {
   SETTINGS_SECTIONS,
@@ -55,7 +56,7 @@ export const SETTINGS_KEYWORDS = Object.fromEntries(SETTINGS_SECTIONS.map((entry
  *  aliases), in this language. */
 function groupWords(page: SettingsPage): string[] {
   const group = settingsPageGroup(page), names = new Set([settingsGroupLabel(group), t(`settings.menu.${group}` as LocaleKey)]);
-  return [...names, ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))];
+  return [...names, ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))].filter(Boolean);
 }
 
 /** True when `query` (already trimmed and lower-cased) finds this section. */
@@ -105,7 +106,7 @@ export const SETTINGS_SYNONYMS: readonly SynonymFamily[] = [
   { core: ["picture", "image", "photo", "draw"] }, { core: ["voice", "speech", "transcribe", "dictate"], also: ["talk"] },
   { core: ["dark", "light", "theme", "skin"] }, { core: ["cost", "spend", "usage", "billing"], also: ["tokens", "limit"] },
   { core: ["delete", "forget", "erase", "wipe"], also: ["remove"] }, { core: ["wifi", "tailscale", "remote access"] },
-  { core: ["mcp"], also: ["tools", "servers"] }, { core: ["ring", "phone call"], also: ["call"] },
+  { core: ["screen recording"], also: ["mac permissions"] }, { core: ["mcp"], also: ["tools", "servers"] }, { core: ["ring", "phone call"], also: ["call"] },
 ];
 
 /** An entry's own words (plus "advanced" under a fold), and apart from them the members of every family it joins. */
@@ -328,7 +329,8 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
   const cloud = context.cloud ?? isCloudOrigin();
   const ranked: Array<{ hit: SettingsIndexHit; band: number; exact: number; coverage: number; at: number }> = [];
   let at = 0;
-  for (const entry of [...entries, ...explainers]) {
+  // A line that explains the word leads the cards that only share a synonym with it.
+  for (const entry of [...explainers, ...entries]) {
     if (entry.surface === "desktop" && context.desktop !== true) continue;
     if (scoped && entry.scope !== "bot") continue;
     const label = entry.label();

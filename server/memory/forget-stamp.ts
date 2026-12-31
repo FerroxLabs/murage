@@ -8,7 +8,9 @@
 // marks (forgotten-phrases.ts), so 1.0.25 carries and ignores it by name; no table, view or trigger is made here.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { forgetAlarmPairings } from "../phones/alarm-consent.ts";
 import { clearStepDetails } from "../step-detail.ts";
+import { forgetWritesSettled } from "./forget-one.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import { MEMORY_OPEN_HOLD_MESSAGE_DISK, memoryHeldForDisk } from "./open-set-aside.ts";
 
@@ -109,10 +111,12 @@ export async function withForgetStamp<T>(db: () => DatabaseSync, run: () => Prom
   let stamp: string | null = null;
   try {
     clearStepDetails();
+    await forgetWritesSettled();
     try {
       const target = db();
       if (memoryHeldForDisk()) throw Object.assign(new Error(MEMORY_OPEN_HOLD_MESSAGE_DISK), { status: 409, code: "MEMORY_HELD" });
       stamp = newForgetStamp(target);
+      forgetAlarmPairings(target);
     }
     catch (error) {
       if ((error as { code?: unknown } | null)?.code === "MEMORY_HELD") throw error;

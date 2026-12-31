@@ -175,9 +175,10 @@ function KeyBox({ copy, keyPresent, onChanged }: { copy: PhoneCopy; keyPresent: 
   return (
     <div className="mt-2 space-y-2">
       {keyPresent ? (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span data-testid="phone-key-saved" className="text-[13px] text-ink">{copy("phoneCalls.key.saved")}</span>
-          <button type="button" className={secondary} disabled={busy} onClick={() => void act("remove")}>{copy("phoneCalls.key.remove")}</button>
+          <button type="button" aria-describedby="phone-remove-warning" className={secondary} disabled={busy} onClick={() => void act("remove")}>{copy("phoneCalls.key.remove")}</button>
+          <p id="phone-remove-warning" className={`w-full ${note}`}>{copy("phoneCalls.removeWarning")}</p>
         </div>
       ) : (
         <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void act("save"); }}>
@@ -431,8 +432,8 @@ export function ResultCard({ copy, card: initialCard, keyPresent = true, onRefre
   const [open, setOpen] = useState(false);
   const [shareLine, setShareLine] = useState<PhoneCopyKey | null>(null);
   const locale = localeCode();
-  const outcome = card.outcome && OUTCOME_KEYS[card.outcome];
-  const statusKey = STATUS_KEYS[card.status];
+  const titleKey = card.state === "held" ? "phoneCalls.status.held"
+    : (card.outcome && OUTCOME_KEYS[card.outcome]) || STATUS_KEYS[card.status];
   const length = lengthText(card.length_seconds);
   const cost = costText(card.cost, locale);
   const dashboard = dashboardLink(card);
@@ -494,7 +495,7 @@ export function ResultCard({ copy, card: initialCard, keyPresent = true, onRefre
   return (
     <div data-testid="phone-result-card" data-call-id={card.id} className="rounded-lg border border-hairline/40 p-3 text-[13px] text-ink">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-medium">{outcome ? copy(outcome) : statusKey ? copy(statusKey) : card.status}</span>
+        <span className="font-medium">{titleKey ? copy(titleKey) : card.status}</span>
         <span className="text-ink-secondary">{copy("phoneCalls.calls.to", { number: card.to })}</span>
         {card.status === "scheduled" && card.when && <span className="text-ink-secondary">{copy("phoneCalls.calls.when", { time: timeText(card.when, locale) ?? card.when })}</span>}
       </div>

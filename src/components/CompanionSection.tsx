@@ -485,7 +485,7 @@ export const PHONE_HOW_THIS_WORKS_LINES = [
   "Without Tailscale, a phone on the same Wi-Fi can pair instead. Wi-Fi pairing is not encrypted, so Murage asks first.",
   "Allow remote access gives your devices a secure link with nothing extra to type. The Murage phone app needs it. It stays on until you turn it off, even after a restart.",
   `Keep this computer awake: ${KEEP_AWAKE_DETAIL}`,
-  "Revoke a device under Paired devices to end its sessions at once.",
+  "Remove a device under Paired devices to end its sessions at once.",
 ] as const;
 
 /** `moved` is the Simple-only sentences that left the card for this explanation, word for word (SIMPLE-COPY 10.2). */
@@ -672,7 +672,7 @@ export function ShareAskRow({
   );
 }
 
-export function CompanionSection({ profileEmail = "", mode, arrival }: { profileEmail?: string; mode?: SettingsMode; /** The row a link or a search result named. */ arrival?: string | null }) {
+export function CompanionSection({ profileEmail = "", mode, arrival, settingsPage }: { profileEmail?: string; mode?: SettingsMode; settingsPage?: "phone" | "computers"; /** The row a link or a search result named. */ arrival?: string | null }) {
   // SIMPLE-COPY 3 and A11: with no `mode` this renders exactly as it did before; `simple` is the plain page and
   // `advanced` keeps today's text (plus How this works, open).
   const simple = mode === "simple";
@@ -732,7 +732,7 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
 
   if (desktop !== true) return null;
 
-  const redrawn = mode && newSettingsPages(desktop);
+  const redrawn = settingsPage || (mode && newSettingsPages(desktop));
   const target = Object.entries(PHONE_ROWS).find(([, id]) => id === requested)?.[0];
   const title = target && sw(target === "tools" ? "settings.phone.new" : `settings.phone.${target}`);
   if (!companionBridge()) {
@@ -782,7 +782,7 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
 
   const missing = target === "awake" ? !state.enabled || state.error || !pairedCount
     : target === "wifi" ? !state.enabled || !state.lanPairing
-    : target === "link" && !state.enabled;
+    : target === "link" && !settingsPage && !state.enabled;
   const unavailable = redrawn && missing && <div id={requested ?? undefined}>
     <Card title={title} subtitle={sw(!state.enabled ? "settings.phone.devicesOff" : state.error ? "settings.phone.devicesUnread"
       : target === "awake" ? "settings.phone.noneOn" : "settings.models.unread")} />
@@ -792,7 +792,7 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
       {confirm}
       {unavailable}
       <PhonePage
-        c={c} state={state} arrival={arrival}
+        c={c} state={state} arrival={arrival} settingsPage={settingsPage} mode={mode}
         onTurnOn={() => setConfirming("both")} onTurnOff={() => { setCodeWanted(false); void c.act((companion) => turnOffPhoneAccess(companion, remote)); }} onAskLink={() => setConfirming("remote")} openCode={openCode}
         hosted={{ open: hostedReconnect, start: () => { setHostedReconnect(true); c.start(); }, close: () => setHostedReconnect(false) }}
         revoking={revoking} onRevoking={setRevoking} onRemove={(id) => void revokeAndRecord(id)} onCheckRemoval={(id) => void checkAgain(id)} removals={removals}
@@ -998,7 +998,7 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
         title="Paired devices"
         subtitle={
           pairedCount
-            ? "Revoking one ends its sessions immediately."
+            ? "Removing one ends its sessions immediately."
             : "No devices paired yet."
         }
       >
@@ -1021,10 +1021,10 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
                     <button
                       disabled={c.busy}
                       onClick={() => setRevoking(device.id)}
-                      aria-label={`Revoke ${device.name}`}
+                      aria-label={sw("settings.phone.removeName", { name: device.name })}
                       className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded px-2 py-1.5 text-[11.5px] text-ink-secondary hover:bg-control hover:text-danger disabled:opacity-40"
                     >
-                      <Trash2 size={14} aria-hidden="true" />Revoke
+                      <Trash2 size={14} aria-hidden="true" />{sw("settings.phone.remove")}
                     </button>
                   )}
                 </div>

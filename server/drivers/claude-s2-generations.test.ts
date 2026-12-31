@@ -212,3 +212,18 @@ it("r17-H1 engine killed by a signal during the next generation's build: the nex
   expect(spawned).toBe(2);
   expect(outcome.status === "rejected" ? String(outcome.reason) : "built", "the next generation does not take the listener").toMatch(/S2_GENERATION_NOT_AVAILABLE/);
 });
+
+it("a closing engine prevents the next generation from launching more tools", async () => {
+  const pair = { ...servers, two: servers.one };
+  const x = await fixture(pair);
+  expect(await x.relay.retireGeneration()).toBe(true);
+  const next = admission(x.turn.threadId, x.f.binding.identity.botId);
+  const started: ChildProcess[] = [];
+  const result = await x.relay.nextGeneration(next.turn, pair, {}, vi.fn(), () => {
+    if (!started.length) setImmediate(() => Object.assign(x.cli, { exitCode: 0 }));
+    const tool = x.spawn();
+    started.push(tool);
+    return tool;
+  }).then(relay => { cleanups.push(() => relay.finish()); return "ready"; }, (error: Error) => error.message);
+  expect([result, started.length]).toEqual(["S2_GENERATION_NOT_AVAILABLE", 1]);
+});

@@ -59,6 +59,17 @@ describe.skipIf(process.platform === "win32")("the room lines sent to pick who a
     return JSON.stringify(fresh[0].state?.recent_messages ?? []);
   };
 
+  it("automatic routing reads current and recent words without attachment names", async () => {
+    const room = await newRoom("Files");
+    await post(room, 'Read this\n\n<attached-file path="/notes/private.pdf" name="private.pdf" />');
+    const recent = await post(room, 'What next?\n\n<pasted-text index="1" name="private.txt">\nnotes\n</pasted-text>');
+    const current = sent().at(-1).state.new_message.text;
+    expect(recent).toContain("Read this");
+    expect(current).toContain("What next?");
+    expect(current).toContain("notes");
+    expect([recent.includes("private.pdf"), current.includes("private.txt")]).toEqual([false, false]);
+  }, 60_000);
+
   it("another person's message is sent with the lines that person's turn reads, not with the owner's", async () => {
     const room = await newRoom("Guest");
     await post(room, "The gate word is Ambergate");

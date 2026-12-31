@@ -239,8 +239,11 @@ export function resolveHelpScreen(input: HelpScreenInput): HelpScreen {
   });
   if (input.settingsPage) {
     const page = input.settingsPage;
-    // Rules and Messaging (Settings v10) keep the help screens of the pages they replaced, Bot defaults and Messaging apps.
-    const helpPage = page === "rules" ? "botDefaults" : page === "messaging" ? "channels" : page;
+    // Rules and Messaging (Settings v10) keep the help screens of the pages they replaced, Bot defaults and Messaging apps,
+    // and the pages 1.0.29 split off keep the help of the page their cards came from.
+    const helpPage = page === "rules" ? "botDefaults" : page === "messaging" ? "channels" : page === "tools" ? "webSearch"
+      : page === "browser" ? "computer" : page === "remote" ? "companion" : page === "mcp" ? "connections" : page === "repair" ? "about"
+      : ["subscriptions", "providers", "engines", "localModels", "whoPays"].includes(page) ? "models" : page;
     const key = screenEntry(`settings:${helpPage}`) ? `settings:${helpPage}` : "settings:general";
     return make(key, key, { page: key.slice("settings:".length) });
   }

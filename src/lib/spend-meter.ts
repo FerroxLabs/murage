@@ -6,8 +6,8 @@
 // no money and does no month math: the month is Flux's (its resets_at), and a
 // figure Flux has not reported is "pending", never $0.
 //
-// The limit is a heads-up and nothing more: at 80% and at the limit Today and
-// Needs you say so. Nothing here holds, queues or refuses work.
+// When Flux supplies the account reading, server/spend-gate.ts pauses new Flux
+// work at the limit. The older meter reports usage and gives a heads-up.
 
 /** The suggested limit the field is pre-filled with. Never applied until the owner presses Save. */
 export const SUGGESTED_MONTHLY_LIMIT_USD = 1000;
@@ -55,6 +55,8 @@ export interface SpendState {
   leaveKey: string | null;
 }
 
+import { WARNING_THRESHOLDS, type LimitWarningPreferences } from "../../shared/limit-warnings";
+
 /** A saved limit, or null. Anything that is not a positive finite number is no limit. */
 export function savedLimit(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
@@ -62,12 +64,13 @@ export function savedLimit(value: unknown): number | null {
 
 /** The heads-up reads the account total only. With no total (pending, or more than one key) there is no heads-up:
  *  bot figures are never summed into an account figure. */
-export function spendState(total: SpendTotal, config: { monthlyLimitUsd?: number | null; headsUpLeft?: string | null } | undefined): SpendState {
+export function spendState(total: SpendTotal, config: { monthlyLimitUsd?: number | null; headsUpLeft?: string | null; warnings?: LimitWarningPreferences } | undefined): SpendState {
   const limitUsd = savedLimit(config?.monthlyLimitUsd);
   if (limitUsd === null || total.state !== "ok") return { level: "none", limitUsd, percent: null, headsUp: null, leaveKey: null };
   const percent = Math.floor((total.spentUsd / limitUsd) * 100);
-  const level: SpendLevel = total.spentUsd >= limitUsd ? "limit" : percent >= HEADS_UP_PERCENT ? "warn" : "ok";
-  if (level === "ok") return { level, limitUsd, percent, headsUp: null, leaveKey: null };
+  const threshold = config?.warnings ? WARNING_THRESHOLDS[config.warnings.thresholds][0] ?? Infinity : HEADS_UP_PERCENT;
+  const level: SpendLevel = total.spentUsd >= limitUsd ? "limit" : percent >= threshold ? "warn" : "ok";
+  if (level === "ok" || config?.warnings?.enabled === false) return { level: "ok", limitUsd, percent, headsUp: null, leaveKey: null };
   const leaveKey = `${total.resetsAt}@${level === "limit" ? 100 : 80}`;
   return { level, limitUsd, percent, headsUp: config?.headsUpLeft === leaveKey ? null : level, leaveKey };
 }

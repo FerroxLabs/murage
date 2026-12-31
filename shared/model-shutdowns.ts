@@ -21,11 +21,15 @@ export interface ModelShutdown {
   maker?: string;
   /** The successor's price is higher. Absent: the same, lower or not published. */
   dearer?: true;
+  /** The successor's price against this model's, where the two cannot be put in one word. */
+  price?: string;
 }
 
 const IMAGE_NEXT = "gpt-image-2.6-flare";
 const NO_SPEECH_SUCCESSOR = "Flux's voices, else the computer's own voice (server/tts/index.ts)";
 const shutdown = (on: string, next: string | null, handover?: string): ModelShutdown => ({ on, next, ...(handover ? { handover } : {}) });
+// Per picture, OpenAI's image guide, read 2026-12-26: 1024x1024 low $0.006 -> $0.025, medium $0.053 -> $0.043, high $0.211 -> $0.053.
+const GPT_IMAGE_2: ModelShutdown = { ...shutdown("2027-02-10", IMAGE_NEXT), price: "it costs more at low quality and less at medium and high" };
 const MISTRAL = (on: string): ModelShutdown => ({ on, next: null, handover: "the owner picks another model of the connection", maker: "Mistral" });
 
 export const MODEL_SHUTDOWNS: Readonly<Record<string, ModelShutdown>> = Object.freeze({
@@ -33,8 +37,8 @@ export const MODEL_SHUTDOWNS: Readonly<Record<string, ModelShutdown>> = Object.f
   "gpt-image-1-mini": { ...shutdown("2026-12-01", IMAGE_NEXT), dearer: true },
   "gpt-image-1.5": shutdown("2026-12-01", IMAGE_NEXT),
   "chatgpt-image-latest": shutdown("2026-12-01", IMAGE_NEXT),
-  "gpt-image-2": shutdown("2027-02-10", IMAGE_NEXT),
-  "gpt-image-2-2026-04-21": shutdown("2027-02-10", IMAGE_NEXT),
+  "gpt-image-2": GPT_IMAGE_2,
+  "gpt-image-2-2026-04-21": GPT_IMAGE_2,
   "gpt-5": shutdown("2026-12-11", "gpt-6.2-sol"),
   "gpt-5-mini": shutdown("2026-12-11", "gpt-6.1-terra"),
   "gpt-5-nano": shutdown("2026-12-11", "gpt-6-luna"),
@@ -100,8 +104,32 @@ export function shutDownModelLine(id: string, offered: ReadonlySet<string>): str
 }
 
 /** The same for a picture model. A price OpenAI no longer publishes for the old model is not guessed. */
-export function shutDownImageLine(id: string): string {
-  return `OpenAI has ended ${id}, so nothing was sent: choose its successor ${currentModel(id)} in ${settingsPath("Images")} to go on; ${modelShutdown(id)?.dearer ? "it costs more" : "its price may differ"}.`;
+export function shutDownImageLine(id: string, locale = "en"): string {
+  const row = modelShutdown(id);
+  if (row?.price) return imageChange(id, row, locale, true);
+  return `OpenAI has ended ${id}, so nothing was sent: choose its successor ${currentModel(id)} in ${settingsPath("Web and built-in tools")} to go on; ${row?.dearer ? "it costs more" : "its price may differ"}.`;
+}
+
+/** A gateway sets its own price, even when it uses the OpenAI model name. */
+function imageChange(id: string, row: ModelShutdown, locale: string, ended: boolean): string {
+  const gateway = id.startsWith(GATEWAY_PREFIX);
+  const next = gateway ? GATEWAY_PREFIX + row.next : row.next;
+  const day = row.on;
+  switch (locale.split("-")[0]) {
+    case "de": return (ended ? `OpenAI hat ${id} eingestellt. Nichts wurde gesendet. Wähle unter Einstellungen → Web und integrierte Werkzeuge den Nachfolger ${next}. ` : `OpenAI stellt ${id} am ${day} ein. Wähle hier vorher den Nachfolger ${next}. `) + (gateway ? "Der Preis kann abweichen." : "Er kostet bei niedriger Qualität mehr und bei mittlerer und hoher Qualität weniger.");
+    case "es": return (ended ? `OpenAI ha retirado ${id}. No se envió nada. Elige su sucesor ${next} en Ajustes → Web y herramientas integradas. ` : `OpenAI retirará ${id} el ${day}. Antes de esa fecha, elige aquí su sucesor ${next}. `) + (gateway ? "El precio puede variar." : "Cuesta más en calidad baja y menos en calidad media y alta.");
+    case "fr": return (ended ? `OpenAI a retiré ${id}. Rien n’a été envoyé. Choisissez son successeur ${next} dans Réglages → Web et outils intégrés. ` : `OpenAI retirera ${id} le ${day}. Choisissez ici son successeur ${next} avant cette date. `) + (gateway ? "Le prix peut varier." : "Il coûte plus cher en basse qualité et moins cher en moyenne et haute qualité.");
+    case "hi": return (ended ? `OpenAI ने ${id} बंद कर दिया है। कुछ नहीं भेजा गया। सेटिंग्स → वेब और बिल्ट-इन टूल में इसकी जगह ${next} चुनें। ` : `OpenAI ${day} को ${id} बंद कर देगा। उससे पहले यहाँ इसकी जगह ${next} चुनें। `) + (gateway ? "कीमत अलग हो सकती है।" : "कम गुणवत्ता पर इसकी कीमत ज़्यादा और मध्यम व उच्च गुणवत्ता पर कम है।");
+    case "ja": return (ended ? `OpenAI は ${id} の提供を終了しました。何も送信されていません。設定 → ウェブと内蔵ツールで後継の ${next} を選んでください。` : `OpenAI は ${day} に ${id} の提供を終了します。それまでにここで後継の ${next} を選んでください。`) + (gateway ? "料金は異なる場合があります。" : "低画質の料金は上がり、中画質と高画質の料金は下がります。");
+    case "pt": return (ended ? `A OpenAI encerrou o ${id}. Nada foi enviado. Escolha o sucessor ${next} em Configurações → Web e ferramentas integradas. ` : `A OpenAI encerrará o ${id} em ${day}. Antes disso, escolha aqui o sucessor ${next}. `) + (gateway ? "O preço pode variar." : "Ele custa mais em qualidade baixa e menos em qualidade média e alta.");
+    case "zh": return (ended ? `OpenAI 已停止提供 ${id}。未发送任何内容。请在设置 → 网页和内置工具中选择后续型号 ${next}。` : `OpenAI 将于 ${day} 停止提供 ${id}。请在此之前在这里选择后续型号 ${next}。`) + (gateway ? "价格可能有所不同。" : "低画质的价格更高，中、高画质的价格更低。");
+    default: return (ended ? `OpenAI has ended ${id}, so nothing was sent: choose its successor ${next} in ${settingsPath("Web and built-in tools")} to go on; ` : `OpenAI ends ${id} on ${day}. Choose its successor ${next} here before then; `) + (gateway ? "its price may differ." : `${row.price}.`);
+  }
+}
+
+export function imageEndLine(id: string, locale: string): string | undefined {
+  const row = modelShutdown(id);
+  if (row?.price && row.next && !isShutDownModel(id)) return imageChange(id, row, locale, false);
 }
 
 /** Flux's own picture models with a last day (Flux, 2026-12-26). Unlike OpenAI's, a choice of one moves by itself: same connection, same
@@ -120,6 +148,19 @@ export function currentFluxImage(id: string, now = Date.now()): string {
 /** Only a known price increase also goes to Needs you. */
 export function fluxImageEndLine(id: string, label: (id: string) => string, place: "settings" | "inbox", locale: string,
   text: (key: `settings.images.${"ends" | "ended" | "more" | "mayDiffer" | "chooseHere"}`, values?: Record<string, string>) => string): string | undefined {
+  if (place === "settings" && (id === "flux-image-gpt2" || id === "flux-image-gpt2-low")) {
+    const day = GPT_IMAGE_2.on, model = label(id), ended = Date.now() >= Date.parse(day);
+    switch (locale.split("-")[0]) {
+      case "de": return `OpenAI ${ended ? "hat" : "stellt"} das Modell hinter ${model} am ${day} ${ended ? "eingestellt" : "ein"}. Wähle hier ein anderes Modell. Der Preis kann abweichen.`;
+      case "es": return `OpenAI ${ended ? "retiró" : "retirará"} el modelo que usa ${model} el ${day}. Elige aquí otro modelo. El precio puede variar.`;
+      case "fr": return `OpenAI ${ended ? "a retiré" : "retirera"} le modèle utilisé par ${model} le ${day}. Choisissez un autre modèle ici. Le prix peut varier.`;
+      case "hi": return `OpenAI ${model} के पीछे का मॉडल ${day} को ${ended ? "बंद कर चुका है" : "बंद कर देगा"}। यहाँ कोई और मॉडल चुनें। कीमत अलग हो सकती है।`;
+      case "ja": return `OpenAI は ${day} に ${model} が使うモデルの提供を終了${ended ? "しました" : "します"}。ここで別のモデルを選んでください。料金は異なる場合があります。`;
+      case "pt": return `A OpenAI ${ended ? "encerrou" : "encerrará"} o modelo usado por ${model} em ${day}. Escolha outro modelo aqui. O preço pode variar.`;
+      case "zh": return `OpenAI ${ended ? "已" : "将"}于 ${day} 停止提供 ${model} 使用的模型。请在这里选择其他模型。价格可能有所不同。`;
+      default: return `OpenAI ${ended ? "ended" : "ends"} the model behind ${model} on ${day}. Choose another model here; its price may differ.`;
+    }
+  }
   if (!isEndingFluxImage(id)) return undefined;
   const { on, next, dearer } = FLUX_IMAGE_ENDS[id]!;
   if (place === "inbox" && !dearer) return undefined;

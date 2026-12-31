@@ -223,6 +223,21 @@ describe("Antigravity turns (fake CLI)", () => {
     await instance?.dispose();
   });
 
+  it("shows a not-found failure after one launch and leaves resending to the owner", async () => {
+    const message = "[404 Not Found] Requested entity was not found.";
+    vi.stubEnv("FAKE_AGY_RESULT_FAILED", JSON.stringify({ message }));
+    vi.stubEnv("FAKE_AGY_TOOL_CALLS", "[]");
+    const launches = vi.spyOn(procs, "spawnCli");
+    try {
+      await create();
+      const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "one-launch", text: "go", routeAsks: true });
+      const done = await recorder.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
+      expect(launches.mock.calls.filter(([, args]) => args.includes("--input-format"))).toHaveLength(1);
+      expect(done).toMatchObject({ ok: false, stopReason: "FAILED" });
+      expect(recorder.events.filter(e => e.type === "runtime.error")).toMatchObject([{ message: expect.stringContaining(message) }]);
+    } finally { launches.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
   it("P1 retains exact native parameters on ACTIVE tools", async () => {
     const input={command:'printf "exact  bytes"',cwd:'/fixture',nested:{keep:['a','b']}};
     process.env.FAKE_AGY_TOOL_CALLS=JSON.stringify([{name:'run_command',args:input}]);
@@ -1369,7 +1384,7 @@ describe("Antigravity Murage MCP config", () => {
     try {
       const adapter = decorateOwnerTurnInstance(instance).adapter;
       const integrations = { custom: { notes: integration("notes"), calendar: integration("calendar") } };
-      const guest = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "guest-agy-quar", text: "one", integrations, warmIdentity: { botId, audience: "non-owner" } })
+      const guest = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "guest-agy-quar", text: "one", stopLine: true, integrations, warmIdentity: { botId, audience: "non-owner" } })
         .then(() => "sent", (error: unknown) => String(error));
       expect(guest, "q1024-relayquar (MAIN: a held mount never blocks a turn): a guest send to the held bot is not refused").toBe("sent");
       const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-agy-quar", text: "one", integrations, warmIdentity: { botId, audience: "owner" } })
@@ -1560,4 +1575,19 @@ describe("Antigravity sign-in refusal classification", () => {
     expect(done).toMatchObject({ ok: false, stopReason: "FAILED" });
     expect(errors[0].authRequired).toBeUndefined();
   }, 10_000);
+});
+
+it("a working Antigravity without login proof stays unverified and offers its own sign-in", async () => {
+  chmodSync(FAKE_CLI, 0o755);
+  const instance = await AntigravityDriver.create({
+    instanceId: "unverified", displayName: "Antigravity", environment: {}, enabled: true,
+    config: { cli: FAKE_CLI, fullAuto: false },
+  });
+  try {
+    const snapshot = await instance.snapshot();
+    expect(snapshot.state).toBe("available");
+    expect.soft(snapshot.authUnverified).toBe(true);
+    expect(snapshot.authenticated).toBeUndefined();
+    expect(AntigravityDriver.install?.signInCommand).toBe("agy");
+  } finally { await instance.dispose(); }
 });

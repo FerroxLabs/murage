@@ -125,7 +125,7 @@ export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
 };
 /** PATCH /api/bots/:id/tasks/:id and /api/groups/:id/tasks/:id (the handler's own supported list). */
 export const TASK_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
-  title: plain, modelSelection: plain, ifEngineRev: plain, autoApprove: plain, fullAccess: plain, acknowledgeFullAccess: plain, noLimits: plain, acknowledgeNoLimits: plain,
+  title: plain, modelSelection: plain, ifEngineRev: plain, shownThreadId: plain, autoApprove: plain, fullAccess: plain, acknowledgeFullAccess: plain, noLimits: plain, acknowledgeNoLimits: plain,
   cwd: plain, unread: plain, pinned: plain, link: plain, requireAvailableModel: plain, acknowledgeLocalAuto: plain, ifRev: plain,
 };
 /** PATCH /api/groups/:id (the handler's body keys). */
@@ -158,7 +158,7 @@ export const CONFIG_PATCH_FIELDS: Readonly<Record<string, ConfigSpec>> = {
   // 1.0.24 fields that came with no browser decision (dev/1023 engineSetup, sv10done webRead/webSearchLast, autodefault automaticNotice):
   // pinned at what an unlisted field already gets (a code), fail closed; an owner may lower one by design
   engineSetup: code("config_change"), webRead: code("config_change"), webSearchLast: code("config_change"), automaticNotice: code("config_change"),
-  imagePriceSeen: code("config_change"),
+  imagePriceSeen: code("config_change"), limitWarnings: { tier: "refused" },
 };
 
 function fieldAnswer(body: unknown, spec: Readonly<Record<string, FieldSpec>>, unknownLabel: OwnerCodeLabel, what: string): BrowserOwnerAnswer {
@@ -222,11 +222,12 @@ const MEMORY_CODE_LABEL: Readonly<Record<string, OwnerCodeLabel>> = {
 export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   // ── refused, whatever is proven (DESIGN 3.4) ──────────────────────────────────────────────────────────────────────
   refuse(/^\/api\/bots\/[^/]+\/browser-choice\/(preview|preflight|retry|cancel|switch-now|setup|open-chrome)$/, "Changing the host browser requires the owner desktop or paired phone."),
+  refuse("/api/spend/warnings", "Limit notices and their preferences belong to the owner's computer."),
   refuse(/^\/api\/desktop(?:-secret|\/|$)/, "The desktop's own routes: no meaning for a browser."),
   refuse(/^\/api\/cloud\/(?:pairing|account|recovery)(?:\/|$)/, "Adding a device, the account and recovery belong to the site, behind their own hold.", "*", { entryless: true }),
   refuse(/^\/api\/(?:move|lend)(?:\/|$)/, "Moving or lending a home is the site's.", "*", { entryless: true }),
   refuse(/^\/api\/(?:internal|model-gateway)(?:\/|$)/, "A bot's own capability routes: a browser never calls them."),
-  refuse(/^\/api\/browser-extension\/(?:mcp|clients)$/, "A paired Chrome client and its grants are a computer decision."),
+  refuse(/^\/api\/browser-extension\/(?:mcp|clients|setup)$/, "A paired Chrome client and its grants are a computer decision."),
   refuse(re(`/api/bots/${ID}/always-allow`), "Always grants are off on every Cloud surface."),
   refuse(re(`/api/routines/${ID}/always-allow`), "Always grants are off on every Cloud surface."),
   refuse(re(`/api/bots/${ID}/(?:tasks/${ID}/)?permissions/refresh`), "Permission refresh is a computer decision."),

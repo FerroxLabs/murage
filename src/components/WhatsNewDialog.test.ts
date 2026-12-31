@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { resolveSettingsSection } from "@/lib/settings-pages";
 
 const frames: FrameRequestCallback[] = [];
 const elements = new Map<string, unknown>();
@@ -177,8 +178,8 @@ describe("where the shortcuts go", () => {
     }
   });
 
-  it("opens Settings at Models for Gemini", () => {
-    expect(run("gemini").dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "models" }]]);
+  it("opens the API key field for Gemini", () => {
+    expect(run("gemini").dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "providers", anchor: "paste-any-keys" }]]);
   });
 
   it("opens Bot defaults at the no activity limit for Work runs to the end, by anchor so the page's Advanced opens first", () => {
@@ -202,7 +203,9 @@ describe("where the shortcuts go", () => {
     expect(readFileSync(new URL("./RoomTurnTimeoutSettings.tsx", import.meta.url), "utf8")).toContain('id="room-turn-timeout-input"');
     const tools = readFileSync(new URL("./ToolsSettings.tsx", import.meta.url), "utf8");
     expect(tools).toContain("id={`images-tab-${id}`}");
-    expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('webSearch: () => import("./pages/SearchImagesDictationPage")');
+    expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('tools: () => import("./pages/ToolsPage")');
+    expect(readFileSync(new URL("./settings/pages/ToolsPage.tsx", import.meta.url), "utf8")).toMatch(/<SearchImagesDictationPage /);
+    for (const [old, anchor] of [["webSearch", "search-settings-heading"], ["images", "image-settings-heading"], ["voice", "voice-settings-heading"]] as const) expect(resolveSettingsSection(old)).toMatchObject({ section: "tools", anchor });
     expect(readFileSync(new URL("./settings/pages/SearchImagesDictationPage.tsx", import.meta.url), "utf8")).toMatch(/<ImagesSettings \/>/);
     expect(tools).toMatch(/function ImagesSettings\(\)[\s\S]*?<ImageSettings showLibrary=\{false\} \/>/);
     expect(readFileSync(new URL("./settings/pages/BotDefaultsPage.tsx", import.meta.url), "utf8")).toMatch(/<RoomTurnTimeoutSettings \/>/);

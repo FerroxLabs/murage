@@ -39,7 +39,7 @@ async function detailFor(saved: string) {
 it.each([
   ["server/limit-continuation.ts:217 credit line", "Your Flux credit has run out. Add credit to keep using Flux. Your message is kept.", "Your Flux credit has run out."],
   ["shared/flux-refusal-copy.ts planCap", FLUX_REFUSAL_LINES.planCap!, "monthly cap is reached"],
-  ["server/drivers/acp/core.ts:879", "Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Models & engines.", "Flux Router is out of credits."],
+  ["server/drivers/acp/core.ts:879", "Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Settings.", "Flux Router is out of credits."],
   ["shared/flux-refusal-copy.ts spendCap", FLUX_REFUSAL_LINES.spendCap!, "The spend cap you set in Flux is reached."],
   ["shared/flux-refusal-copy.ts keyBudget", FLUX_REFUSAL_LINES.keyBudget!, "This key has reached its spending limit."],
   ["shared/flux-refusal-copy.ts keyTokens", FLUX_REFUSAL_LINES.keyTokens!, "This Flux key used its monthly token limit."],

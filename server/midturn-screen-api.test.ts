@@ -21,6 +21,7 @@ import { withTurnSecrets } from "./testing/fixture-dump.ts";
 const LOCAL_MOUNTS = shouldMountLocalComputer({ requested: "local", hostPlatform: process.platform, providerSupportsLocal: true });
 
 const fakeHostSource = `import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
 const rl = createInterface({ input: process.stdin });
 for await (const line of rl) {
   const rpc = JSON.parse(line);
@@ -28,6 +29,10 @@ for await (const line of rl) {
   let result;
   if (rpc.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'midturn-fake-host', version: '1' } };
   else if (rpc.method === 'tools/list') result = { tools: [{ name: 'health_report', description: 'No computer action', inputSchema: { type: 'object', properties: {} } }] };
+  else if (rpc.method === 'tools/call' && rpc.params.name === 'list_windows') {
+    writeFileSync(process.env.WINDOW_READ, 'listed');
+    result = { structuredContent: { windows: [] }, content: [] };
+  }
   else if (rpc.method === 'tools/call') result = { content: [{ type: 'text', text: 'midturn-pong' }] };
   else result = { isError: true, content: [{ type: 'text', text: 'unsupported fixture request' }] };
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }) + String.fromCharCode(10));
@@ -40,7 +45,7 @@ const { registerHooks } = await import('node:module');
 process.env.MURAGE_USER_DATA = process.env.MURAGE_DATA_DIR;
 const dataDir = fs.realpathSync(process.env.MURAGE_DATA_DIR);
 
-${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
+${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { WINDOW_READ: "path.join(dataDir, 'window-read')", CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
 
 const mode = path.join(dataDir, 'engine-mode');
 fs.writeFileSync(mode, 'ok\\n');
@@ -171,13 +176,16 @@ it.runIf(LOCAL_MOUNTS)("MT3 a refused computer call writes no line", async () =>
 }, 60_000);
 
 // MT9 (B11a R-BIND, server/index.ts): a window call is judged on the server's own list_windows read before the line is written.
-// This fake driver answers that read with text no window list can be read from, so the call is refused after the read: no line.
+// An unreadable reply stops at the stale-view check. A valid list missing the target reaches the unknown-window rule.
 it.runIf(LOCAL_MOUNTS)("MT9 a window call refused after the server's own window read writes no line", async () => {
   setEngine("ok");
   const bot = await createBot("Midturn rbind refused", { computer: "local" });
   try {
     const servers = await mountedTurn(bot, "midturn-mt9");
+    const marker = join(fixture.info.dataDir, "window-read");
+    rmSync(marker, { force: true });
     const answer = await hostRpc(servers, "tools/call", { name: "click", arguments: { pid: 4242, window_id: 7, x: 5, y: 5 } });
+    expect(readFileSync(marker, "utf8")).toBe("listed");
     expect(await routeLineOf(bot), "MT9 a call refused after the window read wrote a line").toBeUndefined();
     expect({ refused: answer.body?.isError, text: JSON.stringify(answer.body).includes("could not be identified") }, "MT9 the call was refused by the rule").toEqual({ refused: true, text: true });
   } finally { await stopTurn(bot); }

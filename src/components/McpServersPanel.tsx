@@ -7,6 +7,7 @@
 // through the desktop shell (src/lib/mcp-bridge.ts), never through this page's
 // requests.
 import "@/lib/face-g6a-words";
+import { sw } from "@/lib/settings-words";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -18,6 +19,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   ServerCog,
   ChevronDown,
   Trash2,
@@ -52,6 +54,7 @@ export interface McpServerListing {
   args: string[];
   envKeys: string[];
   enabled: boolean;
+  rev?: string;
   /** Why Murage turned it off at load (Rule 57a: `name-collision:<survivor>`). */
   disabledReason?: string;
   /** Item 118: key names a bot declared that still wait for the owner's value. */
@@ -70,6 +73,7 @@ export interface McpRemoteServerListing {
   headerNames: string[];
   local?: "this-computer" | "local-network";
   enabled: boolean;
+  rev?: string;
   disabledReason?: string;
   /** Item 118: header names a bot declared that still wait for the owner's value. */
   pendingKeys?: string[];
@@ -167,6 +171,11 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
   const servers = allServers === null ? null : allServers.filter((server) => server.name !== NETLIFY_TOKEN_ENTRY && (!reconnectName || server.name === reconnectName));
   // Item 118: servers bots filed that still wait for the owner (the same count the filing tool stops at).
   const waitingForReview = (servers ?? []).filter((server) => !server.enabled && (server.disabledReason ?? "").startsWith("Added by ")).length;
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(60);
+  const canSearch = embedded && (servers?.length ?? 0) > 8;
+  const matching = canSearch && query ? servers?.filter(server => server.name.toLowerCase().includes(query.trim().toLowerCase())) : servers;
+  const shown = embedded ? matching?.slice(0, limit) : matching;
   const [editing, setEditing] = useState<string | null>(null);
   /** Saved env names awaiting the owner's keep-or-clear answer after a command edit. */
   const [askKeep, setAskKeep] = useState<string[] | null>(null);
@@ -176,7 +185,7 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [probe, setProbe] = useState<Record<string, ProbeView>>({});
+  const [probe, setProbe] = useState<Record<string, { rev?: string; result: ProbeView }>>({});
   const [removing, setRemoving] = useState<string | null>(null);
   const [ownApp, setOwnApp] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
@@ -319,7 +328,7 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
       return next;
     });
     const result = await testServer({ api, bridge: shell }, server.name, !isRemote(server));
-    setProbe((current) => ({ ...current, [server.name]: result }));
+    setProbe((current) => ({ ...current, [server.name]: { rev: server.rev, result } }));
     setBusy(null);
     void load();
   };
@@ -378,27 +387,53 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
   };
 
   const idle = busy === null;
-  const add = <Button icon={Plus} disabled={adding || !shellReady}
-    onClick={() => { setAdding(true); closeEditor(); setError(null); setNotice(null); }}>{t("mcp.panel.add")}</Button>;
+  const checked = (server: AnyListing) => {
+    const receipt = probe[server.name];
+    return receipt?.rev === server.rev ? receipt?.result : undefined;
+  };
+  const needsAttention = (server: AnyListing) => server.status === "needs-sign-in" || server.status === "needs-key" || checked(server)?.ok === false;
+  const attentionRows = embedded ? servers?.filter(needsAttention) ?? [] : [];
+  const attention = attentionRows[0];
+  const attentionProbe = attention && checked(attention);
+  let summary = null;
+  if (embedded && servers?.length) {
+    const enabled = servers.filter(server => server.enabled).length;
+    const working = servers.filter(server => server.enabled && !needsAttention(server) && checked(server)?.ok === true).length;
+    const off = servers.filter(server => !server.enabled && !needsAttention(server)).length;
+    const unchecked = servers.length - working - attentionRows.length - off;
+    summary = <>{sw("settings.mcp.enabledCount", { enabled, total: servers.length })}<br />
+      {sw("settings.mcp.healthCount", { working, attention: attentionRows.length, off, unchecked })}</>;
+  }
+  const add = <Button icon={Plus} disabled={(embedded && adding) || !shellReady}
+    kind={embedded && !attention ? "primary" : undefined} onClick={() => { setAdding(true); closeEditor(); setError(null); setNotice(null); }}>{embedded ? sw("settings.mcp.add") : t("mcp.panel.add")}</Button>;
   const failure = error && <div role="alert"><Notice title={error} tone="bad" /></div>;
   const empty = servers?.length === 0;
+  const caution = (
+    <Notice title={t("ux.face-g6a.tools.caution")}>
+      <details className="group lk-meta">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-1">
+          {t("ux.face-g6a.tools.how")}<ChevronDown className="lk-ico group-open:rotate-180" />
+        </summary>
+        <p>{t("ux.face-g6a.tools.details")}</p>
+        <p>{t("mcp.panel.lede")}</p>
+      </details>
+    </Notice>
+  );
   return (
     <div data-mcp-embedded={embedded || undefined} className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
+      {attention && <Notice tone="warn" title={summary} text={<>
+        <span className="font-medium text-ink">{attention.name}</span>{" · "}
+        {attention.status === "needs-sign-in" ? t("mcp.row.needsSignIn") : attention.status === "needs-key" ? t("mcp.row.needsKey")
+          : attentionProbe?.ok === false ? savedProbeSentence(attentionProbe, isRemote(attention) ? hostOf(attention.url) : "") : null}
+      </>} action={<Button kind="primary" disabled={!idle} onClick={() => void test(attention)}>{sw("settings.mcp.check")}</Button>} />}
+      <div className={summary && !attention ? "flex flex-wrap items-center gap-2 rounded-xl bg-card p-3" : "flex flex-wrap items-center justify-end gap-2"}>
+        {summary && !attention && <p role="status" className="min-w-0 flex-1 text-[13px] text-ink">{summary}</p>}
         {!embedded && <h3 className="mr-auto font-semibold">{t("mcp.panel.heading")}</h3>}
         {!empty && add}
         <IconButton icon={RefreshCw} name={t("mcp.panel.refresh")} data-setting-control={embedded ? "mcp-servers-heading" : undefined}
           disabled={!idle} onClick={() => void load()} />
       </div>
-      <Notice title={t("ux.face-g6a.tools.caution")}>
-        <details className="group lk-meta">
-          <summary className="flex min-h-11 cursor-pointer items-center gap-1">
-            {t("ux.face-g6a.tools.how")}<ChevronDown className="lk-ico group-open:rotate-180" />
-          </summary>
-          <p>{t("ux.face-g6a.tools.details")}</p>
-          <p>{t("mcp.panel.lede")}</p>
-        </details>
-      </Notice>
+      {!embedded && caution}
       {!editing && !renaming && failure}
       {notice && <Notice tone="ok" title={notice} />}
       {adding && <McpAddSection embedded={embedded} onClose={() => setAdding(false)} onChanged={() => void load()} onNotice={setNotice} />}
@@ -439,13 +474,22 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
         </form>
         {failure}
       </Dialog>}
-      {waitingForReview >= 3 && <Notice tone="warn" title={t("mcp.panel.waiting", { count: waitingForReview })} />}
+      {canSearch && (
+        <label className="flex min-h-11 items-center gap-2 rounded-lg border border-hairline bg-inset px-3">
+          <Search size={16} aria-hidden="true" className="text-ink-secondary" />
+          <input type="search" aria-label={sw("settings.mcp.find")} placeholder={sw("settings.mcp.find")} value={query}
+            onChange={event => { setQuery(event.target.value); setLimit(60); }} className="min-w-0 flex-1 bg-transparent text-[13px] text-ink" />
+        </label>
+      )}
+      {waitingForReview >= (embedded ? 1 : 3) && <Notice tone="warn" title={t("mcp.panel.waiting", { count: waitingForReview })} />}
       {servers === null ? (
         <div className="lk-meta flex items-center justify-center gap-2 py-12"><Loader2 size={14} className="animate-spin" /><span>{t("mcp.panel.loading")}</span></div>
-      ) : empty ? <EmptyState icon={ServerCog} title={t("mcp.panel.empty")} actions={add} /> : (
+      ) : empty ? <EmptyState icon={ServerCog} title={t("mcp.panel.empty")} actions={add} /> : !shown?.length ? (
+        <p role="status" className="text-[13px] text-ink-secondary">{sw("settings.mcp.noMatches")}</p>
+      ) : (
         <Rows>
-          {servers.map((server) => {
-            const result = probe[server.name];
+          {shown.map((server) => {
+            const result = checked(server);
             const remote = isRemote(server);
             const cloudConnect = showsConnect({ cloud: isCloudHome(), server });
             const needsSignIn = remote && server.status === "needs-sign-in" && !cloudConnect;
@@ -467,7 +511,7 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
                 <Switch checked={server.enabled} disabled={!idle} busy={busy === `toggle:${server.name}`} onChange={() => void toggle(server)}
                   aria-label={t(server.enabled ? "mcp.row.turnOffAria" : "mcp.row.turnOnAria", { name: server.name })} />
                 <Menu label={menuLabel} align="end" trigger={props => <IconButton {...props} icon={Ellipsis} name={menuLabel} disabled={!idle} />}>
-                  <MenuRow label={t("mcp.row.test")} icon={FlaskConical} detail={t("mcp.row.testTip")} onSelect={() => void test(server)} />
+                  <MenuRow label={embedded ? sw("settings.mcp.check") : t("mcp.row.test")} icon={FlaskConical} detail={t("mcp.row.testTip")} onSelect={() => void test(server)} />
                   {offersSignIn && <MenuRow icon={KeyRound} label={t("mcp.row.signIn")} detail={t("mcp.row.signInTip", { host })} onSelect={() => void signIn(server)} />}
                   {clash && <MenuRow icon={Pencil} label={t("mcp.row.rename")} onSelect={() => { setRenaming({ from: server.name, to: "" }); setError(null); setNotice(null); }} />}
                   {!remote && <MenuRow icon={Pencil} label={t("ux.face-g6a.tools.edit")} onSelect={() => { setEditing(server.name); setDraft(draftFor(server)); setAdding(false); setError(null); setNotice(null); }} />}
@@ -498,6 +542,10 @@ export function McpServersPanel({ embedded = false, reconnectName, onReconnected
           })}
         </Rows>
       )}
+      {embedded && matching && matching.length > limit && <Button onClick={() => setLimit(limit + 60)}>
+        {sw("settings.mcp.more", { count: Math.min(60, matching.length - limit) })}
+      </Button>}
+      {embedded && caution}
     </div>
   );
 }

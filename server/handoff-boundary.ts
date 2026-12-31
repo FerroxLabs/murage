@@ -1,3 +1,4 @@
+import { senderFields } from "./sender-subject-store.ts";
 import { serviceNoLimits, serviceThreadNoLimits } from './service-no-limits.ts';
 import { restoreHeldPeerAuthority } from './held-peer-authority.ts';
 // Copyright 2026 Ferrox Labs
@@ -69,7 +70,8 @@ export interface AskerWakePort {
   register: (taskId: string, asker: AskerWakeAsker) => boolean | void;
   consume: (taskId: string) => void;
   /** False while the wake it owes is not on disk yet: the caller keeps its own recovery state (an owed reply, an owed delivery) until it is. */
-  returned: (taskId: string, threadId: string, result: { toBotId: string; toBotName: string; ok: boolean; messageId: string }) => boolean | void;
+  routineWait?: (taskId: string) => boolean;
+  returned: (taskId: string, threadId: string, result: { toBotId: string; toBotName: string; ok: boolean; messageId?: string }) => boolean | void;
 }
 
 export type AskBotOutcome = {
@@ -95,7 +97,7 @@ export type AskBotOutcome = {
 /** Makes the ticket of an ask whose wait ran out while the peer's turn still runs (F3 02-4): writes its started row and its watch, and returns its task id, or
  * undefined when this turn gets no ticket (the peer's conversation already settles another hand-off). Throws when the row could not be written. Built by the
  * route (it holds the channel, the ask's request and the audience) and called by askBotAndWait in its timer tick, with the peer's thread and turn id. */
-export type AskTicketFactory = (peer: { threadId: string; turnId?: string; ended?: true }) => string | undefined;
+export type AskTicketFactory = (peer: { threadId: string; turnId?: string; ended?: true; inline?: true }) => string | undefined;
 
 /** What the ask's wait does when its timer fires, decided in that same tick against the turn's real state (F3 02-4): a turn that completed (its reply is
  * settling, or already returned) gets no ticket and its reply is returned; a turn still running gets its ticket written FIRST, then the timeout carries it;
@@ -161,7 +163,7 @@ export interface BoundaryPorts {
   /** The line the source conversation is owed by a finished hand-off, as plain words kept on the receipt until the final commit lands (server/handoff-reply.ts). */
 owedReply: (input: { ok: boolean; reply: Outbound | undefined; targetName: string; failureName: Outbound; stopped: boolean }) => OwedReply;
 afterRoomCompletion: (result: { request: RoomRequest; wakes: RoomRequest[] }) => void;
-  settleRoomAsk: (requestId: string | undefined, outcome: { state: "done" | "failed" | "cancelled" | "expired"; resultMessageId?: string; note?: "delivered"; ending?: MurageStatus; }) => void;
+  settleRoomAsk: (requestId: string | undefined, outcome: { state: "done" | "failed" | "cancelled" | "expired"; resultMessageId?: string; note?: "delivered" | "stopped inline" | "refused inline"; ending?: MurageStatus; }) => void;
   sharedApprovedRequests: Set<string>;
   sourceExecutionAudience: (fromBotId: string | undefined, threadId: string, boundOnly?: boolean) => ExecutionAudience | null;
   /** Reads (a stored row comes back sealed) and the one non-text write. Rows are written through `rows`. */
@@ -266,8 +268,9 @@ function finalizeWatched(
       return true;
     }
   }
-  // A stopped hand-off restarts nobody, whichever path settles it (the commit below, or the receipt's later recovery).
-  if (stopped && watched.taskId) askerWake?.consume(watched.taskId);
+  // Stopping a worker ends its part of a routine. Stopping the lead drops the intent itself.
+  const resumeAsker = !stopped || (watched.taskId && askerWake?.routineWait?.(watched.taskId));
+  if (!resumeAsker && watched.taskId) askerWake?.consume(watched.taskId);
   const askRequestId = watched.requestId ?? (watched.taskId ? handoffRequestId(watched.taskId) : undefined);
   // the work-authorization delivery edge is checked first; the result-egress gate below then judges the text itself
   const deliverAllowed = askRequestId && watched.sourceThreadId
@@ -333,7 +336,7 @@ function finalizeWatched(
   // the line the source conversation is owed: kept on the receipt until the final commit lands, so a crash in between still delivers it (handoff-reply.ts)
   const owed = source && watched.sourceThreadId ? owedReply({ ok, reply, targetName, failureName, stopped: stopped !== false }) : undefined;
   // a direct hand-off's owed reply stays on its receipt until its asker's wake is on disk (NOHOLD-DELEGATION.md, the asker's one wake)
-  const wakeOwed = Boolean(askerWake && owed && source?.kind === "bot" && !askRequestId && watched.taskId && !stopped);
+  const wakeOwed = Boolean(askerWake && owed && source?.kind === "bot" && !askRequestId && watched.taskId && resumeAsker);
   try {
   finishHandoff(watched.taskId && watched.sourceThreadId ? {
       id: watched.taskId,
@@ -351,8 +354,10 @@ function finalizeWatched(
     } : undefined, () => {
   if (source && watched.sourceThreadId) {
     let appended: Message;
+    const senderRow = senderFields(source.kind === "group" && askRequestId ? store.requestSender?.(askRequestId) : undefined);
     if (ok && reply) {
       appended = writeBotRow(rows, watched.sourceThreadId, {
+        ...senderRow,
         inboundKind: "action",
         // the result carries its request from the moment it is written, so a
         // restart before the request completes can still find it (SPEC-P 6.3)
@@ -363,7 +368,7 @@ function finalizeWatched(
       }, noAnswer ? reply : status("replied_to_task", { name: targetName, reply }), undefined, watched.taskId ? handoffReplyId(watched.taskId) : undefined);
     } else {
       // under the hand-off's stable line id: the settle that recovers a receipt whose commit never landed writes this same line, never a second one
-      appended = writeActivityRow(rows, watched.sourceThreadId, askRequestId ? { requestId: askRequestId, actorKind: "murage" as const } : {}, ok ? status("delegation_completed_no_text", { name: targetName })
+      appended = writeActivityRow(rows, watched.sourceThreadId, { ...senderRow, ...(askRequestId ? { requestId: askRequestId, actorKind: "murage" as const } : {}) }, ok ? status("delegation_completed_no_text", { name: targetName })
         : stopped ? status("delegation_stopped_early", { name: targetName })
         : status("delegation_failed_with", { name: targetName, why: failureName }), ok, watched.taskId ? handoffReplyId(watched.taskId) : undefined);
     }
@@ -375,8 +380,8 @@ function finalizeWatched(
     afterCommitted = () => {
       if (source.kind === "bot") markTaskContextExternallyUpdated(source.bot, watched.sourceThreadId!, appendedId); else store.markGroupUnread(source.group.id);
       // A direct chat has no request tree to wake its asker through (rooms do, below): the asker of a hand-off is woken once its
-      // turn is idle, after the result is recorded as owed to it (lane 0163-delegate-wake). A stopped hand-off restarts nobody.
-      if (source.kind === "bot" && !askRequestId && watched.taskId && !stopped) {
+      // turn is idle, after the result is recorded as owed to it (lane 0163-delegate-wake).
+      if (source.kind === "bot" && !askRequestId && watched.taskId && resumeAsker) {
         const kept = askerWake?.returned(watched.taskId, watched.sourceThreadId!, { toBotId: watched.toBotId, toBotName: targetName, ok, messageId: appendedId });
         if (wakeOwed && kept !== false) releaseOwedReply(watched.taskId);
       }
@@ -844,6 +849,7 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
   const askRequestId = beginRoomAsk(fromBotId, toBotId, fromThreadId, message, roomAskKey(fromThreadId, internalClaim.generation, toBotId, message), "running", (existing) => { duplicateAsk = existing; });
   if (duplicateAsk) return botReply(200, { botName: botName(currentTarget), text: status("already_asked_running", { name: botName(currentTarget) }) });
   let askHandedOver = false;
+  let settlement: Parameters<typeof settleRoomAsk>[1] = { state: "cancelled" };
   // the peer's own turn runs in this thread: its approval waits are not team work
   const syncPeerThread = askRequestId ? comms.audienceTask(toBotId, threadHumanPrincipal(fromThreadId), sourceExecutionAudience(fromBotId, fromThreadId), fromThreadId, fromBotId)?.threadId : undefined;
   if (syncPeerThread && askRequestId) syncAskRequests.set(syncPeerThread, askRequestId);
@@ -854,33 +860,49 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
   // id, or a fresh one), committed before the timeout is acknowledged, so a restart settles it ("interrupted", or held) and its task id still answers. The watch
   // mirrors the terminal state into the channel AND the asker's thread when the turn settles, and check/wait_delegation read the same receipt. Losing the
   // reply was the old behavior, and it read as "the bots don't respond to each other".
+  const askedAt = Date.now();
+  let inlineTask: string | undefined;
   const makeTicket: AskTicketFactory = (peer) => {
+    if (inlineTask) {
+      const watch = delegationWatch.get(peer.threadId);
+      if (watch?.taskId === inlineTask && !peer.inline) watch.channelId = channel.id;
+      return inlineTask;
+    }
     // `ended` (DESIGN-RELAYCHAIN-1026 T0): the peer's turn ended having asked a teammate; a room's ask parks on its request tree instead
     if (delegationWatch.has(peer.threadId) || (peer.ended && askRequestId)) return undefined;
     const taskId = askRequestId ?? newId();
     recordAskTicket({ id: taskId, origin: askRequestId ? "room" : "owner", sourceThreadId: fromThreadId, fromBotId, toBotId, targetThreadId: peer.threadId,
       ...(peer.turnId ? { acceptedTurnId: peer.turnId } : {}), message, depth, notOwnerAudience: internalClaim.notOwnerAudience === true, ...(internalEventId ? { eventId: internalEventId } : {}) });
     delegationWatch.set(peer.threadId, {
-      channelId: channel.id,
+      // The inline route already mirrors the answer into the pair conversation.
+      ...(!peer.inline ? { channelId: channel.id } : {}),
       toBotId,
       toBotName: botName(currentTarget),
       taskId,
       sourceThreadId: fromThreadId,
       // the peer's turn began when the ask was dispatched, not now
-      startedAtMs: Date.now() - ASK_BOT_TIMEOUT_MS,
+      startedAtMs: askedAt,
       ...(internalClaim.notOwnerAudience === true ? { notOwnerAudience: true } : {}),
       ...(askRequestId ? { requestId: askRequestId } : {}),
     });
     askHandedOver = true;
+    if (peer.inline) inlineTask = taskId;
     if (!askRequestId) askerWake?.register(taskId, askerWakeIntent(bx, fromBotId, fromThreadId, depth));
     return taskId;
   };
   // Refused before the peer's turn started (no allowance, or no room for another running hand-off): nothing ran, so nothing is charged.
   try { waiting = askBotAndWait(toBotId, prefixed, depth, fromBotId, internalEventId, nextCoordination(),fromThreadId,internalClaim.notOwnerAudience === true, sourceRowId ? { threadId: fromThreadId, messageId: sourceRowId } : undefined, makeTicket, askRequestId); }
-  catch (error) { if (coordinationRefusalText(error) !== undefined) unrun(); throw error; }
+  catch (error) {
+    if (coordinationRefusalText(error) !== undefined) {
+      unrun();
+      settlement = { state: "cancelled", note: "refused inline" };
+    }
+    throw error;
+  }
   if (store.bot(toBotId)?.busy) handoffSlot.commit();
   const outcome = await waiting;
   requireActiveInternal();
+  settlement = outcome.status === "stopped" ? { state: "cancelled", note: "stopped inline" } : { state: "done", note: "delivered" };
   if (askRequestId) {
     delivers = askRequestId;
     const allowed = authorizeStatus({ edge: "deliver", requestId: askRequestId, fromBotId: toBotId, destinationThreadId: fromThreadId });
@@ -895,7 +917,7 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
     const taskId = outcome.ticket;
     writeActivityRow(rows, fromThreadId, {}, status("still_working", { name: botName(currentTarget) }));
     record(`timeout:${taskId}`);
-    return botReply(200, { timeout: true, taskId, toBotName: botName(currentTarget), waitedMs: ASK_BOT_TIMEOUT_MS });
+    return botReply(200, { timeout: true, taskId, toBotName: botName(currentTarget), waitedMs: inlineTask ? Date.now() - askedAt : ASK_BOT_TIMEOUT_MS });
   }
   if (outcome.status === "stopped") {
     // A stopped turn is not a reply (STOP1): say so where the exchange
@@ -942,7 +964,7 @@ export async function askBotRoute(bx: AskBotRouteContext, release: (write: () =>
   } finally {
     if (syncPeerThread && syncAskRequests.get(syncPeerThread) === askRequestId) syncAskRequests.delete(syncPeerThread);
     // answered inside the asker's own turn: it owes no wake (lane E1)
-    if (!askHandedOver) settleRoomAsk(askRequestId, { state: "done", note: "delivered" });
+    if (!askHandedOver) settleRoomAsk(askRequestId, settlement);
   }
   } finally { handoffSlot.release(); }
   });
@@ -1002,6 +1024,10 @@ export function askerWakeIntent(bx: Pick<BoundaryPorts, "isUnattended" | "ownerS
  * port's own answer): the caller keeps the receipt's owed line until it is. */
 export function wakeAfterRecoveredReceipt(askerWake: AskerWakePort | undefined, receipt: { id: string; sourceThreadId: string; toBotId: string; toBotName: string; status: string }, deliveredId: string | undefined): boolean {
   if (!askerWake) return true;
+  // Held, never-started and busy hand-offs have a terminal receipt but no worker message.
+  if (receipt.status !== "done" && askerWake.routineWait?.(receipt.id)) {
+    return askerWake.returned(receipt.id, receipt.sourceThreadId, { toBotId: receipt.toBotId, toBotName: receipt.toBotName, ok: false, messageId: deliveredId }) !== false;
+  }
   if (receipt.status !== "done" && receipt.status !== "failed") { askerWake.consume(receipt.id); return true; }
   if (!deliveredId) return true;
   return askerWake.returned(receipt.id, receipt.sourceThreadId, { toBotId: receipt.toBotId, toBotName: receipt.toBotName, ok: receipt.status === "done", messageId: deliveredId }) !== false;

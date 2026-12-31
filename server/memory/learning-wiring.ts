@@ -1,3 +1,4 @@
+import { withFluxThread } from "../flux-page.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -53,8 +54,8 @@ export interface BotLearningWiring {
  * lease, an engine queue). Required: a classification never reaches the lease without its gate. */
 /** The classification launches an engine in the folder of the bot the message talks to, resolved at classification time the way detection
  * resolves it (the prior turn's speaker in a room, else the thread's own bot): never another bot's folder (learning-folder.ts). */
-export function classifierInBotFolder(inner: FeedbackClassifier, resolveBot: (turn: ClassifierInput["turn"]) => string | null | undefined): FeedbackClassifier {
-  return { classify: (input, signal) => withBotLearningFolder(resolveBot(input.turn), () => inner.classify(input, signal)) };
+export function classifierInBotFolder(inner: FeedbackClassifier, resolveBot: (turn: ClassifierInput["turn"]) => string | null | undefined, threadId?: string): FeedbackClassifier {
+  return { classify: (input, signal) => withFluxThread(threadId, () => withBotLearningFolder(resolveBot(input.turn), () => inner.classify(input, signal))) };
 }
 function resolveFeedbackBot(roster: MemoryRoster, thread: string, turn: ClassifierInput["turn"]): string | null {
   return turn?.botId ?? (roster.botByThread ? roster.botByThread(thread) : roster.bots.find(bot => bot.threadId === thread || bot.tasks?.some(task => task.threadId === thread)))?.id ?? null;
@@ -229,7 +230,7 @@ export function wireBotLearning(wiring: BotLearningWiring): BotLearningHandle {
       const gateFor = (input: ClassifierInput): LearningGate =>
         feedbackClassifierGate(fenceAt, threadId, input, { messageById: wiring.messageById, branchMembership: wiring.branchMembership, stillCurrent: () => stillCurrent(threadId, message, null) });
       void detectFeedback(db, threadId, message, {
-        classifier: extractor ? classifierInBotFolder(leasedFeedbackClassifier(extractor, gateFor), turn => resolveFeedbackBot(roster, threadId, turn)) : null,
+        classifier: extractor ? classifierInBotFolder(leasedFeedbackClassifier(extractor, gateFor), turn => resolveFeedbackBot(roster, threadId, turn), threadId) : null,
         botLearning: id => { const bot = wiring.bot(id); return bot ? readBotLearning(bot) : null; },
         resolveBotId: (thread, turn) => resolveFeedbackBot(roster, thread, turn),
         readThread: wiring.readThread,

@@ -7,11 +7,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import "@/lib/settings-copy";
 import en from "@/locales/en.json";
 import lazyEn from "@/locales/en-settings/settings.json";
 import { BROWSE_BOTS_ROUTE, LIST_PAGES, SECTION_ALIASES, SECTION_PAGES, SETTINGS_PAGE_GROUPS, isSimpleTarget, resolveSettingsSection, settingsPageGroup, simplePages } from "./settings-pages";
 import { isAdvancedOnlyCard } from "./settings-simple-cards";
-import { SETTINGS_SECTIONS, normalizeSettingsSection, sectionsForSurface, settingsPageLabel } from "./settings-sections";
+import { SETTINGS_SECTIONS, normalizeSettingsSection, sectionsForSurface, settingsGroupLabel, settingsGroupNote, settingsPageLabel, settingsSectionNote } from "./settings-sections";
 import { initializeSettingsMode, SETTINGS_FOLD_SEEN_KEY, SETTINGS_MODE_KEY, noteAdvancedFoldOpened, resetSettingsModeForTest, setSettingsMode, settingsMode, subscribeSettingsMode } from "./settings-mode";
 import { pageCardProblems, visibleCards, type SettingsPageCard } from "./settings-page-contract";
 import { SIDEBAR_BOT_ROWS, browsableBots, sidebarBots } from "./settings-shell-bots";
@@ -23,19 +24,20 @@ import { settingsCardProblems } from "./settings-cards";
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const words = { ...en, ...lazyEn } as Record<string, string>;
 
-describe("the 17 v10 rail pages (the 13 of 1.0.19 plus Overview, Bots, Rules, Tools and Messaging)", () => {
-  it("keeps the page order with Messaging inside Apps, Each bot having rows and no page", () => {
+describe("the R5 Settings rail", () => {
+  it("keeps the approved group and page order", () => {
     // 1.0.26 H17 (Sean 11-20 decision 5): the five approved headings in the frozen v10 rail order; the older headings are search words.
-    expect(SETTINGS_PAGE_GROUPS).toEqual(["top", "keys", "access", "phone", "allBots", "bots", "app"]);
+    expect(SETTINGS_PAGE_GROUPS).toEqual(["top", "keys", "allBots", "access", "phone", "bots", "app", "help"]);
     expect(SECTION_PAGES.map((page) => `${page.group}:${page.id}`)).toEqual([
       "top:overview",
-      "keys:models", "keys:webSearch", "keys:usage",
-      "access:tools", "access:connections", "access:computer",
-      "phone:messaging", "phone:companion", "phone:calls",
-      "allBots:bots", "allBots:rules", "allBots:skills", "allBots:memory",
+      "keys:models", "keys:subscriptions", "keys:usage", "keys:whoPays", "keys:providers", "keys:engines", "keys:localModels",
+      "allBots:bots", "allBots:rules", "allBots:memory",
+      "access:connections", "access:skills", "access:browser", "access:computer", "access:tools", "access:mcp",
+      "phone:companion", "phone:remote", "phone:messaging", "phone:calls",
       "app:general", "app:backups", "app:about",
+      "help:repair",
     ]);
-    expect(SECTION_PAGES).toHaveLength(17);
+    expect(SECTION_PAGES).toHaveLength(25);
     expect(SECTION_PAGES.some((page) => page.group === "bots")).toBe(false);
     expect(settingsPageGroup("computer")).toBe("access");
   });
@@ -43,16 +45,16 @@ describe("the 17 v10 rail pages (the 13 of 1.0.19 plus Overview, Bots, Rules, To
   it("name their headings and pages in plain words", () => {
     // Overview, Bots and Tools carry plain English in lib/settings-sections.ts (no locale key yet), read through the same functions the rail uses.
     const label = (key: string) => words[key] ?? settingsPageLabel(key.split(".").pop() as never);
-    // Rules and Messaging keep the older pages' words (and their translations); Overview, Bots and Tools are in the lazy pack.
-    const keyOf = (kind: "page" | "pageNote", id: string) => id === "rules" ? `settings.${kind}.botDefaults` : id === "messaging" ? `settings.${kind}.channels` : `settings.${kind}.${id}`;
-    // 1.0.26 H17: the headings are the approved names; Overview's group and each bot's rows draw no heading of their own.
-    expect(SETTINGS_PAGE_GROUPS.map((group) => label(`settings.menu.${group}`))).toEqual(["Settings", "Keys & engines", "Tools & access", "Phone & messaging", "Bots", "Bots", "This app"]);
-    expect(SECTION_PAGES.map((page) => label(keyOf("page", page.id)))).toEqual([
-      "Overview", "Models & engines", "Search, images and dictation", "Usage", "Tools", "Connected apps", "Computer & browser",
-      "Messaging apps", "Phone and other devices", "Calls", "Bots", "How every bot behaves", "Skills", "Memory", "General", "Backups", "About & help",
+    expect(SETTINGS_PAGE_GROUPS.map(settingsGroupLabel)).toEqual(["Settings", "AI", "Bots", "What bots can use", "Reach your bots", "Bots", "This app", "Help"]);
+    expect(SECTION_PAGES.map((page) => settingsPageLabel(page.id))).toEqual([
+      "Overview", "Flux Router", "AI subscriptions", "Usage and cost", "Who pays", "API keys",
+      "Engines", "Local models", "Your bots", "Rules for every bot", "Memory", "Connected apps",
+      "Skills", "Browser", "Computer", "Web and built-in tools", "MCP servers", "Your phone",
+      "Your other computers", "Messaging apps", "Voice and calls", "General", "Backups and storage", "About and updates",
+      "Health and repair",
     ]);
-    for (const group of SETTINGS_PAGE_GROUPS) expect(label(`settings.menuNote.${group}`), group).toBeTruthy();
-    for (const page of SECTION_PAGES) expect(label(keyOf("pageNote", page.id)), page.id).toBeTruthy();
+    for (const group of SETTINGS_PAGE_GROUPS) expect(settingsGroupNote(group), group).toBeTruthy();
+    for (const page of SECTION_PAGES) expect(settingsSectionNote(page.id), page.id).toBeTruthy();
     expect(label("settings.page.browseBots")).toBe("Browse bots");
   });
 
@@ -62,22 +64,22 @@ describe("the 17 v10 rail pages (the 13 of 1.0.19 plus Overview, Bots, Rules, To
       if (id === BROWSE_BOTS_ROUTE) continue;
       expect(pages.has(resolveSettingsSection(id).section), id).toBe(true);
     }
-    expect(Object.keys(SECTION_ALIASES).sort()).toEqual(["aboutMe", "botDefaults", "channels", "engines", "experimental", "houseRules", "images", "providers", "storage", "voice"]);
+    expect(Object.keys(SECTION_ALIASES).sort()).toEqual(["aboutMe", "botDefaults", "channels", "experimental", "houseRules", "images", "storage", "voice", "webSearch"]);
     expect(resolveSettingsSection("computer")).toEqual({ section: "computer", anchor: null });
     expect(resolveSettingsSection("calls")).toEqual({ section: "calls", anchor: null });
-    expect(resolveSettingsSection("images")).toEqual({ section: "webSearch", anchor: "image-settings-heading" });
+    expect(resolveSettingsSection("images")).toEqual({ section: "tools", anchor: "image-settings-heading" });
     expect(normalizeSettingsSection(BROWSE_BOTS_ROUTE)).toBe(BROWSE_BOTS_ROUTE);
     expect(SETTINGS_SECTIONS.map((entry) => entry.id)).toContain(BROWSE_BOTS_ROUTE);
   });
 
   it("shows the Simple pages, including Browser access and phone pairing in their canonical homes", () => {
-    expect(simplePages()).toEqual(["overview", "models", "usage", "connections", "computer", "messaging", "companion", "rules", "general", "backups", "about"]);
+    expect(simplePages()).toEqual(SECTION_PAGES.map(page => page.id));
     expect(isSimpleTarget("computer")).toBe(true);
     expect(isSimpleTarget("companion")).toBe(true);
     expect(isSimpleTarget("general")).toBe(true);
-    expect(isSimpleTarget("memory")).toBe(false);
+    expect(isSimpleTarget("memory")).toBe(true);
     expect(isSimpleTarget("houseRules")).toBe(true); // the alias lands on the Rules page
-    expect(isAdvancedOnlyCard("rules", "botDefaults.house-rules")).toBe(true);
+    expect(isAdvancedOnlyCard("rules", "botDefaults.house-rules")).toBe(false);
     expect(isSimpleTarget("aboutMe")).toBe(true); // an alias lands on General
     expect(isSimpleTarget(BROWSE_BOTS_ROUTE)).toBe(true);
   });
@@ -85,7 +87,7 @@ describe("the 17 v10 rail pages (the 13 of 1.0.19 plus Overview, Bots, Rules, To
   it("admits Calls, a read-only Models and Apps on a phone while Browse bots and computer stay desktop-only", () => {
     // LOCKED 2.4 (G9 gap check H3): a phone gets Calls and Models & engines (read-only) as pages.
     const phone = sectionsForSurface(SECTION_PAGES, false).map((page) => page.id);
-    expect(phone).toEqual(["overview", "models", "usage", "connections", "messaging", "calls", "general", "about"]);
+    expect(phone).toEqual(["overview", "models", "subscriptions", "usage", "whoPays", "providers", "engines", "localModels", "connections", "mcp", "messaging", "calls", "general", "about", "repair"]);
     expect(SETTINGS_SECTIONS.find((entry) => entry.id === BROWSE_BOTS_ROUTE)?.desktopOnly).toBe(true);
   });
 });
@@ -161,14 +163,15 @@ describe("the page contract", () => {
     expect(pageCardProblems("usage", ok, SETTINGS_CARDS)).toEqual([]);
     expect(pageCardProblems("usage", ok.slice(1), SETTINGS_CARDS).join("|")).toMatch(/usage\.by-bot is registered on usage and the page does not list it/);
     expect(pageCardProblems("usage", ok.map((each) => ({ ...each, simple: false })), SETTINGS_CARDS).join("|")).toMatch(/Simple page and lists no Simple card/);
-    expect(pageCardProblems("memory", [{ ...ok[0], simple: true }], SETTINGS_CARDS).join("|")).toMatch(/not a Simple page/);
+    expect(pageCardProblems("memory", [{ ...ok[0], simple: true }], SETTINGS_CARDS).join("|")).toMatch(/registered on usage, not memory/);
     expect(pageCardProblems("usage", [{ ...ok[0], anchor: "wrong" }, ...ok.slice(1)], SETTINGS_CARDS).join("|")).toMatch(/renders anchor wrong/);
   });
 
   it("keeps the registry consistent after the cards moved: ids kept, computer cards on their own page, the mode card first", () => {
     expect(settingsCardProblems(SETTINGS_CARDS)).toEqual([]);
     const on = (page: string) => SETTINGS_CARDS.filter((entry) => entry.section === page).map((entry) => entry.id);
-    expect(on("computer")).toEqual(["companion.browser", "companion.script-access", "companion.vps", "companion.computer"]);
+    expect(on("browser")).toEqual(["companion.browser", "browser.extension", "browser.bot-options", "browser.profiles", "browser.external"]);
+    expect(on("computer")).toEqual(["computer.permissions", "computer.stop", "computer.default", "computer.folders", "companion.script-access", "companion.vps", "companion.computer"]);
     expect(on("companion")).toEqual(["companion.pairing"]);
     expect(on("calls")).toEqual(["calls.calls", "connections.phone-calls"]);
     expect(on("general")[0]).toBe("general.mode");
@@ -239,16 +242,18 @@ describe("the shell in the modal", () => {
     for (const page of SECTION_PAGES) expect(modal.includes(`section === "${page.id}"`) || read("../components/settings/page-registry.tsx").includes(`  ${page.id}: () => import(`), page.id).toBe(true);
   });
 
-  it("puts the mode card first on General and takes calls out of Notifications", () => {
+  it("keeps mode in the header and takes calls out of Notifications", () => {
     const general = read("../components/settings/pages/GeneralPage.tsx");
-    expect(general.indexOf('card("mode"')).toBeGreaterThan(-1);
-    expect(general.indexOf('card("mode"')).toBeLessThan(general.indexOf('card("profile"'));
+    expect(general).not.toContain("AdvancedModeCard");
     expect(modal).not.toContain("<NotificationSettings /><CallsSettings />");
   });
 
-  it("turns Advanced on for a request that lands on a page Simple does not list", () => {
-    expect(modal).toContain('setSettingsMode("advanced")');
-    expect(modal).toContain("isSimpleTarget(requested)");
+  it("opens formerly hidden destinations in Simple without their siblings", () => {
+    const cards = SETTINGS_CARDS.filter(row => row.section === "messaging").map(row => ({ ...row, simple: !isAdvancedOnlyCard(row.section, row.id) }));
+    const { shown } = visibleCards(cards, "simple", "channels.slack-setup");
+    expect(shown.map(row => row.id)).toContain("channels.telegram");
+    expect(shown.map(row => row.id)).toContain("channels.slack-setup");
+    expect(shown.map(row => row.id)).not.toContain("channels.discord-setup");
   });
 
   it("notes a fold's first opening for the upgrader default", () => {

@@ -31,7 +31,7 @@ function neutralLine(line: string, engine: string): string {
   if (text.includes(" shares a limit with ") && text.endsWith("Pick an engine with its own limit."))
     return prefix + backupRefusalLine("billing", "Account 2", engine);
   if (text.includes(" needs you to sign in again, so Murage did not send your message again."))
-    return prefix + engine + " needs you to sign in again, so Murage did not send your message again. Sign in to " + engine + " in Settings, Models & engines, then send it again.";
+    return prefix + engine + " needs you to sign in again, so Murage did not send your message again. Sign in to " + engine + " in Settings, then send it again.";
   for (const { prefix: beforeEngine, afterEngine, afterTime } of localizedLimits) {
     if (!text.startsWith(beforeEngine) || !text.endsWith(afterTime ?? afterEngine)) continue;
     const end = afterTime === undefined ? text.length - afterEngine.length : text.lastIndexOf(afterEngine);

@@ -80,7 +80,7 @@ posixOnly("routine sheet Run now on each engine", () => {
     writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
       instances: {
-        fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_MODE: "happy" }, config: { cli: FAKE_ACP, fullAuto: false } },
+        fuigo: { driver: "fuigoAgent", environment: { FAKE_ACP_MODE: "happy", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_READY: "1" }, config: { cli: FAKE_ACP, fullAuto: false } },
         claude: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "happy" }, config: { cli: FAKE_CLAUDE } },
       },
     }));

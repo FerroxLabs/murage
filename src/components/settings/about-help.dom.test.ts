@@ -21,6 +21,7 @@ vi.mock("@/state/store", async (load) => ({
 }));
 vi.mock("@/lib/updater", () => ({ useUpdaterState: () => store.update }));
 const { default: AboutPage } = await import("./pages/AboutPage");
+const { default: RepairPage } = await import("./pages/RepairPage");
 const { versionState } = await import("./AboutHelp");
 const { APP_VERSION } = await import("@/lib/whats-new");
 
@@ -92,14 +93,12 @@ describe("the version and its update, said truthfully", () => {
 });
 
 describe("every action of today's page is here", () => {
-  it("Health check, shortcuts, Set up again and What's new open what they opened", async () => {
+  it("shortcuts, Set up again and What's new open what they opened", async () => {
     const opened: string[] = [];
     const note = (event: Event) => { opened.push(event.type); };
     for (const type of [OPEN_SHORTCUTS_EVENT, OPEN_WHATS_NEW_EVENT]) window.addEventListener(type, note);
     const page = await open();
     expect(page.text()).toContain("Sable picks it up where you left it.");
-    await press("Health check");
-    expect(store.sent).toEqual([{ type: "showHealth" }]);
     await press("Keyboard shortcuts"); await press("What's new");
     expect(opened).toEqual([OPEN_SHORTCUTS_EVENT, OPEN_WHATS_NEW_EVENT]);
     for (const type of [OPEN_SHORTCUTS_EVENT, OPEN_WHATS_NEW_EVENT]) window.removeEventListener(type, note);
@@ -141,7 +140,7 @@ describe("every action of today's page is here", () => {
 });
 
 describe("arriving from search or a link", () => {
-  it.each(["about-version-heading", "updates-heading", "whats-new-heading", "health-heading", "shortcuts-heading", "diagnostics-heading", "setup-heading", "announcements-heading", "news-heading", "previous-version-heading"])("%s stands once", async (anchor) => {
+  it.each(["about-version-heading", "updates-heading", "whats-new-heading", "shortcuts-heading", "diagnostics-heading", "setup-heading", "announcements-heading", "news-heading", "previous-version-heading"])("%s stands once", async (anchor) => {
     await open({ anchor });
     expect(document.querySelectorAll(`#${anchor}`)).toHaveLength(1);
   });
@@ -161,11 +160,42 @@ it("Simple keeps the version, the update, What's new and the way back, and says 
   expect(page.text()).toContain("What's new");
   expect(page.box.querySelector("#previous-version-heading")).not.toBeNull();
   for (const id of ["health-heading", "diagnostics-heading", "announcements-heading"]) expect(page.box.querySelector(`#${id}`), id).toBeNull();
-  expect(page.text()).toContain("Advanced");
+  await press("Show more");
+  expect(page.box.querySelector("#diagnostics-heading")).not.toBeNull();
+  await press("Show fewer");
+  expect(page.box.querySelector("#diagnostics-heading")).toBeNull();
+});
+
+it("Health and repair opens the existing Health check", async () => {
+  const page = mount(createElement(RepairPage, { page: "repair", mode: "simple", desktop: true, cloud: false, anchor: null }));
+  expect(page.container.querySelectorAll("#health-heading")).toHaveLength(1);
+  await press("Open Health");
+  expect(store.sent).toEqual([{ type: "showHealth" }]);
 });
 
 it("R3 a Cloud-paired phone is not the computer", async () => {
   surface.computer = false;
   const page = await open({});
   expect(page.box.querySelector("[data-about-help]")).toBeNull();
+});
+
+const build = vi.hoisted(() => ({ revision: null as string | null }));
+vi.mock("@/lib/source-code", async load => ({
+  ...await load<object>(), get BUILD_COMMIT() { return build.revision; },
+}));
+it.each(["on", "off"])("identifies and copies two builds of the running version, page %s", async flag => {
+  localStorage.setItem(SETTINGS_PAGE_SWITCH, flag);
+  try {
+    for (const short of ["acb1234", "bed4567"]) {
+      build.revision = short.padEnd(40, "0");
+      const copyText = vi.fn(async () => true);
+      const page = await open({ mode: "simple", bridge: { copyText } });
+      await press("Copy version");
+      expect({ shown: page.text(), copied: copyText.mock.calls[0]?.join("") }).toEqual({
+        shown: expect.stringContaining(APP_VERSION + " (" + short + ")"),
+        copied: expect.stringContaining(APP_VERSION + " (" + short + ")"),
+      });
+      cleanup();
+    }
+  } finally { build.revision = null; }
 });

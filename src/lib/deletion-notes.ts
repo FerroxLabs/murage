@@ -79,14 +79,25 @@ export function retryResultLine(result: unknown): string {
 }
 
 /** The note shown after a Delete, or null when everything was removed. */
-export function deletionNote(response: { leftovers?: unknown; failed?: unknown } | null | undefined): { title: string; items: string[]; cleanup?: "memory" | "search" | "both" } | null {
+export function deletionNote(
+  response: { leftovers?: unknown; failed?: unknown } | null | undefined,
+  t?: (key: "projectNotice.deleted" | "projectNotice.homeFolder" | "projectNotice.sharedFolder", params?: Record<string, string>) => string,
+): { title: string; items: string[]; cleanup?: "memory" | "search" | "both" } | null {
   const leftovers = Array.isArray(response?.leftovers)
     ? (response!.leftovers as unknown[]).filter((item): item is DeletionLeftover =>
       Boolean(item) && typeof (item as DeletionLeftover).what === "string" && typeof (item as DeletionLeftover).where === "string")
     : [];
   const clearing = (place: string) => leftovers.find(item => item.what === "Removed; finishing cleanup" && item.where === `local ${place}; Murage retries automatically`);
   const memory = clearing("memory"), search = clearing("search index");
-  const items = leftovers.filter(item => item !== memory && item !== search).map(item => `${item.what}, in ${item.where}.`);
+  const shared = "Files this conversation made there, and the engine's history for that folder";
+  const items = leftovers.filter(item => item !== memory && item !== search).map(({ what, where }) => {
+    if (t && what === shared) {
+      if (where === "your home folder") return t("projectNotice.homeFolder");
+      const folder = /^the folder "(.*)" you chose$/s.exec(where);
+      if (folder) return t("projectNotice.sharedFolder", { folder: folder[1] });
+    }
+    return `${what}, in ${where}.`;
+  });
   if (memory || search) {
     const cleanup = memory && search ? "both" : memory ? "memory" : "search";
     const where = cleanup === "both" ? "memory and search" : cleanup;
@@ -95,7 +106,7 @@ export function deletionNote(response: { leftovers?: unknown; failed?: unknown }
   // Files not removed yet (an engine the owner has open, a file in use) are not a line here: the next start clears them, and an
   // engine copy still owed is the quiet line in Settings > Engines (1.0.7, Sean 10-26: never a banner over the chat for it).
   if (!items.length) return null;
-  return { title: "Deleted. Murage will finish removing these when it can:", items };
+  return { title: t && leftovers.some(item => item.what === shared) ? t("projectNotice.deleted") : "Deleted. Murage will finish removing these when it can:", items };
 }
 
 /** The one sentence shown when a Delete of a conversation fails. The server's

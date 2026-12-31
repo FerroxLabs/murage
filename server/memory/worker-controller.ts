@@ -894,8 +894,8 @@ export class MemoryWorkerController {
     catch{return false;}
   }
   private workCyclesSinceMaintenance=0;
-  private options:{onNotebookSync?:()=>unknown;onMaintenance?:(startup:boolean,signal?:AbortSignal)=>Promise<unknown>;continuityEligible?:()=>boolean;onContinuity?:(signal:AbortSignal)=>Promise<unknown>;modelDirectory?:string;wasmIdleExitMs?:number;manifest?:ModelManifest;onCompletedSource?:(jobId:string,signal:AbortSignal)=>Promise<unknown>;onIdleConsolidation?:(signal:AbortSignal)=>Promise<unknown>;onLineageWarm?:(yieldNow:()=>boolean)=>boolean;upgradeRunning?:()=>boolean;startHoldMs?:number};
-  constructor(options:{onNotebookSync?:()=>unknown;onMaintenance?:(startup:boolean,signal?:AbortSignal)=>Promise<unknown>;continuityEligible?:()=>boolean;onContinuity?:(signal:AbortSignal)=>Promise<unknown>;modelDirectory?:string;wasmIdleExitMs?:number;manifest?:ModelManifest;onCompletedSource?:(jobId:string,signal:AbortSignal)=>Promise<unknown>;onIdleConsolidation?:(signal:AbortSignal)=>Promise<unknown>;onLineageWarm?:(yieldNow:()=>boolean)=>boolean;upgradeRunning?:()=>boolean;startHoldMs?:number}={}){this.options=options;}
+  private options:{onNotebookSweep?:()=>void;onNotebookSync?:()=>unknown;onMaintenance?:(startup:boolean,signal?:AbortSignal)=>Promise<unknown>;continuityEligible?:()=>boolean;onContinuity?:(signal:AbortSignal)=>Promise<unknown>;modelDirectory?:string;wasmIdleExitMs?:number;manifest?:ModelManifest;onCompletedSource?:(jobId:string,signal:AbortSignal)=>Promise<unknown>;onIdleConsolidation?:(signal:AbortSignal)=>Promise<unknown>;onLineageWarm?:(yieldNow:()=>boolean)=>boolean;upgradeRunning?:()=>boolean;startHoldMs?:number};
+  constructor(options:{onNotebookSweep?:()=>void;onNotebookSync?:()=>unknown;onMaintenance?:(startup:boolean,signal?:AbortSignal)=>Promise<unknown>;continuityEligible?:()=>boolean;onContinuity?:(signal:AbortSignal)=>Promise<unknown>;modelDirectory?:string;wasmIdleExitMs?:number;manifest?:ModelManifest;onCompletedSource?:(jobId:string,signal:AbortSignal)=>Promise<unknown>;onIdleConsolidation?:(signal:AbortSignal)=>Promise<unknown>;onLineageWarm?:(yieldNow:()=>boolean)=>boolean;upgradeRunning?:()=>boolean;startHoldMs?:number}={}){this.options=options;}
   get wakeCount(){return this.wakes;}
   /** While a writer hold is in force (the root-set VACUUM, an index build: database.ts holdWritersForIndexBuild) no background writer of this
    * controller starts on the serving thread (database.ts invariant 2): each deferred piece of work is resumed once the hold is released, by
@@ -1054,7 +1054,13 @@ export class MemoryWorkerController {
     // Details asked for the figures: their pass runs here, now or, inside the passes' interval, when it ends (E6)
     this.offAsked=onStatusAsked(()=>{this.scanAsked=true;this.scheduleStatusScan(0);});
     if(this.options.onNotebookSync){
-      this.notebookTimer=setInterval(()=>this.syncNotebooks(),10_000);
+      // Use the existing notebook clock for late writes. Keep the ten-second import cadence.
+      let ticks = 0;
+      const sweep = this.options.onNotebookSweep;
+      this.notebookTimer=setInterval(()=>{
+        if (sweep && !this.stopping && !writersHeldForIndexBuild()) sweep();
+        if (!sweep || ++ticks % 5 === 0) this.syncNotebooks();
+      },sweep ? 2_000 : 10_000);
       this.notebookTimer.unref();
     }
 

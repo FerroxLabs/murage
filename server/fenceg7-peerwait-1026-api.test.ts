@@ -20,7 +20,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { GENERIC_TEXT } from "../shared/mobile-push.ts";
 import { liveforgetFixture, type Bot } from "./testing/liveforget-fixture.ts";
 
@@ -113,6 +113,10 @@ posixOnly("the approval wait (row 25): a Forget while the owner's peer card wait
     expect(forgot.status, "setup: the Forget committed while the card waited").toBe(200);
     const shownAfter = await detail(push.event_ref);
     const allowed = await lf.api("POST", `/api/threads/${asker.threadId}/respond`, { requestHandle: card.requestHandle, action: "allow" });
+    // Check delivery even if the cancelled peer request never settles.
+    onTestFinished(() => {
+      expect(lf.dump(target.threadId)).toHaveLength(0);
+    });
     const answered = await ask;
     await new Promise(resolve => setTimeout(resolve, 1_500));
     const result = { preview: [shownAfter.status, shownAfter.title, shownAfter.body], allow: [allowed.status, allowed.body.error ?? null], targetTurns: lf.dump(target.threadId).length, ran: targetSaw(target, tail), word: targetSaw(target, word) };

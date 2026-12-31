@@ -7,20 +7,14 @@ import { beginIntegrityPass } from './memory/integrity-state.ts';
 import { world } from './testing/memory-warm-keep-fixture.ts';
 
 for (const engine of ['claude', 'acp'] as const) {
-  it.concurrent(`${engine}: capture setup completes owner and reply jobs`, async ({ expect, onTestFailed }) => {
-    const w = await world({ expect, onTestFailed }, engine);
-    try {
-      await w.turn(await w.bot(), 'The fixture garden gate is green.', true);
-    } finally { await w.fixture.close(); }
-  }, 180_000);
-  for (const scenario of ['ordinary', 'restart', 'old-pending', 'verifying', 'readiness-recovery', 'checking-recovery'] as const) {
+  for (const scenario of ['ordinary', 'restart', 'old-pending', 'verifying', 'readiness-recovery'] as const) {
     // Both matrices: the captured one drains capture between turns; the overlapping one (MAIN RULING 1115-WARM-MATRIX)
     // holds capture so every immediate ingress enters with the previous reply capture owed.
-    const overlaps = ['ordinary', 'restart', 'readiness-recovery', 'checking-recovery'].includes(scenario);
+    const overlaps = ['ordinary', 'restart', 'readiness-recovery'].includes(scenario);
     for (const capturedSetup of overlaps ? [true, false] : [true]) {
     it.concurrent(`${engine}: ten ${capturedSetup ? 'captured' : 'overlapping'} owner turns stay warm (${scenario})`, async ({ expect, onTestFailed }) => {
       const immediate = !capturedSetup;
-      const w = await world({ expect, onTestFailed }, engine, scenario === 'readiness-recovery' ? 'readiness' : scenario === 'checking-recovery' ? 'checking' : 'none', immediate);
+      const w = await world({ expect, onTestFailed }, engine, scenario === 'readiness-recovery' ? 'readiness' : 'none', immediate);
       try {
         const bot = await w.bot();
         if (scenario === 'restart') {
@@ -54,7 +48,7 @@ for (const engine of ['claude', 'acp'] as const) {
         }
         expect(sessionIds.every(Boolean)).toBe(true);
         // MAIN RULING 1115-RECALL-DESIGN-GROK: forced held/checking turns replace recalled sessions; every subsequent full turn stays warm.
-        const forced=scenario==='readiness-recovery'||scenario==='checking-recovery';
+        const forced=scenario==='readiness-recovery';
         for(let n=1;n<10;n++) {
           if(forced&&[2,5,8].includes(n))expect(sessionIds[n]).not.toBe(sessionIds[n-1]);
           else expect(sessionIds[n]).toBe(sessionIds[n-1]);
@@ -63,7 +57,7 @@ for (const engine of ['claude', 'acp'] as const) {
         // MAIN RULING 1115-RECALL-DESIGN-GROK: the three forced unavailable turns each make exactly one replacement.
         if(forced)expect(log.split('\n').filter(line=>line.includes('memory continuation reset'))).toHaveLength(3);
         else expect(log).not.toContain('memory continuation reset');
-        if (scenario === 'readiness-recovery' || scenario === 'checking-recovery') expect(log.match(/fixture forced recall (readiness|checking)/g)).toHaveLength(3);
+        if (forced) expect(log.match(/fixture forced recall readiness/g)).toHaveLength(3);
         expect(log).not.toContain('starting turn without recalled memory');
         if (engine === 'claude') {
           const timings = log.split('\n').filter(line => line.includes(`claude first-token thread=${bot.threadId} `));
@@ -78,7 +72,7 @@ for (const engine of ['claude', 'acp'] as const) {
         if (scenario === 'old-pending') expect(w.read(db => db.prepare('SELECT 1 FROM memory_deny_pending WHERE revoke_id=700001').get())).toBeTruthy();
         if (capturedSetup) await w.capture(bot);
       } finally { await w.fixture.close(); }
-    }, capturedSetup ? 240_000 : 2_400_000);
+    }, capturedSetup || scenario === 'readiness-recovery' ? 240_000 : 2_400_000);
     }
   }
 }

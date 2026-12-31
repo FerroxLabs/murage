@@ -7,10 +7,11 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { rustUrlEncode } from "./conversation-deletion.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
 
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const MARKER = "zq-private-marker-5531";
@@ -29,7 +30,12 @@ beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-    cfg.instances.fuigoFixture={driver:'fuigoAgent',displayName:'Fuigo fixture',config:{cli:${JSON.stringify(FAKE_ACP)}}};
+    const login=path.join(process.env.HOME,'.fuigo','auth.json');
+    const cli=path.join(process.env.MURAGE_DATA_DIR,'fuigo-fixture.mjs');
+    fs.writeFileSync(cli,['#!'+process.execPath,'await import('+JSON.stringify(${JSON.stringify(pathToFileURL(FAKE_ACP).href)})+');'].join(String.fromCharCode(10)),{mode:0o755});
+    cfg.instances.fuigo={driver:'fuigoAgent',displayName:'Fuigo fixture',config:{cli,fullAuto:false},
+      environment:{PATH:path.dirname(process.execPath),FAKE_ACP_MODE:'chat-file-write',FAKE_ACP_VERSION:'fuigo 1.0.57',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_FUIGO_LOGIN:'1',FUIGO_AUTH_PATH:login}};
+    fs.mkdirSync(path.dirname(login),{recursive:true});fs.writeFileSync(login,'{"fixture":"owner-login"}');
     fs.writeFileSync(file,JSON.stringify(cfg));
     const {setMemoryMode}=await import(${JSON.stringify(new URL("./memory/repository.ts", import.meta.url).href)});
     setMemoryMode('capture');
@@ -107,6 +113,8 @@ it("removes a deleted conversation's content everywhere Murage and its engines p
   expect(readdirSync(join(data, "artifact-files")).filter((name) => !name.startsWith("."))).toEqual([]);
   expect(existsSync(join(data, "workspaces", bot.id, "MEMORY.md"))).toBe(true);
   expect(existsSync(join(data, "pending-deletions.json")) ? JSON.parse(readFileSync(join(data, "pending-deletions.json"), "utf8")) : []).toEqual([]);
+  expect((await api("POST", "/api/deletions/retry")).body.result.still).toEqual([]);
+  expect((await api("GET", "/api/deletions/owed")).body.notices).not.toContainEqual(expect.objectContaining({ id: "owed:fuigo" }));
 
   const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
   try {
@@ -118,7 +126,34 @@ it("removes a deleted conversation's content everywhere Murage and its engines p
   // own prompt dump and the scratch folder belong to the fixture, not Murage.
   // Memory's search index drops the record in the background.
   await expect.poll(() => filesHolding(data, (path) => path.endsWith("fake-claude-dump.json") || path === join(data, "tmp")), { timeout: 20_000 }).toEqual([]);
+  await fixture.restart();
+  headers["x-murage-surface-secret"] = (await api("GET", "/api/desktop-secret")).body.secret;
+  expect((await api("GET", `/api/deletion-preview?botId=${bot.id}&threadId=${doomed}`)).status).toBe(404);
+  expect((await api("GET", "/api/deletions/owed")).body.notices).not.toContainEqual(expect.objectContaining({ id: "owed:fuigo" }));
+  expect(existsSync(join(data, "pending-deletions.json")) ? JSON.parse(readFileSync(join(data, "pending-deletions.json"), "utf8")) : []).toEqual([]);
 }, 60_000);
+
+it("opens the file named by a completed Fuigo write in the chat's own folder", async () => {
+  const created = await api("POST", "/api/bots", { name: "File writer", modelSelection: { instanceId: "fuigo", model: "fake-acp-model" } });
+  expect(created.status).toBe(201);
+  const { id, threadId } = created.body.bot;
+  expect((await raiseLevel(api, id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+  expect((await api("POST", `/api/bots/${id}/messages`, { text: "Write the shopping list here" })).status).toBe(202);
+  const path = join(data, "workspaces", id, "threads", threadId, "shopping-list.txt");
+  const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages;
+  await expect.poll(async () => {
+    if (existsSync(path)) return "written";
+    return (await messages()).map((row: { tool?: { name?: string }; text?: string }) => row.tool?.name ?? row.text).filter(Boolean).slice(-4);
+  }, { timeout: 20_000 }).toBe("written");
+  const cards = async () => {
+    return (await messages()).filter((row: { artifactIds?: string[] }) => row.artifactIds?.length);
+  };
+  await expect.poll(async () => (await cards()).flatMap((card: { artifactIds: string[] }) => card.artifactIds)).toEqual([expect.any(String)]);
+  const [card] = await cards();
+  expect((await api("GET", `/api/artifacts/${card.artifactIds[0]}/preview`)).body).toMatchObject({
+    content: readFileSync(path, "utf8"), artifact: { name: "shopping-list.txt", threadId },
+  });
+});
 
 it("removes a channel conversation's member folders and engine history, then a bot's with it", async () => {
   const models = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options;
@@ -167,10 +202,16 @@ it("deletes a bot's only conversation and leaves a fresh one, like a channel's",
   expect(deleted.body.bot.tasks).toHaveLength(1);
   expect(deleted.body.bot.tasks[0]).toMatchObject({ threadId: deleted.body.bot.threadId, title: "New task" });
   expect(deleted.body.bot.messages).toEqual([]);
-  // Any failure left is a plain sentence, never internal wording.
+  const other = (await api("POST", "/api/bots", { name: "Other", modelSelection: bot.modelSelection })).body.bot;
+  for (const [owner, thread] of [[other.id, only], [other.id, deleted.body.bot.threadId], [bot.id, "never-created"]]) {
+    const missing = await api("DELETE", `/api/bots/${owner}/tasks/${thread}`);
+    expect(missing.status).toBe(404);
+    expect(missing.body.error).toBe("That conversation is already gone.");
+  }
   const again = await api("DELETE", `/api/bots/${bot.id}/tasks/${only}`);
-  expect(again.status).toBe(404);
-  expect(again.body.error).toBe("That conversation is already gone.");
+  expect(again.status).toBe(200);
+  expect(again.body.bot.tasks).toEqual(deleted.body.bot.tasks);
+  expect(again.body.bot.threadId).toBe(deleted.body.bot.threadId);
 }, 30_000);
 
 it("removes a project desk's own folder with its conversation, and nothing beside it", async () => {

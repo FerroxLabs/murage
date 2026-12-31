@@ -518,6 +518,18 @@ test("the drawn bar: what is worded at each width, and nothing leaves the row at
   }
 });
 
+test("the settings button opens and closes at its visible edges", async ({ page }) => {
+  await open(page);
+  await setWidth(page, 1232);
+  const button = page.locator("[data-chat-header]").getByRole("button", { name: /'s settings$/ });
+  const box = (await button.boundingBox())!;
+  for (const [offset, expanded] of [[box.width - 1, "true"], [box.width - 2, "false"], [1, "true"], [2, "false"]] as const) {
+    await page.mouse.click(box.x + offset, box.y + box.height / 2);
+    await settle(page);
+    expect(await button.getAttribute("aria-expanded")).toBe(expanded);
+  }
+});
+
 test("the settings button shows that its panel is open, from the bar and from the menu", async ({ page }) => {
   await open(page, { query: "?name=short" });
   const button = page.locator("[data-chat-header]").getByRole("button", { name: "Ada's settings", exact: true });
@@ -998,10 +1010,10 @@ test("the model payer follows the chat column, remaining in the tooltip below 80
   await open(page, { query: "?name=short&role=member&busy=0" });
   const button = modelPicker(page);
   await setWidth(page, 1440);
-  expect(await button.innerText()).toContain(" · Fixture Engine, you pay them");
+  expect(await button.innerText()).toContain(" · your key");
   await setWidth(page, 799);
-  expect(await button.innerText()).not.toContain("you pay them");
+  expect(await button.innerText()).not.toContain("your key");
   expect(await button.locator("[data-chip-payer]").count()).toBe(0);
-  expect(await button.getAttribute("title")).toContain("Fixture Engine, you pay them");
-  expect(await button.getAttribute("aria-label")).toContain("Fixture Engine, you pay them");
+  expect(await button.getAttribute("title")).toContain("your key");
+  expect(await button.getAttribute("aria-label")).toContain("your key");
 });

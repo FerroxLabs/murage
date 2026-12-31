@@ -4,7 +4,7 @@
 //
 // murage-releases#17, MAIN-RULING 2026-12-02T09:45:03Z: an OpenAI-compatible engine is network-only, so it never shows
 // Install. With a Models connection that supplies its key it reads as ready; with no key anywhere it says
-// "{engine} needs an API key. Add one in Models." and its one fix opens Models. One row per site that draws a route line
+// "{engine} needs an API key. Add one in Settings → API keys." and its one fix opens Models. One row per site that draws a route line
 // (SITES.md): the bot's Model card and the picker (ModelRouteRow), Settings > Models & engines (EnginesSettings) and the
 // read-only readout (EnginesReadout). Only the transport (`api`) and the store are fixtures; the rows are the real ones.
 import { act, createElement, type ReactNode } from "react";
@@ -41,7 +41,7 @@ import { EngineChatLinkDialog } from "./EngineChatLinkDialog";
 
 const engine = (driverKind: string, displayName: string): InstanceInfo => ({
   instanceId: `fixture-${driverKind}`, driverKind, displayName, enabled: true,
-  snapshot: { state: "unavailable", reason: "No API key yet. Add one in App Settings → Models." },
+  snapshot: { state: "unavailable", reason: "No API key yet. Add one in Settings → API keys." },
   models: { default: "", options: [] },
 } as InstanceInfo);
 // As the server lists it (server/drivers/openai-compat.ts: install is a guide link only, no installer).
@@ -92,7 +92,7 @@ describe.each(SITES)("#17 OpenAI-compatible route on $site", ({ draw, buttons, r
     fixture.connections = [{ ...keyConnection, enabled: false }, { ...keyConnection, id: "fixture-claude-only", preset: "anthropic", protocol: "anthropic" }];
     await render(draw(compat));
     const text = container.textContent ?? "";
-    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Models.");
+    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Settings → API keys.");
     expect(text).not.toContain("not installed");
     expect(container.querySelector('[data-route-fix="install"]')).toBeNull();
     expect(text).not.toMatch(/install/i);
@@ -137,7 +137,7 @@ describe.each(SETUP_SITES)("#17 OpenAI-compatible setup card on $site", ({ draw 
     await render(draw(compat));
     const text = container.textContent ?? "";
     expect(text).not.toContain("Install OpenAI-compatible");
-    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Models.");
+    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Settings → API keys.");
     const fix = container.querySelector<HTMLButtonElement>('[data-route-fix="addKey"]');
     expect(fix?.getAttribute("aria-label")).toBe("Add an API key for OpenAI-compatible");
     await act(async () => { fix!.click(); });

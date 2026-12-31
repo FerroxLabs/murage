@@ -89,8 +89,8 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
   const dataFolder = blocked?.scope === "data-dir";
   const problem = blocked ? blocked.preservation ? { line: signalKeptCopy(blocked.preservation),
     ...(blocked.preservation.canKeepBoth ? { label:"Keep both and link again",action:"keep-both-and-link" as const } : {}) } : dataFolder ? {
-    line: blocked.reason === "storage-owner" ? "Murage's data folder is owned by another account. Move Murage's data folder in Settings, Storage."
-      : "Murage's data folder is open to other accounts. Move Murage's data folder in Settings, Storage.",
+    line: blocked.reason === "storage-owner" ? "Murage's data folder is owned by another account. Move Murage's data folder in Settings, Backups and storage."
+      : "Murage's data folder is open to other accounts. Move Murage's data folder in Settings, Backups and storage.",
     label: "Open Storage", action: "open-storage" as const,
   } : problemCopy[blocked.reason] : null;
   const run = async (action: Mutation | OpenAction, payload: Record<string, unknown> = {}) => {

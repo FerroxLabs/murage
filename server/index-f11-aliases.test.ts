@@ -14,10 +14,10 @@ import readline from "node:readline";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
-import { BASE, indexDisplayApis, setConnectorAliasFixture, startInternalFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, connectorAliasFixture, indexDisplayApis, setConnectorAliasFixture, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
 import { CONNECTOR_ALIASES_HEADER } from "../shared/connected-app-aliases.ts";
 
-const { api, desktopApi } = indexDisplayApis();
+const { desktopApi } = indexDisplayApis();
 const account = (id: string, slug: string) => ({ id, alias: id, status: "ACTIVE", toolkit: { slug } });
 const EXECUTE = "COMPOSIO_MULTI_EXECUTE_TOOL";
 
@@ -41,10 +41,13 @@ const listed = async (token: string, headers: Record<string, string> = {}) => {
 async function turnOf(botId: string) {
   const { dump } = await startInternalFixtureTurn(botId);
   const env = dump.mcpConfig.mcpServers.murage_connectors.env as Record<string, string>;
-  return { token: env.MURAGE_CONNECTORS_TOKEN!, env };
+  return { token: env.MURAGE_CONNECTORS_TOKEN!, env, dump };
 }
 /** A new access policy ends the old turn's token (401); the next turn mounts under the new policy. */
-const restart = async (botId: string) => { await api("POST", `/api/bots/${botId}/interrupt`); return turnOf(botId); };
+async function restart(botId: string, turn: Awaited<ReturnType<typeof turnOf>>) {
+  await stopFixtureTurn(botId, turn);
+  return turnOf(botId);
+}
 /** One plain-name call through the REAL flagged bridge process into the REAL relay (the engine's path), answered as the engine reads it. */
 async function viaBridge(token: string, name: string, input: unknown, id = 9): Promise<{ isError: boolean; text: string }> {
   const cache = mkdtempSync(join(tmpdir(), "murage-alias-relay-"));
@@ -64,11 +67,67 @@ async function viaBridge(token: string, name: string, input: unknown, id = 9): P
     return { isError: reply.result?.isError === true || reply.error !== undefined, text: reply.result?.content?.[0]?.text ?? reply.error?.message ?? "" };
   } finally { lines.close(); child.kill("SIGKILL"); removeTempDirSync(cache); }
 }
-const finish = async (botId: string) => { await api("POST", `/api/bots/${botId}/interrupt`); await desktopApi("DELETE", `/api/bots/${botId}`); };
+const finish = async (botId: string) => { await desktopApi("POST", `/api/bots/${botId}/interrupt`); await desktopApi("DELETE", `/api/bots/${botId}`); };
 const ALIAS_HEADER = { [CONNECTOR_ALIASES_HEADER]: "1" };
 
 describe("F11-V3 at the real relay", () => {
   beforeAll(() => { setConnectorAliasFixture({ accounts: [account("ca_a", "gmail"), account("ca_b", "gmail"), account("ca_c", "gmail"), account("ca_s", "slack")], links: [], calls: 0 }); });
+  // Codex 0.177.3 tools/call, Claude Code (fake-claude-cli.ts) and Fuigo stamp_prompt_scope (fake-acp-cli.ts).
+  const envelopes = [
+    { engine: "Codex", meta: {
+      callId: "read", threadId: "thread", sessionId: "thread", windowId: "thread:0", itemId: "item", progressToken: 1,
+      "x-codex-turn-metadata": { session_id: "thread", thread_id: "thread", reasoning_effort: "medium", turn_id: "turn",
+        model: "gpt-5.5", sandbox: "none", sandbox_mode: "danger-full-access", auto_review_enabled: false,
+        node_repl_auto_review_required: false, node_repl_disabled: false, turn_started_at_unix_ms: 1, codex_version: "0.177.3",
+        user_input_requested_during_turn: true },
+    }, kept: { progressToken: 1 } },
+    { engine: "Claude Code", meta: { "claudecode/toolUseId": "read" } },
+    { engine: "Fuigo", meta: { promptId: "current", originPromptId: "current" } },
+    { engine: "invalid token", meta: { progressToken: "x".repeat(257), account: "ca_b" } },
+    { engine: "large", meta: { extra: "x".repeat(100_000), progressToken: "read" }, kept: { progressToken: "read" } },
+    { engine: "non-object", meta: ["read"] },
+  ];
+  it.each(["grants", "levels", "unrestricted"])("APPSMETA Gmail read with %s keeps only progress and respects account access", async policy => {
+    const { bot } = await newBot("App read fixture");
+    const received: unknown[] = [];
+    const fixture = connectorAliasFixture!;
+    fixture.replyToMcpCall = (_id, params) => { received.push(params); };
+    try {
+      if (policy !== "unrestricted") await configure(bot.id, "restricted", policy === "levels", [{ toolkit: "gmail", accountId: "ca_a", tools: ["GMAIL_FETCH_EMAILS"] }]);
+      if (policy === "levels") {
+        const view = await desktopApi("GET", `/api/bots/${bot.id}/access`);
+        const saved = await desktopApi("PUT", `/api/bots/${bot.id}/access`, { action: "set-switches", revision: view.body.policy.revision,
+          base: { newAccounts: "none", allowWrites: true }, allowWrites: false });
+        expect(saved.status).toBe(200);
+      }
+      const { token } = await turnOf(bot.id);
+      let id = 0;
+      const send = (params: object) => relay(token, { jsonrpc: "2.0", id: ++id, method: "tools/call", params });
+      const read = { tool_slug: "GMAIL_FETCH_EMAILS", account: "ca_a", arguments: { user_id: "me", max_results: 5 } };
+      for (const { engine, meta, kept } of envelopes) {
+        const params = { name: EXECUTE, arguments: { tools: [read] } };
+        const reply = await send({ ...params, _meta: meta });
+        if (policy === "levels") {
+          // No exact-account qualification in this build. The real gate, not the envelope, must refuse.
+          expect.soft(reply.status, engine).toBe(403);
+          expect.soft(await reply.text(), engine).toContain("hasn't yet checked that gmail");
+          expect(received).toEqual([]);
+          continue;
+        }
+        expect.soft(reply.status, engine).toBe(200);
+        expect.soft(received.splice(0), engine).toEqual([{ ...params, ...(kept ? { _meta: kept } : {}) }]);
+      }
+      if (policy === "unrestricted") return;
+      const call = (row: object) => ({ name: EXECUTE, arguments: { tools: [row] }, _meta: envelopes[0]!.meta });
+      for (const denied of [
+        call({ ...read, tool_slug: "GMAIL_SEND_EMAIL" }), call({ ...read, account: "ca_b" }),
+        call({ ...read, tool_slug: "GMAIL_GET_PROFILE" }), call({ ...read, arguments: { user_id: "other" } }),
+        { ...call(read), name: "COMPOSIO_SEARCH_TOOLS" }, { ...call(read), account: "ca_a" },
+      ]) expect((await send(denied)).status).toBe(403);
+      expect(received).toEqual([]);
+    } finally { delete fixture.replyToMcpCall; await finish(bot.id); }
+  });
+
   it("W8 / W11 restricted: the mount is flagged for the Claude engine; the list is per request, per slug, per grant; nothing leaks into initialTools", async () => {
     const { bot } = await newBot("Alias list fixture");
     try {
@@ -76,7 +135,8 @@ describe("F11-V3 at the real relay", () => {
         { toolkit: "gmail", accountId: "ca_a", tools: ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"] },
         { toolkit: "gmail", accountId: "ca_b", tools: ["GMAIL_FETCH_EMAILS"] },
       ]);
-      const { token, env } = await turnOf(bot.id);
+      const first = await turnOf(bot.id);
+      const { token, env } = first;
       expect(env.MURAGE_CONNECTOR_ALIASES).toBe("1");
       // initialTools (the list the mount env carries before the engine fetches the real one) never holds an alias
       expect(env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "").not.toMatch(/gmail_(fetch_emails|send_email)/);
@@ -92,7 +152,7 @@ describe("F11-V3 at the real relay", () => {
       expect(rows.map((tool) => tool.name)).toEqual([EXECUTE, "gmail_fetch_emails", "gmail_send_email"]);
       // writes blocked: no send alias at all
       await configure(bot.id, "restricted", false, [{ toolkit: "gmail", accountId: "ca_a", tools: ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"] }]);
-      const { token: next } = await restart(bot.id);
+      const { token: next } = await restart(bot.id, first);
       expect((await listed(next, ALIAS_HEADER)).map((tool) => tool.name)).toEqual([EXECUTE, "gmail_fetch_emails"]);
     } finally { await finish(bot.id); }
   });
@@ -101,11 +161,12 @@ describe("F11-V3 at the real relay", () => {
     const { bot } = await newBot("Alias guard fixture");
     try {
       await configure(bot.id, "restricted", true, [{ toolkit: "gmail", accountId: "ca_a", tools: ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"] }]);
-      const { token } = await turnOf(bot.id);
+      const first = await turnOf(bot.id);
+      const { token } = first;
       const call = (name: string) => ({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: { account: "ca_a", arguments: {} } } });
       expect((await relay(token, call("gmail_send_email"))).status).toBe(403);
       await configure(bot.id, "unrestricted", true, []);
-      const unrestricted = await restart(bot.id);
+      const unrestricted = await restart(bot.id, first);
       expect((await relay(unrestricted.token, call("gmail_send_email"))).status).toBe(403);
       expect((await relay(unrestricted.token, [call(EXECUTE), call("slack_send_message")])).status).toBe(403);
     } finally { await finish(bot.id); }
@@ -139,11 +200,11 @@ describe("F11-V3 at the real relay", () => {
       expect((await viaBridge(first.token, "gmail_send_email", input("ca_a"))).isError).toBe(false);
       // (b) C is added and A kept: A still runs, and nothing moves the call to C
       await configure(bot.id, "restricted", true, grant("ca_a", "ca_c"));
-      const added = await restart(bot.id);
+      const added = await restart(bot.id, first);
       expect((await viaBridge(added.token, "gmail_send_email", input("ca_a"))).isError).toBe(false);
       // (a) A is revoked between the card and the dispatch: refused with the grant refusal text, nothing runs
       await configure(bot.id, "restricted", true, grant("ca_c"));
-      const revoked = await restart(bot.id);
+      const revoked = await restart(bot.id, added);
       const refused = await viaBridge(revoked.token, "gmail_send_email", input("ca_a"));
       expect(refused.isError).toBe(true);
       expect(refused.text).toContain("This tool or connected account has not been approved for this bot.");

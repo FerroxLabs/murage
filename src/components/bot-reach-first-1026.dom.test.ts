@@ -11,12 +11,12 @@ import { LazyOverlay } from "./LazyOverlay";
 import { BotSettingsPane } from "./BotSettingsPane";
 import { openSettingsAddress, restoreBotSettingsReturn } from "@/lib/open-settings-address";
 import { SETTINGS_INDEX } from "@/lib/settings-index";
-import { resetSettingsModeForTest, setSettingsMode } from "@/lib/settings-mode";
+import { resetSettingsModeForTest, setSettingsMode, settingsMode } from "@/lib/settings-mode";
 
 const fixture = vi.hoisted(() => ({ bots: [{ id: "nova", name: "Nova" }] as Array<Record<string, unknown>>, dispatch: vi.fn() }));
 vi.mock("@/state/store", async (original) => ({
   ...(await original<typeof import("@/state/store")>()),
-  useStore: () => ({ state: { config: null, bots: fixture.bots, botSettingsIntent: null }, dispatch: fixture.dispatch }),
+  useStore: () => ({ state: { config: null, bots: fixture.bots, settingsOpen: true, botSettingsIntent: null }, dispatch: fixture.dispatch }),
   api: vi.fn(async () => { throw new Error("no network in this test"); }),
 }));
 vi.mock("@/lib/use-surface", async (original) => ({ ...(await original<typeof import("@/lib/use-surface")>()), useDesktopSurface: () => true }));
@@ -56,11 +56,11 @@ it("H18: the old name Access still finds the renamed page in the bot's own searc
   expect(rows).toContain("What it can reach");
 });
 
-it("H18 sibling path: a Settings address that flipped Simple to Advanced, with no page remembered, returns the bot to What it can reach", async () => {
+it("H18 sibling path: an address for an Advanced row, with no page remembered, returns the bot to What it can reach", async () => {
   resetSettingsModeForTest();
   setSettingsMode("simple");
   localStorage.clear();
-  // An Advanced bot row, opened by its address from Simple: the opener flips to Advanced and keeps where to come back to.
+  // An Advanced bot row, opened by its address from Simple: the opener keeps where to come back to.
   const entry = SETTINGS_INDEX.find((item) => item.scope === "bot" && item.advanced)!;
   const name = entry.id.slice(`bot.${entry.section}.`.length);
   const dispatch = vi.fn();
@@ -69,5 +69,34 @@ it("H18 sibling path: a Settings address that flipped Simple to Advanced, with n
   expect(restoreBotSettingsReturn(dispatch)).toBe(true);
   const reopened = dispatch.mock.calls.map(([action]) => action).find((action) => action.type === "toggleSettings");
   expect(reopened?.intent?.section).toBe("access");
+  resetSettingsModeForTest();
+});
+
+vi.mock("./BotProfileAvatarCard", () => ({ BotProfileAvatarCard: () => null }));
+it("the instructions box admits the Chief's full brief and displays a longer existing one intact", async () => {
+  const { IdentityPart } = await import("./bot-pages/BotIdentityPage");
+  const description = "Read the whole brief. ".repeat(410);
+  const ctx = { bot: { ...fixture.bots[0], description }, patch: vi.fn(), persona: "", section: "identity" };
+  const { container } = mount(h(IdentityPart, { ctx: ctx as never }));
+  const box = container.querySelector<HTMLTextAreaElement>("#bot-setting-instructions textarea")!;
+  expect(box.value).toBe(description);
+  expect(box.maxLength).toBe(8000);
+});
+
+it("Back from an advanced bot row keeps the mode the owner chose", async () => {
+  resetSettingsModeForTest();
+  setSettingsMode("simple");
+  const entry = SETTINGS_INDEX.find((item) => item.scope === "bot" && item.advanced)!;
+  const name = entry.id.slice(`bot.${entry.section}.`.length);
+  expect(openSettingsAddress({ scope: "bot", botId: "nova", section: entry.section, name }, { botIds: ["nova"], selectedBotId: "nova" }, fixture.dispatch)).toBe(true);
+  mount(render());
+  await settle();
+  await act(async () => { setSettingsMode("advanced"); });
+  fixture.dispatch.mockClear();
+  const back = [...document.querySelectorAll("button")].find(button => button.textContent === "Back");
+  expect(back).toBeDefined();
+  await act(async () => { back!.click(); });
+  expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleSettings", open: true, botId: "nova", intent: { section: "access" } });
+  expect(settingsMode()).toBe("advanced");
   resetSettingsModeForTest();
 });

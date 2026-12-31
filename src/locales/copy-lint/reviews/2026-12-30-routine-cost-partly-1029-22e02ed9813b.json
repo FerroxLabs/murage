@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "routine-cost-copy-reader",
+    "account": "Independent read-only review of the Today routine cost words in eight languages and the reviewer list"
+  },
+  "author": "routinecost",
+  "date": "2026-12-30",
+  "base": "749d63d4bbb8d1186d0111c3e2ee04aa1a8a9af1",
+  "scope": "RoutineCost",
+  "strings": {
+    "en:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.runCost.doneRest": {
+      "text": "payment for the rest not known",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} Ausführungen sind jeweils nur zum Teil in dieser Summe enthalten. Murage kann nicht feststellen, wie der Rest bezahlt wurde.",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 Ausführung ist nur zum Teil in dieser Summe enthalten. Murage kann nicht feststellen, wie der Rest bezahlt wurde.",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.runCost.doneRest": {
+      "text": "Zahlungsart für den Rest unbekannt",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} ejecuciones solo están incluidas en parte en este total. Murage no puede determinar cómo se pagó el resto.",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 ejecución solo está incluida en parte en este total. Murage no puede determinar cómo se pagó el resto.",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.runCost.doneRest": {
+      "text": "forma de pago del resto desconocida",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} exécutions ne sont comprises qu’en partie dans ce total. Murage ne peut pas déterminer comment le reste a été payé.",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 exécution n’est comprise qu’en partie dans ce total. Murage ne peut pas déterminer comment le reste a été payé.",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.runCost.doneRest": {
+      "text": "mode de paiement du reste inconnu",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} रन इस कुल राशि में केवल आंशिक रूप से शामिल हैं। Murage को पता नहीं है कि बाकी का भुगतान कैसे हुआ।",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 रन इस कुल राशि में केवल आंशिक रूप से शामिल है। Murage को पता नहीं है कि बाकी का भुगतान कैसे हुआ।",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.runCost.doneRest": {
+      "text": "बाकी के भुगतान का तरीका पता नहीं",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} 回の実行は、それぞれ一部だけがこの合計に含まれています。残りの支払い方法は Murage では確認できません。",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 回の実行は一部だけがこの合計に含まれています。残りの支払い方法は Murage では確認できません。",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.runCost.doneRest": {
+      "text": "残りの支払い方法不明",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "{n} execuções estão só em parte neste total. O Murage não consegue identificar como o restante foi pago.",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 execução está só em parte neste total. O Murage não consegue identificar como o restante foi pago.",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.runCost.doneRest": {
+      "text": "forma de pagamento do restante desconhecida",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.runCost.partlyInTotal": {
+      "text": "有 {n} 次运行，每次都仅有一部分计入此总额。Murage 无法确定其余部分的付款方式。",
+      "en": "{n} runs are only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.runCost.partlyInTotalOne": {
+      "text": "1 次运行仅部分计入此总额。Murage 无法确定其余部分的付款方式。",
+      "en": "1 run is only partly in this total. Murage can't tell how the rest was paid for.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.runCost.doneRest": {
+      "text": "其余部分付款方式未知",
+      "en": "payment for the rest not known",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

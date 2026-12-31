@@ -153,6 +153,7 @@ async function mount(page: Page, mode?: "simple" | "advanced", surface: FixtureS
     if (path === "/api/webhooks") return json({ webhooks: [], attempts: [] });
     if (path === "/api/provider-connections") return json({ connections: [], storage: "encrypted" });
     if (path === "/api/flux-connection") return json({ configured: false, revision: 1, choices: [] });
+    if (path === "/api/plan-usage") return json({ accounts: [], serverNow: Date.now(), omitted: 0, nextCursor: null, cloud: false });
     if (path === "/api/claude-accounts") return json({ accounts: [] });
     if (path === "/api/about-me") return json({ text: "", saved: false, chars: 0, maxChars: 4000, suggestion: "" });
     if (path === "/api/house-rules") {
@@ -257,7 +258,7 @@ const phoneUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) A
 const surfaceOptions = (w: number, h: number, surface: FixtureSurface = "desktop") => ({ viewport: { width: w, height: h }, isMobile: surface === "phone", hasTouch: surface === "phone",
   ...(surface === "phone" ? { userAgent: phoneUserAgent } : {}) });
 
-async function generalGroups(page: Page, mode: "simple" | "advanced") {
+async function generalGroups(page: Page) {
   const groups = dialog(page).locator("[data-settings-card-group]");
   // Group ids name the composed surfaces; their children retain the registry ids' landing anchors.
   expect(await groups.evaluateAll((nodes) => nodes.map((node) => ({
@@ -266,7 +267,7 @@ async function generalGroups(page: Page, mode: "simple" | "advanced") {
   })))).toEqual([
     { id: "general.about-you", anchors: ["profile-heading", "about-me-heading"] },
     { id: "general.appearance", anchors: ["appearance-heading", "sidebar-density-heading"] },
-    ...(mode === "advanced" ? [{ id: "general.language-time", anchors: ["language-heading", "time-zone-heading"] }] : []),
+    { id: "general.language-time", anchors: ["language-heading", "time-zone-heading"] },
   ]);
   const about = dialog(page).locator('[data-settings-card-group="general.about-you"]');
   await expect(about.getByRole("textbox", { name: "Your name", exact: true })).toHaveValue("Sean");
@@ -280,11 +281,9 @@ async function generalGroups(page: Page, mode: "simple" | "advanced") {
   await expect(density).toHaveCount(1);
   if (page.viewportSize()!.width >= 768) await expect(density).toBeVisible();
   else await expect(density).toBeHidden();
-  if (mode === "advanced") {
-    const language = dialog(page).locator('[data-settings-card-group="general.language-time"]');
-    await expect(language.getByRole("combobox", { name: "App language", exact: true })).toBeVisible();
-    await expect(language.getByLabel("Your time zone", { exact: true })).toBeVisible();
-  }
+  const language = dialog(page).locator('[data-settings-card-group="general.language-time"]');
+  await expect(language.getByRole("combobox", { name: "App language", exact: true })).toBeVisible();
+  await expect(language.getByLabel("Your time zone", { exact: true })).toBeVisible();
 }
 
 for (const { w, h } of widths) {
@@ -313,54 +312,70 @@ for (const { w, h } of widths) {
     await mount(page, "advanced");
     for (const [id, label, anchors] of [
       ["general", "General", ["advanced-mode-heading", "profile-heading", "about-me-heading", "appearance-heading", "sidebar-density-heading", "language-heading", "time-zone-heading", "send-key-heading", "notifications-heading"]],
-      ["calls", "Calls", ["calls-settings-title"]],
-      ["botDefaults", "How every bot behaves", ["house-rules-heading", "starter-profiles-heading", "tool-calls-heading", "project-autonomy-heading", "room-turn-timeout", "room-routing-label"]],
-      ["skills", "Skills", ["skill-recorder-heading", "skills-settings-title", "skill-scan-rules-heading"]],
+      ["calls", "Voice and calls", ["calls-settings-title"]],
+      ["botDefaults", "Rules for every bot", ["house-rules-heading", "starter-profiles-heading", "tool-calls-heading", "project-autonomy-heading", "room-turn-timeout", "room-routing-label"]],
+      ["skills", "Skills", ["skills-settings-title", "skill-recorder-heading", "skill-scan-rules-heading", "claude-code-import-heading"]],
     ] as const) {
       await open(page, id);
       await expect(dialog(page).getByRole("navigation", { name: "Where you are" }).locator("[aria-current='page']")).toHaveText(label);
       for (const anchor of anchors) await expect(dialog(page).locator(`#${anchor}`), `${id} ${anchor}`).toHaveCount(1);
-      if (id === "general") await generalGroups(page, "advanced");
+      if (id === "general") await generalGroups(page);
       expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), `${id} overflow`).toBe(false);
     }
   });
   });
 }
 
-test("General in Simple shows five cards and one Set in Advanced line, and the press keeps keyboard focus", async ({ page }) => {
+test("General in Simple keeps everyday settings and the disclosure retains keyboard focus", async ({ page }) => {
   await mount(page);
   const body = dialog(page).locator("[data-settings-page-body]");
-  await expect(body.locator("#advanced-mode-heading")).toHaveCount(1);
+  await expect(body.locator("#advanced-mode-heading")).toHaveCount(0);
   await expect(body.locator("#profile-heading")).toHaveCount(1);
   await expect(body.locator("#about-me-heading")).toHaveCount(1);
   await expect(body.locator("#sidebar-density-heading")).toHaveCount(1);
-  await generalGroups(page, "simple");
-  await expect(body.locator(":scope > div[id], :scope > [data-settings-card-group]")).toHaveCount(5);
-  for (const anchor of ["appearance-heading", "notifications-heading", "startup-heading"]) await expect(body.locator(`#${anchor}`)).toHaveCount(1);
-  for (const anchor of ["time-zone-heading", "send-key-heading", "analytics-heading", "bring-your-ai-heading"]) await expect(body.locator(`#${anchor}`)).toHaveCount(0);
-  await expect(body.locator("#language-heading")).toHaveCount(0);
-  await expect(body.locator("[data-set-in-advanced]")).toBeVisible();
-  await body.getByRole("button", { name: "Set in Advanced" }).focus();
+  await generalGroups(page);
+  const rows = body.locator(":scope > div[id]:not([hidden]), :scope > [data-settings-card-group]");
+  await expect(rows).toHaveCount(7);
+  expect(await rows.evaluateAll(nodes => nodes.map(node => node.id || node.getAttribute("data-settings-card-group")))).toEqual([
+    "general.about-you", "general.appearance", "general.language-time", "send-key-heading", "notifications-heading", "tips-heading", "startup-heading",
+  ]);
+  await expect(body.getByRole("switch", { name: "Tips", exact: true })).toBeVisible();
+  for (const anchor of ["appearance-heading", "notifications-heading", "startup-heading", "language-heading", "time-zone-heading", "send-key-heading"]) await expect(body.locator("#" + anchor)).toHaveCount(1);
+  for (const anchor of ["analytics-heading", "bring-your-ai-heading"]) await expect(body.locator("#" + anchor)).toHaveCount(0);
+  const more = body.locator("[data-settings-more]");
+  await expect(more).toBeVisible();
+  await more.focus();
   await page.keyboard.press("Enter");
-  await expect(dialog(page).getByRole("switch", { name: "Advanced mode" })).toHaveAttribute("aria-checked", "true");
-  await expect(body.locator("[data-set-in-advanced]")).toHaveCount(0);
-  // The line is gone; the focus is on the first card it opened, not on the page body.
-  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("language-heading");
+  await expect(dialog(page).locator("#advanced-mode-heading")).not.toBeChecked();
+  await expect(body.locator("#bring-your-ai-heading")).toHaveCount(1);
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(body.locator("#bring-your-ai-heading")).toHaveCount(0);
+  await expect(more).toBeFocused();
 });
 
-test("the sidebar's Set in Advanced line hands the focus to the mode footer", async ({ page }) => {
+test("the header switch is reachable from Search and keeps focus", async ({ page }) => {
   await mount(page);
-  await nav(page).getByRole("button", { name: "Set in Advanced" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(nav(page).locator("[data-settings-mode-footer]")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("data-settings-mode-footer"))).toBe(true);
+  await dialog(page).locator("#settings-search").focus();
+  await page.keyboard.press("Tab");
+  const mode = dialog(page).locator("#advanced-mode-heading");
+  await expect(mode).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(mode).toBeChecked();
+  await expect(mode).toBeFocused();
+  await expect(dialog(page).locator("#bring-your-ai-heading")).toHaveCount(1);
+  await expect(dialog(page).locator("[data-settings-more]")).toHaveCount(0);
+  await expect(nav(page).locator("[data-settings-mode-footer]")).toHaveCount(0);
 });
 
-test("a link to a card Simple leaves out turns Advanced on first, then shows the card", async ({ page }) => {
+test("a link in Simple shows the named card and keeps the others hidden", async ({ page }) => {
   await mount(page);
-  await expect(dialog(page).locator("#language-heading")).toHaveCount(0);
+  await expect(dialog(page).locator("#bring-your-ai-heading")).toHaveCount(0);
   await open(page, "general", "language-heading");
-  await expect(dialog(page).getByRole("switch", { name: "Advanced mode" })).toHaveAttribute("aria-checked", "true");
+  await expect(dialog(page).locator("#advanced-mode-heading")).not.toBeChecked();
+  await expect(dialog(page).locator("#time-zone-heading")).toHaveCount(1);
+  await expect(dialog(page).locator("#bring-your-ai-heading")).toHaveCount(0);
   await expect(dialog(page).locator("#language-heading")).toHaveCount(1);
   await expect(dialog(page).locator("#language-heading")).toBeInViewport();
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest("#language-heading")?.id)).toBe("language-heading");
@@ -368,27 +383,32 @@ test("a link to a card Simple leaves out turns Advanced on first, then shows the
 
 test("every old address for a moved card still opens its card", async ({ page }) => {
   await mount(page, "advanced");
-  for (const [section, anchor, owner] of [["houseRules", "house-rules-heading", "How every bot behaves"], ["aboutMe", "about-me-heading", "General"], ["experimental", "skill-recorder-heading", "Skills"]] as const) {
+  for (const [section, anchor, owner] of [["houseRules", "house-rules-heading", "Rules for every bot"], ["aboutMe", "about-me-heading", "General"], ["experimental", "skill-recorder-heading", "Skills"]] as const) {
     await open(page, section);
     await expect(dialog(page).locator(`#${anchor}`), section).toHaveCount(1);
     await expect(dialog(page).getByRole("navigation", { name: "Where you are" }).locator("[aria-current='page']")).toHaveText(owner);
   }
 });
 
-const PAGES_5_TO_7 = [
+const AI_AND_RELATED_PAGES = [
   ["memory", "Memory", ["memory-heading", "memory-notes-heading", "memory-how-heading", "memory-bots-heading", "memory-learned-heading", "memory-import-heading", "memory-mode-heading", "memory-connection-heading", "memory-audience-heading", "memory-procedures-heading", "memory-reindex-heading", "memory-health-heading"]],
-  ["models", "Models & engines", ["engines-heading", "local-models-heading", "models-heading", "paste-any-keys", "claude-accounts-heading", "existing-keys-heading", "model-catalogs-heading", "new-bot-effort-heading", "engine-command-lines-heading"]],
-  ["webSearch", "Search, images and dictation", ["search-settings-heading", "search-keys-heading", "image-settings-heading", "image-daily-check-heading", "voice-settings-heading"]],
+  ["models", "Flux Router", ["flux-router-heading"]],
+  ["subscriptions", "AI subscriptions", ["signin-heading", "claude-accounts-heading"]],
+  ["providers", "API keys", ["models-heading", "paste-any-keys", "existing-keys-heading"]],
+  ["engines", "Engines", ["engines-heading", "model-catalogs-heading", "engine-command-lines-heading"]],
+  ["localModels", "Local models", ["local-models-heading"]],
+  ["whoPays", "Who pays", ["who-pays-heading", "new-bot-effort-heading"]],
+  ["tools", "Web and built-in tools", ["search-settings-heading", "search-keys-heading", "image-settings-heading", "image-daily-check-heading", "voice-settings-heading"]],
 ] as const;
 
 for (const { w, h } of widths) {
   test.describe(`AI card inventory ${w}`, () => {
   test.use(surfaceOptions(w, h));
-  test(`pages 5 to 7 render their cards at ${w}px, one anchor each, nothing wider than the screen`, async ({ page }) => {
+  test(`memory, AI and search pages render their cards at ${w}px with unique anchors and no overflow`, async ({ page }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: w, height: h });
     await mount(page, "advanced");
-    for (const [id, label, anchors] of PAGES_5_TO_7) {
+    for (const [id, label, anchors] of AI_AND_RELATED_PAGES) {
       await open(page, id);
       await expect(dialog(page).getByRole("navigation", { name: "Where you are" }).locator("[aria-current='page']")).toHaveText(label);
       for (const anchor of anchors) await expect(dialog(page).locator(`#${anchor}`), `${id} ${anchor}`).toHaveCount(1);
@@ -401,7 +421,7 @@ for (const { w, h } of widths) {
     // Refresh the real store from the fixture response: no reload or replacement voice component.
     for (const { route, state, text } of [
       { route: "flux", state: "configured", text: "Configured to transcribe voice notes with Flux. Service availability is checked when you transcribe." },
-      { route: null, state: "not-configured", text: "Add a Flux, Groq or OpenAI connection in Models and engines to transcribe voice notes." },
+      { route: null, state: "not-configured", text: "Add a Flux, Groq or OpenAI connection in Settings to transcribe voice notes." },
       { route: undefined, state: "unknown", text: "Voice-note transcription status is unavailable right now." },
     ] as const) {
       fx.transcribe = route;
@@ -452,7 +472,7 @@ test("pausing one of 24 bots changes only that bot, and it is still paused when 
 
 test("each engine row says where it stands with one fix, and turning an engine off then on works from its row", async ({ page }) => {
   await mount(page, "advanced");
-  await open(page, "models");
+  await open(page, "engines");
   const row = (name: string) => dialog(page).locator(`[data-engine-row="${name}"]`);
   await expect(row("Claude")).toHaveAttribute("data-route-state", "ready");
   await expect(row("Codex")).toHaveAttribute("data-route-state", "signIn");
@@ -466,14 +486,14 @@ test("each engine row says where it stands with one fix, and turning an engine o
   expect(fx.requests.filter((line) => line.includes("/api/instances/claude")).length).toBe(2);
 });
 
-test("the new-bot effort lives on Models & engines and saves there", async ({ page }) => {
+test("the new-bot effort lives on Who pays and saves there", async ({ page }) => {
   await mount(page, "advanced");
   await open(page, "botDefaults");
   await expect(dialog(page).locator("#new-bot-effort-heading")).toHaveCount(0);
-  await open(page, "models");
+  await open(page, "whoPays");
   await dialog(page).locator("#new-bot-effort-heading").getByRole("combobox").selectOption("high");
   await expect.poll(() => fx.effort).toBe("high");
-  await open(page, "models", "new-bot-effort-heading");
+  await open(page, "whoPays", "new-bot-effort-heading");
   await expect(dialog(page).locator("#new-bot-effort-heading").getByRole("combobox")).toHaveValue("high");
 });
 
@@ -493,25 +513,57 @@ test("Auto stays chosen after a Tavily key is saved, and saving a key changes no
   await expect(dialog(page).locator("#web-search-provider")).toHaveValue("auto");
 });
 
-test("Simple lists the three Models cards and one Set in Advanced line; the Engines card keeps its fix buttons", async ({ page }) => {
+test("Simple keeps everyday AI cards and the Engines fix buttons while leaving default options behind Show more", async ({ page }) => {
   await mount(page);
-  await open(page, "models");
   const body = dialog(page).locator("[data-settings-page-body]");
-  // Existing/default connections left Simple (G9 Fable H2, src/lib/settings-simple-cards.ts); it stays in Advanced.
-  for (const anchor of ["engines-heading", "models-heading", "paste-any-keys"]) await expect(body.locator(`#${anchor}`), anchor).toHaveCount(1);
-  for (const anchor of ["local-models-heading", "claude-accounts-heading", "existing-keys-heading", "model-catalogs-heading", "new-bot-effort-heading", "engine-command-lines-heading"]) await expect(body.locator(`#${anchor}`), anchor).toHaveCount(0);
-  await expect(body.locator("[data-set-in-advanced]")).toBeVisible();
+  for (const [section, anchor] of [["providers", "models-heading"], ["providers", "paste-any-keys"], ["localModels", "local-models-heading"], ["subscriptions", "claude-accounts-heading"], ["engines", "engines-heading"]] as const) {
+    await open(page, section);
+    await expect(body.locator(`#${anchor}`), anchor).toHaveCount(1);
+  }
   await expect(body.locator('[data-engine-row="Codex"]').getByRole("button", { name: "Sign in to Codex" })).toBeVisible();
+  await expect(body.locator("#model-catalogs-heading")).toHaveCount(0);
+  await expect(body.locator("[data-settings-more]")).toBeVisible();
+  await open(page, "providers");
+  await expect(body.locator("#existing-keys-heading")).toHaveCount(0);
+  await open(page, "whoPays");
+  await expect(body.locator("#new-bot-effort-heading")).toHaveCount(0);
+});
+
+test("Simple Engines leaves command lines behind Show more when no engine is configured", async ({ page }) => {
+  await mount(page, "simple");
+  fx.engines = [];
+  await page.reload();
+  await open(page, "engines");
+  const body = dialog(page).locator("[data-settings-page-body]");
+  await expect(body.locator("#engines-heading")).toBeVisible();
+  await expect(body.locator("#engine-command-lines-heading")).toHaveCount(0);
+  await body.locator("[data-settings-more]").click();
+  await expect(body.locator("#engine-command-lines-heading")).toBeAttached();
+  await expect(dialog(page).locator("#advanced-mode-heading")).toHaveAttribute("aria-checked", "false");
+});
+
+test("Simple shows saved compatible connections and catalogs that need attention", async ({ page }) => {
+  await mount(page);
+  await page.route("**/api/provider-connections", route => route.fulfill({ json: { connections: [{
+    id: "legacy-openai-compatible", label: "Saved model", preset: "openrouter", legacy: true, configured: true,
+    enabled: false, state: "needs-attention", catalog: { models: [], error: { code: "offline", message: "Review connection" } },
+  }], storage: "encrypted" } }));
+  await open(page, "providers");
+  const body = dialog(page).locator("[data-settings-page-body]");
+  await expect(body.locator("#existing-keys-heading")).toContainText("Saved model");
+  await open(page, "engines");
+  await expect(body.locator("#model-catalogs-heading")).toBeVisible();
+  await expect(dialog(page).locator("#advanced-mode-heading")).toHaveAttribute("aria-checked", "false");
 });
 
 const PAGES = [
-  { id: "general", first: "advanced-mode-heading", last: "bring-your-ai-heading", simple: true },
-  { id: "models", first: "engines-heading", last: "engine-command-lines-heading", simple: true },
-  { id: "botDefaults", first: "house-rules-heading", last: "room-routing-label", simple: false },
-  { id: "skills", first: "skill-recorder-heading", last: "skill-scan-rules-heading", simple: false },
-  { id: "webSearch", first: "search-settings-heading", last: "voice-settings-heading", simple: false },
-  { id: "calls", first: "calls-settings-title", last: "phone-calls-heading", simple: false },
-  { id: "memory", first: "memory-heading", last: "memory-health-heading", simple: false },
+  { id: "general", first: "profile-heading", last: "bring-your-ai-heading", simpleLast: "startup-heading" },
+  { id: "engines", first: "engines-heading", last: "engine-command-lines-heading", simpleLast: "engine-command-lines-heading" },
+  { id: "botDefaults", first: "house-rules-heading", last: "room-routing-label", simpleLast: "file-display-heading" },
+  { id: "skills", first: "skills-settings-title", last: "claude-code-import-heading", simpleLast: "skill-scan-rules-heading" },
+  { id: "webSearch", first: "search-settings-heading", last: "voice-settings-heading", simpleLast: "voice-settings-heading" },
+  { id: "calls", first: "calls-settings-title", last: "phone-calls-heading", simpleLast: "phone-calls-heading" },
+  { id: "memory", first: "memory-heading", last: "memory-health-heading", simpleLast: "memory-import-heading" },
 ] as const;
 const schemes = ["light", "dark"] as const;
 async function theme(page: Page, colorScheme: typeof schemes[number]) {
@@ -553,12 +605,12 @@ for (const { w, h } of widths) {
         if (entry.id === "calls") await populateCalls(page);
         if (entry.id === "skills") {
           // The transcription key card left Skills (56891c6b16, Sean 11-06): no key field and no vendor name here.
-          await expect(dialog(page).getByRole("button", { name: /Weekly brief/ })).toBeVisible();
+          await expect(dialog(page).getByRole("button", { name: /^Weekly brief/ })).toBeVisible();
           await expect(dialog(page).locator("#voice-key-heading")).toHaveCount(0);
           await expect(dialog(page).getByLabel("Your own transcription key")).toHaveCount(0);
           await expect(dialog(page)).not.toContainText("AssemblyAI");
         }
-        if (entry.id === "models") await expect(dialog(page).locator("[data-engine-row]")).toHaveCount(3);
+        if (entry.id === "engines") await expect(dialog(page).locator("[data-engine-row]")).toHaveCount(3);
         if (entry.id === "memory") {
           await memoryOverview(page);
           for (const scheme of schemes) {
@@ -573,14 +625,14 @@ for (const { w, h } of widths) {
           await memoryOverview(page);
         }
         await expect(dialog(page).getByRole("alert")).toHaveCount(0);
-        // Only General and Models have distinct Simple cards. Opening the other pages selects Advanced in the product.
-        for (const mode of entry.simple ? ["simple", "advanced"] as const : ["advanced"] as const) {
+        for (const mode of ["simple", "advanced"] as const) {
           await page.evaluate(mode => (window as unknown as EvidenceWindow).__settings.mode(mode), mode);
           await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.layer().mode)).toBe(mode);
-          await expect(dialog(page).locator(`#${entry.first}`)).toHaveCount(1);
-          const last = mode === "simple" ? (entry.id === "general" ? "startup-heading" : "models-heading") : entry.last;
+          const first = mode === "simple" && entry.id === "botDefaults" ? "file-display-heading" : entry.first;
+          await expect(dialog(page).locator(`#${first}`)).toHaveCount(1);
+          const last = mode === "simple" ? entry.simpleLast : entry.last;
           await expect(dialog(page).locator(`#${last}`)).toHaveCount(1);
-          if (entry.id === "general") await generalGroups(page, mode);
+          if (entry.id === "general") await generalGroups(page);
           for (const scheme of schemes) {
             await theme(page, scheme);
             await scrollBody(page, false);
@@ -604,11 +656,11 @@ async function memoryOverview(page: Page) {
 }
 
 async function restrictedNavigation(page: Page) {
-  // H17 (board :19832) orders the v10 rail. Remote Calls and read-only Models remain available.
-  const expected = ["overview", "models", "usage", "connections", "messaging", "calls", "general", "about"];
-  await expect(nav(page).locator("[data-settings-section]")).toHaveCount(expected.length);
-  expect(await nav(page).locator("[data-settings-section]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-section")))).toEqual(expected);
-  expect(await nav(page).locator('[data-settings-page-select] option:not([value^="bot:"])').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value))).toEqual(expected);
+  const expected = ["overview", "models", "subscriptions", "usage", "whoPays", "providers", "engines", "localModels", "connections", "mcp", "messaging", "calls", "general", "about", "repair"];
+  const links = dialog(page).locator("nav [data-settings-section]");
+  await expect(links).toHaveCount(expected.length);
+  expect(await links.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-section")))).toEqual(expected);
+  expect(await dialog(page).locator('[data-settings-page-select] option:not([value^="bot:"])').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value))).toEqual(expected);
   await expect(dialog(page).locator('input[type="password"]')).toHaveCount(0);
 }
 
@@ -618,7 +670,7 @@ async function expectReadOnlyPhonePages(page: Page) {
   await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.section())).toBe("calls");
   await expect(dialog(page).locator("#calls-settings-title")).toHaveCount(1);
   await open(page, "models", "engines-heading");
-  await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.section())).toBe("models");
+  await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.section())).toBe("engines");
   await expect(dialog(page).locator("[data-engines-readout]")).toHaveCount(1);
   await expect(dialog(page).locator('input[type="password"], textarea')).toHaveCount(0);
 }
@@ -627,7 +679,8 @@ async function expectRedirect(page: Page, entry: typeof PAGES[number]) {
   await open(page, entry.id, entry.first);
   await expect.poll(() => page.evaluate(() => (window as unknown as EvidenceWindow).__settings.section())).toBe("overview");
   await expect(dialog(page).getByRole("navigation", { name: "Where you are" }).locator("[aria-current='page']")).toHaveText("Overview");
-  await expect(dialog(page).locator("#advanced-mode-heading")).toHaveCount(0);
+  await expect(dialog(page).locator("header #advanced-mode-heading")).toHaveCount(1);
+  await expect(dialog(page).locator("[data-settings-page-body] #advanced-mode-heading")).toHaveCount(0);
   await expect(dialog(page).locator(`#${entry.first}`)).toHaveCount(0);
   await expect(dialog(page).locator(`#${entry.last}`)).toHaveCount(0);
   await restrictedNavigation(page);
@@ -662,7 +715,7 @@ test.describe("paired phone routing and General", () => {
         await shot(page, `${mode}-general-lower`);
       }
     }
-    for (const [id, label, anchor] of [["usage", "Usage", "usage-heading"], ["about", "About & help", "about-version-heading"]] as const) {
+    for (const [id, label, anchor] of [["usage", "Usage and cost", "usage-heading"], ["about", "About and updates", "about-version-heading"]] as const) {
       const selector = nav(page).getByRole("combobox", { name: "Settings page", exact: true });
       await expect(selector).toBeVisible();
       await selector.selectOption(id);
@@ -673,7 +726,7 @@ test.describe("paired phone routing and General", () => {
       await restrictedNavigation(page);
     }
     await expectReadOnlyPhonePages(page);
-    for (const entry of PAGES.filter(entry => !["general", "calls", "models"].includes(entry.id))) {
+    for (const entry of PAGES.filter(entry => !["general", "calls", "engines"].includes(entry.id))) {
       await expectRedirect(page, entry);
       for (const scheme of schemes) {
         await theme(page, scheme);
@@ -692,7 +745,7 @@ test("Cloud browser: desktop deep links redirect to Overview without exposing ke
   await expect(dialog(page).getByText("Devices", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText("Notifications on this phone", { exact: true })).toHaveCount(0);
   await expectReadOnlyPhonePages(page);
-  for (const entry of PAGES.filter(entry => !["general", "calls", "models"].includes(entry.id))) await expectRedirect(page, entry);
+  for (const entry of PAGES.filter(entry => !["general", "calls", "engines"].includes(entry.id))) await expectRedirect(page, entry);
   await theme(page, "light");
   await scrollBody(page, false);
   await shot(page, "cloud-redirect-memory");
@@ -773,7 +826,7 @@ test("bot defaults: failed rich editor save keeps words, retry and reopen keep t
 
 test("engine toggle: failed disable retains confirmation, retry changes the row", async ({ page }) => {
   await mount(page, "advanced");
-  await open(page, "models");
+  await open(page, "engines");
   const row = dialog(page).locator('[data-engine-row="Claude"]');
   await row.getByRole("button", { name: "Disable", exact: true }).click();
   fx.failNext = "engine-toggle";
@@ -798,6 +851,11 @@ test("Own transcription key: a key saved earlier shows only with no engine; a re
   await page.evaluate(() => { (window as unknown as EvidenceWindow).__settingsBridge.assemblyKey = "earlier-fixture"; });
   await open(page, "webSearch");
   const card = dialog(page).locator("#voice-key-heading");
+  const toggle = dialog(page).locator("#advanced-mode-heading");
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(card).toHaveCount(1);
+  await toggle.click();
   const key = card.getByLabel("Your own transcription key");
   await expect(key).toHaveCount(1);
   await expect(card).not.toContainText("AssemblyAI");
@@ -815,14 +873,18 @@ test("Own transcription key: a key saved earlier shows only with no engine; a re
   fx.transcribe = "flux";
   await page.evaluate(() => (window as unknown as EvidenceWindow).__settings.refreshConfig());
   await expect(dialog(page).getByLabel("Your own transcription key")).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(card).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as EvidenceWindow).__settingsBridge.assemblyKey)).toBe("assembly-retry-fixture");
   fx.transcribe = null;
   await open(page, "skills");
-  await expect(dialog(page).getByRole("button", { name: /Weekly brief/ })).toBeVisible();
+  await expect(dialog(page).getByRole("button", { name: /^Weekly brief/ })).toBeVisible();
   await themedState(page, "flow-skills-populated", dialog(page).locator("#skills-settings-title"));
   await dialog(page).getByLabel("Search skills").fill("Weekly");
-  await expect(dialog(page).getByRole("button", { name: /Research notes/ })).toHaveCount(0);
-  await expect(dialog(page).getByRole("button", { name: /Weekly brief/ })).toBeVisible();
+  await expect(dialog(page).getByRole("button", { name: /^Research notes/ })).toHaveCount(0);
+  await expect(dialog(page).getByRole("button", { name: /^Weekly brief/ })).toBeVisible();
 });
 
 test("Memory learning: failed save shows the confirmed value and inline error; retry saves the requested choice", async ({ page }) => {

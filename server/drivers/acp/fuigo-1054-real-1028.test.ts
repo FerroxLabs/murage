@@ -16,17 +16,25 @@ import { FuigoAgentDriver } from "./fuigo.ts";
 
 const binary = process.env.FUIGO_REAL_ENGINE_BINARY;
 useOutsideStoreFixture();
-type Reply = { tool?: boolean | number; text?: string; edit?: { file_path: string; old_string: string; new_string: string; replace_all?: boolean }; end?: "stop" | "length" | "broke" };
+type Reply = { tool?: boolean | number | { name: string; args: object }; before?: () => void; text?: string; edit?: { file_path: string; old_string: string; new_string: string; replace_all?: boolean }; end?: "stop" | "length" | "broke" };
 const BROKE = "The AI provider broke off before this reply was complete. Please try again.";
 
 describe.runIf(Boolean(binary) || process.env.FUIGO_REAL_ENGINE_REQUIRED === "1")("the real Fuigo through Murage's driver", () => {
   let fixture: Awaited<ReturnType<typeof launchVerificationServer>>, home: string, port: number, runs = 0;
   let script: Reply[] = [], asked: string[] = [];
   let windowTokens: number | undefined;
+  let searches = 0;
   const model = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks).toString("utf8");
+    if (req.url?.endsWith("/responses") && JSON.parse(body).model === "fixture-search") {
+      searches++;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "reply", object: "response", created_at: 1, status: "completed", model: "fixture-search", output: [],
+        usage: { input_tokens: 13, input_tokens_details: { cached_tokens: 0 }, output_tokens: 7, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 20 } }));
+      return;
+    }
     if (!req.url?.endsWith("/chat/completions")) { res.writeHead(404).end(); return; }
     const main = body.includes('"search_replace"');
     if (main) asked.push(body);
@@ -43,14 +51,16 @@ describe.runIf(Boolean(binary) || process.env.FUIGO_REAL_ENGINE_REQUIRED === "1"
       }
     }
     const reply: Reply = main ? script.shift() ?? { text: "Done." } : { text: "Title" };
+    reply.before?.();
     const chunk = (delta: object, finish_reason: string | null, more: object = {}) =>
       res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fixture-model", choices: [{ index: 0, delta, finish_reason }], ...more })}\n\n`);
     res.setHeader("content-type", "text/event-stream");
-    const call = reply.tool ? { name: "use_tool", arguments: JSON.stringify({ tool_name: "agents__page", tool_input: {} }) }
+    const call = typeof reply.tool === "object" ? { name: reply.tool.name, arguments: JSON.stringify(reply.tool.args) }
+      : reply.tool ? { name: "use_tool", arguments: JSON.stringify({ tool_name: "agents__page", tool_input: {} }) }
       : reply.edit ? { name: "search_replace", arguments: JSON.stringify(reply.edit) } : undefined;
-    chunk({ role: "assistant", ...(reply.text ? { content: reply.text } : {}), ...(call ? { tool_calls: Array.from({ length: Number(reply.tool || 1) }, (_, index) => ({ index, id: `call-${asked.length}-${index}`, type: "function", function: call })) } : {}) }, null);
+    chunk({ role: "assistant", ...(reply.text ? { content: reply.text } : {}), ...(call ? { tool_calls: Array.from({ length: typeof reply.tool === "number" ? reply.tool : 1 }, (_, index) => ({ index, id: `call-${asked.length}-${index}`, type: "function", function: call })) } : {}) }, null);
     if (reply.end === "broke") chunk({}, "stop", { error: { code: "provider_broke_off", type: "api_error", message: BROKE, param: null } });
-    else chunk({}, reply.end ?? (call ? "tool_calls" : "stop"));
+    else chunk({}, reply.end ?? (call ? "tool_calls" : "stop"), { usage: { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 } });
     res.end("data: [DONE]\n\n");
   });
   beforeAll(async () => {
@@ -157,6 +167,28 @@ describe.runIf(Boolean(binary) || process.env.FUIGO_REAL_ENGINE_REQUIRED === "1"
     expect(run.end).toMatchObject({ ok: true });
     const answer = JSON.parse(asked[1]).messages.find((m: { role: string }) => m.role === "tool").content;
     expect(answer === page, `received ${Buffer.byteLength(answer)} of ${Buffer.byteLength(page)} bytes`).toBe(true);
+  }, 90_000);
+
+  it("a stale write leaves the owner's edit intact and tells the bot to read again", async () => {
+    const file = join(home, `work-${runs}`, "note.txt");
+    const read = { tool: { name: "read_file", args: { target_file: "note.txt" } } };
+    const run = await turn([read, { before: () => writeFileSync(file, "owner revision"),
+      tool: { name: "write", args: { file_path: "note.txt", content: "obsolete" } } }, read, { text: "Done." }], { "note.txt": "original draft" });
+    expect(readFileSync(file, "utf8")).toBe("owner revision");
+    expect(asked[1]).toContain("original draft");
+    expect(asked[2]).toContain("Read it again");
+    expect(asked[3]).toContain("owner revision");
+    expect(run.steps).toMatchObject([{ ok: true }, { ok: false, detail: expect.stringMatching(/ changed since you last read or wrote it\. Read it again before overwriting it\.\s*$/) }, { ok: true }]);
+    expect(run.end.ok).toBe(true);
+  }, 90_000);
+
+  it("counts web search once alongside the two replies with Fuigo memory off", async () => {
+    searches = 0;
+    const run = await turn([{ tool: { name: "web_search", args: { query: "orchards" } } }, { text: "Done." }], {}, undefined, undefined,
+      `[models]\nweb_search = "fixture-search"\n[model.fixture-search]\nmodel = "fixture-search"\nbase_url = "http://127.0.0.1:${port}/v1"\nenv_key = "FIXTURE_MODEL_KEY"\napi_backend = "responses"\n`);
+    expect(searches).toBe(1);
+    expect(run.steps).toMatchObject([{ ok: true }]);
+    expect(run.end).toMatchObject({ ok: true, usage: { input: 35, output: 13 } });
   }, 90_000);
 
   it("an edit reads as one done step on its file: one place, a place inside a line, many places at once, a new file, a long file with thousands of places", async () => {

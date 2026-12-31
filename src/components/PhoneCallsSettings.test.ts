@@ -3,7 +3,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 vi.mock("@/state/store", () => ({ api: {}, useStore: () => ({ state: { bots: [] }, dispatch: vi.fn() }) }));
 import { phoneCallsCardShown, ResultCard, SettingsSteps } from "./PhoneCallsSettings";
-import { defaultPhoneSettings, type PhoneCallCard, type PhoneCopy } from "@/lib/phone-calls";
+import { defaultPhoneSettings, PHONE_PACK_LOADERS, phoneText, type PhoneCallCard, type PhoneCopy } from "@/lib/phone-calls";
+it.each([
+  ["en", "On hold"], ["de", "Angehalten"], ["es", "En espera"], ["fr", "En attente"],
+  ["hi", "होल्ड पर"], ["ja", "保留中"], ["pt-br", "Em espera"], ["zh", "已暂停"],
+])("shows a held call separately from a cancellation in %s", async (locale, title) => {
+  const pack = locale === "en" ? {} : await PHONE_PACK_LOADERS[locale]();
+  const copy: PhoneCopy = (key, params) => phoneText(pack, key, params);
+  const render = (state?: PhoneCallCard["state"], outcome?: string) => renderToStaticMarkup(createElement(ResultCard, {
+    copy, card: { id: "call", state, outcome, status: "cancelled", to: "123", dashboard: "" },
+  }));
+  expect(render("held")).toContain(`>${title}</span>`);
+  expect(render("held", "failed")).toContain(`>${title}</span>`);
+  expect(render("settled")).toContain(`>${copy("phoneCalls.status.cancelled")}</span>`);
+  expect(render()).toContain(`>${copy("phoneCalls.status.cancelled")}</span>`);
+});
+
 it("renders Cancel on a current-revision scheduled result card, but not an ended card", () => {
   const card = { id: "call", call: "call", status: "scheduled", to: "+15550123456", settings_revision: 1, language: "en", dashboard: "https://dashboard.vapi.ai/calls/vendor" } as PhoneCallCard;
   const copy: PhoneCopy = key => key;

@@ -6,14 +6,18 @@
 // shell mounts. The computer behind it is a small fake of the desktop bridge that keeps its own state, so what a row says
 // is read back from the computer, never from the press.
 import "@/lib/settings-copy";
+import { setLocale, t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import { act, createElement } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount } from "@/testing/dom-harness";
 // @ts-expect-error untyped main-process module
 import { readServeStatus } from "../../../electron/companion-remote-access.mjs";
 import { SETTINGS_PAGE_SWITCH } from "@/lib/settings-new-pages";
+import { landOnSetting, type LandingElement } from "@/lib/settings-landing";
 import { causeWords, linkCause } from "@/lib/phone-access-view";
 import type { CompanionRemoteAccess, CompanionState } from "../PhoneSetupFlow";
+import type { CompanionAccountState } from "@/types/muragebox";
 
 const navigate = vi.hoisted(() => vi.fn());
 const settings = vi.hoisted(() => ({ appSettingsOpen: false, config: {} }));
@@ -41,7 +45,7 @@ beforeEach(() => { localStorage.setItem(SETTINGS_PAGE_SWITCH, "on"); });
 afterEach(() => { cleanup(); document.body.replaceChildren(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 let codes = 0;
-async function open(start: Partial<CompanionState>, options: { desktop?: boolean; refuse?: string[]; slow?: Promise<void>; mode?: "simple" | "advanced"; anchor?: string } = {}) {
+async function open(start: Partial<CompanionState>, options: { desktop?: boolean; refuse?: string[]; slow?: Promise<void>; mode?: "simple" | "advanced"; anchor?: string; page?: "companion" | "remote"; account?: CompanionAccountState } = {}) {
   who.desktop = options.desktop ?? true;
   let now = { enabled: true, keepAwake: false, port: 8810, devices: [], pairing: null, browser: DOOR, remoteAccess: OFF, lanPairing: lan(false), tailnetName: "computer.example.ts.net", endpoints: [{ kind: "tailnet", url: "http://computer.example.ts.net:8810", priority: 1 }], ...start } as unknown as CompanionState;
   const calls: string[] = [];
@@ -63,8 +67,8 @@ async function open(start: Partial<CompanionState>, options: { desktop?: boolean
     refreshTailscale: does("refreshTailscale", () => ({ remoteAccess: { ...OFF, on: true } })),
     pairing: does("pairing", (on: boolean) => ({ pairing: on ? { code: "482916", token: `murage_pair_${String(++codes).repeat(43).slice(0, 43)}`, expiresAt: Date.now() + 300_000 } : null })),
   };
-  vi.stubGlobal("muragebox", options.desktop === false ? undefined : { companion });
-  const view = mount(createElement(CompanionPage, { page: "companion", mode: options.mode ?? "advanced", desktop: who.desktop, cloud: false, anchor: options.anchor ?? null }));
+  vi.stubGlobal("muragebox", options.desktop === false ? undefined : { companion, companionAccount: options.account && { state: async () => options.account } });
+  const view = mount(createElement(CompanionPage, { page: options.page ?? "companion", mode: options.mode ?? "advanced", desktop: who.desktop, cloud: false, anchor: options.anchor ?? null }));
   await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
   return { box: view.container, calls, text: () => view.container.textContent ?? "" };
 }
@@ -93,6 +97,17 @@ describe("who gets the redrawn page", () => {
 });
 
 describe("what it says is what is true", () => {
+  it("keeps existing phone account recovery on Your phone while a laptop opens the browser code", async () => {
+    const account: CompanionAccountState = { available: true, status: "signed-out", requiresSignIn: true };
+    await open({}, { account });
+    expect(named("Sign in to pair securely")).toBeTruthy();
+    cleanup();
+    const laptop = await open({}, { account, page: "remote" });
+    expect(named("Sign in to pair securely")).toBeUndefined();
+    await press("Show the code");
+    expect(laptop.text()).toContain("482916");
+    expect(laptop.calls).toContain("pairing true");
+  });
   it("counts the devices and says both ways in while both work", async () => {
     const page = await open({ devices: [device("a", "Phone"), device("b", "Laptop")], remoteAccess: { ...OFF, on: true } });
     expect(page.text()).toContain("On. 2 devices can use Murage.The phone app and a browser on your devices can connect. Nothing is open to the public internet.");
@@ -171,14 +186,30 @@ describe("every action of today's page is here", () => {
   });
   it("Add a device shows the code, and Done closes the window it opened", async () => {
     const page = await open({});
-    await press("Add a device");
+    await press("Show the code");
     expect(page.text()).toContain("482916");
     expect(page.text()).toContain("http://computer.example.ts.net:8813");
     expect(document.activeElement?.tagName).toBe("H2");
     await press("Done");
     expect(page.calls.filter((call) => call.startsWith("pairing false"))).toHaveLength(1);
     expect(page.text()).not.toContain("482916");
-    expect(named("Add a device")).toBeTruthy();
+    expect(named("Show the code")).toBeTruthy();
+  });
+  it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("the original device list names the phone and asks before removal in %s", async locale => {
+    localStorage.setItem(SETTINGS_PAGE_SWITCH, "off");
+    try {
+      expect(await setLocale(locale)).toBe(locale);
+      const page = await open({ devices: [device("a", "Pocket"), device("b", "Desk")] });
+      const label = sw("settings.phone.removeName", { name: "Pocket" });
+      expect(named(label)?.textContent).toBe(sw("settings.phone.remove"));
+      await press(label);
+      expect(page.calls).toEqual([]);
+      expect(document.querySelector('[role="alertdialog"]')?.getAttribute("aria-label")).toBe(t("phone.revoke.title", { name: "Pocket" }));
+      await press(t("phone.revoke.confirm"));
+      expect(page.calls).toEqual(["revoke a"]);
+      expect(named(label)).toBeUndefined();
+      expect(named(sw("settings.phone.removeName", { name: "Desk" }))).toBeTruthy();
+    } finally { await setLocale("en"); }
   });
   it("removing asks first", async () => {
     const page = await open({ devices: [device("a", "Phone")] });
@@ -189,9 +220,9 @@ describe("every action of today's page is here", () => {
   });
   it("the secure link asks before it turns on and not before it turns off", async () => {
     const page = await open({ remoteAccess: { ...OFF, on: true } });
-    await press("Secure link for the phone app");
+    await press("Turn off");
     expect(page.calls).toEqual(["remoteAccess false"]);
-    await press("Secure link for the phone app");
+    await press("Turn on");
     expect(page.calls).toEqual(["remoteAccess false"]);
     expect(document.querySelector("[role=dialog]")).not.toBeNull();
   });
@@ -247,7 +278,8 @@ describe("what the page says when the computer cannot answer", () => {
   });
   it("keeps the secure link and Wi-Fi switches while phone access is on but not answering", async () => {
     await open({ enabled: true, error: "the companion is not responding", remoteAccess: { ...OFF, on: true, desired: true } } as never);
-    expect(on("Secure link for the phone app")).toBe("true");
+    expect(document.querySelector("#phone-secure-link")?.textContent).toContain(sw("settings.devices.awayOn"));
+    expect(named("Turn off")).toBeDefined();
     expect(document.querySelector("#phone-wifi-pairing")).not.toBeNull();
   });
   it("does not say nothing is open to the internet beside a row that says something is", async () => {
@@ -266,7 +298,7 @@ describe("adding a device", () => {
     codes = 0;
     let made = () => {};
     const page = await open({}, { slow: new Promise((done) => { made = done; }) });
-    await press("Add a device");
+    await press("Show the code");
     const card = page.box.querySelector("section[aria-label='Add a device']")!;
     expect(card).not.toBeNull();
     await press("New code");
@@ -278,11 +310,11 @@ describe("adding a device", () => {
     expect(page.box.querySelector("section[aria-label='Add a device']")).toBe(card);
     await press("Done"); await wait();
     expect(page.box.querySelector("section[aria-label='Add a device']")).toBeNull();
-    expect(document.activeElement?.textContent).toBe("Add a device");
+    expect(document.activeElement?.textContent).toBe("Show the code");
   });
   it("the Wi-Fi question stands in view, not inside a fold that can be closed over it", async () => {
     const page = await open({ tailnetName: null as never, endpoints: [] as never });
-    await press("Add a device");
+    await press("Show the code");
     if (!page.box.querySelector("[role=alertdialog]")) await press("Show me the code");
     const question = page.box.querySelector("[role=alertdialog]")!;
     expect(question).not.toBeNull();
@@ -313,7 +345,7 @@ it("R3 Wi-Fi switch alone never opens pairing", async () => {
 
 it.each(["127.0.0.1", "::1", "localhost"])("R3 no browser QR or manual loopback address (%s)", async (host) => {
   const page = await open({ browser: { ...DOOR, host }, ...localRoute, tailnetName: null as never, lanPairing: lan(true) as never });
-  await press("Add a device");
+  await press("Show the code");
   if (!page.text().includes("482916")) await press("Show me the code");
   expect(page.text()).toContain("482916");
   expect(page.box.querySelector('section[aria-label="Add a device"] [role=img]')).toBeNull();
@@ -331,6 +363,18 @@ describe.each(["on", "off"])("R3 phone search with switch %s", (switched) => {
     const page = await open({}, { anchor });
     expect(page.box.querySelector("#" + anchor)?.textContent?.trim().length ?? 0).toBeGreaterThan(0);
   });
+});
+
+it("scrolls to the same secure link card it focuses when phone access is off", async () => {
+  const anchor = "phone-secure-link";
+  const page = await open({ enabled: false }, { anchor });
+  const card = document.getElementById(anchor)!;
+  const scroll = vi.fn();
+  card.scrollIntoView = scroll;
+  landOnSetting(card as unknown as LandingElement);
+  expect(scroll).toHaveBeenCalledWith({ block: "start" });
+  expect(page.box.querySelectorAll("#" + anchor)).toHaveLength(1);
+  expect(document.activeElement).toBe(card.querySelector("button"));
 });
 
 it("R4 OFF retains the legacy browser QR and typed address", async () => {
@@ -385,7 +429,7 @@ it("R4 OFF omits the idle Wi-Fi message", async () => {
 it.each(["on", "off"])("CJ4 4A4 pairing from Settings (%s) explains range and approval limits", async value => {
   localStorage.setItem(SETTINGS_PAGE_SWITCH, value);
   const page = await open({});
-  await press(value === "on" ? "Add a device" : "Show me the code");
+  await press(value === "on" ? "Show the code" : "Show me the code");
   expect(page.text()).toContain("same Wi-Fi");
   expect(page.text()).toContain("can’t use Approve all");
   expect(page.text()).toContain("confirm it’s you in the paired phone app or use this computer");

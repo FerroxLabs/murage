@@ -8,7 +8,7 @@
 import { openMenu } from "@/lib/escape-layer";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { ArrowLeft, BookOpen, Brain, ChevronDown, ChevronsUpDown, Cpu, DatabaseBackup, Gauge, Info, LayoutGrid, Link2, MessageCircle, Monitor, Phone, Plug, ScrollText, Search, Settings, SlidersHorizontal, Smartphone, Users, Wrench, X, type LucideIcon } from "lucide-react";
+import { Globe, Laptop, Stethoscope, BadgeCheck, HardDrive, KeyRound, Route, Wallet, ArrowLeft, BookOpen, Brain, ChevronDown, ChevronsUpDown, Cpu, DatabaseBackup, Gauge, Info, LayoutGrid, Link2, MessageCircle, Monitor, Phone, Plug, ScrollText, Search, Server, Settings, SlidersHorizontal, Smartphone, Users, Wrench, X, type LucideIcon } from "lucide-react";
 import { BotAvatar } from "../Avatar";
 import { CallBarStrip } from "../CallControls";
 import { OpenBotListButton } from "../OpenBotListButton";
@@ -26,7 +26,7 @@ import { cn } from "@/lib/cn";
 
 /** The approved pictures' icons for the list. */
 export const FRAME_ICONS: Record<SettingsPage, LucideIcon> = {
-  overview: LayoutGrid, models: Cpu, webSearch: Search, usage: Gauge, tools: Wrench, connections: Plug, computer: Monitor,
+  overview: LayoutGrid, models: Route, subscriptions: BadgeCheck, providers: KeyRound, engines: Cpu, localModels: HardDrive, whoPays: Wallet, browser: Globe, mcp: Server, remote: Laptop, repair: Stethoscope, usage: Gauge, tools: Wrench, connections: Plug, computer: Monitor,
   messaging: MessageCircle, companion: Smartphone, calls: Phone, bots: Users, rules: ScrollText, skills: BookOpen, memory: Brain,
   general: SlidersHorizontal, backups: DatabaseBackup, about: Info,
 };
@@ -54,11 +54,11 @@ export interface SettingsPageFrameProps {
   question: { onKeep: () => void; onLeave: () => void } | null;
   /** The list, without its own scroller. Left out for a bot: its pane still brings its own list. */
   list?: ReactNode;
-  listFoot?: ReactNode;
   listLabel: string;
   onListKeys?: (event: KeyboardEvent<HTMLElement>) => void;
   /** The page chooser of a narrow frame: a select. */
   pageSelect: ReactNode;
+  advanced?: ReactNode;
   title: string;
   note?: string;
   link?: string | null;
@@ -94,7 +94,7 @@ function CopyLink({ link }: { link: string }) {
 const CELL = "flex h-[30px] min-w-0 items-center gap-2 rounded-lg px-2.5 [font:var(--lk-t-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 
 export function SettingsPageFrame(props: SettingsPageFrameProps) {
-  const { back, onBack, botId, cellBot, roster, loaded, onMurage, onPickBot, chooserAsked, query, onQuery, question, list, listFoot, listLabel, onListKeys, pageSelect, title, note, link, place, bodyRef, pageId, children } = props;
+  const { back, onBack, botId, cellBot, roster, loaded, onMurage, onPickBot, chooserAsked, query, onQuery, question, list, listLabel, onListKeys, pageSelect, title, note, link, place, bodyRef, pageId, children } = props;
   const root = useRef<HTMLElement>(null), heading = useRef<HTMLHeadingElement>(null), search = useRef<HTMLInputElement>(null), cell = useRef<HTMLButtonElement>(null);
   const murage = useRef<HTMLButtonElement>(null);
   const { capabilities } = useDesktopCapabilities();
@@ -166,7 +166,10 @@ export function SettingsPageFrame(props: SettingsPageFrameProps) {
     event.preventDefault();
     (document.activeElement === cell.current ? murage : cell).current?.focus();
   };
-  const backLabel = sw(back.label.key, back.label.params), backName = sw(back.name.key, back.name.params);
+  const backLabel = sw(back.label.key, back.label.params);
+  const backName = back.name.params?.title
+    ? [backLabel, back.name.params.title, back.name.params.name].join(" · ")
+    : sw(back.name.key, back.name.params);
   const content = (
     <section ref={root} data-settings-frame="" role={botId ? "dialog" : undefined} aria-modal={botId ? true : undefined} aria-label={botId ? title : t("settings.title")}
       className={cn("@container/settings flex min-h-0 min-w-0 flex-col bg-app text-ink", botId
@@ -213,6 +216,7 @@ export function SettingsPageFrame(props: SettingsPageFrameProps) {
             ? <button type="button" aria-label={t("searchSettings.clear")} onClick={() => { onQuery(""); search.current?.focus(); }} className="flex size-6 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"><X aria-hidden="true" className="size-4" /></button>
             : <kbd aria-hidden="true" className="shrink-0 rounded border border-hairline/60 px-1.5 text-ink-secondary [font:var(--lk-t-badge)] @max-[820px]/settings:hidden">{capabilities.host.platform === "darwin" ? "⌘F" : "Ctrl F"}</kbd>}
         </label>
+        {props.advanced}
       </header>
       <div className="relative mx-4 my-2 shrink-0 @min-[820px]/settings:hidden">{pageSelect}</div>
       {/* A call goes on under the page: its strip stays in reach (R14). No conversation is on screen here, so it is always shown. */}
@@ -221,7 +225,6 @@ export function SettingsPageFrame(props: SettingsPageFrameProps) {
         {list && (
           <nav aria-label={listLabel} onKeyDown={onListKeys} className="flex w-[244px] shrink-0 flex-col border-r border-hairline/50 @max-[820px]/settings:hidden">
             <div data-settings-list="" className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">{list}</div>
-            {listFoot && <div className="mx-2 shrink-0 border-t border-hairline/50 py-1.5">{listFoot}</div>}
           </nav>
         )}
         {botId ? (
@@ -231,7 +234,7 @@ export function SettingsPageFrame(props: SettingsPageFrameProps) {
           </div>
         ) : (
           <div ref={bodyRef} data-settings-page={pageId} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-            <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-10 pt-6 pb-16 @max-[820px]/settings:px-5">
+            <div className={`mx-auto flex w-full flex-col gap-4 px-10 pt-6 pb-16 ${pageId === "overview" ? "max-w-[1120px] @max-[820px]/settings:px-4" : pageId === "models" ? "max-w-[820px] @max-[820px]/settings:px-5" : "max-w-[760px] @max-[820px]/settings:px-5"}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h1 ref={heading} tabIndex={-1} dir="auto" className="break-words outline-none [font:var(--lk-t-page)]">{title}</h1>

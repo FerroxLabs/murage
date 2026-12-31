@@ -26,6 +26,40 @@ const make = async (cli: string) => {
     config: MuseCodeDriver.decodeConfig({ cli }), environment: { META_API_KEY: "fake-fixture-key" } });
   instances.push(instance); return instance;
 };
+// procs also uses process.platform to select the job and wrapper. Keep native process ownership after planning.
+function seatbeltFixture(wrapper: string, cli: string) {
+  Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
+  if (process.platform !== "win32") return;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const restore = () => Object.defineProperty(process, "platform", platform);
+  const mac = <T>(run: () => T) => {
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    try { return run(); } finally { restore(); }
+  };
+  const { engineJob, spawnCli } = procs;
+  vi.spyOn(procs, "engineJob").mockImplementation(options => mac(() => engineJob(options)));
+  vi.spyOn(procs, "spawnCli").mockImplementation((...args) => mac(() => spawnCli(...args)));
+  const spawn = childProcess.spawn;
+  vi.spyOn(childProcess, "spawn").mockImplementation(((file: string, args: string[], options: childProcess.SpawnOptions) => {
+    restore();
+    if (file === wrapper) {
+      // The Windows resolver may already have expanded the Node shebang.
+      const script = args[2] === cli ? 2 : 3;
+      if (script === 3) expect(args[2]).toBe(envPath.resolveCliSpawn(cli, []).command);
+      expect(args[script]).toBe(cli);
+      return spawn("bash", [wrapper, args[0], args[1], ...args.slice(script)], { ...options, detached: false, windowsHide: true });
+    }
+    if (file === cli) return spawn(process.execPath, [cli, ...args], { ...options, detached: false, windowsHide: true });
+    return spawn(file, args, options);
+  }) as typeof spawn);
+  syncBuiltinESMExports();
+  hostPowerProbeDeps.runSync = (command, args) => {
+    const probe = childProcess.spawnSync("bash", [command, ...args], { encoding: "utf8", windowsHide: true });
+    if (probe.error) throw probe.error;
+    return { code: probe.status, stderr: probe.stderr };
+  };
+}
+
 afterEach(async () => {
   for (const instance of instances.splice(0)) await instance.dispose();
   Object.assign(hostPowerDeps, deps);
@@ -129,7 +163,7 @@ describe("missing Muse admission (isolated, no inference)", () => {
     symlinkSync(fake, cli); chmodSync(fake, 0o755);
     writeFileSync(wrapper, '#!/bin/sh\necho "sandbox-exec: sandbox_apply: Operation not permitted" >&2\nexit 71\n');
     chmodSync(wrapper, 0o755);
-    Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
+    seatbeltFixture(wrapper, cli);
     (globalThis as Record<symbol, unknown>)[HOST_POWER_TEST_UNWRAPPED] = false;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const instance = await make(cli);
@@ -148,7 +182,7 @@ describe("missing Muse admission (isolated, no inference)", () => {
     symlinkSync(fake, cli); chmodSync(fake, 0o755);
     const acceptCatalog = stage === "session" ? 'if [ "$4" = serve ] && [ "$5" = --disable-shell ]; then shift 2; exec "$@"; fi\n' : "";
     writeFileSync(wrapper, `#!/bin/sh\n${acceptCatalog}echo "sandbox-exec: sandbox_apply: Operation not permitted" >&2\nexit 71\n`); chmodSync(wrapper, 0o755);
-    Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
+    seatbeltFixture(wrapper, cli);
     hostPowerProbeDeps.runSync = () => ({ code: 0, stderr: "" });
     (globalThis as Record<symbol, unknown>)[HOST_POWER_TEST_UNWRAPPED] = false;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -168,18 +202,18 @@ describe("missing Muse admission (isolated, no inference)", () => {
     chmodSync(fake, 0o755);
     const detail = stage === "execvp" ? "execvp() of 'muse' failed: No such file or directory" : "sandbox_apply: Operation not permitted";
     writeFileSync(wrapper, `#!/bin/sh\necho "sandbox-exec: ${detail}" >&2\nexit 71\n`); chmodSync(wrapper, 0o755);
-    Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
+    seatbeltFixture(wrapper, cli);
     // The probe passes and the real launch is refused every time: Muse walks down every power block rule set (7), and only
     // then, below No limits, is the turn refused. A profile that fails every probe is a different case (launches unwrapped).
     hostPowerProbeDeps.runSync = () => ({ code: 0, stderr: "" });
     (globalThis as Record<symbol, unknown>)[HOST_POWER_TEST_UNWRAPPED] = false;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const nativeSpawn = vi.spyOn(childProcess, "spawn");
+    const nativeSpawn = vi.spyOn(childProcess, "spawn").mockClear();
     syncBuiltinESMExports();
     const instance = await make(cli);
     await instance.refreshModels!();
     const events: RuntimeEvent[] = []; instance.adapter.onEvent(event => events.push(event));
-    const spawn = vi.spyOn(procs, "spawnCli");
+    const spawn = vi.spyOn(procs, "spawnCli").mockClear();
     const snapshot = await instance.snapshot();
     expect(snapshot.reason).toEqual(stage === "execvp" ? MUSE_NOT_INSTALLED_NOTE : expect.stringContaining("power protection"));
     const send = instance.adapter.sendTurn({ threadId: "failure", text: "FAKE-ONLY", stopLine: true, cwd: fixtureBotFolder() });
@@ -203,9 +237,9 @@ describe("missing Muse admission (isolated, no inference)", () => {
     symlinkSync(fake, cli); chmodSync(fake, 0o755);
     // A real wrapper stand-in: the probe passes, a launch whose profile holds the appleevent rule is refused, any other is exec'd.
     const refuseCatalog = stage === "session" ? 'if [ "$4" = serve ] && [ "$5" = --disable-shell ]; then shift 2; exec "$@"; fi\n' : "";
-    writeFileSync(wrapper, `#!/bin/sh\n[ "$3" = /usr/bin/true ] && exit 0\n${refuseCatalog}printf '%s\\n--END--\\n' "$2" >> '${launches}'\ncase "$2" in *'(deny appleevent-send'*) echo "sandbox-exec: sandbox_apply: Operation not permitted" >&2; exit 71;; esac\nshift 2\nexec "$@"\n`);
+    writeFileSync(wrapper, `#!/bin/sh\n[ "$3" = /usr/bin/true ] && exit 0\n${refuseCatalog}printf '%s\\n--END--\\n' "$2" >> '${launches.replaceAll("\\", "/")}'\ncase "$2" in *'(deny appleevent-send'*) echo "sandbox-exec: sandbox_apply: Operation not permitted" >&2; exit 71;; esac\nshift 2\nexec "$@"\n`);
     chmodSync(wrapper, 0o755);
-    Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
+    seatbeltFixture(wrapper, cli);
     hostPowerProbeDeps.runSync = () => ({ code: 0, stderr: "" });
     (globalThis as Record<symbol, unknown>)[HOST_POWER_TEST_UNWRAPPED] = false;
     vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -27,7 +27,9 @@ async function open(catalog: Record<string, unknown>, connected: Record<string, 
   localStorage.setItem("murage-connected-apps", JSON.stringify({ at: 1, scope: "0123456789abcdef", services: { gmail: { connected: true, accounts: [{ id: "acct-a1", status: "ACTIVE" }] } } }));
   stub.api.mockImplementation((path: string) => {
     if (path.startsWith("/api/connectors/connected")) return connected instanceof Error ? Promise.reject(connected) : Promise.resolve(connected);
-    if (path === "/api/connectors/catalog/cached") return Promise.resolve({ held: false });
+    if (path === "/api/connectors/catalog/cached") return Promise.resolve({ held: false,
+      ...(connected instanceof Error ? {} : { credentialStoreCause: connected.credentialStoreCause }),
+    });
     if (path.startsWith("/api/connectors/catalog")) return Promise.resolve({ configured: false, mode: "unavailable", source: "api", cards: [], total: 0, allApps: true, fluxBrokerEnabled: true, ...catalog });
     if (path === "/api/connectors/recovery/retry") return Promise.resolve({ reconnected: false });
     return Promise.reject(new Error(`unexpected panel request: ${path}`));
@@ -35,11 +37,12 @@ async function open(catalog: Record<string, unknown>, connected: Record<string, 
   const { PluginsPanel } = await import("./PluginsPanel");
   mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
   await settle();
-  act(() => buttons().find(node => /Refresh connections/.test(node.textContent ?? ""))!.click());
-  await settle();
+  if (stub.key) {
+    await press(en["imageSettings.refresh"], en["plugins.catalog.check"]);
+  }
   expect(document.body.textContent).toMatch(REMEMBERED);
 }
-const press = async (label: string) => { const button = buttons().find(node => node.textContent === label); expect(button, label).toBeTruthy(); act(() => button!.click()); await settle(); };
+const press = async (...labels: string[]) => { const button = buttons().find(node => labels.includes(node.textContent ?? "")); expect(button, labels.join(" / ")).toBeTruthy(); act(() => button!.click()); await settle(); };
 
 it("another computer took over: the remembered list says so, and Reconnect here asks for it back", async () => {
   await open({ fluxConfigured: true, migration: { state: "none", legacyUntil: null, tokenError: "token_taken_over" } });
@@ -66,8 +69,9 @@ it("no Flux Router key any more: the remembered list says what to do and opens S
   stub.key = false;
   await open({ fluxConfigured: false });
   expect(document.body.textContent).toContain(en["connectedApps.flux.tokenReconnect"]);
-  await press(en["connectedApps.flux.openSettings"]);
-  expect(stub.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "models" });
+  await press(en["connectedApps.flux.legacyConnect"]);
+  expect(stub.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "models", anchor: "flux-router-key" });
+  expect(stub.api.mock.calls.map(([path]) => path)).toEqual(["/api/connectors/catalog/cached"]);
 });
 
 it("the system keychain cannot be read: the page names that alone, never a missing key", async () => {
@@ -75,6 +79,8 @@ it("the system keychain cannot be read: the page names that alone, never a missi
   await open({ fluxConfigured: false }, { configured: false, credentialStore: "unavailable", credentialStoreCause: "locked", services: {} });
   expect(document.body.textContent).toMatch(/keychain is locked/);
   expect(document.body.textContent).not.toContain(en["connectedApps.flux.tokenReconnect"]);
+  expect(buttons().some(node => node.textContent === en["connectedApps.flux.legacyConnect"])).toBe(false);
+  expect(stub.api.mock.calls.map(([path]) => path)).toEqual(["/api/connectors/catalog/cached"]);
 });
 
 const ready = { configured: true, fluxBrokerEnabled: true, broker: "flux", fluxConfigured: true, mode: "managed" };
@@ -90,6 +96,10 @@ it.each([[401, "didn't accept this computer's sign-in"], [429, "too many request
     await open(ready, Object.assign(new Error("private upstream detail"), { status }));
     expect(document.body.textContent).toContain(line);
     expect(document.body.textContent).not.toContain("private upstream detail");
+    if (status === 401) {
+      await press(en["connectedApps.flux.reconnect"]);
+      expect(stub.api).toHaveBeenCalledWith("/api/connectors/recovery/retry", { method: "POST" });
+    }
   });
 
 it("Try again sends an owner refresh for the list too", async () => {
@@ -140,4 +150,18 @@ it("A saved connection during an outage cannot be called verified", async () => 
   await press("Connected 1");
   expect(document.body.textContent).toContain("Couldn't check");
   expect(buttons().some(button => button.textContent === "Disconnect")).toBe(true);
+});
+
+it("desktop Reconnect refreshes the list after cleanup without another mint", async () => {
+  const reconnectConnectedApps = vi.fn().mockResolvedValue({ outcome: "completed", reason: "cleanup_completed", reconnected: false });
+  vi.stubGlobal("muragebox", { reconnectConnectedApps });
+  try {
+    await open({ fluxConfigured: true, migration: { state: "none", tokenError: "token_taken_over" } });
+    stub.api.mockClear();
+    await press(en["connectedApps.flux.reconnect"]);
+    expect(reconnectConnectedApps).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("couldn't reconnect");
+    expect(stub.api).toHaveBeenCalledWith("/api/connectors/catalog?retry=1");
+    expect(stub.api).toHaveBeenCalledWith("/api/connectors/connected?force=1");
+  } finally { vi.unstubAllGlobals(); }
 });

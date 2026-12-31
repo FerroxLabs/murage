@@ -20,7 +20,7 @@ describe("Backups settings section", () => {
     const entry = SETTINGS_SECTIONS.find((candidate) => candidate.id === "backups");
     expect(entry, "no backups section").toMatchObject({ group: "app", desktopOnly: true });
     expect(SETTINGS_SECTIONS.filter((candidate) => candidate.group === "app").map((candidate) => candidate.id)).toEqual(["general", "aboutMe", "backups", "storage", "about"]);
-    expect(settingsSectionLabel("backups")).toBe("Backups");
+    expect(settingsSectionLabel("backups")).toBe("Backups and storage");
     expect(modal).toContain("backups: Archive,");
     for (const keyword of ["backup", "restore", "recovery", "schedule", "s3", "off-site", "remote", "restic", "age", "key"]) expect(SETTINGS_KEYWORDS.backups).toContain(keyword);
   });
@@ -43,7 +43,7 @@ describe("Backups settings section", () => {
 
   it("update guidance points at Settings → Backups, not General's old Backup settings", () => {
     for (const source of [modal, read("./UpdateBanner.tsx")]) {
-      expect(source).toContain("Review Settings → Backups if it needs attention.");
+      expect(source).toContain("Review Settings → Backups and storage if it needs attention.");
       expect(source).not.toContain("Review Backup settings");
     }
   });
@@ -130,6 +130,7 @@ describe("backup summary", () => {
       [{ remote: { ...r, lastUpload: { state: "needs-review", jobId: "a".repeat(64) } } }, /last off-site upload needs review/],
       [{ remote: { ...r, lastUpload: { state: "verified", jobId: "a".repeat(64), lockRelease: "unconfirmed" } } }, /lock was released/],
       [{ remote: { ...r, automaticUpload: { enabled: true, state: "needs-review" } } }, /paused for review/],
+      [{ remote: { ...r, automaticUpload: { enabled: true, state: "waiting" } } }, /off-site copy.*try again/i],
       [{ remote: { ...r, retention: { state: "pruning" } } }, /Cleaning up old off-site copies/],
       [{ schedule: { ...s, phase: "skipped" } }, /^Backup skipped\. Murage was busy/],
     ];
@@ -279,7 +280,7 @@ describe("setup collapses into a schedule card", () => {
   // and the two competing buttons are gone.
   it("with a folder and key already chosen: the remaining settings, the permission and a disabled turn-on", () => {
     const html = renderToStaticMarkup(createElement(ScheduleSetup, { s: controller({ status: off, closedBridge: {} as ScheduleController["closedBridge"] }), onSetLimits: () => {} }));
-    for (const text of ["Set up backups", "1. Where your backups go", "2. When", "Also back up", "close and reopen its own window", "nobody, including you"]) expect(html).toContain(text);
+    for (const text of ["Set up backups", "1. Where", "2. When", "Also back up", "close and reopen its own window", "nobody, including you"]) expect(html).toContain(text);
     expect(html).toMatch(/disabled=""[^>]*>Turn on daily backups</);
     expect(html).not.toContain(">Turn off<");
     expect(html).not.toContain("Create my recovery key");
@@ -513,10 +514,10 @@ describe("a scheduled backup held back by an open restore is visible", () => {
 describe("a schedule with no backup behind it says so, and says what to do", () => {
   it("names the gap the owner's screenshot showed", () => {
     const summary = backupSummary({ ...healthy, schedule: { ...healthy.schedule!, enabled: true, lastVerified: undefined } });
-    expect(summary.attention).toContain("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
+    expect(summary.attention).toContain("No checked backup recorded. Use Back up now.");
   });
   it("and stays quiet once one has been verified", () => {
-    expect(backupSummary(healthy).attention).not.toContain("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
+    expect(backupSummary(healthy).attention).not.toContain("No checked backup recorded. Use Back up now.");
   });
 });
 
@@ -614,7 +615,7 @@ describe("setup ends with a verified backup, not a to-do", () => {
       // still names the gap rather than implying a backup exists.
       expect(shown!.enabled).toBe(true);
       expect(summaryFor(shown!).last).toBe("No verified backup on this computer yet");
-      expect(summaryFor(shown!).attention).toContain("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
+      expect(summaryFor(shown!).attention).toContain("No checked backup recorded. Use Back up now.");
     }
   });
 

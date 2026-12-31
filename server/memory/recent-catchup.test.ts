@@ -13,6 +13,7 @@ import { catchUpRecentMemory } from "./recent.ts";
 import { searchMemory } from "./search.ts";
 import { accessFor, changes, emptyBridge, freshDataDir } from "./testing/recall-fixture.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
+import { drainWakesNow } from "./wake.ts";
 
 let other: DatabaseSync | null = null;
 beforeEach(() => { freshDataDir("active"); });
@@ -21,6 +22,7 @@ afterEach(() => { try { other?.close(); } catch { /* closed */ } other = null; }
 it("captures at most two chunks of what is waiting, so a message written a moment ago is recalled, and search itself does not", async () => {
   const { access } = accessFor();
   appendMessage("thread", { id: "fresh", at: 5, role: "user", kind: "text", text: "My report colour is charcoal." });
+  drainWakesNow(); // Finish the append’s queued TEMP deletes before measuring the search.
   const before = changes();
   const unsearched = await searchMemory("report colour", access, emptyBridge, {allowance: LineageAllowance.tool(1_000_000_000)});
   expect(changes()).toBe(before);                   // search wrote nothing

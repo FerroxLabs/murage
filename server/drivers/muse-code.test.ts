@@ -18,7 +18,7 @@ import { droppedUnsent } from "../memory/learning-send.ts";
 import { buildTurnContext, replaysTranscriptNatively } from "../turn-context.ts";
 import { sourced } from "../testing/bot-row.ts";
 import { MemorySendFenced, isMemorySendFenced } from "../memory/learning-send-fence.ts";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { BotFolderUnavailableError } from "../bot-folder.ts";
@@ -671,6 +671,16 @@ describe("Muse Code's process", () => {
   }, 60_000);
 
   // SWEEP-1210 SE27: Murage signs Muse Code in itself, so the not-signed-in state points at that sign-in, not a terminal.
+  it("a Muse Code file alone does not confirm sign-in", async () => {
+    const { instance } = await start();
+    vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", root);
+    mkdirSync(join(root, "muse"), { recursive: true });
+    writeFileSync(join(root, "muse", "auth.json"), "{}");
+    const status = await instance.snapshot();
+    expect(status).toMatchObject({ state: "available", authUnverified: true });
+    expect(status.authenticated).toBeUndefined();
+  });
+
   it("SE27 a Muse Code with no sign-in says so and points at the in-app sign-in", async () => {
     const { instance } = await start();
     vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", join(root, "config"));
@@ -1427,6 +1437,23 @@ describe("L12 retirement and delivery", () => {
   };
   afterEach(() => vi.restoreAllMocks());
 
+  it("Check again keeps a running Muse job alive until its real completion", async () => {
+    const { ProviderRegistry } = await import("../harness/registry.ts");
+    const f = await fixture();
+    const registry = new ProviderRegistry([{ ...MuseCodeDriver, create: async () => f.instance }]);
+    try {
+      await registry.load({ l12: { driver: "museCode" } });
+      const child = await f.started();
+      const start = child.frames.find((frame: Frame) => frame.method === "turn/start");
+      await registry.describe({ catalogs: "fresh" });
+      expect(f.stopped.includes(child)).toBe(false);
+      child.send({ method: "turn/completed", params: { sessionId: "s-1", turnId: start.params.commandId, terminal: "completed" } });
+      await vi.waitFor(() => expect(f.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true }));
+      await registry.describe({ catalogs: "fresh" });
+      expect(f.stopped.includes(child)).toBe(true);
+    } finally { await f.instance.dispose(); }
+  });
+
   it("per-turn work never scans executables or spawns", async () => {
     const f = await fixture();
     try {
@@ -2124,6 +2151,29 @@ describe("L12 retirement and delivery", () => {
     expect(f.host().frames.some((frame: Frame) => frame.method === "turn/start")).toBe(false); await f.instance.dispose();
   });
 
+
+  it("keeps earlier Muse names on partial and empty lists without granting membership", async () => {
+    const f = await fixture();
+    const before = f.instance.models;
+    let models = [{modelId:"muse-next"}];
+    f.intercept((child, frame, callback) => {
+      if (frame.method !== "model/list") return false;
+      callback(); child.ack(frame, {models}); return true;
+    });
+    try {
+      await f.instance.refreshModels!({manual:true});
+      const ids = () => f.instance.models.options.map(row => row.id);
+      expect(ids()).toContain("muse-next");
+      expect(ids()).toEqual(expect.arrayContaining(before.options.map(row => row.id)));
+      expect(f.instance.models.default).toBe(before.default);
+      models = [];
+      await f.instance.refreshModels!({manual:true});
+      expect(ids()).toEqual(expect.arrayContaining(["muse-next", ...before.options.map(row => row.id)]));
+      await f.send({model:"muse-next"});
+      await vi.waitFor(() => expect(f.events.filter(e => e.type === "turn.completed")).toMatchObject([{ok:false}]));
+      expect(f.host()).toBeUndefined();
+    } finally { await f.instance.dispose(); }
+  });
 
   it("T04 configured picker alias absent from live rows is never membership", async () => {
     const f = await fixture({ model: "custom-picker-alias" });

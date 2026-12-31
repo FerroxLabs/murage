@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import type { SpendPauseStatus } from "../../shared/spend-pause";
 
 const fixture = vi.hoisted(() => ({ pause: null as SpendPauseStatus | null }));
-vi.mock("@/state/store", () => ({ api: vi.fn() }));
+vi.mock("@/state/store", () => ({ api: vi.fn(), useStore: () => ({ state: { config: null } }) }));
 vi.mock("@/components/today/MonthCard", () => ({
   useMonthReading: () => ({ show: true, pause: fixture.pause, total: { state: "pending" }, state: { limitUsd: 100 }, refresh() {} }),
   monthLine: () => "Spending pending",

@@ -6,6 +6,7 @@ import { copyTextOrThrow } from "@/lib/copy-text";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { cloudSaveFailure } from "@/lib/channel-credentials";
 import type { SettingsMode } from "@/lib/settings-mode";
+import { sw } from "@/lib/settings-words";
 import { HowThisWorks, SetupArea } from "./SettingsPrimitives";
 
 interface PairCode { code: string; expiresAt: number; username?: string; botIdentityId: string }
@@ -162,6 +163,8 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
     const active = document.activeElement;
     // A tab the owner moved to by keyboard keeps focus: the Apps page shows this screen as its Messaging tab.
     if (active?.closest('[role="tab"]')) return;
+    // A delayed status must leave a deep link or a keyboard choice on its setting.
+    if (active?.closest("[data-settings-page-body]")) return;
     if (active && active !== tokenInput.current && active.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
     tokenInput.current?.focus();
   }, [status, busy, linked]);
@@ -240,7 +243,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const simple = mode === "simple";
   const botFather = <a href="https://t.me/BotFather" target="_blank" rel="noreferrer" className="text-accent underline">BotFather</a>;
   const tokenField = <label className="mt-3 block text-[12px] text-ink-secondary">Bot token
-    <input ref={tokenInput} data-setting-control="telegram-settings-title" type="password" autoComplete="off" placeholder={status?.configured ? "Token saved" : "Paste your bot token"} value={token} disabled={Boolean(busy) || tokenLocked} onChange={event => draft.write(event.target.value)}
+    <input ref={tokenInput} data-setting-control={status || error ? "telegram-settings-title" : undefined} type="password" autoComplete="off" placeholder={status?.configured ? "Token saved" : "Paste your bot token"} value={token} disabled={Boolean(busy) || tokenLocked} onChange={event => draft.write(event.target.value)}
       className="mt-1 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink disabled:opacity-50" />
   </label>;
   const refreshButton = <button type="button" disabled={Boolean(busy)} onClick={() => void run("refresh", refresh)} className="rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink disabled:opacity-50">Refresh status</button>;
@@ -266,7 +269,7 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const tail = <>
     {status?.resumeMessage && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{status.resumeMessage}</p>}
     {status?.canResume && <button type="button" disabled={Boolean(busy)} onClick={() => void run("resume", async version => { await api("/api/telegram/resume", { method: "POST", body: "{}" }); await refresh(version); })} className="mt-3 rounded-lg bg-accent px-3 py-2 text-[12px] text-accent-ink disabled:opacity-50">{busy === "resume" ? "Reconnecting…" : "Retry now"}</button>}
-    {status?.paired && <p className="mt-3 text-[12px] text-success">{piped ? "Connected. Message your bot in Telegram to talk to your Chief." : "Connected. Send your bot a message in Telegram to talk to your Chief. Use owner-only buttons to allow once or deny pending actions. Other reviews stay in Murage."}</p>}
+    {status?.paired && <p className="mt-3 text-[12px] text-success">{piped ? sw("settings.channels.telegramPaired") : "Connected. Send your bot a message in Telegram to talk to your Chief. Use owner-only buttons to allow once or deny pending actions. Other reviews stay in Murage."}</p>}
     {(status?.pending ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary">Telegram work is pending. A confirmed delivery will not be sent twice.</p>}
     {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A message delivery is uncertain. Check Telegram before sending it again.</p>}
     {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-danger">A message could not be delivered. It will not be retried automatically.</p>}
@@ -299,7 +302,6 @@ export function TelegramSettings({ mode }: { mode?: SettingsMode } = {}) {
   const midSetup = Boolean((status?.configured && !status.paired) || pair || expired);
   return <section aria-labelledby="telegram-settings-name" className="rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="telegram-settings-name"className="text-[15px] font-semibold text-ink">Telegram</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Message your Chief from Telegram.</p>
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{telegramHealthLabel(status, expired, waiting)}</p>
     {simple ? (status?.configured ? <>
       <SetupArea id="telegram-setup-area" mode="simple" label={status?.configured ? "Manage" : "Set up Telegram"} forceOpen={midSetup} controlAnchor="telegram-settings-title" focusFirst={false}>

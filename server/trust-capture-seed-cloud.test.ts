@@ -77,21 +77,21 @@ posixOnly("E2 seed on a Cloud home (real Fuigo driver, launcher stubbed)", () =>
   const gate = (): FolderTrustTurnInput => withTrustSnapshot({ key: cwd, folder: cwd, sources: [], ...store.turnRecords() });
 
   // 1 saved decline: the seed runs and the launcher render carries it (the Cloud branch ran in this turn); complete=true.
-  // 1025 saved declines: the checker's incomplete-seed case; the seed is skipped, so the card returns; complete=false.
-  for (const [count, complete] of [[1, true], [1025, false]] as const) it(`(${count} saved declines) the Cloud turn's seed line carries complete=${complete} and the saved decline count`, async () => {
+  // Over the cap, only a decline inside the trusted folder holds its saved answer (Rule 3).
+  for (const [count, complete, nested] of [[1, true, false], [1025, false, true], [1025, false, false]] as const) it(`(${count} saved declines) the Cloud turn's seed line carries complete=${complete} and the saved decline count (nested=${nested})`, async () => {
     vi.stubEnv("MURAGE_CLOUD_ROLE", "home");
     await create();
     store.remember(cwd, "trust", "card", { key: cwd, consent: 2 });
-    const declined = Array.from({ length: count }, (_, i) => join(scratch, "declined", `c-${String(i).padStart(4, "0")}`));
+    const declined = Array.from({ length: count }, (_, i) => join(nested && i === 0 ? cwd : scratch, "declined", `c-${String(i).padStart(4, "0")}`));
     for (const key of declined) mkdirSync(key, { recursive: true });
     for (const key of declined) store.remember(key, "reject", "card", { key, consent: 2 });
-    const threadId = `cloud-seed-${count}`;
+    const threadId = `cloud-seed-${count}-${nested}`;
     const { turnId } = await instance!.adapter.sendTurn({ threadId, text: "go", cwd, folderTrust: gate() });
-    await recorder.until((e) => (e.type === "turn.completed" || e.type === "request.opened") && e.turnId === turnId);
-    // r10 Medium 1: the 1025 row proves the seed was skipped (the launch ran, its render carries no declines, the card returns), not "skipped" == "skipped".
+    const result = await recorder.until((e) => (e.type === "turn.completed" || e.type === "request.opened") && e.turnId === turnId);
+    expect(result).toMatchObject(nested ? { type: "request.opened", folderTrust: { key: cwd, v2: true } } : { type: "turn.completed", ok: true });
     expect({ launched: render() !== null, render: render()?.fuigoDeclinedFolders, card: recorder.events.some((e) => e.type === "request.opened" && e.turnId === turnId),
       seed: lines().filter((l) => l.kind === "seed" && l.threadId === threadId).map((l) => ({ turnId: l.turnId, complete: l.complete, rejectCount: l.rejectCount })) })
-      .toEqual({ launched: true, render: complete ? declined : undefined, card: !complete, seed: [{ turnId, complete, rejectCount: count }] });
+      .toEqual({ launched: true, render: complete ? declined : undefined, card: nested, seed: [{ turnId, complete, rejectCount: count }] });
   }, 120_000);
 });
 

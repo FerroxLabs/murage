@@ -1,3 +1,4 @@
+import { BotSettingsCenter } from "./BotSettingsCenter";
 import { settingsCover } from "@/lib/settings-frame";
 import { BotReviewSheet } from "./LazyChatCards";
 import { EngineLimitRow } from "./EngineLimitRow";
@@ -5,10 +6,9 @@ import { engineLimitText } from "../../shared/web-read-routing";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// One bot's settings, hosted inside the Settings window (SETTINGS-UX-1011 S7): the section list, the page and the
-// footer. The window (SettingsModal) owns the frame, the title and Close; every way out of a bot's page (Close,
-// Escape, another page, another bot) goes through `leaveRef`, so unsaved edits still ask and a save still finishes.
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+// Both the middle page and an embedded pane keep the same drafts. The host asks through leaveRef
+// before leaving so an edit is never silently discarded during a switch.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useStore, type Bot } from "@/state/store";
 import { DuplicateBotNameNotice } from "./DuplicateBotNameNotice";
 import { useDesktopSurface } from "@/lib/use-surface";
@@ -21,10 +21,13 @@ import { badgeLabel, badgeText, useLearningBadge } from "@/lib/learning-counts";
 import { useEmailStatus } from "@/lib/bot-email";
 import { BoxBody, BoxFoot } from "./ui/BoxShell";
 import { useLayerOwner } from "./LayerSlot";
-import { passThrough } from "@/lib/settings-leave";
+import { leaveSettingsPage, passThrough } from "@/lib/settings-leave";
 import { canHandleLayerEscape } from "@/lib/focus-trap";
 import { clearBotSettingsReturn, hasBotSettingsReturn, registerBotSettingsLocation, restoreBotSettingsReturn } from "@/lib/open-settings-address";
 import { t } from "@/lib/i18n";
+import { BOT_SETTINGS_CARDS } from "@/lib/settings-index";
+import { useSettingsMode } from "@/lib/settings-mode";
+import { RevealedSetting } from "./settings/AdvancedModeCard";
 
 /** Runs `operation` once the bot's page may be left: asks first when there are unsaved edits, waits while one saves. */
 export type BotSettingsLeave = (operation: (discarded?: boolean) => void) => void;
@@ -39,7 +42,12 @@ export const BOT_HEADER_CHIPS: readonly { id: string; label: string; section: Bo
 ];
 
 export function BotSettingsPane(props: Parameters<typeof ActiveBotSettingsPane>[0]) {
-  return props.bot.staged || props.bot.pendingRevision ? <BotReviewSheet botIds={[props.bot.id]} onDone={props.onClose} /> : <ActiveBotSettingsPane {...props} />;
+  const page = useLayerOwner()?.options.kind === "page";
+  if (props.bot.staged || props.bot.pendingRevision) {
+    const review = <BotReviewSheet botIds={[props.bot.id]} onDone={props.onClose} />;
+    return page ? <BotSettingsCenter bot={props.bot} close={props.onClose}>{review}</BotSettingsCenter> : review;
+  }
+  return <ActiveBotSettingsPane {...props} />;
 }
 
 function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: () => void; leaveRef?: MutableRefObject<BotSettingsLeave | null> }) {
@@ -66,6 +74,10 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
   // "What shapes" and Teams read desktop-only routes; elsewhere they would be
   // empty pages, so the sections are not offered at all.
   const matches = useMemo(() => filterBotSettingsSections(query).filter(item => desktop || !DESKTOP_ONLY_BOT_SETTINGS.has(item.id)), [query, desktop]);
+  const mode = useSettingsMode();
+  const extra = BOT_SETTINGS_CARDS.filter(row => row.section === section && row.advanced && (desktop || row.surface !== "desktop"));
+  const [revealed, setRevealed] = useState<string>();
+  useEffect(() => { setRevealed(undefined); }, [bot.id, section, mode]);
   const selected = BOT_SETTINGS_SECTIONS.find(item => item.id === section)!;
   // What was learned since the owner last looked: a count on the row, gone once the section is opened.
   const newLearning = useLearningBadge(bot.id, section === LEARNING_BADGE_SECTION);
@@ -84,8 +96,11 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
     passThrough(operation);
   };
   // The window asks this page before it closes or shows another page.
-  if (leaveRef) leaveRef.current = navigate;
-  useEffect(() => () => { if (leaveRef) leaveRef.current = null; }, [leaveRef]);
+  useLayoutEffect(() => {
+    if (!leaveRef) return;
+    leaveRef.current = navigate;
+    return () => { leaveRef.current = null; };
+  }, [leaveRef, navigate]);
   const close = () => navigate(() => { clearBotSettingsReturn(); onClose(); });
   const back = () => navigate(() => { restoreBotSettingsReturn(dispatch); });
   useEffect(() => { content.current?.querySelector<HTMLElement>("[data-settings-scroll]")?.scrollTo({ top: 0 }); }, [section]);
@@ -99,12 +114,13 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
   useEffect(() => { const intent = state.botSettingsIntent; if (intent && "anchor" in intent && intent.anchor) setPendingAnchor(intent.anchor); }, [state.botSettingsIntent]);
   useEffect(() => {
     if (!pendingAnchor) return;
+    if (mode === "simple") setRevealed(extra.find(row => row.anchor === pendingAnchor)?.id);
     return waitForAnchor({
       find: () => content.current?.querySelector<HTMLElement>(`#${CSS.escape(pendingAnchor)}`) ?? null,
       onFound: (element) => { setPendingAnchor(null); revealAnchor(element); dispatch({ type: "clearBotSettingsIntent" }); },
       onGiveUp: () => setPendingAnchor(null),
     });
-  }, [pendingAnchor, section]);
+  }, [pendingAnchor, section, revealed]);
   const openChip = (chip: typeof BOT_HEADER_CHIPS[number]) => { setQuery(""); chooseSection(chip.section); setPendingAnchor(chip.anchor); };
   useEffect(() => { if (!saving) setNotice(null); }, [saving]);
   // On the desktop, "Open memory" in the Memory section shows the bot's memory
@@ -119,6 +135,22 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
     return () => window.removeEventListener("murage:open-memory", opened);
   }, []);
   useEffect(() => { if (query && matches.length && !matches.some(item => item.id === section)) setSection(matches[0].id); }, [query, matches, section]);
+  const page = owner?.options.kind === "page";
+  const fields = <>
+        <DuplicateBotNameNotice bot={bot} bots={state.bots ?? []} onRename={name => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })} />
+        {!page && <h2 className="shrink-0 px-5 pt-3 text-[17px] font-medium max-sm:sr-only">{label(selected)}</h2>}
+        <RevealedSetting.Provider value={{ id: revealed }}>
+          <BotSettingsDraftContext.Provider value={updateDraft}><BotSettingsNavigationContext.Provider value={navigate}><SettingsPanel bot={bot} section={section} embedded /></BotSettingsNavigationContext.Provider></BotSettingsDraftContext.Provider>
+        </RevealedSetting.Provider>
+        {section === "model" && engineLimit && <EngineLimitRow settings text={engineLimit} />}
+  </>;
+  if (page) return (
+    <BotSettingsCenter bot={bot} close={() => leaveSettingsPage(clearBotSettingsReturn)} section={section} choose={chooseSection} preview={setSection} desktop={desktop}
+      emailOff={gatedOff("email")} learning={newLearning} back={hasBotSettingsReturn() ? back : undefined}
+      status={notice ?? (dirty.length ? `Unsaved changes: ${dirty.map(([key]) => key).join(", ")}` : null)}>
+      <div ref={content} className="flex min-h-0 flex-1 flex-col">{fields}</div>
+    </BotSettingsCenter>
+  );
   return <div data-bot-settings-pane={bot.id} onKeyDown={event => {
     // As a page, a confirmation in it is cancelled first, by the page (SettingsPageFrame.tsx).
     if (settingsCover(state) && event.currentTarget.querySelector("[data-level-confirm]")) return;
@@ -147,10 +179,7 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
             className="min-h-8 rounded-full border border-hairline/40 bg-raised/60 px-3 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{chip.label}{chip.section === "email" && gatedOff("email") ? ` (${GATED_ROW_MARK})` : ""}</button>)}
         </div>
         {/* The section menu above already shows this name on a phone. */}
-        <DuplicateBotNameNotice bot={bot} bots={state.bots ?? []} onRename={name => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })} />
-        <h2 className="shrink-0 px-5 pt-3 text-[17px] font-medium max-sm:sr-only">{label(selected)}</h2>
-        <BotSettingsDraftContext.Provider value={updateDraft}><BotSettingsNavigationContext.Provider value={navigate}><SettingsPanel bot={bot} section={section} embedded /></BotSettingsNavigationContext.Provider></BotSettingsDraftContext.Provider>
-        {section === "model" && engineLimit && <EngineLimitRow settings text={engineLimit} />}
+        {fields}
       </BoxBody>
     </div>
     {/* The standing note gives way on a short screen or with the keyboard up; a

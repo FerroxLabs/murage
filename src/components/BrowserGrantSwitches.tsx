@@ -1,18 +1,19 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // DESIGN-JOURNEY-1024 section 7 (owner: q1026-browser-offer; the stored grant and its route = server/browser-grant.ts, index.ts bot PATCH):
-// under the Computer & browser page of Settings, each bot gets ONE switch "Can use your browser" (= `chrome` on/off; unset shows Off). On names the
+// under the Browser page of Settings, each bot gets ONE switch "Can use your browser" (= `chrome` on/off; unset shows Off). On names the
 // screen beside it (section 0C), so the server stores the screen half with it. On the phone the server refuses On and its words show here.
 import { useState } from "react";
+import { sw } from "@/lib/settings-words";
 import { api, useStore } from "@/state/store";
 import { Switch } from "./SettingsPrimitives";
-import { SCREEN_HELPER } from "./BrowserRouteLineRow";
 
 type GrantBot = { id: string; name: string; hidden?: boolean; chrome?: "on" | "off" };
 
 export function BrowserGrantSwitch({ bot }: { bot: GrantBot }) {
   const [error, setError] = useState<string | null>(null);
   const on = bot.chrome === "on";
+  const label = sw("settings.chrome.grant", { name: bot.name });
   const flip = async () => {
     setError(null);
     try {
@@ -27,13 +28,14 @@ export function BrowserGrantSwitch({ bot }: { bot: GrantBot }) {
   return (
     <div className="flex items-center justify-between gap-4 py-2" data-testid={`browser-grant-${bot.id}`}>
       <div className="min-w-0">
-        <div className="text-[13px] text-ink">{bot.name}: Can use your browser</div>
+        <div className="text-[13px] text-ink">{label}</div>
         <div className="mt-0.5 text-[11.5px] text-ink-secondary">
-          {bot.chrome === undefined ? `${bot.name} asks the first time a site needs it. ` : ""}{SCREEN_HELPER}
+          {bot.chrome === undefined && <>{sw("settings.chrome.grantAsk", { name: bot.name })}{" "}</>}
+          {sw("settings.chrome.grantScreen")}
         </div>
         {error && <div role="alert" className="mt-0.5 text-[11.5px] text-ink-secondary">{error}</div>}
       </div>
-      <Switch checked={on} aria-label={`${bot.name}: Can use your browser`} onClick={() => void flip()} />
+      <Switch checked={on} aria-label={label} onClick={() => void flip()} />
     </div>
   );
 }

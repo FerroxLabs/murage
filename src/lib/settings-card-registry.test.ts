@@ -32,7 +32,7 @@ describe("the card registry", () => {
   it.each([
     ["about.updates", "updates-heading", "about.version", false],
     ["about.previous-version", "previous-version-heading", "about.version", false],
-    ["about.announcements", "announcements-heading", "about.news", true],
+    ["about.announcements", "announcements-heading", "about.news", false],
   ] as const)("resolves %s and its old anchor to the retained row and owning card", (id, anchor, owner, advanced) => {
     for (const target of [id, anchor]) {
       const card = resolveSettingsCard(target)!;
@@ -85,7 +85,7 @@ describe("the card registry", () => {
     for (const anchor of Object.keys(ANCHORS_OWED)) expect(cardForAnchor(SETTINGS_CARDS, anchor), anchor).toBeDefined();
   });
 
-  it("marks exactly one control per card for the landing (designs/UX-L3A2-LANDING-1017.md)", () => {
+  it("marks every landing control once (designs/UX-L3A2-LANDING-1017.md)", () => {
     // A mark is the literal attribute or the explicit primitive prop: ="<anchor>", or {<one-item guard> ? "<anchor>" :
     // undefined | "<other anchor>"}. A primitive forwards with data-setting-control={settingControl}. Nothing else.
     const counts = new Map<string, number>();
@@ -100,7 +100,7 @@ describe("the card registry", () => {
     for (const anchor of counts.keys()) expect(anchors.has(anchor), `${anchor} is marked but is not a registered card`).toBe(true);
     for (const card of SETTINGS_CARDS) {
       if (ANCHORS_OWED[card.anchor]) continue;
-      expect(counts.get(card.anchor) ?? 0, `${card.anchor} (${card.id}) must mark its own control once with data-setting-control="${card.anchor}"`).toBe(1);
+      expect(counts.get(card.anchor) ?? 0, `${card.anchor} (${card.id}) landing marks`).toBe(1);
     }
   });
 
@@ -130,7 +130,7 @@ describe("search lists cards and rows", () => {
   });
   it("finds the browser and recorder in their regular Settings homes", () => {
     expect(searchSettingsCards("built-in browser", true)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ card: expect.objectContaining({ id: "companion.browser", anchor: "browser-settings-heading" }), page: "Computer & browser", advanced: false }),
+      expect.objectContaining({ card: expect.objectContaining({ id: "companion.browser", anchor: "browser-settings-heading" }), page: "Browser", advanced: false }),
     ]));
     expect(searchSettingsCards("teach a skill", true)).toEqual(expect.arrayContaining([
       expect.objectContaining({ card: expect.objectContaining({ id: "skills.recorder", anchor: "skill-recorder-heading" }), page: "Skills", advanced: false }),
@@ -138,14 +138,15 @@ describe("search lists cards and rows", () => {
   });
   it("finds Show tool calls under Bots first for 'tool'", () => {
     const hits = searchSettingsCards("tool", true);
-    expect(hits[0]).toMatchObject({ label: "Show tool calls in the conversation", page: "How every bot behaves" });
-    // The Search card used to match "tool" through its page name, Tools. The page is now "Search, images and dictation" (1.0.19),
-    // so "tool" lists exactly the tool calls card and the Connected apps card, and no longer the Search card.
-    expect(hits.map((hit) => hit.card.id)).toEqual(["botDefaults.tool-calls", "connections.mcp"]);
+    expect(hits[0]).toMatchObject({ label: "Show tool calls in the conversation", page: "Rules for every bot" });
+    expect(hits.map((hit) => hit.card.id)).toEqual([
+      "botDefaults.tool-calls", "connections.mcp", "browser.external", "webSearch.search", "webSearch.images",
+      "webSearch.voice", "webSearch.provider-keys", "webSearch.daily-check", "webSearch.voice-key",
+    ]);
   });
   it("keeps the Search card discoverable on its renamed page", () => {
-    expect(searchSettingsCards("search", true)[0]).toMatchObject({ page: "Search, images and dictation", card: expect.objectContaining({ id: "webSearch.search" }) });
-    expect(searchSettingsCards("dictation", true).map((hit) => hit.card.id)).toEqual(expect.arrayContaining(["webSearch.search"]));
+    expect(searchSettingsCards("search", true)[0]).toMatchObject({ page: "Web and built-in tools", card: expect.objectContaining({ id: "webSearch.search" }) });
+    expect(searchSettingsCards("dictation", true)[0]).toMatchObject({ page: "Web and built-in tools", card: expect.objectContaining({ id: "webSearch.voice" }) });
   });
 
   it("never lists a desktop card's row on a phone, a browser door, or before the surface answers", () => {
@@ -161,7 +162,9 @@ describe("search lists cards and rows", () => {
 
   it("marks what lives under Advanced, so the row can say so and the opener can open it", () => {
     const hit = searchSettingsCards("mcp", true).find((entry) => entry.card.id === "connections.mcp");
-    expect(hit).toMatchObject({ advanced: true, page: "Connected apps" });
+    expect(hit).toMatchObject({ advanced: false, page: "MCP servers" });
+    expect(searchSettingsCards("key header", true).find(entry => entry.card.id === "mcp.manual"))
+      .toMatchObject({ advanced: true, page: "MCP servers" });
   });
 
   it("lands every card's own name on that card, and every old id on a page that has cards", () => {

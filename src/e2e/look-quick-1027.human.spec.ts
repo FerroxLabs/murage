@@ -264,9 +264,9 @@ test.describe("a workspace in use", () => {
       await page.addInitScript(() => { try { localStorage.setItem("murage.settings.mode", "advanced"); } catch { /* blocked */ } });
       await start(page, app, width, height);
       const settings = await openAppSettings(page);
-      if (width < 768) await settings.getByRole("combobox", { name: "Settings page", exact: true }).selectOption({ label: "Usage" });
-      else await settings.getByRole("button", { name: "Usage", exact: true }).click();
-      await expect(settings.getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
+      if (width < 768) await settings.getByRole("combobox", { name: "Settings page", exact: true }).selectOption({ label: "Usage and cost" });
+      else await settings.getByRole("button", { name: "Usage and cost", exact: true }).click();
+      await expect(settings.getByRole("heading", { name: "Usage and cost", exact: true, level: 1 })).toBeVisible();
       for (const name of [/^Read: 0 of /, /^Written: 0 of /, /^Read this month$/, /^Written this month$/]) {
         await expect(settings.getByRole("progressbar", { name })).toBeVisible({ timeout: 20_000 });
       }

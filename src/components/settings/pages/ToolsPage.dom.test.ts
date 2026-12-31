@@ -9,6 +9,8 @@ import ToolsPage from "./ToolsPage";
 const fixture = vi.hoisted(() => ({ state: { config: null as any, bots: [] as any[] }, dispatch: vi.fn(), api: vi.fn(async (_path: string, _init?: RequestInit): Promise<any> => ({})) }));
 vi.mock("@/state/store", async original => ({ ...(await original<typeof import("@/state/store")>()), useStore: () => fixture, api: fixture.api }));
 vi.mock("../../SearchSettings", () => ({ SearchSettings: () => null }));
+// The search, image and voice cards under the rows have their own tests; here the requests counted are the rows' own.
+vi.mock("./SearchImagesDictationPage", () => ({ default: () => null }));
 
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });

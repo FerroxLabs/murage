@@ -5,7 +5,8 @@
 import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AskerWakes, type AskerWakeIntent } from "./asker-wake.ts";
+import { turnReplayInputs } from "./memory/turn-replay-inputs.ts";
+import { AskerWakes, askerWakeTurnOptions, type AskerWakeIntent } from "./asker-wake.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { Store } from "./store.ts";
@@ -21,6 +22,24 @@ const refuse = (on: boolean) => chmodSync(DATA_DIR, on ? 0o500 : 0o700);
 describe("asker wakes on the store", () => {
   beforeEach(() => { removeTempDirSync(DATA_DIR); });
   afterEach(() => { try { refuse(false); } catch { /* gone */ } });
+
+  it("replays only the asking sender's lines after a restart between the reply and the wake", () => {
+    const store = new Store(selection);
+    const { id: botId, threadId } = store.createBot();
+    const wakes = new AskerWakes((id, thread, snapshot) => store.setTaskAskerWakes(id, thread, snapshot));
+    const intent = { botId, threadId, depth: 0, coordination: { rootId: "r", path: [botId] }, notOwnerAudience: false, unattended: false };
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "my request", senderSubject: "owner" });
+    wakes.register("asked", { ...intent, senderSubject: "owner" });
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "other participant", senderSubject: "" });
+    wakes.deliver("asked", { toBotId: "mate", toBotName: "Mate", ok: true });
+    const reopened = new Store(selection);
+    const after = new AskerWakes();
+    after.restore(threadId, reopened.taskByThread(botId, threadId)!.askerWakes!, new Set(), botId);
+    const wake = after.claim(threadId);
+    const lines = wake && turnReplayInputs({ store: reopened, threadId, botId, viewer: askerWakeTurnOptions(wake.intent).senderSubject,
+      routeHasTools: true, externalUpdates: undefined, floor: null, projectCardRun: false, skip: new Set(), replayOptions: {} }).replayedMessages;
+    expect(lines?.map(row => row.text)).toEqual(["my request"]);
+  });
 
   it("writes a cancellation the disk refused once it takes writes again", () => {
     const store = new Store(selection);

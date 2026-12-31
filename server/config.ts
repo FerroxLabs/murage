@@ -1,6 +1,7 @@
 // Config + data dirs. One file, ~/.murage/config.json, env fallbacks:
 //   { "xai": {"key":"xai-…"}, "composio": {"apiKey":"ak_…"}, "box": {"token":"…"},
 //     "instances": { "<instanceId>": {"driver":"grok", …} } }
+import { limitWarningState, type LimitWarningState } from "./limit-warnings.ts";
 import { fluxDesktopSigninOn } from "../shared/flux-desktop-signin-default.mjs";
 import { randomUUID } from "node:crypto";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -29,7 +30,8 @@ import { keyIssuer } from "../electron/provider-connections.mjs";
 import { readPersistedJson, PersistedStateRecoveryError } from "./persisted-state.ts";
 import { notificationPreferencesSchema, type NotificationPreferences } from "../shared/notification-preferences.ts";
 import { isNetlifyMcpUrl, NETLIFY_TOKEN_ENTRY } from "../shared/published-sites.ts";
-import { setFluxMemoryConfig } from "./flux-memory-headers.ts";
+import { FLUX_CLAUDE_DEFAULTS, FLUX_CONTEXT_FLOOR } from "./flux-routing.ts";
+import { isFluxUrl, setFluxMemoryConfig } from "./flux-memory-headers.ts";
 import { setFluxExternalMemory } from "./flux-memory-envelope.ts";
 import { credentialEnv } from "./workspace-secrets.ts";
 
@@ -341,7 +343,9 @@ const appConfigSchema = z.object({
     quoteReplies: z.enum(["off", "groups", "all"]).optional(),
   }).strict().optional(),
   notifications: notificationPreferencesSchema.optional(),
-  /** The owner's monthly limit (UX-L2C): a heads-up only, nothing is held or refused by it. `monthlyLimitUsd` null = no limit;
+  /** Keep receipts out of the strict spend section read by earlier builds. */
+  limitWarnings: limitWarningState.optional(),
+  /** The owner's monthly limit (UX-L2C): the spend gate enforces it when Flux reports account billing. `monthlyLimitUsd` null = no limit;
    * `headsUpLeft` = "<Flux resets_at>@80" or "@100", the heads-up the owner left for that Flux month. Not a secret. */
   spend: z.object({
     monthlyLimitUsd: z.number().finite().positive().max(1_000_000).nullable().optional(),
@@ -467,11 +471,12 @@ const notificationPreferencesPatchSchema = notificationPreferencesSchema.extend(
   previewContent: notificationPreferencesSchema.shape.previewContent.removeDefault().optional(),
 });
 // The Claude Code receipt (time and counts) is written only by the import route, so a patch may carry nothing but the switch.
-const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, engineSetup: true, settingsDefaultMode: true, hermesProfilesPinned: true, noLimitsTermsVersion: true, automaticNotice: true, imagePriceSeen: true }).extend({ notifications: notificationPreferencesPatchSchema.optional(), claudeCodeImport: z.object({ enabled: z.boolean() }).strict().optional() });
+const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, engineSetup: true, settingsDefaultMode: true, hermesProfilesPinned: true, noLimitsTermsVersion: true, automaticNotice: true, imagePriceSeen: true, limitWarnings: true }).extend({ notifications: notificationPreferencesPatchSchema.optional(), claudeCodeImport: z.object({ enabled: z.boolean() }).strict().optional() });
 const isJsonObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
 const jsonObjectSchema = z.record(z.string(), z.json());
 
 export interface AppConfig {
+  limitWarnings?: LimitWarningState;
   settingsDefaultMode?: "simple" | "advanced";
   /** Pause scheduled/webhook admission; manual owner work remains available. */
   automationsPaused?: boolean;
@@ -968,6 +973,11 @@ export const ROUTING_ENV = [
 /** Drop every ambient routing switch from a child-process env (in place).
  * Runs *before* the harness applies its own routing, never after. */
 export function stripRoutingEnv(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): void {
+  // Native providers (including Bedrock) use their own mappings under these same names.
+  if (env.ANTHROPIC_BASE_URL && isFluxUrl(env.ANTHROPIC_BASE_URL)) {
+    deleteEnvNames(env, FLUX_CLAUDE_DEFAULTS, platform);
+    if (env.CLAUDE_CODE_MAX_CONTEXT_TOKENS === String(FLUX_CONTEXT_FLOOR)) delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  }
   deleteEnvNames(env, ROUTING_ENV, platform);
 }
 
@@ -1047,6 +1057,11 @@ function writeConfigPatch(patch: ConfigWritePatch, profileSubject?: string): voi
   // back after we have successfully recognized the legacy list.
   const storedProfiles = storedBrowserProfilesSchema.safeParse(disk.browserProfiles);
   if (storedProfiles.success) disk.browserProfiles = storedProfiles.data;
+  if (checkedPatch.limitWarnings !== undefined) disk.limitWarnings = checkedPatch.limitWarnings;
+  const currentLimit = isJsonObject(disk.spend) ? disk.spend.monthlyLimitUsd : undefined;
+  if (checkedPatch.spend?.monthlyLimitUsd !== undefined && (currentLimit ?? null) !== checkedPatch.spend.monthlyLimitUsd && isJsonObject(disk.limitWarnings)) {
+    disk.limitWarnings.flux = null;
+  }
   for (const key of ["modelProviders", "xai", "openaiCompat", "composio", "box", "opencodeGo", "tts", "imageGen", "telegram", "slack", "discord", "whatsapp", "webRead", "webSearch", "highlevel", "notifications", "spend", "flux", "profile", "rooms", "localVm", "features", "decider", "computer", "claudeCodeImport"] as const) {
     const section = checkedPatch[key];
     if (!section) continue;
@@ -1374,7 +1389,9 @@ export function allInstanceConfigs(cfg: AppConfig): InstanceConfigMap {
     ...CUSTOM_ONLY,
   } as const;
   const configured = cfg.engineDiscovery === "explicit" ? cfg.instances ?? {} : cfg.instances && Object.keys(cfg.instances).length ? cfg.instances : null;
-  const map: InstanceConfigMap = configured ? { ...configured } : { ...DEFAULT_FLEET };
+  // The documented Gemini opt-in extends automatic discovery. A custom fleet still owns its membership.
+  const addGemini = cfg.engineDiscovery !== "explicit" && configured?.gemini?.driver === "geminiAgent" && Object.keys(configured).length === 1;
+  const map: InstanceConfigMap = !configured || addGemini ? { ...DEFAULT_FLEET, ...configured } : { ...configured };
   // Product fleets pick up newly shipped engines. A one-off test/shadow map
   // (no claude/grok/codex) is left exactly as written.
   if (

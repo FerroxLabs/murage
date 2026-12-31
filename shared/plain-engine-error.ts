@@ -25,21 +25,23 @@ function statusOf(text: string): number | undefined {
 
 /** One plain sentence for a raw provider error, naming the bot, or undefined
  *  when the message is not a raw API response. */
-export function plainEngineError(message: string, botName: string, options: { details?: boolean } = {}): string | undefined {
+export function plainEngineError(message: string, botName: string, options: { details?: boolean; pictureError?: string } = {}): string | undefined {
   const text = message.slice(0, 4096);
   if (!text.trim() || !RAW_API.test(text)) return undefined;
   const status = statusOf(text);
-  if (/context[_ ]length|too long|maximum context|too many tokens|prompt is too long/i.test(text) || status === 413) {
+  const imageRequest = status === undefined || status === 400 || status === 415 || status === 422;
+  const pictureIssue = (imageRequest || status === 413 || status === 500)
+    && /\bimages?[ _-]+(?:file[ _-]+)?(?:formats?|sizes?|types?|dimensions?|(?:is |are )?too (?:large|big)|exceeds?)\b|\bthis image is not supported\b/i.test(text);
+  if (/context[_ ]length|too long|maximum context|too many tokens|prompt is too long/i.test(text) || (status === 413 && !pictureIssue)) {
     return `This conversation is too long for ${botName}'s model. Start a new conversation, or choose a model that handles longer conversations.`;
   }
-  const imageRequest = status === undefined || status === 400 || status === 415 || status === 422;
   // Only the provider's own "no images here" says the model cannot see; any
   // other image complaint (bad data, too large) is about the picture.
-  if (imageRequest && UNSEEING.test(text)) {
+  if (!pictureIssue && (imageRequest || status === 500) && UNSEEING.test(text)) {
     return `${botName}'s model can't read images, so it couldn't answer. Send the message again without the picture, or choose a model that reads images.`;
   }
-  if (imageRequest && /\bimage|image_url/i.test(text)) {
-    return `${botName}'s AI service couldn't use the picture. Send it again, or send the message without it.`;
+  if (pictureIssue || (imageRequest && /\bimage|image_url/i.test(text))) {
+    return options.pictureError ?? `${botName}'s AI service couldn't use the picture. Send it again, or send the message without it.`;
   }
   if (status === 404 || /model[^.]{0,80}(?:does not exist|not found)/i.test(text)) {
     return `${botName}'s model isn't available from its AI service. Choose another model for ${botName}.`;

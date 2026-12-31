@@ -17,12 +17,15 @@ import { hydrateDisclosedMemoryRecord, hydrateMemoryRecord } from "./bundle.ts";
 import { ownerDirectChat, readerWithheldMessage } from "./disclosures.ts";
 import { frozenMemoryWriteOrigin } from "./own-write-context.ts";
 import { turnReadOutsideContent } from "../email/external-marks.ts";
-import { forgetMemory } from "./forget.ts";
-import { reportForget, forgetIdsWithNotebook, forgetOne, forgetPhraseStopped } from "./forget-one.ts";
+import { forgetMemory, memoryDeletionStatus } from "./forget.ts";
+import { revocationWorkPending } from "./memory-revocation.ts";
+import { keepRecordTurns, reportForget, forgetIdsWithNotebook, forgetOne, forgetPhraseStopped } from "./forget-one.ts";
 import { ownerMemoryTicket } from "./authority.ts";
-import { forgetNotebookLines } from "../workspace.ts";
-import { forgottenLineKey, forgottenLineKeys } from "./line-keys.ts";
-import { botLinesCleaned, heldLineKeys, holdsHeldLine, keepLineForgetRequester, owedBotLines } from "./restore.ts";
+import { randomUUID } from "node:crypto";
+import { expectedFiles, releaseTopics, toolProgress, topicProgress } from "./kept-passes.ts";
+import { forgetNotebookLines, workspacesDiskEmpty } from "../workspace.ts";
+import { forgottenLineKeys } from "./line-keys.ts";
+import { botLinesCleaned, heldLineKeys, holdsHeldLine, keepLineForgetRequester, onlyHeldLines, owedBotLines, requiredBotFiles } from "./restore.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { memoryState } from "./repository.ts";
 import { groundMemoryClaim, type TextOnlyExtractor } from "./extract.ts";
@@ -31,7 +34,7 @@ import { learningWriteDecision,learningEvidenceScopes,learningSourceBot } from "
 import { recordLearningEvent } from "./learning-ledger.ts";
 import { activateGroundedMemory, candidateReviewReason, holdMemoryCandidate, learningReviewReason, ownerLearningRefusal, pendingSaveNote } from "./automatic-learning.ts";
 import { readMemoryLearning } from "./learning-policy.ts";
-import { activateOwnerTurnProposal, markOwnerTurnSave, saveProjectCloseLesson, saveMemoryCandidate, saveGroundedMemory, assertGroundedWriteAccess, assertMemoryCaptureComplete, assertGenericMemoryTarget, savedMemoryEvidence, memoryCandidateId } from "./authority.ts";
+import { activateOwnerTurnProposal, markOwnerTurnSave, saveProjectCloseLesson, saveMemoryCandidate, saveGroundedMemory, assertGroundedWriteAccess, assertMemoryCaptureComplete, assertGenericMemoryTarget, savedMemoryEvidence, memoryCandidateId, memorySaveAlias } from "./authority.ts";
 import { MEMORY_HANDLE_PATTERN } from "../../shared/memory.ts";
 import { enqueueProcedureCorrectionReview } from "./procedure-review.ts";
 import { revokeRecordDisclosures } from "./revocation.ts";
@@ -41,8 +44,8 @@ import { fenceEmailDerivedRecords, evidenceEmailDerived } from "./email-derived.
 import { memoryReadResponse } from "./read-response.ts";
 import { resolveTimeWindow } from "../time-window.ts";
 import { markRecallRecords } from "./outside-derived.ts";
-import { memcoreOn, MEMCORE_PATHS, memcoreAgentDoor, memcorePinnedBlock, memcoreIfOpen, memcoreSessionStale, memcoreSessionCurrent, openMemcore, memcoreFile, type DoorCaller, type ChatPhraseForget, memcoreToolPhraseForget, memcoreToolPhraseStep0 } from "../memcore/door.ts";
-import type { PlaceRoster } from "../memcore/places.ts";
+import { memcoreOn, MEMCORE_PATHS, memcoreAgentDoor, readerOf, memcorePinnedBlock, memcoreIfOpen, memcoreSessionStale, memcoreSessionCurrent, openMemcore, memcoreFile, type DoorCaller, type ChatPhraseForget, memcoreToolPhraseForget, memcoreToolPhraseStep0 } from "../memcore/door.ts";
+import { places, type PlaceRoster } from "../memcore/places.ts";
 import { chatWindowsSweepAtStart, setChatWindowHost } from "../memcore/chat-windows.ts";
 import { chatWindowBotsIn, chatWindowPlaceIn } from "../memcore/chat-place.ts";
 import { noteForgottenPhrases } from "./forgotten-phrases.ts";
@@ -53,6 +56,7 @@ import { threadHumanPrincipal } from "../human-principals.ts";
 import { DATA_DIR } from "../config.ts";
 import { decideStartMode, isReadOnly } from "../read-only-start.ts";
 import { executionStore } from "../execution-audience.ts";
+import { cleanSetAside, setAsideRowInReach } from "./set-aside.ts";
 import { turnEmailDerived, turnOutsideRead, markTurnOutside } from "../email/external-marks.ts";
 
 /** Resolves the turn-local handles of the dispatch this capability belongs to
@@ -174,7 +178,9 @@ function memcoreMailEvidence(body:unknown,access:MemoryAccess):boolean {
  * stays there, whatever this turn's marks and whatever the cited words resolve to now. */
 function memcoreOldPathSave(body:unknown,access:MemoryAccess):boolean {
   const sentKey=body&&typeof body==="object"?(body as {idempotencyKey?:unknown}).idempotencyKey:undefined;
-  return typeof sentKey==="string"&&Boolean(database().prepare("SELECT 1 FROM memory_records WHERE id=? AND version=1").get(memoryCandidateId(access.threadId,sentKey)));
+  if(typeof sentKey!=="string")return false;
+  const db=database(),id=memoryCandidateId(access.threadId,sentKey);
+  return Boolean(memorySaveAlias(db,id)||db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version=1").get(id));
 }
 /** A save the new core takes: the owner's own typed turn, in a conversation that runs at No limits, on a turn that carries no mail,
  * citing no mailed words, under a key the old path has not already taken. */
@@ -209,6 +215,8 @@ export function untilAt(value:string|undefined,now=Date.now()):number|null{
 function stampUntil(db:ReturnType<typeof database>,id:string,at:number|null){
   if(at!==null)db.prepare("UPDATE memory_records SET valid_to=? WHERE id=? AND version=1 AND valid_to IS NULL AND state IN ('candidate','active')").run(at,id);
 }
+// The host freezes a fresh owner-line list for each generation. Keep only digests and record ids for its lifetime.
+const turnSaves=new WeakMap<readonly string[],Map<string,string>>();
 export async function memoryAgentRoute(path:string,body:unknown,access:MemoryAccess,bridge:MemorySearchBridge,handles?:MemoryHandleResolver,extractor:TextOnlyExtractor|null=null,options:{authority?:ServiceAuthority;budgetGate?:(scopeId:string)=>boolean;executingRequestId?:string;
   /** MEMSWEEP-1024 (MAIN-RULING memory G/H): this call was made by the owner's own typed turn in the owner's direct chat (index.ts
    * ownerDirectLine, same generation). Its search, get and correction target are read by the settled view (readable.ts ownerTurn), and a
@@ -277,7 +285,7 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
     if(memcoreOn()&&MEMCORE_PATHS.has(path)){
       const direct=path==="/api/internal/memory/save"&&memcoreTakesSave(access,options.ownerTurn===true,body);
       const caller:DoorCaller={...memcoreCaller(access),ownerTyped:options.ownerTurn===true,outside:memcoreOutsideTurn(access),direct,...options.ownerTurn===true?{ownerLineIds:options.ownerLineIds??[]}:{}};
-      const door=()=>memcoreAgentDoor(path,body,caller,memcoreRoster(),openMemcore(DATA_DIR),memcoreChats());
+      const door=(notebook?:()=>void)=>memcoreAgentDoor(path,body,caller,memcoreRoster(),openMemcore(DATA_DIR),memcoreChats(),notebook);
       // a phrase sweeps this bot's chats: the owner's own turn has the bot's turns stopped (confirmed) first, the asking one too, as a words
       // forget does (r38, Astra :13551 door.ts phrase path); any other caller is refused by the door, and a refusal stops nothing
       if(path==="/api/internal/memory/forget"&&options.ownerTurn===true&&ownerDirectChat(access.threadId,access)&&memcoreToolPhraseForget(body))
@@ -288,7 +296,7 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // try as before, and the answer after a pass is awaited in it
       const byId=body&&typeof body==="object"&&!Array.isArray(body)&&(body as {phrase?:unknown}).phrase===undefined&&[(body as {noteIds?:unknown}).noteIds,(body as {recordIds?:unknown}).recordIds].some(list=>Array.isArray(list)&&list.length>0);
       if(path==="/api/internal/memory/forget"&&byId&&options.ownerTurn===true&&ownerDirectChat(access.threadId,access))
-        return reportForget(await forgetIdsWithNotebook(door,openMemcore(DATA_DIR).database,body as {noteIds?:string[];recordIds?:string[]},access.botId));
+        return reportForget(await forgetIdsWithNotebook(door,openMemcore(DATA_DIR).database,body as {noteIds?:string[];recordIds?:string[]},{bot:access.botId,places:places(readerOf(caller),memcoreRoster())}));
       const answer=door();
       if(path!=="/api/internal/memory/search")return path==="/api/internal/memory/forget"?reportForget(answer):answer;
       // A note saved on a turn that read outside content marks the turn that reads it back, as a recalled outside-derived record does.
@@ -349,13 +357,23 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // A close turn saves only through the lesson path, which refuses once its authority is gone
       // (a Reopen while the body was read); it never falls back to an ordinary grounded save.
       const closing=executing && (isProjectCloseLesson(database(),executing) || isCloseTurnRequest(database(),executing));
+      const lines=!closing&&options.ownerTurn&&options.authority&&ownerDirectChat(access.threadId,access)
+        &&executionStore()?.projectBotForTask(access.botId,access.threadId)?.fullAccess
+        ? options.ownerLineIds : undefined;
+      const saves=lines ? turnSaves.get(lines)??new Map<string,string>() : undefined;
+      const digest=memoryCandidateId(access.generation,JSON.stringify([input.text,validTo])),repeatId=saves?.get(digest);
       const candidateId=closing
         ? saveProjectCloseLesson(input.text,input.evidence,input.idempotencyKey,access,executing!.id,validTo)
-        : await saveGroundedMemory(input.text,input.evidence,input.idempotencyKey,access,input.claimType,extractor,input.ownerInvitation,{budgetGate:options.budgetGate,authority:options.authority,validTo});
+        : await saveGroundedMemory(input.text,input.evidence,input.idempotencyKey,access,input.claimType,extractor,input.ownerInvitation,{budgetGate:options.budgetGate,authority:options.authority,validTo,repeatId});
       // both writers put the until in the same insert as the record (authority.ts saveCandidate): a crash never leaves it without its end
       const state=String(database().prepare("SELECT state FROM memory_records WHERE id=? AND version=1").get(candidateId)!.state);
       // q1024-memtruth (ASTRA-MEMCLAIMS row 2): `remembered` is true only after the active write (the tool tells the bot to say remembered
       // only then). A held save says so, and why, so the bot does not search for it and conclude it was lost.
+      if(state==="active"&&lines&&saves){
+        if(candidateId===repeatId)return {candidateId,state,remembered:true,pendingReview:false,note:"already saved"};
+        saves.set(digest,candidateId);
+        turnSaves.set(lines,saves);
+      }
       if(state!=="candidate")return {candidateId,state,remembered:state==="active",pendingReview:false};
       return {candidateId,state,remembered:false,pendingReview:true,note:pendingSaveNote(candidateReviewReason(database(),candidateId,1)??learningReviewReason("needs-owner-approval"))};
     }
@@ -368,8 +386,18 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // the owner + outside gate ran above, before the core dispatch; words went to forgetOne
       const parsed=reference.parse(body);
       const target="handle" in parsed?resolve(parsed.handle):{id:parsed.id,version:parsed.version};
-      const named="handle" in parsed?{handle:parsed.handle}:{},done={forgotten:true,record:target,...named,note:"This forgot one saved memory, now. Do not repeat what it said. Tell the owner they can choose Forget in Settings > Memory."};
       const db=database();
+      const report=(cleanup:boolean,already=false,failed?:string,copies=false)=>{
+        // As in the core door, this turn's engine session still has the words after the record is excluded.
+        const pending=["engine-sessions"];
+        if(cleanup)pending.push("derived-cleanup");
+        if(copies)pending.push("set-aside-copy");
+        const notebook=failed!==undefined||owedBotLines(db).has(access.botId);
+        if(notebook)pending.push("notebook");
+        const note=already?"This saved record was already removed. If an earlier forget said your notebook could not be cleaned, its words may still be in your notebook.":"This saved record was removed.";
+        return reportForget({record:target,..."handle" in parsed?{handle:parsed.handle}:{},forgotten:false,finished:false,stored:!notebook,done:false,pending,
+          ...notebook?{notebookCleaned:false}:{},note:`Not finished. ${note} ${failed!==undefined?notebookNotCleaned(failed)+" ":""}${copies?"An older set-aside record that also holds something else still mentions it and was kept. ":""}It is not fully forgotten yet. Do not repeat what it said. Tell the owner they can choose Forget in Settings > Memory.`});
+      };
       const scope=db.prepare("SELECT r.scope_id AS scope_id,r.kind AS kind,s.kind AS scopeKind,s.owner_key AS ownerKey FROM memory_records r JOIN memory_scopes s ON s.id=r.scope_id WHERE r.id=? AND r.version=?").get(target.id,target.version);
       // one item: never a checkpoint or source record, which hold many lines in one row (the rule bring-in.ts applies to a bot's own call)
       if(scope&&["source","checkpoint"].includes(String(scope.kind)))throw Object.assign(new Error("MEMORY_FORGET_ONE_ITEM: that line holds several memories, so nothing was forgotten. Tell the owner they can choose Forget in Settings > Memory."),{status:409});
@@ -383,7 +411,7 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // moved deletion epoch would answer it 500). Its text is blanked, so a notebook a crash or failed write left holding it cannot be
       // cleaned from here: the answer says so plainly and names the call that cleans it (MAIN-RULING 2026-12-01T07:03:42Z, nothing hidden)
       if(scope&&db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS NULL AND reason='owner-forget' LIMIT 1").get(target.id)){
-        return reportForget({...done,note:"This memory was already forgotten. If an earlier forget said your notebook could not be cleaned, its words may still be in your notebook. Do not repeat what it said."});
+        return report(revocationWorkPending(db)||memoryDeletionStatus().pending>0,true);
       }
       // the reader's own rule, as memory_get applies it: only a memory this turn may see is a target
       const withheld=readerWithheldMessage(access);
@@ -393,24 +421,27 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // before the Forget blanks them (the sentence as Settings Forget matches it, and the memory's whole text as words, so a short one like
       // a name goes too). MAIN-RULING 2026-12-01T07:03:42Z: the store commits FIRST, then the notebook is rewritten (each file re-read right
       // before its write, so a newer bot edit stays); no undo. A notebook that could not be cleaned is said plainly in the answer.
-      const said=db.prepare("SELECT text FROM memory_records WHERE id=? AND version=? AND text!=''").get(target.id,target.version);
-      // MAIN-RULING :33090 (1): kept with this bot as its requester, so a restore of an older backup takes the lines out of this bot's notebook only
-      // (restore.ts mergeDestinationMemoryDeletions).
-      // FORGETTOOLKILL: in the Forget's own commit, with the mark that this bot's notebook is not cleaned yet, so a crash or a failed write after it is
-      // finished by the next start (settings.ts finishNotebookForgetsAtStart). The words are gone by then: heldLineKeys finds the longer lines that hold them.
-      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id},false,said?tx=>keepLineForgetRequester(tx,[...forgottenLineKeys(String(said.text)),...heldLineKeys(String(said.text))],access.botId,true):undefined);
-      if(!said)return reportForget(done);
-      const sentence=forgetNotebookLines([access.botId],[String(said.text)]),word=forgetNotebookLines([access.botId],[String(said.text)],{contains:true,minChars:1});
-      // MAIN-RULING n4:21287 (2): each of its lines also goes as a line, a heading or a fence of the same words included (line-keys.ts, the
-      // key a Forget leaves the notebook copies by), however short (a two-line memory "Gate 77" / "Backup 42" takes "# Gate 77"; ASTRA r20 pass 2)
-      // (every line this bot still owes, so an earlier forget whose write failed is finished here too)
-      const keys=owedBotLines(db).get(access.botId)??new Set<string>(),line=forgetNotebookLines([access.botId],[],{match:holdsHeldLine(keys)});
-      // and each longer line the sentence or the words pass took, so a restore in 1.0.26 takes it out of this bot's notebook too (OPUS r6 High 1);
-      // this version's restore finds it by heldLineKeys, saved above
-      keepLineForgetRequester(db,[...sentence.lines,...word.lines].flatMap(text=>forgottenLineKey(text)??[]),access.botId,false,true);
-      const failed=sentence.failed??word.failed??line.failed;
-      if(failed===undefined)transaction(tx=>botLinesCleaned(tx,access.botId,keys));
-      return reportForget(failed===undefined?done:{...done,notebookCleaned:false,note:`${notebookNotCleaned(failed)} ${done.note}`});
+      // Save every version and the files we must see before this bot can acknowledge the pass.
+      const said=db.prepare("SELECT text FROM memory_records WHERE id=? AND text!=''").all(target.id).map(row=>String(row.text));
+      const requested=said.flatMap(text=>[...forgottenLineKeys(text),...heldLineKeys(text)]);
+      const {derivedCleanup}=forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id},false,tx=>{
+        if(!requested.length)return;
+        const scope="tool-"+randomUUID(), files=expectedFiles(tx,access.botId);
+        topicProgress(tx,access.botId,[scope],files);
+        keepLineForgetRequester(tx,[...requested,"file:"+scope,...files.filter(file=>!file.startsWith("topic:")).map(file=>"file:"+file)],access.botId,true);
+        keepRecordTurns(tx,[access.botId],requested,scope);
+      });
+      const keys=owedBotLines(db,true).get(access.botId)??new Set<string>();
+      const line=forgetNotebookLines([access.botId],[],{match:holdsHeldLine(keys),...toolProgress(db,access.botId,requiredBotFiles(keys))});
+      keepLineForgetRequester(db,line.lines.flatMap(forgottenLineKeys),access.botId,false,true);
+      const failed=line.failed??(!line.complete||workspacesDiskEmpty()?"ENOENT":undefined);
+      if(failed===undefined)transaction(tx=>{botLinesCleaned(tx,access.botId,keys);releaseTopics(tx,access.botId);});
+      // A set-aside record with another fact beside the words is not this Forget's to remove: it stays, and the answer says so.
+      const holds=holdsHeldLine(new Set(requested)),whole=onlyHeldLines(new Set(requested)),threads=new Set(executionStore()?.threadIdsForBot(access.botId));
+      let copies=true; // not readable: said as left
+      try{copies=requested.length>0&&cleanSetAside([],{keep:()=>true,words:()=>true,inReach:(table,row)=>table==="memory_records"&&typeof row.text==="string"&&
+        setAsideRowInReach(db,row,access.botId,threads)&&!whole(table,row)&&row.text.split("\n").some(line=>holds(line))})>0;}catch(error){console.warn("[memory] the set-aside records could not be read after a Forget",error instanceof Error?error.message:String(error));}
+      return report(derivedCleanup==="pending",false,failed,copies);
     }
     if(path==="/api/internal/memory/propose-correction"){
       const parsed=correction.parse(body),validTo=untilAt(parsed.until),input={...parsed,evidence:resolveQuotedEvidence(database(),parsed.evidence,access)};
@@ -419,6 +450,7 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // against another one. Judge that durable binding before spending a
       // hydration allowance on the replacement target.
       const priorId=memoryCandidateId(access.threadId,input.idempotencyKey), prior=database().prepare("SELECT scope_id FROM memory_records WHERE id=? AND version=1").get(priorId);
+      if(memorySaveAlias(database(),priorId))throw Object.assign(new Error("MEMORY_IDEMPOTENCY_CONFLICT"),{status:409});
       if(prior){
         assertMemoryAccess(access,String(prior.scope_id));
         if(database().prepare("SELECT 1 FROM memory_derivations WHERE child_id=? AND child_version=1 AND (parent_id<>? OR parent_version<>?) LIMIT 1").get(priorId,target.id,target.version))throw new Error("MEMORY_IDEMPOTENCY_CONFLICT");

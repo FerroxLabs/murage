@@ -52,7 +52,7 @@ const CRASH = "Murage hit an error and stopped drawing";
 const engine = (driverKind: string, displayName: string, patch: Record<string, unknown> = {}) => ({
   instanceId: `fixture-${driverKind}`, driverKind, displayName, enabled: true,
   // What a key-less engine reports (server/drivers/openai-chat.ts: unavailable, no models of its own).
-  snapshot: { state: "unavailable", reason: "No API key yet. Add one in App Settings → Models." },
+  snapshot: { state: "unavailable", reason: "No API key yet. Add one in Settings → API keys." },
   models: { default: "", options: [] }, ...patch,
 });
 const compat = (patch: Record<string, unknown> = {}) => engine("openai-compat", "OpenAI-compatible", { install: { docsUrl: "https://router.invalid/keys" }, ...patch });
@@ -102,7 +102,7 @@ describe("#17 the No Engines wall and an OpenAI-compatible engine on a Models ke
     const text = await wall([compat(), cli()], [{ ...keyConnection, enabled: false }, { ...keyConnection, id: "fixture-claude-only", preset: "anthropic", protocol: "anthropic" }]);
     expect(text).not.toContain(CRASH);
     expect(text).toContain(WALL);
-    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Models.");
+    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Settings → API keys.");
   });
 
   it("the engine is switched off: a Models key does not lift the wall", async () => {

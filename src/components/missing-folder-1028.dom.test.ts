@@ -116,7 +116,7 @@ it.each(["direct", "delegate", "ask", "room"])("missing folder on %s reaches the
     await setLocale("en");
     const english = view(source, failed, group);
     await settle();
-    expect.soft(document.body.textContent).not.toContain("Models & engines");
+    expect.soft(document.body.textContent).not.toMatch(/Models & engines|Open Settings/);
     await act(async () => button("Choose folder")?.click());
     expect.soft(fixture.dispatch.mock.calls.map(([a]) => a)).toContainEqual({ type: "toggleSettings", open: true, botId: target.id,
       intent: { section: "access", anchor: "bot-setting-folder" } });
@@ -197,6 +197,6 @@ it.each([true, false])("only the owner's computer gets the exact destination pin
   expect.soft(document.body.textContent).toContain("Sable can't find its folder");
   expect.soft(document.body.textContent?.includes("/old-work")).toBe(computer);
   expect.soft(Boolean(button("Choose folder"))).toBe(computer);
-  expect(document.body.textContent).not.toMatch(/different|unrelated|Models & engines/);
+  expect(document.body.textContent).not.toMatch(/different|unrelated|Models & engines|Open Settings/);
   expect(button("Send again")).toBeUndefined();
 });

@@ -266,7 +266,7 @@ it("requires explicit ambiguous-content review and refuses oversized SOUL withou
   await importBotPackageArchive({ ...warning.options, acknowledgeWarnings: true, atomicCommit });
   expect(atomicCommit).toHaveBeenCalledTimes(1);
   // Plain words: a long unbroken run of one letter now earns a look from the import guard first.
-  const oversized = await fixture("Plain words for the bot. ".repeat(161));
+  const oversized = await fixture("Plain words for the bot. ".repeat(320) + ".");
   atomicCommit.mockClear();
   await expect(importBotPackageArchive({ ...oversized.options, atomicCommit })).rejects.toMatchObject({ code: "SOUL_INSTRUCTIONS_EXCEED_PROFILE_LIMIT" });
   expect(atomicCommit).not.toHaveBeenCalled();
@@ -337,4 +337,45 @@ it("legacy routine-level context inherits No limits without a duplicate stored o
     { routineLevel: true, noLimitsOrigin: "guest" as const },
     { routineLevel: true, noLimitsOrigin: "unproven" as const },
   ]) expect(autoVerdict(actor, "Bash", "echo routine", context).approve).toBeNull();
+});
+
+it("a ready-made bundle uses defaults on its fresh fallback bot with no access to the existing Chief", async () => {
+  const f = await fixture();
+  Object.assign(f.manifest.definition.package.routines[0]!, {
+    for: "chief", carryLastReport: true, prompt: "Review {{topic}}",
+    ask: [{ key: "topic", question: "Topic?", default: "Notes" }],
+  });
+  const contents = { manifest: f.manifest, payloads: new Map([...f.payloads].map(([path, text]) => [path, Buffer.from(text)])) };
+  const review = previewBotPackageContents(contents, { selection: f.options.selection });
+  await expect(review).resolves.toMatchObject({ summary: { routines: 1 } });
+  const preview = await review;
+  const imported = await importBotPackageContents({ ...f.options, contents,
+    expectedArchiveSha256: preview.archiveSha256, expectedReviewHash: preview.reviewHash, atomicCommit: () => {} });
+  expect(imported.routines[0]).toMatchObject({
+    botId: imported.bots[0]!.id, enabled: false, carryLastReport: true, permissionMode: "ask", prompt: expect.stringContaining('"Notes"'),
+  });
+  expect(imported.routines[0]!.botId).not.toBe(f.options.existingBots[0]!.id);
+});
+
+it("a carry-only ready-made bundle still runs under the draft ceiling", async () => {
+  const f = await fixture();
+  Object.assign(f.manifest.definition.package.routines[0]!, { carryLastReport: true });
+  const contents = { manifest: f.manifest, payloads: new Map([...f.payloads].map(([path, text]) => [path, Buffer.from(text)])) };
+  const preview = await previewBotPackageContents(contents, { selection: f.options.selection });
+  const imported = await importBotPackageContents({ ...f.options, contents,
+    expectedArchiveSha256: preview.archiveSha256, expectedReviewHash: preview.reviewHash, atomicCommit: () => {} });
+  expect(imported.routines[0]).toMatchObject({ enabled: false, carryLastReport: true, readyMade: "package", permissionMode: "ask" });
+});
+
+it.each([6913, 8000])("imports a %i-character SOUL intact into both profile and workspace", async size => {
+  const instructions = "Read each source. ".repeat(500).slice(0, size - 1) + ".";
+  const f = await fixture(instructions);
+  const commit = vi.fn(({ prepared, stagingDirectory }: BotPackageAtomicCommitInput) => {
+    const bot = prepared.bots[0]!;
+    expect(bot.description).toBe(instructions);
+    expect(readFileSync(join(stagingDirectory, "workspaces", bot.id, "SOUL.md"), "utf8")).toBe(instructions);
+  });
+  const result = await importBotPackageArchive({ ...f.options, atomicCommit: commit }).then(() => "installed", error => error.code);
+  expect(result).toBe("installed");
+  expect(commit).toHaveBeenCalledOnce();
 });

@@ -11,9 +11,11 @@ import { tw } from "@/lib/tools-page-words";
 import type { SettingsPageProps } from "@/lib/settings-page-contract";
 import { fromAnswer } from "@/state/answer-tag";
 import { api, useStore, type BotAnnouncement, type ConfigStatus } from "@/state/store";
+import SearchImagesDictationPage from "./SearchImagesDictationPage";
 import { SearchSettings } from "../../SearchSettings";
 import { Card, Switch } from "../../SettingsPrimitives";
 import { BOX_FRAME, BoxBody, BoxHead } from "../../ui/BoxShell";
+import { deviceGate } from "./page-kit";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
@@ -73,7 +75,7 @@ function ReaderList() {
   );
 }
 
-export default function ToolsPage(_props: SettingsPageProps) {
+function ToolsContent(props: SettingsPageProps) {
   const { state, dispatch } = useStore();
   const [open, setOpen] = useState<ToolRow | null>(null);
   const [error, setError] = useState("");
@@ -107,6 +109,7 @@ export default function ToolsPage(_props: SettingsPageProps) {
   );
   return (
     <div data-tools-page className="flex flex-col gap-3">
+      <SearchImagesDictationPage {...props} />
       <p role="status" className="text-[13px] text-ink-secondary">{tw("settings.tools.summary", { on, known: known.length })}</p>
       {error ? <p role="alert" className="text-[12.5px] text-danger">{error}</p> : null}
       {ask ? (
@@ -139,4 +142,8 @@ export default function ToolsPage(_props: SettingsPageProps) {
       {open ? <Sheet title={tw(`settings.tools.row.${open.id}.title`)} onClose={() => setOpen(null)}>{sheetBody(open)}</Sheet> : null}
     </div>
   );
+}
+
+export default function ToolsPage(props: SettingsPageProps) {
+  return deviceGate(props.desktop, "search-settings-heading", () => <ToolsContent {...props} />);
 }

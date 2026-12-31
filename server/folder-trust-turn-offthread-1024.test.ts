@@ -52,7 +52,7 @@ beforeAll(async () => {
   saved.remember(key('race-folder'), 'trust', 'picker'); saved.remember(key('race-other'), 'trust', 'picker');
   saved.remember(key('slow-room'), 'trust', 'picker');
   saved.remember(key('slow-worktree'), 'trust', 'picker'); saved.remember(key('main-repo'), 'trust', 'picker');
-  const engine = { driver: 'fuigoAgent', environment: { FAKE_ACP_VERSION: '1.0.62', FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: '2', FAKE_ACP_MCP_READY: '1', FAKE_ACP_TRUST_LOG: key('wire.jsonl'), FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: `${key('decline-folder')}\n${key('race-folder')}` }, config: { cli, fullAuto: false } };
+  const engine = { driver: 'fuigoAgent', environment: { FAKE_ACP_VERSION: '1.0.62', FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: '2', FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_TRUST_LOG: key('wire.jsonl'), FAKE_ACP_TRUST_DECLINE_FILE: key('.fuigo/trusted_folders.toml'), FAKE_ACP_TRUST_DECLINE_KEY: `${key('decline-folder')}\n${key('race-folder')}` }, config: { cli, fullAuto: false } };
   writeFileSync(key('.murage/config.json'), JSON.stringify({ defaultModel: { instanceId: 'fixture', model: 'fake-acp-model' }, instances: { fixture: engine, odd: { ...engine, environment: { ...engine.environment, FAKE_ACP_TRUST_WORKSPACE: key('odd-key') } } } }));
   const port = await freePortBlock([0, 1]); base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, ...fakeEngineServerArgs(join(serverDir, 'index.ts'))], { cwd: join(serverDir, '..'), windowsHide: true,
