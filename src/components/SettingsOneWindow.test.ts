@@ -1,12 +1,14 @@
+// @vitest-environment jsdom
 // One Settings window (SETTINGS-UX-1011 S7, UX-L3B): a bot's settings are a page of the Settings window under its Bots
 // group; BotSettingsDialog is a thin opener; drafts, the unsaved-edit check and murage:open-memory still work; the bot
 // header chips open their section with the row marked; the app search carries the anchor for its hint (L4C).
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { createElement, createRef, type MutableRefObject } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import { sidebarBots } from "@/lib/settings-shell-bots";
 import { settingsPanelSource } from "../../server/testing/settings-panel-source.ts";
 
@@ -55,7 +57,7 @@ describe("one Settings window", () => {
 
   it("every way out of a bot's page asks that page first", () => {
     const modal = read("./SettingsModal.tsx");
-    expect(modal).toContain("if (bot) { leaveBotPage(operation); return; }");
+    expect(modal).toContain("if (bot || framed) { leaveBotPage(operation); return; }");
     expect(modal).toContain("registerBotPageLeave(() => botLeave.current)");
     expect(modal).toContain("const closeSettings = useCallback(() => leave(bot ? closeBot");
     expect(modal).toContain("if (bot) leave(() => dispatch({ type: \"toggleAppSettings\", open: true, section: id }))");
@@ -77,7 +79,8 @@ describe("one Settings window", () => {
 
   it("the bot page renders inside the window: sections, chips and footer, and no frame or Close of its own", () => {
     const leaveRef = createRef<Leave | null>() as MutableRefObject<Leave | null>;
-    const html = renderToStaticMarkup(createElement(BotSettingsPane, { bot: fixture.bots[0] as never, onClose: () => {}, leaveRef }));
+    const pane = createElement(BotSettingsPane, { bot: fixture.bots[0] as never, onClose: () => {}, leaveRef });
+    const html = renderToStaticMarkup(pane);
     expect(html).toContain('data-bot-settings-pane="nova"');
     expect(html).toContain('aria-label="Bot settings sections"');
     expect(html).toContain("Most changes save immediately.");
@@ -87,8 +90,14 @@ describe("one Settings window", () => {
     expect(html).toContain("Email (Off)");
     // With nothing unsaved the page lets the window go at once.
     const operation = vi.fn();
-    leaveRef.current?.(operation);
-    expect(operation).toHaveBeenCalledOnce();
+    const restore = installDOMHarness();
+    try {
+      const view = mount(pane);
+      leaveRef.current?.(operation);
+      expect(operation).toHaveBeenCalledOnce();
+      view.unmount();
+      expect(leaveRef.current).toBeNull();
+    } finally { cleanup(); restore(); }
   });
 
   it("each header chip opens a section and a row that exist", () => {
@@ -109,7 +118,7 @@ describe("one Settings window", () => {
     expect(pane).toContain('window.confirm("Discard unsaved changes and close bot settings?")');
     expect(pane).toContain('window.addEventListener("murage:open-memory", opened)');
     expect(pane).toContain("<BotSettingsDraftContext.Provider value={updateDraft}>");
-    expect(pane).toContain("if (leaveRef) leaveRef.current = navigate;");
+    expect(pane).toContain("if (!leaveRef) return;\n    leaveRef.current = navigate;");
   });
 
   it("Escape over an editor opened above the window is that editor's, and a failed load can be tried again", () => {

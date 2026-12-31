@@ -40,6 +40,7 @@ export function cleanStep(raw: unknown): StepFacts | undefined {
   if (typeof raw.kind === "string" && KINDS.has(raw.kind)) out.kind = raw.kind as StepFacts["kind"];
   if (typeof raw.endedAt === "number" && Number.isSafeInteger(raw.endedAt) && raw.endedAt > 0) out.endedAt = raw.endedAt;
   if (typeof raw.ended === "string" && ENDS.has(raw.ended)) out.ended = raw.ended as StepEnd;
+  if (out.ended === "failed" && raw.invalidArgs === true) out.invalidArgs = true;
   return Object.keys(out).length ? out : undefined;
 }
 

@@ -55,10 +55,15 @@ it("a marker written before this check keeps the JSON shape marks valid and reco
   const { schema, shapes, marks } = marker();
   const { ["memory_records.assertion"]: _gone, ...old } = marks;
   setMarker({ schema, shapes, marks: old });
-  const db = database(), real = db.prepare.bind(db); let jsonFull = 0;
-  (db as any).prepare = (sql: string) => { if (sql.includes("json_type(") && !sql.includes("rowid>?")) jsonFull++; return real(sql); };
+  const db = database(), real = db.prepare.bind(db), shapesRead: string[] = [];
+  (db as any).prepare = (sql: string) => {
+    // Index proofs also use json_type, but only shape checks compare the column type to a bound kind.
+    if (/json_type\(\w+\)!=\?/.test(sql)) shapesRead.push(sql);
+    return real(sql);
+  };
   try { expect(assertionSelects(open)).toEqual({ full: 1, seeks: 0 }); } finally { (db as any).prepare = real; }
-  expect(jsonFull).toBe(0);
+  expect(shapesRead.length).toBeGreaterThan(0);
+  for (const sql of shapesRead) expect(sql).toContain("rowid>?");
   expect(marker().marks["memory_records.assertion"]).toBe(100);
   expect(assertionSelects(open)).toEqual({ full: 0, seeks: 1 });
 });

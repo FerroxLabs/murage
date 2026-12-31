@@ -1,7 +1,8 @@
-import { editConflict, forgotten, memoryChanged, shownDraft, startDraft, useMemoryDrafts, useMemoryRows } from "@/lib/memory-rows";
+import { useSimilarForget } from "./ForgetSimilar";
+import { editConflict, memoryRevision, forgotten, memoryChanged, shownDraft, startDraft, useMemoryDrafts, useMemoryRows } from "@/lib/memory-rows";
 import { inspectMemory, isForgotten, newestMemory } from "./memory-panel/ask-memory";
 import { t } from "@/lib/memory-words-pack";
-import { rescueNotice, rescueText, type RescueCopy } from "@/lib/memory-notes";
+import { forgetHeldHere, forgetLeft, rescueText, type RescueCopy } from "@/lib/memory-notes";
 import type { MemoryLearning, SemanticIndexStatus } from "@/lib/memory-learning";
 import { semanticPhrase } from "@/lib/memory-learning-text";
 import { ProcedureEvaluationAdmissions } from "./ProcedureEvaluationAdmissions";
@@ -10,6 +11,7 @@ import { MemoryEvolutionControls } from "./MemoryEvolutionControls";
 import type { MemoryEvolutionStatus } from "@/lib/memory-evolution-controls";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { InAdvanced, Part, Switch } from "./SettingsPrimitives";
+import { FLUX_WEB_ORIGIN } from "../../shared/flux-links";
 import { useAction } from "@/lib/use-action";
 import { ActionButton, ActionStatus } from "./ActionButton";
 import { api, useStore } from "@/state/store";
@@ -37,7 +39,7 @@ export interface MemoryStatus {
   /** From the same predicates as the capture path: a hold switches both off. Absent on an older server (no claim is then made). */
   held?: boolean; capture?: "on" | "off"; recall?: "on" | "off"; storedMode?: "off" | "capture" | "active" | "paused";
   /** DESIGN-FORGETSTART-1026 rev 1 (e): the bots an unfinished forget holds and the part that failed (server/memory/forget-one.ts forgetHeldState). */
-  forget?: { pending?: string[]; rescueCopies?: RescueCopy[]; all: boolean; running?: boolean; bots: Array<{ id: string; name: string; part: string }> };
+  forget?: { finished?: boolean; restartRequired?: boolean; pending?: string[]; rescueCopies?: RescueCopy[]; all: boolean; running?: boolean; bots: Array<{ id: string; name: string; part: string }> };
   classificationEvolution?:MemoryEvolutionStatus|null;
   procedureEvolution?:ProcedureEvolutionStatus|null;
   learning?: MemoryLearning;
@@ -57,6 +59,8 @@ export interface MemoryStatus {
   model: { state: "missing" | "unverified" | "downloading" | "ready" | "failed"; bytesDownloaded: number; totalBytes: number; revision: string; model: string; error?: string; bundled?: boolean };
   extractors: Array<{ instanceId: string; label: string; eligible: boolean; reason?: string }>;
   deletion: { pending: number; more?: boolean }; workerError: string | null;
+  /** Flux has not confirmed every delete yet (server/memory/settings.ts withFluxOpen). */
+  fluxOpen?: boolean;
   /** The past-conversations build of an install whose memory was switched on at upgrade (1.0.3): conversations read of listed, messages queued (each exact to 1,000). */
   pastChats?: { threads: number; threadsDone: number; messagesQueued: number; running: boolean } | null;
   runtime?: { running?: boolean; ready?: boolean; indexing?: boolean; error?: string | null; indexNote?: string } | null;
@@ -115,17 +119,26 @@ export function memoryModeDescription(ctx: MachineContext, status: Pick<MemorySt
 
 /** SR03/SR22 (DESIGN-FORGETSTART-1026 rev 1 section e, words as Sean approved them): an unfinished forget names the bots it holds, why, and
  *  offers Try again (the server's pass, no restart). Never shows the forgotten words (the server holds digests only). */
-export function ForgetHeldCard({ held, busy, onRetry }: { held: NonNullable<MemoryStatus["forget"]>; busy: boolean; onRetry: () => void }) {
-  const names = held.bots.map(bot => bot.name).join(", ");
-  const notebooks = held.bots.filter(bot => bot.part === "notebook");
+export function ForgetHeldCard({ held, busy, onRetry }: { held: NonNullable<MemoryStatus["forget"]>; busy: boolean; onRetry: (closeReview?: boolean) => void }) {
+  const [review, setReview] = useState(false);
+  const paused = held.bots.filter(bot => bot.part !== "editor");
+  const names = paused.map(bot => bot.name).join(", ");
+  const notebooks = paused.filter(bot => bot.part === "notebook");
   return <section role="alert" aria-label={t("memorySettings.forgetHeld.title")} className="space-y-2 rounded-lg border border-hairline/40 p-3">
     <h3 className="text-[14px] font-medium">{t("memorySettings.forgetHeld.title")}</h3>
     {held.rescueCopies && <p className="whitespace-pre-wrap break-words text-[13px]">{rescueText(held.rescueCopies)}</p>}
-    {held.bots.length > 0 && <p className="text-[13px]">{t(held.bots.length === 1 ? "memorySettings.forgetHeld.bodyOne" : "memorySettings.forgetHeld.bodyMany", { names })}</p>}
+    {held.restartRequired && <p>{t("memorySettings.forgetHeld.restart")}</p>}
+    {held.pending?.includes("notebook-review") && (review ? <div className="space-y-2">
+      <p>{t("memorySettings.forgetHeld.warning")}</p>
+      <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => setReview(false)}>{t("memoryPage.cancel")}</button>
+      <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => onRetry(true)}>{t("memorySettings.forgetHeld.close")}</button>
+    </div> : <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => setReview(true)}>{t("memorySettings.forgetHeld.review")}</button>)}
+    {held.bots.filter(bot => bot.part === "editor").map(bot => <p key={bot.id}>{bot.name} · {t("memoryReview.error.notebookNotCleaned")}</p>)}
+    {paused.length > 0 && <p className="text-[13px]">{t(paused.length === 1 ? "memorySettings.forgetHeld.bodyOne" : "memorySettings.forgetHeld.bodyMany", { names })}</p>}
     {held.pending?.includes("notebook") && <p className="text-[13px] text-ink-secondary">{t("memoryNotebook.requestFailed")}</p>}
     {notebooks.map(bot => <p key={bot.id} className="text-[13px] text-ink-secondary">{t("memorySettings.forgetHeld.reasonNotebook", { bot: bot.name })}</p>)}
-    {(notebooks.length < held.bots.length || held.pending?.includes("disk-log")) && <p className="text-[13px] text-ink-secondary">{t("memorySettings.forgetHeld.reasonOther")}</p>}
-    <button className={memoryButtonClass} disabled={busy} onClick={onRetry}>{t("memorySettings.forgetHeld.retry")}</button>
+    {(notebooks.length < paused.length || held.pending?.includes("disk-log")) && <p className="text-[13px] text-ink-secondary">{t("memorySettings.forgetHeld.reasonOther")}</p>}
+    <button className={memoryButtonClass} disabled={busy} onClick={() => onRetry()}>{t("memorySettings.forgetHeld.retry")}</button>
   </section>;
 }
 
@@ -177,6 +190,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const [drafts, write, copies] = useMemoryDrafts(botId ? `bot:${botId}` : "workspace");
   const [unavailable, setUnavailable] = useState<string>();
   const restoring = useRef<string | undefined>(undefined);
+  const similar = useSimilarForget();
   const [inspection, setInspection] = useMemoryRows<MemoryInspection | null>(null);
   // Inspect opens the details at the memory it was pressed on, moves there once, and Close goes back to that memory's button.
   const detailsRef = useRef<HTMLElement>(null);
@@ -197,7 +211,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const draft = record && openDraft && shownDraft(openDraft, record);
   // One action runs at a time. It is state, so every control disables on the press, says "Working…", and the line at the bottom
   // reports the slow case, the result, or the reason it failed with a Retry.
-  type Task = MemoryAction | { everything: boolean } | { view: MemoryView } | "refresh" | "previous" | "next" | "search" | "conflicts" | "retry";
+  type Task = MemoryAction | { everything: boolean } | { view: MemoryView } | "refresh" | "previous" | "next" | "search" | "conflicts" | "retry" | "closeReview";
   const doing = useAction(async (task: Task, success: string = ""): Promise<string> => (await execute(task, success)) ?? success, {
     idle: t("memorySettings.working"), pending: t("memorySettings.working"), success: (line: string) => line, failure: t("memorySettings.didNotWork"),
     slowHint: t("memorySettings.stillWorking"), describeError: cause => message(cause),
@@ -212,14 +226,40 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const [topic, setTopic] = useState("");
   const [preview, setPreview] = useMemoryRows<ImportPreview | null>(null);
   const [trackImports, setTrackImports] = useState(false);
-  const [fluxMemory, setFluxMemory] = useState<{ external: boolean; keyPresent: boolean; keyOff?: { reason: "final" | "consent" | "not_enabled"; text: string } | null; limitedBots?: number; forgetsWaiting?: number; spaceGone?: number; spaceBoundText?: string; threadForgottenText?: string; last?: { text: string } } | null>(null);
+  const [fluxMemory, setFluxMemory] = useState<{ external: boolean; keyPresent: boolean; account?: "on" | "off" | "unknown" | "bad_key" | "not_available"; accountRef?: string; existing?: boolean; ownerTurn?: { capture: string; inject: string }; keyOff?: { reason: "final" | "consent" | "not_enabled"; text: string } | null; limitedBots?: number; forgetsWaiting?: number; unconfirmed?: number; spaceGone?: number; spaceBoundText?: string; threadForgottenText?: string; last?: { text: string } } | null>(null);
+  /** What Flux still has to confirm: said with a key and without one. */
+  const openDeletes = fluxMemory && <>{(fluxMemory.forgetsWaiting ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-forgets-waiting">Flux has not confirmed {fluxMemory.forgetsWaiting === 1 ? "1 delete" : `${fluxMemory.forgetsWaiting} deletes`} made with a Flux key you used before, so it may still keep that content. Only that key can delete it: connect it again and Murage asks again.</p>}{(fluxMemory.unconfirmed ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-unconfirmed">Flux has not confirmed {fluxMemory.unconfirmed === 1 ? "1 delete" : `${fluxMemory.unconfirmed} deletes`} yet, so it may still keep that content. Murage keeps asking.</p>}</>;
+  const recallContinues = fluxMemory?.account === "unknown" && fluxMemory.ownerTurn?.inject === "on";
   const mounted = useRef(true);
   const waiting = useMemoryWaiting();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // "Use Flux memory": the one switch for external memory. It shows only with a Flux key, off until the owner turns it on. Its label matches
   // FLUX_MEMORY_DISCLOSURE and FLUX_MEMORY_PRIVACY_LINE (server/flux-memory-envelope.ts).
-  useEffect(() => { void api("/api/memory/flux-memory").then(next => { if (mounted.current) setFluxMemory(next as NonNullable<typeof fluxMemory>); }, () => {}); }, []);
-  const toggleFluxMemory = () => { if (!fluxMemory) return; const external = !fluxMemory.external; setFluxMemory({ ...fluxMemory, external }); void api("/api/memory/flux-memory", { method: "POST", body: JSON.stringify({ external }) }).then(next => { if (mounted.current) setFluxMemory(next as NonNullable<typeof fluxMemory>); }, () => { if (mounted.current) setFluxMemory(fluxMemory); }); };
+  const fluxRequest = useRef(0);
+  const checkFluxMemory = useCallback(() => {
+    const request = ++fluxRequest.current;
+    void api("/api/memory/flux-memory?check=1").then(next => {
+      if (mounted.current && request === fluxRequest.current) setFluxMemory(next as NonNullable<typeof fluxMemory>);
+    }, () => {
+      if (mounted.current && request === fluxRequest.current) setFluxMemory(last => last && { ...last, account: "unknown", accountRef: undefined });
+    });
+  }, []);
+  useEffect(() => {
+    checkFluxMemory();
+    window.addEventListener("focus", checkFluxMemory);
+    return () => window.removeEventListener("focus", checkFluxMemory);
+  }, [checkFluxMemory]);
+  const toggleFluxMemory = () => {
+    if (!fluxMemory) return;
+    const external = !fluxMemory.external;
+    const request = ++fluxRequest.current;
+    setFluxMemory({ ...fluxMemory, external, account: undefined, accountRef: undefined });
+    void api("/api/memory/flux-memory", { method: "POST", body: JSON.stringify({ external }) }).then(next => {
+      if (mounted.current && request === fluxRequest.current) setFluxMemory(next as NonNullable<typeof fluxMemory>);
+    }, () => {
+      if (mounted.current && request === fluxRequest.current) setFluxMemory(fluxMemory);
+    });
+  };
   const applyStatus = useCallback((next: MemoryStatus) => {
     if (!mounted.current) return;
     setStatus(next); onStatusChange?.(next);
@@ -356,12 +396,14 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const changesStatus = new Set(["bind", "project", "import-commit", "enable-and-import", "import-stop-tracking", "model-download", "rebuild-index"]);
   async function execute(task: Task, success: string): Promise<string | void> {
     if (task === "refresh") { setError(null); await Promise.all([loadStatus(fillForm), loadRecords(), restoreDraft(), ...(botId ? [] : [loadPeople()])]); return t("memorySettings.upToDate"); }
-    if (task === "retry") {
-      const next = await request({ action: "forget-retry" }) as Pick<MemoryStatus, "forget">;
-      await loadStatus();
-      const held = next.forget;
-      if (!held || held.running || held.all || held.bots.length || held.pending?.length || held.rescueCopies?.length) return;
-      return t("memoryReview.forgotten");
+    if (task === "retry" || task === "closeReview") {
+      const closeNotebookReview = task === "closeReview";
+      const next = await request({ action: "forget-retry", closeNotebookReview }) as Pick<MemoryStatus, "forget" | "fluxOpen">;
+      const current = await api("/api/memory/status") as MemoryStatus;
+      applyStatus(current);
+      if (closeNotebookReview && current.forget && !current.forget.pending?.includes("notebook-review")) return t("memorySettings.forgetHeld.closed");
+      if (next.forget?.finished !== true || current.forget?.finished !== true || forgetHeldHere(current)) return t("memorySettings.forgetHeld.title");
+      return forgetLeft(next) ?? forgetLeft(current) ?? t("memoryReview.forgotten");
     }
     if (task === "previous" || task === "next") {
       const forward = task === "next", page = pageIndex + (forward ? 1 : -1);
@@ -404,6 +446,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
         (inspection?.record.id !== task.id || inspection.record.version !== (task.version ?? task.revision))) return t("memoryPanel.waiting.unsure");
     const action: MemoryAction = task.action === "correct" && draft ? { ...task, text: draft.text, version: draft.version } : task;
     if (action.action === "correct" && (!action.text || draft?.conflict)) return t("memoryPanel.waiting.unsure");
+    const before = memoryRevision();
     let answer;
     try { answer = await request(action); }
     catch (cause) {
@@ -435,8 +478,11 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
       throw cause;
     }
     if (action.action === "forget" && typeof action.id === "string") {
-      write(action.id); forgotten(action.id);
-      return rescueNotice(answer) ?? success;
+      write(action.id);
+      const fresh = before === memoryRevision();
+      const change = forgotten(action.id);
+      if (fresh && mounted.current && record) similar.present(answer, record.text, change);
+      return forgetLeft(answer) ?? success;
     }
     if (action.action === "correct" && record) write(record.id);
     if (!mounted.current) return success;
@@ -453,7 +499,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
     await loadRecords(undefined, applied.current);
     onMutation?.();
     if (view === "review") await loadConflicts();
-    return rescueNotice(answer) ?? success;
+    return forgetLeft(answer) ?? success;
   }
   const perform = async (action: MemoryAction, success: string): Promise<void> => {
     await run(action.action === "correct" ? { action: "correct", id: action.id, version: action.version } : action, success);
@@ -529,7 +575,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
     {error && <p role="alert" className="break-words text-[13px] text-danger">{error}</p>}
     <MemoryUpgradeDetail />
     {status && <>
-      {status.forget && (status.forget.bots.length > 0 || !!status.forget.pending?.length) && <ForgetHeldCard held={status.forget} busy={acting} onRetry={() => void run("retry")} />}
+      {status.forget && forgetHeldHere(status) && <ForgetHeldCard held={status.forget} busy={acting} onRetry={close => void run(close ? "closeReview" : "retry")} />}
       {!workspacePage && <MemoryHealth status={status} />}
       {workspacePage && <InAdvanced part="memory.health"><div id="memory-storage-heading"><MemoryStorageReclaim /></div></InAdvanced>}
       <Part id="memory.overview">
@@ -575,6 +621,8 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
         </div>)}
       {(cursor || pageIndex > 0) && <nav aria-label={t("memorySettings.pagesLabel")} className="flex items-center gap-3"><button className={memoryButtonClass} disabled={pageIndex === 0} onClick={() => void run("previous")}>{t("memorySettings.previousPage")}</button><span className="text-[12px] text-ink-secondary">{t("memorySettings.page", { n: pageIndex + 1 })}</span><button className={memoryButtonClass} disabled={!cursor} onClick={() => void run("next")}>{t("memorySettings.nextPage")}</button></nav>}
       {view === "review" && <section aria-label={t("memorySettings.changes.aria")} className="space-y-2"><h3 className="text-[14px] font-medium">{t("memorySettings.changes.title")}</h3><p className="text-[12px] text-ink-secondary">{t("memorySettings.changes.note")}</p>{conflicts.map(link => <div key={link.id} className="space-y-2 rounded-lg border border-hairline/40 p-3 text-[13px]"><p>{link.selection.kind === "bot" ? t("memorySettings.botTopic", { name: state.bots.find(bot => bot.id === link.selection.botId)?.name ?? t("memorySettings.botGone"), topic: link.selection.topic ?? "MEMORY.md" }) : t("memorySettings.teamBrief", { section: link.selection.section || t("memorySettings.general") })}</p><p className="text-ink-secondary">{link.error === "MEMORY_IMPORT_REVIEW_CONFLICT" ? t("memorySettings.changes.conflict") : importSentence(link.error, t("memorySettings.changes.attention"))}</p><button className={memoryButtonClass} onClick={() => go({ action: "import-stop-tracking", id: link.id }, t("memorySettings.changes.stopped"))}>{t("memorySettings.changes.stop")}</button></div>)}{!conflicts.length && <p className="text-[12px] text-ink-secondary">{t("memorySettings.changes.none")}</p>}{conflictCursor && <button className={memoryButtonClass} onClick={() => void run("conflicts")}>{t("memorySettings.changes.next")}</button>}</section>}
+      {similar.dialog}
+      {similar.result}
 
       {compact && <div className="space-y-2 border-t border-hairline/40 pt-3 text-[13px]"><p className="text-ink-secondary">{t("memorySettings.compactNote")}</p><button type="button" className={memoryButtonClass} onClick={() => { onNavigate?.(); dispatch({ type: "toggleAppSettings", open: true, section: "memory" }); }}>{t("memorySettings.openWorkspace")}</button></div>}
       {!compact && status.retention && <p className="text-[12px] text-ink-secondary">{t("memorySettings.retention")}</p>}
@@ -632,7 +680,17 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
       {status?.pastChats?.running && <p role="status" className="flex items-center gap-2 text-[12px] text-ink-secondary" data-testid="memory-past-chats"><span aria-hidden="true" className="inline-block h-2 w-2 shrink-0 rounded-full bg-accent motion-safe:animate-pulse" />Reading past conversations: {status.pastChats.threadsDone.toLocaleString()} of {status.pastChats.threads.toLocaleString()} read, {status.pastChats.messagesQueued >= 1000 ? "1,000+" : status.pastChats.messagesQueued.toLocaleString()} messages queued. Chat works meanwhile.</p>}
       </Part>
       <Part id="memory.connection">
-      {fluxMemory?.keyPresent && <div className="rounded-lg border border-hairline/40 p-3 text-[13px]"><div className="flex items-start justify-between gap-3"><span id="memory-use-flux">Use Flux memory. Murage saves what you tell bots that have memory on to Flux memory in your Flux account, in a space for each bot, whichever engine they use. Bots with memory off, and bots set to ask you before they change anything, send nothing to Flux memory. Bots with learning paused also send nothing. Long turns are saved as excerpts. When a bot chats through Flux Router, that bot's Flux memory is then used in its chats. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. Murage's own memory keeps working either way. Switch this off any time: from your next message, nothing new is saved to Flux memory.</span><Switch aria-labelledby="memory-use-flux" checked={fluxMemory.external} onClick={toggleFluxMemory} /></div>{fluxMemory.keyOff && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-key-off">{fluxMemory.keyOff.text}</p>}{(fluxMemory.limitedBots ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-limited-bots">Flux memory is full for this Flux account (1,000 bots), so {fluxMemory.limitedBots === 1 ? "1 bot is" : `${fluxMemory.limitedBots} bots are`} not saved there. Murage's own memory keeps working.</p>}{fluxMemory.spaceBoundText && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-bound">{fluxMemory.spaceBoundText}</p>}{fluxMemory.threadForgottenText && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-thread-forgotten">{fluxMemory.threadForgottenText}</p>}{(fluxMemory.spaceGone ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-gone">Flux memory is off for {fluxMemory.spaceGone === 1 ? "1 bot" : `${fluxMemory.spaceGone} bots`} whose Flux space was deleted. Murage's own memory keeps working.</p>}{(fluxMemory.forgetsWaiting ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-forgets-waiting">Murage is still waiting to ask Flux Router to delete what it kept from {fluxMemory.forgetsWaiting === 1 ? "1 deleted conversation" : `${fluxMemory.forgetsWaiting} deleted conversations`}. That needs the Flux key they were saved with.</p>}{fluxMemory.last && <p className="mt-2 text-[12px] text-ink-secondary">Last Flux turn: {fluxMemory.last.text}</p>}</div>}
+      {fluxMemory && !fluxMemory.keyPresent && ((fluxMemory.forgetsWaiting ?? 0) > 0 || (fluxMemory.unconfirmed ?? 0) > 0) && <div className="rounded-lg border border-hairline/40 p-3 text-[13px]">{openDeletes}</div>}
+      {fluxMemory?.keyPresent && <div className="rounded-lg border border-hairline/40 p-3 text-[13px]"><div className="flex items-start justify-between gap-3"><span id="memory-use-flux">Use Flux memory. With memory on here and in your Flux account, Murage can use Flux memory even on other engines. Before the bot answers, Murage may send Flux up to 1,024 bytes of your message to look up past chats, even if the turn fails. After each eligible turn, Murage sends your message to Flux, never the bot's reply. Each bot has its own space. Long messages are shortened. Rooms, guests and bots with memory off, learning paused or Ask first on are excluded. The bot can recall your saved messages from its private chats while the original message and receipt are on this device. If a save was never confirmed, Forget can erase the whole chat from Flux and stop future saves there. When you delete a chat or bot, Murage asks Flux to delete its copy. This can take time and needs the original key. Until Flux confirms, it is listed here as open. Switching this off stops new saves and reads here. Your Flux account and local memory settings stay the same.</span><Switch aria-labelledby="memory-use-flux" checked={fluxMemory.external} onClick={toggleFluxMemory} /></div>
+        {fluxMemory.external && (fluxMemory.account === "off" || fluxMemory.account === "not_available" || (fluxMemory.existing && fluxMemory.account === "unknown" && !recallContinues)) && <p role="status" className="mt-2">
+          One more step: turn on memory in your Flux account{" "}
+          <a className="text-accent underline" target="_blank" rel="noopener noreferrer" href={`${FLUX_WEB_ORIGIN}/home/memory?from=murage${fluxMemory.accountRef ? "&ref=" + encodeURIComponent(fluxMemory.accountRef) : ""}`}>Open Flux Router</a>
+        </p>}
+        {fluxMemory.external && fluxMemory.account === "bad_key" && <p role="status" className="mt-2">{t("fluxKeyBanner.refused")}</p>}
+        {fluxMemory.external && !recallContinues && fluxMemory.existing && fluxMemory.ownerTurn?.capture === "on" && fluxMemory.account !== "on" && fluxMemory.account !== "bad_key" && <p className="mt-2">Your earlier choice still allows saving. Recall waits for your Flux account.</p>}
+        {fluxMemory.external && recallContinues && <p className="mt-2">Saving and recall stay on based on the last successful check.</p>}
+        {fluxMemory.external && fluxMemory.account === "unknown" && <p role="status" className="mt-2">Couldn't check. <button className="text-accent underline" type="button" onClick={checkFluxMemory}>Try again.</button></p>}
+        {fluxMemory.keyOff && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-key-off">{fluxMemory.keyOff.text}</p>}{(fluxMemory.limitedBots ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-limited-bots">Flux memory is full for this Flux account (1,000 bots), so {fluxMemory.limitedBots === 1 ? "1 bot is" : `${fluxMemory.limitedBots} bots are`} not saved there. Murage's own memory keeps working.</p>}{fluxMemory.spaceBoundText && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-bound">{fluxMemory.spaceBoundText}</p>}{fluxMemory.threadForgottenText && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-thread-forgotten">{fluxMemory.threadForgottenText}</p>}{(fluxMemory.spaceGone ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-gone">Flux memory is off for {fluxMemory.spaceGone === 1 ? "1 bot" : `${fluxMemory.spaceGone} bots`} whose Flux space was deleted. Murage's own memory keeps working.</p>}{openDeletes}{fluxMemory.last && <p className="mt-2 text-[12px] text-ink-secondary">Last Flux turn: {fluxMemory.last.text}</p>}</div>}
       </Part>
       <Part id="memory.how-it-learns">
       {workspacePage && <LearnAboutMe desktop={desktop} memoryActive={status.mode === "active"} request={request} />}

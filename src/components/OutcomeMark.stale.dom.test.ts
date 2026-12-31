@@ -15,7 +15,7 @@ vi.mock("@/state/store", () => ({ api }));
 import { installDOMHarness, mount, settle } from "@/testing/dom-harness";
 import { en } from "@/locales";
 import { useRoomOutcomes, useThreadOutcomes } from "@/lib/outcomes";
-import { MessageOutcome, OutcomesProvider, ProposedOutcomeCard, RoomProposedOutcome, setMarkFailure } from "./OutcomeMark";
+import { MessageOutcome, OutcomeRailButtons, OutcomesProvider, ProposedOutcomeCard, RoomProposedOutcome, setMarkFailure } from "./OutcomeMark";
 
 const CHANGED = "This changed elsewhere, so it was reloaded. Try again.";
 const SERVER = "That mark changed elsewhere. Refresh and try again.";
@@ -27,7 +27,9 @@ const row = (over: Record<string, unknown>) => ({ id: "o-1", botId: "bot-1", thr
 
 function Chat() {
   const outcomes = useThreadOutcomes("bot-1", "t-1", false);
-  return createElement(OutcomesProvider, { value: outcomes, children: [createElement(MessageOutcome, { key: "mark", messageId: "m-1" }), createElement(ProposedOutcomeCard, { key: "ask", bot: { name: "Nova" } })] });
+  return createElement(OutcomesProvider, { value: outcomes, children: [
+    createElement(OutcomeRailButtons, { key: "rating", bot: { name: "Nova" }, messageId: "m-1", message: { role: "bot", kind: "text", text: "Done" } }),
+    createElement(MessageOutcome, { key: "mark", messageId: "m-1" }), createElement(ProposedOutcomeCard, { key: "ask", bot: { name: "Nova" } })] });
 }
 
 function button(root: HTMLElement, label: string) {
@@ -116,4 +118,18 @@ it("SE33 outcomes-routes.ts:35 in a room, a question answered elsewhere keeps th
   const text = view.container.textContent ?? "";
   expect(text).not.toContain(SERVER);
   expect(text).toContain(CHANGED);
+});
+
+it.each([["Good reply", "good"], ["Bad reply", "bad"]])("%s toggles its mark off on a second press", async (label, kind) => {
+  api.mockResolvedValueOnce({ outcomes: [] }).mockResolvedValue({ outcome: row({ kind }) });
+  const { container } = mount(createElement(Chat));
+  await settle();
+  const control = container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+  expect(control.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => { control.click(); });
+  expect(control.getAttribute("aria-pressed")).toBe("true");
+  expect(JSON.parse(api.mock.calls.at(-1)![1].body)).toMatchObject({ kind, messageId: "m-1" });
+  await act(async () => { control.click(); });
+  expect(JSON.parse(api.mock.calls.at(-1)![1].body)).toMatchObject({ revoke: true });
+  expect(control.getAttribute("aria-pressed")).toBe("false");
 });

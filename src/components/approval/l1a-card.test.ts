@@ -214,7 +214,22 @@ const settled = (answered: string, requestId = "req-9") => ({
 const outcome = (message: Message) => renderToStaticMarkup(createElement(ApprovalCard, { bot: BOT, message }));
 
 describe("1.1 and 1.3: the outcome line", () => {
-  afterEach(() => { resetGrantAdded(); vi.useRealTimers(); });
+  afterEach(() => { resetGrantAdded(); vi.useRealTimers(); surface.desktop = true; surface.native = false; });
+  it.each(["desktop", "phone"])("a late start refusal keeps the task allowance and Undo on %s", device => {
+    surface.desktop = device === "desktop";
+    surface.native = !surface.desktop;
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const message = settled("allow");
+    Object.assign(message.card!, DELETE_FOLDER, { startFailed: true });
+    noteGrantAdded({ threadId: "t1", requestId: "req-9", botId: "b1", scope: "task", keys: [DELETE_FOLDER.taskAllowKey!], words: "Allow for this task" });
+    const now = outcome(message);
+    expect(now).toContain("The bot may ask again.");
+    expect(now).toContain("Nova stops asking: Allow for this task.");
+    expect(now).toMatch(/>Undo</);
+    vi.setSystemTime(108_001);
+    expect(outcome(message)).toMatch(/>Take back</);
+  });
   it("says Approved, never Sent; Denied; and who stopped waiting", () => {
     const approved = outcome(settled("allow"));
     expect(approved).toContain("Approved");

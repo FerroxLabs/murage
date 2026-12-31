@@ -1,3 +1,4 @@
+import { incompleteBackup } from "../../shared/backup-skipped.mjs";
 import { Cloud, Server, CircleCheck } from "lucide-react";
 import { backupWords } from "./backup-words";
 import { useFrameDraft } from "@/lib/settings-drafts";
@@ -84,7 +85,7 @@ export function remoteBackupStatus(value:unknown):BackupRemoteStatus{
  const upload=v.lastUpload as Record<string,unknown>|undefined;
  if(upload){if(!["not-uploaded","needs-review","verified"].includes(String(upload.state))||typeof upload.jobId!=="string"||!/^[a-f0-9]{64}$/.test(upload.jobId))throw Error("Invalid upload status");result.lastUpload={state:upload.state as "not-uploaded"|"needs-review"|"verified",jobId:upload.jobId,...(upload.lockRelease==="unconfirmed"?{lockRelease:"unconfirmed" as const}:{})};}
  const automatic=v.automaticUpload as Record<string,unknown>|undefined;
- if(automatic!==undefined){if(!automatic||typeof automatic.enabled!=="boolean"||!(automatic.enabled?["enabled","needs-review"]:["disabled"]).includes(String(automatic.state)))throw Error("Invalid automatic upload policy");result.automaticUpload={enabled:automatic.enabled,state:automatic.state as "disabled"|"enabled"|"needs-review"};}
+ if(automatic!==undefined){if(!automatic||typeof automatic.enabled!=="boolean"||!(automatic.enabled?["enabled","needs-review","waiting"]:["disabled"]).includes(String(automatic.state)))throw Error("Invalid automatic upload policy");result.automaticUpload={enabled:automatic.enabled,state:automatic.state as "disabled"|"enabled"|"needs-review"|"waiting"};}
  const retention=v.retention as Record<string,unknown>|null|undefined;
  if(retention!==undefined){
   if(!retention||!["forgetting","pruning","complete","needs-review"].includes(String(retention.state))||(retention.removed!==undefined&&(!Number.isSafeInteger(retention.removed)||Number(retention.removed)<0))||(retention.error!==undefined&&!Object.hasOwn(retentionIssues,String(retention.error)))||(retention.previewId!==undefined&&(typeof retention.previewId!=="string"||!/^[a-f0-9]{64}$/.test(retention.previewId))))throw Error("Invalid retention status");
@@ -153,8 +154,9 @@ const areaOf=(action:string):RemoteArea=>["maintenance","preview","retention","c
  * same ones the single off-site panel always made. */
 export function useBackupRemote(){
  const bridge=typeof window!=="undefined"?window.muragebox?.backupRemote as RemoteBridge|undefined:undefined;
- const [status,setStatus]=useState<BackupRemoteStatus|null>(null),[latest,setLatest]=useState<{jobId:string;bytes:number;verifiedAt:number}|null>(null);
+ const [status,setStatus]=useState<BackupRemoteStatus|null>(null),[latest,setLatest]=useState<{jobId:string;bytes:number;verifiedAt:number;warning?:string|null}|null>(null);
  const [draft,setDraft]=useState<RemoteDraft>(empty),[editing,setEditing]=useState(false),[uploadConsent,setUploadConsent]=useState(false);
+ const [sftpStart,setSftpStart]=useState(emptySftp);
  const [kind,setKind]=useState<DestinationKind>("s3"),[sftpDraft,setSftpDraft]=useState<SftpDraft>(emptySftp);
  const [trust,setTrust]=useState<{ref:string;revision:number;fingerprint:string;keyType:string}|null>(null),[removing,setRemoving]=useState(false),[copied,setCopied]=useState(false);
  const [busy,setBusy]=useState<string|null>(null),[stale,setStale]=useState(false),[error,setError]=useState<string|null>(null),[notice,setNotice]=useState<string|null>(null),[area,setArea]=useState<RemoteArea>("offsite");
@@ -168,7 +170,7 @@ export function useBackupRemote(){
   const [remote,schedule]=await Promise.all([bridge.status(),window.muragebox?.backupSchedule?.status().catch(()=>null)]);
   const next=remoteBackupStatus(remote);if(!mounted.current||version.current!==expected)return;
   setStatus(next);setStale(false);const receipt=schedule?.lastVerified;
-  setLatest(receipt&&/^[a-f0-9]{64}$/.test(receipt.jobId)&&Number.isSafeInteger(receipt.bytes)&&receipt.bytes>0&&Number.isFinite(receipt.verifiedAt)?{jobId:receipt.jobId,bytes:receipt.bytes,verifiedAt:receipt.verifiedAt}:null);
+  setLatest(receipt&&/^[a-f0-9]{64}$/.test(receipt.jobId)&&Number.isSafeInteger(receipt.bytes)&&receipt.bytes>0&&Number.isFinite(receipt.verifiedAt)?{jobId:receipt.jobId,bytes:receipt.bytes,verifiedAt:receipt.verifiedAt,warning:incompleteBackup(schedule?.lastSkipped)}:null);
   setUploadConsent(false);setPreview(null);setRemovalConsent(false);setTrust(null);setRemoving(false);
  }
  async function run(action:string,work:(api:RemoteBridge,expected:number)=>Promise<void>){
@@ -186,7 +188,7 @@ export function useBackupRemote(){
  const locked=!bridge||!status?.supported||status.pending||!!busy||stale;
  const payload=remoteBackupInput(draft),configured=status?.configured===true;
  useFrameDraft(Boolean(maintenance.accessKeyId || maintenance.secretAccessKey) || ((!configured || editing) &&
-   (kind === "s3" ? Object.keys(empty).some(key => draft[key as keyof RemoteDraft] !== empty[key as keyof RemoteDraft]) : JSON.stringify(sftpDraft) !== JSON.stringify(emptySftp))));
+   (Object.keys(empty).some(key => draft[key as keyof RemoteDraft] !== empty[key as keyof RemoteDraft]) || JSON.stringify(sftpDraft) !== JSON.stringify(sftpStart))));
  const binding=typeof status?.remoteRef==="string"&&Number.isSafeInteger(status.revision)?{ref:status.remoteRef,revision:status.revision!}:null;
  const available=catalogue&&binding&&catalogue.ref===binding.ref&&catalogue.revision===binding.revision?catalogue:null;
  const retentionPolicy=remoteRetentionPolicy(retentionDraft);
@@ -195,7 +197,7 @@ export function useBackupRemote(){
  const changeSftp=(key:keyof SftpDraft,value:string)=>{setSftpDraft(current=>({...current,[key]:value}));setUploadConsent(false);};
  const sftpPayload=remoteSftpInput(sftpDraft);
  const refreshNow=()=>void run("refresh",async(_api,expected)=>refresh(expected));
- return{downloadPhase,setDownloadPhase,kind,setKind,sftpDraft,setSftpDraft,changeSftp,sftpPayload,trust,setTrust,removing,setRemoving,copied,setCopied,bridge,status,latest,draft,setDraft,editing,setEditing,uploadConsent,setUploadConsent,busy,stale,error,notice,area,setNotice,setDownloaded,catalogue,setCatalogue,selectedBackup,setSelectedBackup,downloaded,maintenance,setMaintenance,retentionDraft,setRetentionDraft,setPreview,removalConsent,setRemovalConsent,mounted,version,refresh,run,locked,payload,configured,binding,available,retentionPolicy,currentPreview,change,refreshNow};
+ return{downloadPhase,setDownloadPhase,kind,setKind,sftpDraft,setSftpDraft,setSftpStart,changeSftp,sftpPayload,trust,setTrust,removing,setRemoving,copied,setCopied,bridge,status,latest,draft,setDraft,editing,setEditing,uploadConsent,setUploadConsent,busy,stale,error,notice,area,setNotice,setDownloaded,catalogue,setCatalogue,selectedBackup,setSelectedBackup,downloaded,maintenance,setMaintenance,retentionDraft,setRetentionDraft,setPreview,removalConsent,setRemovalConsent,mounted,version,refresh,run,locked,payload,configured,binding,available,retentionPolicy,currentPreview,change,refreshNow};
 }
 export type RemoteController=ReturnType<typeof useBackupRemote>;
 
@@ -240,7 +242,7 @@ function SftpKeySteps({r}:{r:RemoteController}){
 }
 /** Destination, password file, connection, uploads and automatic uploads. */
 export function OffsiteDetails({r,guided=false}:{r:RemoteController;guided?:boolean}){
- const {bridge,status,latest,draft,editing,setEditing,setDraft,uploadConsent,setUploadConsent,busy,run,refresh,mounted,setNotice,locked,payload,configured,binding,change,kind,setKind,sftpDraft,setSftpDraft,changeSftp,sftpPayload,trust,setTrust,removing,setRemoving}=r;
+ const {bridge,status,latest,draft,editing,setEditing,setDraft,uploadConsent,setUploadConsent,busy,run,refresh,mounted,setNotice,locked,payload,configured,binding,change,kind,setKind,sftpDraft,setSftpDraft,setSftpStart,changeSftp,sftpPayload,trust,setTrust,removing,setRemoving}=r;
  const sftp=status?.kind==="sftp";
  const connectDisabled=locked||!binding||!status?.passwordSelected||status.state==="needs-review"||status.state==="initializing";
  const testConnection=()=>void run("connect",async(api,expected)=>{
@@ -264,7 +266,8 @@ export function OffsiteDetails({r,guided=false}:{r:RemoteController;guided?:bool
  const setup=guided&&!manage;
  const toggleDestination=()=>{
   setDetails(false);setEditing(!editing);setDraft(empty);setRemoving(false);
-  setSftpDraft(sftp&&status?.sftp?{label:status.label??"Off-site copy",host:status.sftp.host,port:String(status.sftp.port),user:status.sftp.user,folder:status.sftp.folder}:emptySftp);
+  const start=sftp&&status?.sftp?{label:status.label??"Off-site copy",host:status.sftp.host,port:String(status.sftp.port),user:status.sftp.user,folder:status.sftp.folder}:emptySftp;
+  setSftpStart(start);setSftpDraft(start);
   setKind(sftp?"sftp":"s3");
  };
  const steps=[w.where,w.details,w.protection,w.test,w.turn];
@@ -350,16 +353,16 @@ export function OffsiteDetails({r,guided=false}:{r:RemoteController;guided?:bool
     </div>}
     </>}
     {(!setup||step===4||status.lastUpload?.state==="needs-review")&&<>
-    {latest?<p className="text-[13px] text-ink-secondary">{w.latest}: {new Date(latest.verifiedAt).toLocaleString()} · {latest.bytes.toLocaleString()} bytes.</p>:<p className="text-[13px] text-ink-secondary">{w.localFirst}</p>}
-    {status.lastUpload&&<p role="status" className="text-[13px] text-ink-secondary">{guided&&status.lastUpload.jobId!==latest?.jobId?w.elsewhere:w.lastResult}: {status.lastUpload.state==="verified"?w.readBack:status.lastUpload.state==="needs-review"?w.reviewUpload:w.notUploaded} {w.recordOnly}</p>}
+    {latest?<p className="text-[13px] text-ink-secondary">{latest.warning||`${w.latest}:`} {new Date(latest.verifiedAt).toLocaleString()} · {latest.bytes.toLocaleString()} bytes.</p>:<p className="text-[13px] text-ink-secondary">{w.localFirst}</p>}
+    {status.lastUpload&&<p role="status" className="text-[13px] text-ink-secondary">{guided&&status.lastUpload.jobId!==latest?.jobId?w.elsewhere:w.lastResult}: {status.lastUpload.state==="verified"?(latest?.jobId===status.lastUpload.jobId&&latest.warning||w.readBack):status.lastUpload.state==="needs-review"?(status.automaticUpload?.state==="waiting"?w.remoteUnconfirmed:w.reviewUpload):w.notUploaded} {w.recordOnly}</p>}
     {status.lastUpload?.lockRelease==="unconfirmed"&&<p className="text-[12px] text-warning">{sftp?w.serverLock:w.storageLock}</p>}
     {status.lastUpload?.state==="needs-review"&&<div className="space-y-2"><p className="text-[12px] text-ink-secondary">{w.reviewHow}</p><button className={buttonClass} type="button" disabled={locked||!binding||!latest||!bridge?.reconcileLatest} onClick={()=>void run("reconcile",async(api,expected)=>{if(!binding||!latest)return;const result=await api.reconcileLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice(result.state==="verified"?w.checkedUpload:w.uncheckedUpload);})}>{busy==="reconcile"?w.checkingUpload:w.checkUpload}</button></div>}
     <label className="flex min-h-11 items-start gap-3 py-2 text-[13px] text-ink"><input type="checkbox" checked={uploadConsent} disabled={locked||status.state!=="connected"||!latest} onChange={event=>setUploadConsent(event.target.checked)} className="mt-1 size-4 shrink-0 accent-accent focus-visible:ring-2 focus-visible:ring-accent-border"/><span>{sftp?w.consentSftp:w.consentStorage}</span></label>
-    <button className={buttonClass} type="button" disabled={locked||!binding||status.state!=="connected"||!latest||!uploadConsent} onClick={()=>void run("upload",async(api,expected)=>{if(!binding||!latest)return;const result=await api.uploadLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice((result.state==="verified"?w.uploadDone:w.uploadReview)+((result as {lockRelease?:string}).lockRelease==="unconfirmed"?" "+(sftp?w.serverLock:w.storageLock):""));})}>{busy==="upload"?w.sending:w.upload}</button>
+    <button className={buttonClass} type="button" disabled={locked||!binding||status.state!=="connected"||!latest||!uploadConsent} onClick={()=>void run("upload",async(api,expected)=>{if(!binding||!latest)return;const result=await api.uploadLatest(binding.ref,binding.revision,latest.jobId);await refresh(expected);if(mounted.current)setNotice((result.state==="verified"?w.uploadDone:w.uploadReview)+((result as {lockRelease?:string}).lockRelease==="unconfirmed"?" "+(sftp?w.serverLock:w.storageLock):""));})}>{busy==="upload"?w.sending:status.automaticUpload?.state==="waiting"||status.automaticUpload?.state==="needs-review"?w.tryNow:w.upload}</button>
     <div className="space-y-3 border-t border-hairline/40 pt-3">
      <h4 className="text-[13px] font-medium text-ink">{w.automaticTitle}</h4>
-     <p className="text-[13px] text-ink-secondary">{guided?w.auto:"When enabled, future locally verified backups are uploaded to this saved destination while Murage is open."} {w.noUpload}</p>
-     <p role="status" className="text-[13px] text-ink">{status.automaticUpload?.state==="needs-review"?w.autoPaused:status.automaticUpload?.enabled?w.autoOn:w.autoOff}</p>
+     <p className="text-[13px] text-ink-secondary">{guided?w.auto:"When enabled, future locally verified backups are uploaded to this saved destination while Murage is open."} {w.noUpload} {w.retryWait}</p>
+     <p role="status" className="text-[13px] text-ink">{status.automaticUpload?.state==="waiting"?w.remoteWaiting:status.automaticUpload?.state==="needs-review"?w.autoPaused:status.automaticUpload?.enabled?w.autoOn:w.autoOff}</p>
      {status.automaticUpload?.state==="needs-review"&&<p className="text-[13px] text-ink-secondary">{w.autoReview}</p>}
      <p className="text-[12px] text-ink-secondary">{sftp?w.autoServer:w.autoStorage}</p>
      <button className={buttonClass} type="button" disabled={locked||!binding||!bridge?.setAutomaticUpload||(!status.automaticUpload?.enabled&&(status.state!=="connected"||!status.passwordSelected))} onClick={()=>void run("automatic",async(api,expected)=>{if(!binding||!api.setAutomaticUpload)return;const enabled=!status.automaticUpload?.enabled;await api.setAutomaticUpload(binding.ref,binding.revision,enabled);await refresh(expected);if(mounted.current)setNotice(enabled?w.autoStarted:w.autoStopped);})}>{busy==="automatic"?w.autoSaving:status.automaticUpload?.enabled?w.disableUpload:w.enableUpload}</button>
@@ -385,7 +388,7 @@ export function OffsiteCleanup({r}:{r:RemoteController}){
  const sftp=status.kind==="sftp",maintenanceReady=sftp||status.maintenanceSelected;
  return <div className="space-y-3 border-t border-hairline/40 pt-3">
   <h4 className="text-[13px] font-medium text-ink">{backupWords().cleanup}</h4>
-  <p className="text-[13px] text-ink-secondary">Remove older off-site copies of this installation only after you preview them. The latest verified copy is always kept. Other installations and older untagged copies are never removed. Removing copies cannot be undone.</p>
+  <p className="text-[13px] text-ink-secondary">{backupWords().retentionHelp}</p>
   {sftp?<p className="text-[13px] text-ink-secondary">Removals use this destination's SSH key.</p>:<>
   <p role="status" className="text-[13px] text-ink">Maintenance access key: {status.maintenanceSelected?"saved":"not saved"}. Use a separate key that may delete repository data; routine uploads never use it.</p>
   <form className="space-y-3" onSubmit={event=>{event.preventDefault();if(locked||!binding||!maintenance.accessKeyId||!maintenance.secretAccessKey)return;void run("maintenance",async(api,expected)=>{

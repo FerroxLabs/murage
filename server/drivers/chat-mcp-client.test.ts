@@ -248,7 +248,8 @@ describe("openChatMcpServers", () => {
 
   it("reports every spawn synchronously, before startup resolves, even for a server that then fails", async () => {
     const order: string[] = [];
-    const pending = open({ ok: entry(), slow: entry("hang") }, { startupMs: 400, onSpawn: (server) => order.push(`spawn:${server}`) });
+    // The failing server answers with garbage, not late: "ok" starts a real program and must not be held to a short start limit.
+    const pending = open({ ok: entry(), slow: entry("badjson") }, { onSpawn: (server) => order.push(`spawn:${server}`) });
     expect(order).toEqual(["spawn:ok", "spawn:slow"]);
     const { sessions, failed } = await pending;
     order.push("resolved");
@@ -257,6 +258,24 @@ describe("openChatMcpServers", () => {
     expect(failed).toEqual(["slow"]);
     // The failed server's child was already closed: its teardown confirms.
     await expect(spawned[1]!.wait(budget)).resolves.toEqual({ closeConfirmed: true });
+  });
+
+  it("keeps a healthy server usable when its sibling times out during startup", async () => {
+    const order: string[] = [];
+    const pending = open({ ok: entry(), slow: entry("hang") }, { onSpawn: (server) => order.push(server) });
+    expect(order).toEqual(["ok", "slow"]);
+    const { sessions, failed } = await pending;
+    expect(failed).toEqual(["slow"]);
+    expect(sessions.map((session) => session.server)).toEqual(["ok"]);
+    await expect(spawned[1]!.wait(budget)).resolves.toEqual({ closeConfirmed: true });
+    await expect(sessions[0]!.callTool("ask", {}, {})).resolves.toMatchObject({ text: "client answered -32601", isError: false });
+  });
+
+  it("a server that does not answer within startupMs fails, and its child is closed", async () => {
+    await expect(open({ slow: entry("hang") }, { startupMs: 400 })).resolves.toEqual({
+      sessions: [], failed: ["slow"], why: new Map([["slow", "it did not answer"]]),
+    });
+    await expect(spawned[0]!.wait(budget)).resolves.toEqual({ closeConfirmed: true });
   });
 
   it("an abort during startup closes everything spawned and resolves with no sessions", async () => {

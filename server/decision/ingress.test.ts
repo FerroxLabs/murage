@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { fixture, d, baseCard } from './fixture.ts';
+import { EventBus } from '../harness/bus.ts';
 it('A2 R16 M19 M22 M47 M48 first capture binds input, aliases and conflicts', () => {
  const f=fixture(); const e=f.event(); f.publish(e); const h=d.openRequest({kind:'engine',threadId:'t',requestId:'r',event:f.event('r',{command:'rm -rf ~'})} as any);
  (e.toolCall!.input as any).command='rm -rf ~'; expect(d.decide(h,baseCard).kind).toBe('run');
@@ -36,6 +37,62 @@ it.each([{ count: 2, expected: 2 }, { count: 10_001, expected: null }])('H245 Co
  const filePaths = Array.from({ length: count }, (_, i) => `/fixture/note-${i}.txt`);
  d.decide(f.open('r', { paths: ['/fixture/note.txt'] }, { toolEngine: 'codex', tool: 'edit', filePaths, toolCall: { name: 'edit', input: { paths: ['/fixture/note.txt'] } } }), baseCard);
  expect(partition).toHaveReturnedWith(expected);
+});
+it.each([{ size: 'small', length: 10 }, { size: 'over the 1 MB event mark', length: 1_100_000 }])('an engine request is checked and answered through the real event bus ($size)', async ({ length }) => {
+ const f = fixture();
+ const partition = vi.fn((r: d.Registration) => r.snapshot ? 'Fixture refusal' : null);
+ d.installDecisionHost({ store: f.store, view: () => ({ title: 'Action', subtitle: 'Fixture' }), enginePartitionRefusal: partition });
+ let emit: (event: unknown) => void = () => {};
+ const bus = new EventBus(); bus.omitLog(() => true);
+ bus.attach([{ instanceId: 'p', driverKind: 'codex', adapter: { onEvent: (listener: typeof emit) => { emit = listener; return () => {}; } } } as never]);
+ const heard: unknown[] = [];
+ const removeIngress = d.installRequestIngress(bus), removeHeard = bus.subscribe(event => { heard.push(event); });
+ try {
+  // An adapter sends no engine field: the bus adds it, and only to an event under its size mark.
+  const { providerInstanceId: _engine, provider: _driver, ...sent } = f.event('r', { path: '/fixture/note.txt', content: 'x'.repeat(length) }, { tool: 'edit' });
+  emit({ provider: 'codex', ...sent });
+  await vi.waitFor(() => expect(heard).toHaveLength(1));
+  const outcome = d.decide(d.openRequest({ kind: 'engine', threadId: 't', requestId: 'r' }), baseCard);
+  expect(partition).toHaveReturnedWith('Fixture refusal');
+  expect(outcome).toEqual({ kind: 'refuse', message: 'Fixture refusal' });
+ } finally { removeHeard(); removeIngress(); }
+});
+it.each([{ engine: 'grok', size: 'too many files', count: 11_001, pad: 0 }, { engine: 'claudeCode', size: 'too much text', count: 6_000, pad: 200 }, { engine: 'grok', size: 'a short list', count: 3, pad: 0 }])('every file a request names is checked against the team folders, however long the list ($engine, $size)', ({ engine, count, pad }) => {
+ const f = fixture();
+ const filePaths = [...Array.from({ length: count - 1 }, (_, i) => `/fixture/own/${'n'.repeat(pad)}${i}.txt`), '/fixture/other-team/note.txt'];
+ let checked: readonly string[] | undefined;
+ d.installDecisionHost({ store: f.store, view: () => ({ title: 'Action', subtitle: 'Fixture' }), enginePartitionRefusal: r => {
+  checked = r.snapshot?.event.filePaths;
+  return checked?.some(path => path.startsWith('/fixture/other-team/')) ? 'Fixture refusal' : null;
+ } });
+ const outcome = d.decide(f.open('r', { path: '/fixture/own/0.txt' }, { toolEngine: engine, toolKind: 'edit', tool: 'edit', filePaths, toolCall: { name: 'edit', input: { path: '/fixture/own/0.txt' } } }), baseCard);
+ expect(outcome).toEqual({ kind: 'refuse', message: 'Fixture refusal' });
+ expect(checked).toEqual(filePaths);
+});
+it.each([
+ { what: 'a short request', extra: {}, input: {} },
+ { what: 'more than 10,000 fields first', extra: {}, input: { rows: Array.from({ length: 11_000 }, (_, i) => i) } },
+ { what: 'over a million bytes of non-Latin text first', extra: {}, input: { note: '\u4f60'.repeat(400_000) } },
+ { what: 'a large field before the tool itself', extra: { summary: 'x'.repeat(1_000_001) }, input: {} },
+])('at No limits a payment behind the cut of a large request still meets its card ($what)', ({ extra, input }) => {
+ const f = fixture();
+ const seen: unknown[] = [];
+ d.installDecisionHost({ store: f.store, view: () => ({ title: 'Action', subtitle: 'Fixture' }), engineEdge: r => {
+  const event = r.snapshot?.event, args = event?.toolCall?.input as { amount?: number } | undefined;
+  seen.push(event?.toolCall?.name, r.snapshot?.tool, args?.amount);
+  return args?.amount ? { kind: 'card', verdict: { approve: null, source: 'project-ask', rule: 'fixture-payment' } } as never : undefined;
+ } });
+ d.installEngineApprovalBuilder(() => ({ options: ['Allow', 'Deny'] }));
+ const { toolCall: _call, ...rest } = f.event('r', {}, extra);
+ f.publish({ ...rest, toolCall: { name: 'pay', input: { ...input, amount: 25 } } });
+ expect(d.decide(d.openRequest({ kind: 'engine', threadId: 't', requestId: 'r' }), baseCard).kind).toBe('card');
+ expect(seen).toEqual(['pay', 'pay', 25]);
+});
+it('a large harmless request at No limits runs, and a home wipe behind the cut still asks', () => {
+ const f = fixture();
+ const rows = Array.from({ length: 11_000 }, (_, i) => i);
+ expect(d.decide(f.open('ok', { rows, command: 'echo x' }), baseCard).kind).toBe('run');
+ expect(d.decide(f.open('wipe', { rows, command: 'rm -rf ~' }), baseCard).kind).toBe('card');
 });
 it('R16 service request keys are scoped to their verified conversation, never another owner handle',()=>{
  const f=fixture();d.installProvenanceReader({turnGenerationFor:t=>t==='t'?'g':'g2',provenance:g=>({generation:g,threadId:g==='g'?'t':'t2',botId:'b',principal:g==='g'?'owner':'other',roomOwnerOnly:true,at:1,initiator:g==='g'?{k:'owner-typed'}:{k:'other-human'}}),live:t=>({botId:'b',turnId:'turn-'+t,providerInstanceId:'p',principal:t==='t'?'owner':'other',owner:t==='t',level:t==='t'?'unlimited':'ask'})});

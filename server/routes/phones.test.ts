@@ -17,7 +17,7 @@ import { Store } from '../store.ts';
 // The revocation barrier (Astra AS2) and the abrupt restart after LEASED (Astra AS8) are tested here against a real messages.db file.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PhoneAuthorities } from "../phones/authority.ts";
@@ -65,7 +65,7 @@ function makeRig(file: string, grant: Record<string, string> = { calendar: "read
   const parked: string[] = [];
   const world = { noLimits: false };
   const registry = new PhoneRegistry(db, () => t);
-  const jobs = new PhoneJobs({ marked: () => false, noLimits: () => world.noLimits, runsWithoutCard: (deviceId) => runsWithoutCard(registry.get(deviceId)),
+  const jobs = new PhoneJobs({ alarmDatabase: () => db, marked: () => false, noLimits: () => world.noLimits, runsWithoutCard: (deviceId) => runsWithoutCard(registry.get(deviceId)),
     authorityFor: (thread, bot) => fixture.authorityFor(thread, bot, policy),
     ...options,
     now: () => t,
@@ -709,7 +709,8 @@ describe("owner timers and alarms", () => {
         const body = { leaseToken: held.leaseToken, ...(denied ? { ok: false, code: "denied" } : { ok: true, result: { outcome } }) };
         const post = () => ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/result`, { device: deviceId, body }));
         expect((await post()).status).toBe(200);
-        expect((await post()).status).toBe(409);
+        // A replay ends consent, so exercise it after the follow-up requests.
+        onTestFinished(async () => { expect((await post()).status).toBe(409); });
         expect((await job.outcome).kind).toBe(denied ? "did_not_run" : "done");
       };
       return { offer, lease, read, finish };
@@ -817,6 +818,7 @@ describe("owner timers and alarms", () => {
       folder(cwd);
       markTurnOutside(threadId, "downloaded file", undefined, undefined, "turn-start:cwd");
       const path = join(cwd, name);
+      mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, "Tea");
       expect(preview()).toBe(true);
       marks.downloadRegistry().add([{ path, kind: "file", since: 1 }]);

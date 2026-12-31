@@ -3,6 +3,7 @@
 import { expect, it } from "vitest";
 import { released } from "./testing/released.ts";
 import { roomToolsLine } from "./project-prompt.ts";
+import { PENDING_GRANT_TOOLS } from "./local-computer.ts";
 
 it("room instructions defer callable names until the driver knows its mounted servers", () => {
   expect(roomToolsLine(["Reed"])).not.toMatch(/use (ask_bot|delegate_bot)\b/);
@@ -220,6 +221,20 @@ it("tells a search-then-call engine to look up a tool's inputs before its first 
   const system = renderMurageTurn({ threadId: "x", text: "hi" }, FUIGO_TOOL_SURFACE, { agents: "agents" }).system!;
   expect(system).toContain("Before you first use a tool, call search_tool for its inputs and pass them in tool_input.");
   expect(system).not.toContain("search_tool shows the inputs");
+});
+
+it("gives Fuigo one search for the mounted screen tools, without changing discovery for other servers", () => {
+  const prompt = { threadId: "x", text: "hi" };
+  const mounts = { agents: "agents", servers: ["agents", "computer"], hostComputer: true };
+  const system = renderMurageTurn(prompt, FUIGO_TOOL_SURFACE, mounts).system!;
+  expect(system).toContain('search_tool with {"query":"computer","limit":40} once');
+  const pending = PENDING_GRANT_TOOLS.map(tool => `computer__${tool.name}`);
+  expect(system.match(/computer__[a-z_]+/g)?.filter(name => !pending.includes(name))).toEqual([]);
+  for (const name of ["list_windows", "get_window_state", "click", "type_text", "press_key", "scroll", "bring_to_front", "launch_app"]) {
+    expect(system).toContain(`computer__${name}`);
+  }
+  expect(renderMurageTurn(prompt, FUIGO_TOOL_SURFACE, { ...mounts, hostComputer: false }).system).not.toContain("computer__click");
+  expect(renderMurageTurn(prompt, CODEX_TOOL_SURFACE, mounts).system).not.toContain("search_tool");
 });
 
 const SEVEN = ["memory_search", "memory_get", "memory_save", "memory_propose_correction", "thread_search", "thread_list", "thread_read"];

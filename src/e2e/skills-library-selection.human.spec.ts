@@ -114,8 +114,9 @@ for (const [width, height] of [[1040, 780], [700, 520]]) {
     await expect(page.locator('.ProseMirror[contenteditable="true"]')).toBeVisible();
     await page.getByLabel("Name", { exact: true }).fill("My fixture copy");
     if (width < 860) await page.setViewportSize({ width: 1040, height: 780 });
-    await expect(page.locator("[data-skills-browser]")).toHaveAttribute("data-compact", "false");
     const selectedRow = page.locator('[data-skill-index][aria-current="true"]');
+    await expect(selectedRow).toBeVisible();
+    await expect(page.locator("[data-skills-browser]")).toHaveAttribute("data-compact", "false");
     await selectedRow.focus();
     await expect(selectedRow).toBeFocused();
     await selectedRow.press("ArrowDown");
@@ -157,6 +158,7 @@ for (const [width, height] of [[1040, 780], [700, 520]]) {
       await page.getByRole("button", { name: "Save as my copy", exact: true }).click();
       await expect(page.getByRole("button", { name: "Saving…", exact: true })).toBeDisabled();
       const search = page.getByRole("textbox", { name: /^Search all/ });
+      await expect(search).toBeVisible();
       await search.fill("Skill 002");
       await expect(page.getByLabel("Name", { exact: true })).toHaveValue("My fixture copy");
       await expect(search).toHaveValue("");
@@ -175,6 +177,7 @@ for (const [width, height] of [[1040, 780], [700, 520]]) {
     // Compact editing hides the list; widening makes search available again.
     if (width < 860) await page.setViewportSize({ width: 1040, height: 780 });
     const search = page.getByRole("textbox", { name: /^Search all/ });
+    await expect(search).toBeVisible();
     await search.fill("Skill 002");
     await expect(page.getByRole("alertdialog", { name: "Discard unsaved edits?" })).toBeVisible();
     await page.getByRole("button", { name: "Keep editing", exact: true }).click();
@@ -199,6 +202,7 @@ for (const [width, height] of [[1040, 780], [700, 520]]) {
     await editor.fill("Keep these unsaved instructions.");
     if (width < 860) await page.setViewportSize({ width: 1040, height: 780 });
     const search = page.getByRole("textbox", { name: /^Search all/ });
+    await expect(search).toBeVisible();
     await search.pressSequentially("S");
     await expect(page.getByRole("alertdialog", { name: "Discard unsaved edits?" })).toBeVisible();
     await page.keyboard.press("Escape");

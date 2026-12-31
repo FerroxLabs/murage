@@ -153,6 +153,11 @@ repair_directory "$APP_ROOT/resources"
 repair_directory "$CUA_ROOT"
 repair_executable "$CUA_ROOT/cua-driver"
 repair_executable "$CUA_ROOT/cua-cursor-theme"
+X11_ROOT=$APP_ROOT/resources/cua-x11-x64
+repair_directory "$X11_ROOT"
+repair_executable "$X11_ROOT/cua-driver"
+repair_executable "$X11_ROOT/cua-driver-previous"
+repair_executable "$X11_ROOT/cua-cursor-theme"
 repair_chromium_sandbox "$APP_ROOT/chrome-sandbox"
 link_command
 refresh_desktop_databases

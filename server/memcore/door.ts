@@ -99,10 +99,11 @@ export const memcoreIfOpen=(dataDir:string):MemoryIndex|null=>opened?.path===mem
 // which nothing is known while the bot has ever had a note taken back (or the file is not open: after a restart), is ended by its next
 // dispatch (server/index.ts) and the turn starts a new session from the chat's own history.
 let epochs:Map<string,number>|null=null;
-const sessionEpoch=new Map<string,number>();
+const sessionEpoch=new Map<string,{bot:string;n:number}>();
+let sessionsLost=false;
 function loadEpochs(index:MemoryIndex){
   try {epochs=new Map(index.database.prepare("SELECT bot,n FROM note_epoch").all().map(row=>[String(row.bot),Number(row.n)] as [string,number]));}
-  catch {epochs=null;sessionEpoch.clear();} // not known: nothing is known about any session either, so each is ended once (fails closed)
+  catch {epochs=null;sessionEpoch.clear();sessionsLost=true;} // not known: nothing is known about any session either, so each is ended once (fails closed)
 }
 /** After a forget of the core file outside this door (memory/forget-one.ts): the counts are read again. */
 export const memcoreEpochsReload=(index:MemoryIndex):void=>loadEpochs(index);
@@ -110,11 +111,16 @@ export const memcoreEpochsReload=(index:MemoryIndex):void=>loadEpochs(index);
 const epochOf=(botId:string):number|undefined=>epochs===null?undefined:(epochs.get(botId)??0)+(botId===WORKSPACE_BOT?0:epochs.get(WORKSPACE_BOT)??0);
 /** A kept engine session of this bot may still hold a note that was forgotten or corrected since its last dispatch. No file is read. */
 export function memcoreSessionStale(botId:string,sessionKey:string):boolean {
-  const now=epochOf(botId)??0,seen=sessionEpoch.get(sessionKey);
+  const now=epochOf(botId)??0,seen=sessionEpoch.get(sessionKey)?.n;
   return seen===undefined?epochs===null||now>0:seen<now;
 }
 /** This dispatch's session is as new as the bot's notes are now (called once the stale session, if any, is ended). */
-export function memcoreSessionCurrent(botId:string,sessionKey:string){sessionEpoch.set(sessionKey,epochOf(botId)??0);}
+export function memcoreSessionCurrent(botId:string,sessionKey:string){sessionEpoch.set(sessionKey,{bot:botId,n:epochOf(botId)??0});}
+/** The sessions this run started that may still hold words taken back since; undefined: not known. One a dispatch replaced is no longer listed. */
+export const memcoreStaleSessions=():Array<{key:string;bot:string;n:number}>|undefined=>epochs===null||sessionsLost?undefined:
+  [...sessionEpoch].filter(([,given])=>given.n<(epochOf(given.bot)??0)).map(([key,given])=>({key,...given}));
+/** A stale session's engine confirmed that it is closed. Its next dispatch still starts from the chat (nothing known is stale). */
+export function memcoreSessionEnded({key,n}:{key:string;n:number}){if(sessionEpoch.get(key)?.n===n)sessionEpoch.delete(key);}
 
 /** What the door needs to know about the caller: all of it comes from the capability and the live roster, none from the body. */
 export interface DoorCaller {
@@ -205,7 +211,7 @@ const PHRASE_PENDING=["engine-sessions","messages"];
 /** FORGET IN THE CHAT ITSELF (DESIGN-MEMRAW-1025 section 6 step 2, D2, MAIN-RULING 2026-11-30T10:29Z): rewrites the phrase to "[forgotten]"
  * in the chats in reach (botId: that bot's own chats; null: every chat) and answers how many messages changed and which bots' kept engine
  * sessions may hold the words. Owner of the port: the store (server/store.ts forgetPhraseInChats); owner of this side: q1025-memraw-forget. */
-export type ChatPhraseForget=(phrase:string,botId:string|null,committed?:()=>void)=>{messages:number;bots:string[]};
+export type ChatPhraseForget=(phrase:string,botId:string|null,committed?:()=>void)=>{messages:number;bots:string[];messagesLeft?:boolean};
 /** Runs the chat side of a phrase forget, then counts a note change for every bot whose chats it changed (note_epoch, the same count a
  * forgotten note moves), so each of their kept engine sessions is ended at its next dispatch and starts again from the redacted chat
  * (section 6 step 4a, done at the dispatch: memcoreSessionStale). Returns the changed message count; the caller reloads the counts. */
@@ -215,9 +221,10 @@ function forgetInChats(index:MemoryIndex,chats:ChatPhraseForget,phrase:string,bo
 // a sweep that fails rolls its own transaction back and is reported as not done (pending keeps "messages"); the same key sweeps again
 const sweepChats=(chats:ChatPhraseForget,phrase:string,botId:string|null,committed?:()=>void)=>{try{return chats(phrase,botId,committed);}catch{return undefined;}};
 /** The engine-session count of every bot whose chats a sweep changed, outside the core forget's transaction; answers the changed count. */
-function chatsSwept_(index:MemoryIndex,done:{messages:number;bots:string[]}|undefined):number|undefined {
+function chatsSwept_(index:MemoryIndex,done:ReturnType<ChatPhraseForget>|undefined):number|undefined {
+  if(!done||done.messagesLeft)sweepsLeft.add(index);
   if(done?.bots.length)index.atomic(()=>{for(const bot of done.bots)index.database.prepare(BUMP_EPOCH_SQL).run(bot);});
-  return done?.messages;
+  return done?.messagesLeft?undefined:done?.messages;
 }
 /** A phrase forget is stored only once its chat side ran to the end: the forgotten lists written and the chats swept (forgetInChats answered
  * a count). One that threw answers not stored, and the same key sweeps again (Astra a58a16da2c High, W-C4F). */
@@ -227,13 +234,27 @@ const chatsSwept=(phrase:string|undefined,chats:ChatPhraseForget|undefined,messa
 /** What a forget has not done yet, as both doors answer it: plus "legacy-copy" while the purge of the 1.0.24 copy it made owed has not run
  * and that copy still holds content (D-M8: the purge runs at the next start or the step back), and "legacy-copy-removing" while the purge
  * this start owed failed (purgeFailed: still owed, tried again at the next start). */
+// Paid at Try again once no session of this run from before the change is left: each was replaced by a dispatch or confirmed closed. A sweep
+// that left a message keeps "messages".
+const openDebts=new WeakMap<MemoryIndex,Set<string>>(),sweepsLeft=new WeakSet<MemoryIndex>();
+const oweCore=(index:MemoryIndex,pending:readonly string[])=>openDebts.set(index,new Set([...openDebts.get(index)??[],...pending]));
+function legacyPending(index:MemoryIndex):string[] {
+  if(opened?.index!==index)return [];
+  if(removalFailed||purgeFailed)return ["legacy-copy","legacy-copy-removing"];
+  return legacyCopyPending(index.database,database(),opened.dataDir)?["legacy-copy"]:[];
+}
+export function coreForgetPending(index:MemoryIndex):string[] {
+  return [...(openDebts.get(index)??[]),...legacyPending(index)];
+}
+/** Try again, after it closed the idle sessions: takes off what is really paid. A session still open keeps both. */
+export function settleOpenDebts(index:MemoryIndex) {
+  if(memcoreStaleSessions()?.length!==0)return;
+  const debts=openDebts.get(index);debts?.delete("engine-sessions");if(!sweepsLeft.has(index))debts?.delete("messages");
+}
 function pendingOf(index:MemoryIndex,byPhrase:boolean):string[] {
   const pending=byPhrase?PHRASE_PENDING:["engine-sessions"];
-  // the removal step failed at this start: the words it owes are still in the core, removed again at the next start (never "removed")
-  if(opened?.index===index&&removalFailed)return [...pending,"legacy-copy","legacy-copy-removing"];
-  if(opened?.index!==index||!legacyCopyPending(index.database,database(),opened.dataDir))return pending;
-  // the purge already failed at this start, so "until Murage next starts" is not the true line
-  return purgeFailed?[...pending,"legacy-copy","legacy-copy-removing"]:[...pending,"legacy-copy"];
+  oweCore(index,pending);
+  return [...pending,...legacyPending(index)];
 }
 
 const refuse=(message:string,status:number)=>Object.assign(new Error(message),{status});
@@ -262,7 +283,7 @@ function cleanPlaceForForget(db:DatabaseSync,noteIds:readonly string[],recordIds
     ...threads&&botId!==undefined?{inReach:(_tbl:string,row:Record<string,unknown>)=>setAsideRowInReach(database(),row,botId,threads)}:{}});
 }
 
-export function memcoreAgentDoor(path:string,body:unknown,caller:DoorCaller,roster:PlaceRoster,index:MemoryIndex,chats?:ChatPhraseForget) {
+export function memcoreAgentDoor(path:string,body:unknown,caller:DoorCaller,roster:PlaceRoster,index:MemoryIndex,chats?:ChatPhraseForget,notebook?:()=>void) {
   const reader=readerOf(caller);
   const readable=places(reader,roster); // read from the live roster on every call
   const keys=JSON.stringify(readable);
@@ -371,7 +392,7 @@ export function memcoreAgentDoor(path:string,body:unknown,caller:DoorCaller,rost
       // the phrase in this bot's own chats becomes "[forgotten]" (the owner-alone audience reads only this bot's own place), inside the core
       // forget after its refusals, before its delete commits (MemoryIndex.forget beforeCommit)
       let swept:ReturnType<typeof sweepChats>,sweep=input.phrase!==undefined&&chats?()=>{swept=sweepChats(chats,input.phrase!,caller.botId,committed);}:undefined;
-      const forgot=index.forget(mine,held??input.noteIds??[],{bot:caller.botId,places:readable},replay&&{...replay,refused:asked.length-mine.length},held!==null,{committed,beforeCommit:sweep});
+      const forgot=index.forget(mine,held??input.noteIds??[],{bot:caller.botId,places:readable},replay&&{...replay,refused:asked.length-mine.length},held!==null,{committed,beforeCommit:notebook ? ()=>{notebook();sweep?.();} : sweep});
       // the phrase in this bot's own chats becomes "[forgotten]" (the owner-alone audience reads only this bot's own place)
       if(sweep)messages=chatsSwept_(index,swept);
       return forgot;
@@ -435,7 +456,7 @@ export function memcoreToolPhraseStep0(body:unknown,caller:DoorCaller,roster:Pla
   const replay=forgetReplay(`bot:${caller.botId}`,forget.parse(body));
   return replay?index.forgotBefore(replay)!==null:false;
 }
-export function memcoreOwnerDoor(body:unknown,index:MemoryIndex,chats?:ChatPhraseForget) {
+export function memcoreOwnerDoor(body:unknown,index:MemoryIndex,chats?:ChatPhraseForget,notebook?:()=>void) {
   const parsed=ownerAction.safeParse(body);
   if(!parsed.success)throw refuse("INVALID_MEMORY_ARGUMENTS",400);
   const input=parsed.data,db=index.database;
@@ -481,6 +502,7 @@ export function memcoreOwnerDoor(body:unknown,index:MemoryIndex,chats?:ChatPhras
   const again=first&&input.phrase!==undefined&&chats?(()=>{try{return forgetInChats(index,chats,input.phrase!,null,committed);}finally{loadEpochs(index);}})():undefined;
   // as the tool's replay: stored only after a fresh purge of the chat windows in this request (Q-C4)
   if(first)return {notes:first.notes,entries:first.entries,...again!==undefined?{messages:again}:{},stored:first.stored&&chatsSwept(input.phrase,chats,again)&&chatWindowsRepurged(input.phrase),done:false,pending:pendingOf(index,input.phrase!==undefined)};
+  oweCore(index,["engine-sessions"]);
   const named=input.phrase===undefined?input.noteIds!:db.prepare(`SELECT id FROM notes WHERE ${holdsPhrase}`).all(input.phrase).map(row=>String(row.id));
   const phrase=input.phrase;
   // SR07: the place first (the owner's forget reaches every bot's rows)
@@ -498,7 +520,7 @@ export function memcoreOwnerDoor(body:unknown,index:MemoryIndex,chats?:ChatPhras
     // the phrase in every chat (the owner's own action reaches every chat), inside the core forget after its refusals, before its delete
     // commits (MemoryIndex.forget beforeCommit)
     let swept:ReturnType<typeof sweepChats>,sweep=input.phrase!==undefined&&chats?()=>{swept=sweepChats(chats,input.phrase!,null,committed);}:undefined;
-    const forgot=index.forget([],named,undefined,replay,phrase!==undefined,{committed,beforeCommit:sweep});
+    const forgot=index.forget([],named,undefined,replay,phrase!==undefined,{committed,beforeCommit:notebook ? ()=>{notebook();sweep?.();} : sweep});
     // the phrase in every chat becomes "[forgotten]" (the owner's own action reaches every chat)
     if(sweep)messages=chatsSwept_(index,swept);
     return forgot;

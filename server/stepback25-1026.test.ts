@@ -37,9 +37,13 @@ import { recordTurnObject } from "./memory/prompt-parts.ts";
 import { commitRevoke } from "./memory/revoke-commit.ts";
 import { FORGET_CORE_ID_KEY, FORGET_CORE_IDS, FORGET_MARK_KEY, FORGET_MARKS, FORGET_OWED_KEY, FORGOTTEN_PHRASE_KEY, forgetRows, holdsForgottenPhrase, LEGACY_1026_FORGET_DDL, deleteOwed, noteForgottenPhrases, putCoreId, putKept, putMark, putOwed } from "./memory/forgotten-phrases.ts";
 import { cleanSetAside, openSetAsidePlace, SET_ASIDE_FILE, SET_ASIDE_STEP_MAX, setAsideRows } from "./memory/set-aside.ts";
+import { resetDataRootsForTest } from "./data-roots.ts";
+import { notebookFileId } from "./workspace.ts";
+import { markNotebooks, notebookPasses } from "./memory/kept-passes.ts";
 import { forgottenLineKeys } from "./memory/line-keys.ts";
 import { mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { forgetVacuumOwed } from "./memory/root-set-compaction.ts";
+import { queuedResponder, setQueuedResponder } from "./sender-subject-store.ts";
 import { insertRoomRequest, roomRequest, type RoomRequestLineage } from "./room-requests.ts";
 import { SendStore } from "./send-store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -95,6 +99,8 @@ afterEach(async () => { closeDatabase(); });
 
 it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and after 1.0.25, its backup and its restore keeps every sender context and Forget", async () => {
   const ids = seed(true);
+  setQueuedResponder(database(), "r", ids.room, { kind: "everyone" });
+  setQueuedResponder(database(), "r", ids.gone, { kind: "mentions" });
   await closed();
   // 1.0.25 opens the file: nothing it refuses is there
   as25(db => {
@@ -107,6 +113,8 @@ it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and aft
   backupAndRestore25();
   // back on 1.0.26
   const db = database();
+  expect(queuedResponder(db, "r", ids.room)).toEqual({ kind: "everyone" });
+  expect(queuedResponder(db, "r", ids.gone)).toBeUndefined();
   expect(roomRequest(db, ids.room)?.senderSubject).toBe("fixture-subject-room");
   expect(roomRequest(db, ids.unsigned)?.senderSubject).toBe("");
   expect(new SendStore(() => database()).byQueueId("bot-1", ids.send)?.senderSubject).toBe("fixture-subject-send");
@@ -120,6 +128,7 @@ it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and aft
   expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE name LIKE 'sender_subject_1026:r:%' AND name LIKE ?").get(`%${ids.gone}%`)).toEqual({ n: 0 });
   // a request deleted here takes its value at once
   db.prepare("DELETE FROM room_requests WHERE id=?").run(ids.room);
+  expect(queuedResponder(db, "r", ids.room)).toBeUndefined();
   expect(db.prepare("SELECT count(*) AS n FROM transcript_index_state WHERE name LIKE ?").get(`sender_subject_1026:r:${ids.room}%`)).toEqual({ n: 0 });
   // this build's own backup check still accepts the file (after the 1.0.25 checks above, so a table 1.0.25 refuses fails there first)
   expect(() => inspectInstallationDatabase(db)).not.toThrow();
@@ -825,10 +834,16 @@ it("W-PREVVERSION-PASS-UNREADABLE a notebook pass that cannot finish refuses the
     "W-PREVVERSION-PASS-UNREADABLE").toEqual({ refused: { code: "MEMORY_FORGET_UNFINISHED", untouched: true, rows: 3, format: 16, message: "Murage will be ready for 1.0.25 once this is done.", tryAgain: true }, files: SWEPT, again: "Ready for Murage 1.0.25.", format: 15 });
 }, 120_000);
 /** Two bots' notebooks that hold the line of a Settings Forget cut off before its notebook pass (its mark, settings.ts forgetInNotebooks). */
-function cutOffForget() {
+function cutOffForget(scoped = true) {
   const files = ["bot-1", "bot-2"].map(bot => join(DATA_DIR, "workspaces", bot, "MEMORY.md"));
   for (const target of files) { mkdirSync(path.dirname(target), { recursive: true }); writeFileSync(target, "Unrelated line.\nThe shed code is juniper.\n"); }
-  database().prepare("INSERT INTO memory_tombstones VALUES('cut-off','import','cut-off',NULL,?,0,'notebook-pending',1)").run(forgottenLineKeys("The shed code is juniper.")[0]!);
+  database().prepare("INSERT INTO memory_tombstones VALUES('cut-off','import','cut-off',NULL,?,1,'notebook-pending',1)").run(forgottenLineKeys("The shed code is juniper.")[0]!);
+  if (scoped) {
+    // Each case replaces the entire data folder. Observe the same new workspaces root the recovery process will see.
+    resetDataRootsForTest();
+    markNotebooks(database(), ["bot-1", "bot-2"], forgottenLineKeys("The shed code is juniper."), 1);
+    expect(notebookPasses(database()).flatMap(pass => pass.files).sort()).toEqual(files.map(file => notebookFileId(file)).sort());
+  }
   return { files, texts: () => files.map(target => readFileSync(target, "utf8")), mark: () => as25(db => db.prepare("SELECT reason FROM memory_tombstones WHERE id='cut-off'").get()?.reason) };
 }
 const HELD_LINE = "Unrelated line.\nThe shed code is juniper.\n", CLEANED = "Unrelated line.\n";
@@ -863,6 +878,21 @@ it("W-NOTEBOOK-LATER a 1.0.26 step back that stops for another reason after the 
 }, 120_000);
 // the app's own recovery process: this one keeps the folder model of an earlier test, which would refuse the notebook pass for another reason
 const to14 = () => runWorker(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "14"]).then(() => "went through", (error: { code?: string }) => error.code ?? "stopped");
+it("step back leaves an older request for the owner to review", async () => {
+  seed(); const open = cutOffForget(false); await closed();
+  const d = desktop(DATA_DIR);
+  await d.prepare("1.0.26");
+  expect([d.calls[0]?.error, open.texts(), open.mark()]).toEqual(["MEMORY_FORGET_UNFINISHED", [HELD_LINE, HELD_LINE], "notebook-pending"]);
+}, 120_000);
+
+it("step back waits for an outstanding core notebook", async () => {
+  seed(); await closed();
+  const core = new DatabaseSync(memcoreFile(DATA_DIR));
+  try { core.exec("CREATE TABLE forgotten_ids(kind TEXT,id TEXT); INSERT INTO forgotten_ids VALUES('notebook','{}')"); }
+  finally { core.close(); }
+  expect([await to14(), format()]).toEqual(["MEMORY_FORGET_UNFINISHED", 16]);
+}, 120_000);
+
 // RED on 62c437c3d2: the rows were deleted with the format step, before the core step stopped (Astra), so the 1.0.26 the owner stays on had lost
 // its pass. The core step stops here on a damaged core file (a table without its column), which nothing before it reads.
 it("W-PREVVERSION-PASS-TO14 a 1.0.24 step back that its core step stops keeps the rows of the notebook pass; once it goes through they are gone", async () => {

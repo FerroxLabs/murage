@@ -890,6 +890,40 @@ posixOnly("H103 v5: the rulings, on a real server", () => {
       expect(shown.answers).toEqual([{ questionHandle: "q.0", optionHandles: ["o.0.2", "o.0.3"] }]);
     }, 120_000);
 
+    it("ESC-ANSWER keeps paths intact in the answer after Forget", async () => {
+      const bot = await asking("Choose a folder", { questions: [CALL.questions[0]!] });
+      await settle(bot);
+      expect((await forget("Andy")).status).toBe(200);
+      const before = dump(bot.threadId).length;
+      const other = String.raw`C:\Users\randy \\share\randy notes\randy.txt {"path":"notes\\randy","text":"hello\nAndy"} users\nAndy`;
+      expect((await press(bot.threadId, 1, ids => [{ id: ids[0], selected: [], other }])).status).toBe(200);
+      await nextTurn(bot, before);
+      expect((await ownerLines(bot.threadId)).at(-1)).toBe(other.replace("Andy", "[forgotten]"));
+    }, 120_000);
+
+    it.each([["a pasted folder", String.raw`{"folder":"C:\temp\randy"}`], ["plain words", "Ask Randy first"]])("REACH-ANSWER %s in the first of two answers: after Forget the second answer starts nothing", async (name, first) => {
+      const bot = await asking(`Two parts, ${name}`, CALL);
+      expect(reply(await say(bot, first, `reach-one-${name.replaceAll(" ", "-")}`))).toEqual([202, true]);
+      await settle(bot);
+      expect((await forget("Randy")).status).toBe(200);
+      const before = dump(bot.threadId).length;
+      const second = (await say(bot, "Marrowdale", `reach-two-${name.replaceAll(" ", "-")}`)).status;
+      const next = (await say(bot, "Please count the boxes", `reach-next-${name.replaceAll(" ", "-")}`)).status;
+      const got = (await nextTurn(bot, before)).join("\n");
+      expect({ second, next, ran: got.includes("Please count the boxes"), word: /randy/i.test(got), answer: got.includes("Marrowdale") }).toEqual({ second: 409, next: 202, ran: true, word: false, answer: false });
+    }, 120_000);
+
+    it("keeps the rest of a pasted answer when Birch is forgotten before the press", async () => {
+      const bot = await asking("Choose trees", { questions: [CALL.questions[0]!] });
+      await settle(bot);
+      expect((await forget("Birch")).status).toBe(200);
+      const before = dump(bot.threadId).length;
+      expect((await press(bot.threadId, 1, ids => [{ id: ids[0], selected: [], other: '{"trees":"Oak\\nBirch\\nBirchwood"}' }])).status).toBe(200);
+      await nextTurn(bot, before);
+      expect((await ownerLines(bot.threadId)).at(-1)).toBe('{"trees":"Oak\\n[forgotten]\\nBirchwood"}');
+      expect(JSON.stringify(dump(bot.threadId).slice(before))).toContain("Birchwood");
+    }, 120_000);
+
     it.each(["Atlas", "everyone"])("keeps an escaped @%s inert after rewriting queued JSON", async name => {
       const other = `Answers (JSON):\n[["West","\\u0040${name}"]]`;
       const expected = `Answers (JSON):\n[["[forgotten]","＠${name}"]]`;

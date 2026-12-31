@@ -404,7 +404,7 @@ describe("ClaudeDriver warm process (fake CLI)", () => {
   recycled("a different bot", "bot", () => ({ warmIdentity: identity("b2") }));
   // Rule 69b: bypassPermissions is acceptEdits plus the broker on every turn, so the stop line no longer changes the mode
   recycled("a change of routed asks", "routeAsks", () => ({ routeAsks: true }), { permissionMode: "default" });
-  recycled("a model change", "model", () => ({ model: "claude-other" }));
+  recycled("a model change", "model", () => ({ model: "claude@claude-other" }));
   const route = (revision: string) => ({ connectionId: "c1", revision, preset: "anthropic", protocol: "anthropic", baseUrl: "https://api.anthropic.com", apiKey: "fixture-only-not-real", model: "claude-fixture" }) as unknown as SendTurnInput["providerRoute"];
   recycled("a provider-route change", "providerRoute", () => ({ providerRoute: route("r2") }), {}, { ...base, model: "claude-fixture", providerRoute: route("r1") });
   recycled("a credential kind change (a memory token appears)", "mcp", () => ({ integrations: { ...agents("tok-1"), memory: { command: process.execPath, args: ["m"], env: { MURAGE_MEMORY_TOKEN: "mem-1" } } } }));
@@ -1559,7 +1559,7 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
    * once it waits; `sent` is how its own send ends. */
   const replacing = async (threadId: string, text: string): Promise<{ sent: Promise<string> }> => {
     const before = mine(), replaced = () => closes.filter(line => line.includes("reason=spawn contract changed")).length, earlier = replaced();
-    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text, warmIdentity: identity, resumeCursor: "mini-session", model: "claude-other" }).then(() => "sent", (error: Error) => error.message);
+    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text, warmIdentity: identity, resumeCursor: "mini-session", model: "claude@claude-other" }).then(() => "sent", (error: Error) => error.message);
     await vi.waitFor(() => expect(replaced()).toBe(earlier + 1), { timeout: 5_000 });
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(mine()).toEqual(before);
@@ -1800,7 +1800,7 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     instance.adapter.sendTurn = input => send({ ...input, draftOnly: true, integrations: undefined });
     await turn("t-interleave", "one");
     const [old] = mine();
-    await turn("t-interleave", "two", { model: "claude-other" });
+    await turn("t-interleave", "two", { model: "claude@claude-other" });
     const current = mine().find((pid) => pid !== old)!;
     probe.forceFailPid = old!; // A's forced stop reads "not stopped" at its deadline
     let confirmA: (value: true) => void = () => {};
@@ -2303,7 +2303,7 @@ describe("ClaudeDriver intent prewarm (fake CLI)", () => {
     await create();
     await goCold("t-pw-key");
     expect(await instance.adapter.prewarm!("t-pw-key")).toBe(false);
-    await run("t-pw-key", "two", { ...base, model: "claude-other" });
+    await run("t-pw-key", "two", { ...base, model: "claude@claude-other" });
     expect(dispatches()).toHaveLength(2);
     expect(dispatches()[1]).toContain("process=spawned reason=no-process");
     // routeAsks is a permission change too

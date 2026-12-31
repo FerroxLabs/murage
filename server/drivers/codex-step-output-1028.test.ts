@@ -35,6 +35,6 @@ it("a finished Codex command hands its command and its output to the step's deta
     let whole: StepDetail | undefined;
     store.start(tools[0], "row", detailOfCall);
     store.finish(tools[1], "row", (detail, result) => { whole = withResult(detail, result); return undefined; });
-    expect(whole).toEqual({ kind: "command", tool: "shell", request: [{ label: "command", value: { text: tools[0].input.command } }, ...(tools[0].input.cwd ? [{ label: "folder", value: { text: tools[0].input.cwd } }] : [])], result: { text: "two files" } });
+    expect(whole).toEqual({ kind: "command", tool: "shell", request: [{ label: "command", commandString: true, value: { text: tools[0].input.command } }, ...(tools[0].input.cwd ? [{ label: "folder", value: { text: tools[0].input.cwd } }] : [])], result: { text: "two files" } });
   } finally { delete process.env.FAKE_CODEX_OUTPUT; recorder.stop(); await instance.dispose(); await removeTempDir(dir); }
 });

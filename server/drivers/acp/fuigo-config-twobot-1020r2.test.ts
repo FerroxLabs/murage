@@ -43,10 +43,15 @@ afterEach(async () => {
 function seed(home: string): { path: string; old: string; slug: string } {
   const slug = fuigoLocalSlug(localHost(SERVER.id)!, MODEL);
   const owner = Array.from({ length: 2000 }, (_, i) => `# owner setting line ${String(i).padStart(4, "0")} keeps this file well past one read`).join("\n");
-  const old = `[model."${slug}"]\nmodel = "${MODEL}"\nbase_url = "http://127.0.0.1:19999/v1"\n\n${owner}\n`;
   mkdirSync(home, { recursive: true });
   const path = join(home, "config.toml");
-  writeFileSync(path, old, { mode: 0o644 });
+  // Exercise a real prior write, with the owner's settings in a separate table.
+  writeFileSync(path, "", { mode: 0o644 });
+  writeLocalServers([{ ...SERVER, apiBase: "http://127.0.0.1:19999/v1" }]);
+  expect(ensureFuigoLocalModel(`${SERVER.id}::${MODEL}`, { FUIGO_HOME: home })).toBe(slug);
+  const old = readFileSync(path, "utf8") + `\n[cli]\n${owner}\n`;
+  writeFileSync(path, old);
+  writeLocalServers([SERVER]);
   return { path, old, slug };
 }
 
@@ -63,6 +68,18 @@ function reader(path: string, head: number): { ready: Promise<void>; finish: () 
 }
 
 describe("FUIGO2BOT r2: config.toml shared by every Fuigo bot's engine", () => {
+  it("preserves an earlier unverified entry and selects a free name", () => {
+    const home = join(root, "fuigo-home"), path = join(home, "config.toml");
+    const slug = fuigoLocalSlug(localHost(SERVER.id)!, MODEL);
+    const old = `[model."${slug}"]\nmodel = "${MODEL}"\nbase_url = "http://127.0.0.1:19999/v1"\n\n# owner setting\n`;
+    mkdirSync(home);
+    writeFileSync(path, old);
+    expect(ensureFuigoLocalModel(`${SERVER.id}::${MODEL}`, { FUIGO_HOME: home })).toBe(`${slug}-2`);
+    const now = readFileSync(path, "utf8");
+    expect(now.startsWith(old)).toBe(true);
+    expect(now).toContain(`base_url = "${SERVER.apiBase}"`);
+  });
+
   // Windows refuses the replace while the reader holds the file; that case is the in-place fallback below.
   it.skipIf(process.platform === "win32")("an engine reading config.toml while another bot's local pick rewrites it reads one whole file, old or new", async () => {
     const home = join(root, "fuigo-home");
@@ -104,10 +121,12 @@ describe("FUIGO2BOT r2: config.toml shared by every Fuigo bot's engine", () => {
   it.skipIf(process.platform === "win32")("keeps a dotfiles link a link, and the owner's file mode", () => {
     const home = join(root, "fuigo-home");
     const dotfiles = join(root, "dotfiles");
-    const { path: real, slug } = seed(dotfiles);
+    const real = join(dotfiles, "config.toml");
+    mkdirSync(dotfiles, { recursive: true });
     mkdirSync(home, { recursive: true });
     const link = join(home, "config.toml");
     symlinkSync(real, link);
+    const { slug } = seed(home);
     expect(ensureFuigoLocalModel(`${SERVER.id}::${MODEL}`, { FUIGO_HOME: home, HOME: join(root, "home") })).toBe(slug);
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(real, "utf8")).toContain(`base_url = "${SERVER.apiBase}"`);

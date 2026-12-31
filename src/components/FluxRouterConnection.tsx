@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import FluxWordmark from "./FluxWordmark";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -132,7 +133,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
     running.current = true; setBusy("signin"); setError(""); setNotice(""); setInvalid(false);
     try {
       await onSignin();
-      setEditing(false); setNotice("Signed in. Flux Router is connected. Test the connection to check its model catalog.");
+      setEditing(false); setNotice(t("searchSettings.keySaved"));
     } catch (cause) {
       setError(fluxSigninError(cause));
     } finally { running.current = false; setBusy(null); }
@@ -148,7 +149,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
   return <section id="flux-router-connection" aria-labelledby="flux-router-heading" className="min-w-0 rounded-xl border border-accent/40 bg-panel p-4">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <h3 id="flux-router-heading"><FluxWordmark /></h3>
-      <span className="text-[12px] text-ink-secondary">{configured === null ? "Loading connection…" : selectionRequired ? "Choose a saved connection" : configured ? "Connected · key saved" : "Not connected"}</span>
+      <span className="text-[12px] text-ink-secondary">{configured === null ? "Loading connection…" : selectionRequired ? "Choose a saved connection" : configured ? t("searchSettings.keySaved") : "Not connected"}</span>
     </div>
     <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">One key for Flux Router models. Choose a Flux model when you want to use it; model requests use your Flux Router balance. Connected apps, such as mail and calendar, also run through Flux Router, whichever model your bots use.</p>
     {saveBlocked === "keyring" && <div id="flux-router-keyring" role="note" className="mt-3 space-y-2 rounded-lg bg-card p-3 text-[13px] leading-relaxed text-ink"><p>{FLUX_KEYRING_NOTICE}</p>{choices.some(choice => choice.id === "legacy-flux-environment") && <p>{FLUX_KEYRING_ENVIRONMENT_LINE}</p>}</div>}
@@ -166,7 +167,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
     {disconnecting && <div className="mt-3 rounded-lg bg-card p-3 text-[13px] text-ink"><p>Disconnect Flux Router? Connected apps, such as mail and calendar, stop until you connect it again. Bots using Flux models will need another model connection.</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} disabled={Boolean(busy)} onClick={() => void act("disconnect")}>{busy === "disconnect" ? "Disconnecting…" : "Disconnect Flux Router"}</button><button type="button" className={button} disabled={Boolean(busy)} onClick={() => setDisconnecting(false)}>Keep connected</button></div></div>}
     <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">Test connection checks the model catalog only. It does not send a model request or verify that a model can answer.</p>
     {/* THE LINK HAS TO KNOW WHETHER THEY ALREADY DID THIS.
-        The card says "Connected · key saved" and offers Replace, Test and
+        The card says "Key saved" and offers Replace, Test and
         Disconnect, and then invited the owner to sign up for the thing he was
         already signed up for and paying for. The same door serves both people;
         only the sentence on it changes, and it changes on the one fact the

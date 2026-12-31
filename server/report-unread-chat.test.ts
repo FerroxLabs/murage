@@ -84,7 +84,11 @@ describe("the two places a report is written", () => {
 
   it("a routine's report card marks its own conversation", () => {
     const sync = body("syncRoutineRunToSource");
-    expect(sync).toContain("store.patchTask(source.bot.id, sourceThreadId, { unread: true })");
+    const card = readFileSync(new URL("./routine-run-card.ts", import.meta.url), "utf8");
+    expect(sync).toContain("return writeRoutineRunCard(run, source, {");
+    expect(sync).toContain("patchTask: (botId, threadId, patch) => store.patchTask(botId, threadId, patch)");
+    expect(card).toContain("deps.patchTask(source.bot.id, source.threadId, { unread: true })");
+    expect(card).not.toMatch(/patchBot\([^)]*unread/);
     expect(sync).not.toMatch(/patchBot\([^)]*unread/);
   });
 

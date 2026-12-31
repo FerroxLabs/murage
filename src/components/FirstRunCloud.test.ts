@@ -77,14 +77,15 @@ describe("the one Cloud check", () => {
 });
 
 describe("cut 1: the hello card asks for the name only", () => {
-  it("on Cloud: Ember's line, a name box, Continue; no email, no Skip, no look around this computer", async () => {
+  it("on Cloud: Ember's line, a name box, Continue; no email, optional name, no look around this computer", async () => {
     await machine({});
     asCloud();
     const markup = render("hello", "welcome");
     expect(markup).toContain(asHtml("Hello, I'm Ember. What should I call you?"));
     expect(markup).toContain(FIRST_RUN_COPY.hello.welcome.nameLabel);
     expect(markup).toContain("Continue");
-    for (const gone of [FIRST_RUN_COPY.hello.welcome.emailLabel, FIRST_RUN_COPY.hello.welcome.emailHelper, FIRST_RUN_COPY.hello.welcome.skip, FIRST_RUN_COPY.hello.welcome.detecting, FIRST_RUN_COPY.hello.welcome.learnLine, FIRST_RUN_COPY.hello.welcome.chief]) {
+    expect(markup).toContain(asHtml(FIRST_RUN_COPY.hello.welcome.skip));
+    for (const gone of [FIRST_RUN_COPY.hello.welcome.emailLabel, FIRST_RUN_COPY.hello.welcome.emailHelper, FIRST_RUN_COPY.hello.welcome.detecting, FIRST_RUN_COPY.hello.welcome.learnLine, FIRST_RUN_COPY.hello.welcome.chief]) {
       expect(markup).not.toContain(asHtml(gone));
     }
     expect(markup).not.toContain('type="email"');

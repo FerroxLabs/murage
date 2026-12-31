@@ -126,11 +126,12 @@ const files = (page: Page, selector: string, type: "dragover" | "drop", names: s
 
 for (const skin of ["dark", "light"]) {
   test.describe(skin, () => {
-    test("at rest: a project 40px, its chats 32px, Main first and New thread last; opening and stepping by keyboard", async ({ page }, info) => {
+    test("at rest: project and chat row heights, Main first and New thread last; opening and stepping by keyboard", async ({ page }, info) => {
       await open(page, `skin=${skin}`);
       await page.screenshot({ path: info.outputPath(`rest-${skin}.png`) });
       const heights = (selector: string) => page.locator(selector).evaluateAll((all) => [...new Set(all.map((el) => el.getBoundingClientRect().height))]);
-      expect([await heights(".sb-proj"), await heights(".sb-chats button.sb-row")]).toEqual([[40], [32]]);
+      const touch = await page.evaluate(() => matchMedia("(hover: none)").matches);
+      expect([await heights(".sb-proj"), await heights(".sb-chats button.sb-row")]).toEqual(touch ? [[44], [44]] : [[40], [32]]);
       await expect(page.locator('[data-sidebar-project="web"] .sb-chats .sb-row')).toHaveText([/Main/, /^Launch checklist/, /^Price page/, /^Photo shoot brief/, /^Welcome page/, /New thread/]);
       await noSidewaysScroll(page, list(page));
       await row(page, "supplier").focus();
@@ -145,6 +146,7 @@ for (const skin of ["dark", "light"]) {
 
     test("carried onto a team with the pointer, and put back with Undo", async ({ page }, info) => {
       const calls = await open(page, `skin=${skin}`);
+      await heading(page, "section:Studio").evaluate(node => node.scrollIntoView({ block: "center" }));
       await carry(page, "news", await middle(row(page, "supplier")), await middle(heading(page, "section:Studio")));
       await expect(page.locator(".sb-drag-chip")).toHaveText("Spring newsletter");
       await expect(page.locator(".sb-say")).toHaveText("Move to Studio");
@@ -163,8 +165,10 @@ for (const skin of ["dark", "light"]) {
       expect(calls.filter((call) => call.method === "PATCH")).toEqual([{ method: "PATCH", path: "/api/groups/news", body: { section: "Studio" } }]);
       await page.screenshot({ path: info.outputPath(`dropped-${skin}.png`) });
       // Back out of the team by dragging, on the way to Undo.
+      await row(page, "news").evaluate(node => node.scrollIntoView({ block: "center" }));
+      await carry(page, "news", await middle(heading(page, "section:Studio")));
       await heading(page, "builtin:projects").scrollIntoViewIfNeeded();
-      await carry(page, "news", await middle(heading(page, "builtin:projects")));
+      await over(page, await middle(heading(page, "builtin:projects")));
       await expect(page.locator(".sb-say")).toHaveText("Move to Projects");
       await page.screenshot({ path: info.outputPath(`back-${skin}.png`) });
       await page.mouse.up();
@@ -196,8 +200,8 @@ for (const skin of ["dark", "light"]) {
       await expect.poll(() => order(page)).toEqual(["web", "supplier", "news"]);
     });
 
-    test("files from the computer: the ring, the copies, and Undo that says what stayed", async ({ page }, info) => {
-      const calls = await open(page, `skin=${skin}`);
+    for (const width of [1440, 390]) test(`files from the computer: the ring, the copies, and Undo that says what stayed at ${width}px`, async ({ page }, info) => {
+      const calls = await open(page, `skin=${skin}`, width);
       const names = ["a.txt", "b.txt", "c.txt"], web = '[data-sidebar-project="web"] [data-sb-kind]';
       await files(page, web, "dragover", names);
       await expect(page.locator(".sb-drag-chip")).toHaveText("3 files");
@@ -217,7 +221,14 @@ for (const skin of ["dark", "light"]) {
       await files(page, web, "drop", ["a.txt", "late.txt", "c.txt"]);
       await expect(page.locator(".sb-bar")).toContainText("Copied 1 of 3 files: a.txt. late.txt, c.txt: The project's folder was changed meanwhile, so copying stopped.");
       expect(calls.filter((call) => call.path.endsWith("/files/place"))).toEqual([]); // nothing of it is placed any more
-      await page.locator(".sb-bar").getByRole("button", { name: "Close" }).click();
+      const close = page.locator(".sb-bar").getByRole("button", { name: "Close" });
+      await expect(close).toBeVisible();
+      expect(await close.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+      await close.click();
+      await expect(close).toHaveCount(0);
       // A failed PUT names the rest immediately.
       await page.mouse.move(...await middle(row(page, "web"))); // The pointer left Close for the next drop, so it no longer holds the bar.
       await files(page, web, "dragover", names);

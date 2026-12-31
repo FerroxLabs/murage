@@ -226,7 +226,7 @@ posixOnly("mid-turn steering e2e", () => {
   it(
     "a message during a Claude turn is steered into it: 202, in the transcript in order and marked, folded into the reply",
     async () => {
-      const created = await makeBot("claude", "claude-fake");
+      const created = await makeBot("claude", "claude-sonnet-5-5");
       const instances = (await api("GET", "/api/instances")).body.instances;
       expect(instances.find((i: any) => i.instanceId === "claude").capabilities.queueing).toBe(true);
 
@@ -266,7 +266,7 @@ posixOnly("mid-turn steering e2e", () => {
   );
 
   it("rejects a delayed steer acknowledgement after the bot is deleted", async () => {
-    const created = await makeBot("claudeRace", "claude-fake");
+    const created = await makeBot("claudeRace", "claude-sonnet-5-5");
 
     expect((await desktopApi("POST", `/api/bots/${created.id}/messages`, { text: "first race turn" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id))?.busy === true, "the race turn to start");
@@ -299,7 +299,7 @@ posixOnly("mid-turn steering e2e", () => {
   }, 40_000);
 
   it("a steer that cannot be written because the engine is still starting answers within the bound: queued, then run as its own turn, never lost or run twice", async () => {
-    const created = await makeBot("claudeCold", "claude-fake");
+    const created = await makeBot("claudeCold", "claude-sonnet-5-5");
     expect((await desktopApi("POST", `/api/bots/${created.id}/messages`, { text: "cold first" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id))?.busy === true, "the cold turn to start");
     await waitFor(async () => stdout.includes(`claude dispatch thread=${created.threadId} process=spawned`), "the cold engine dispatch");
@@ -324,7 +324,7 @@ posixOnly("mid-turn steering e2e", () => {
 
 
   it("a steer the engine accepted whose turn ended before the acknowledgement is recorded once, never a retryable 409, and a retry with the same sendId runs nothing again", async () => {
-    const created = await makeBot("claudeLate", "claude-fake");
+    const created = await makeBot("claudeLate", "claude-sonnet-5-5");
     expect((await desktopApi("POST", `/api/bots/${created.id}/messages`, { text: "first late turn", threadId: created.threadId })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id))?.busy === true, "the turn to start");
     await waitFor(async () => (await getBot(created.id))?.messages.some((m: any) => m.kind === "activity" && m.tool?.name === "Bash" && m.tool.ok === true), "the turn tool chip");
@@ -348,7 +348,7 @@ posixOnly("mid-turn steering e2e", () => {
   }, 60_000);
 
   it("a later send never overtakes an earlier one that is still deciding: both wait, in order, and the snapshot lists them for a reload or another device", async () => {
-    const created = await makeBot("claudeSlowInit", "claude-fake");
+    const created = await makeBot("claudeSlowInit", "claude-sonnet-5-5");
     expect((await desktopApi("POST", `/api/bots/${created.id}/messages`, { text: "slow first", threadId: created.threadId })).status).toBe(202);
     await waitFor(async () => stdout.includes(`claude dispatch thread=${created.threadId} process=spawned`), "the slow engine dispatch");
     await waitFor(async () => (await getBot(created.id))?.busy === true, "the turn to start");

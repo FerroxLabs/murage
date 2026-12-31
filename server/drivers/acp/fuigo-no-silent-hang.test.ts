@@ -70,7 +70,7 @@ const notify = (at: number, update: Record<string, unknown>, meta: Record<string
 const tool = (at: number, status: string, id = "t1"): Step => ({ at, update: { sessionUpdate: status === "start" ? "tool_call" : "tool_call_update", toolCallId: id, title: "run", kind: "execute", status: status === "start" ? "in_progress" : status } });
 const endTurn = (at: number): Step => ({ at, result: { stopReason: "end_turn" } });
 
-async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => void } = {}) {
+async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string; routine?: boolean; beforeRound?: () => "forget" | void } = {}) {
   const home = mkdtempSync(join(tmpdir(), "murage-fuigo-hang-"));
   homes.push(home);
   const log = join(home, "script.log");
@@ -150,6 +150,22 @@ describe("the silence rule through the driver", () => {
     expect(await completed()).toMatchObject({ ok: true, stopReason: null });
     expect(errors()).toEqual([]);
   }, 20_000);
+
+  it("a failed model request after a tool leaves one completed step and one error", async () => {
+    const message = "Service unavailable. Try again later.";
+    const dir = mkdtempSync(join(tmpdir(), "murage-fuigo-retry-"));
+    homes.push(dir);
+    const dump = join(dir, "spawn.json");
+    const { prompts } = await start([
+      tool(10, "start"), tool(20, "completed"),
+      notify(30, { sessionUpdate: "retry_state", type: "failed", error_type: "http", message }),
+      { at: 50, error: { code: -32603, message: "Internal error", data: { message, error_kind: "http", http_status: 503 } } },
+    ], { environment: { FAKE_ACP_DUMP: dump } });
+    const done = await completed();
+    expect([done.ok, prompts(), turnsCompleted(), errors()]).toEqual([false, 1, 1, [message]]);
+    expect(recorder!.events.filter(e => e.type === "item.completed" && e.itemType === "tool" && e.ok)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(dump, "utf8")).env.FUIGO_TURN_TRANSIENT_RETRY).toBe("false");
+  });
 
   it("a failed retry, then Fuigo's typed error inside the grace: the engine's error is the one outcome (test 13)", async () => {
     await start([
@@ -357,6 +373,13 @@ describe("routine first connection", () => {
 
   it("rechecks permission to send before the second prompt", async () => {
     const beforeRound = vi.fn(() => { throw new Error("MEMORY_CONTEXT_REVOKED"); });
+    const { prompts } = await start([recovers], { routine: true, beforeRound });
+    const done = await completed();
+    expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);
+  });
+
+  it("does not resend the first prompt when the round requires a fresh answer", async () => {
+    const beforeRound = vi.fn(() => "forget" as const);
     const { prompts } = await start([recovers], { routine: true, beforeRound });
     const done = await completed();
     expect([done.ok, prompts(), beforeRound.mock.calls.length, turnsCompleted()]).toEqual([false, 1, 1, 1]);

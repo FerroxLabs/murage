@@ -6,14 +6,14 @@
 // press's own commit). Each is reported on stdout as `HELDSEND-COMMIT <n> prompts=<p> <tables>`, p being the session/prompt lines the
 // fake engine has logged so far (HELDSEND_RPC_LOG): the press's line has not reached the engine while p is the count before the press.
 //   HELDSEND_KILL_AT=after:<n>  COMMIT n is durable, then the process dies before any later statement (`HELDSEND-KILL-POINT after:<n> prompts=<p>`)
-//   HELDSEND_KILL_AT=after-steer-requeue  The unanswered steer's requeue is durable, then the process dies before drain.
+//   HELDSEND_KILL_AT=after-steer-hold  The unanswered steer's hold is durable, then the process dies before drain.
 // With HELDSEND_KILL_AT unset nothing is killed (the commits are only reported).
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 
 const at = /^after:(\d+)$/.exec(process.env.HELDSEND_KILL_AT ?? "");
-const afterSteerRequeue = process.env.HELDSEND_KILL_AT === "after-steer-requeue";
+const afterSteerHold = process.env.HELDSEND_KILL_AT === "after-steer-hold";
 const rpcLog = process.env.HELDSEND_RPC_LOG;
 const WRITE = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:main\.)?"?(\w+)/i;
 const COUNTED = ["owner_sends", "send_attempts", "send_actions"];
@@ -35,14 +35,9 @@ for (const method of ["run", "all", "get", "iterate"]) {
     const db = dbOf.get(this);
     if (table && db) {
       if (!armed && table === "send_actions" && /^\s*INSERT/i.test(String(this.sourceSQL))) armed = true;
-      if (armed) { if (!written.has(db)) written.set(db, new Set()); written.get(db).add(table); }
+      if (armed || afterSteerHold) { if (!written.has(db)) written.set(db, new Set()); written.get(db).add(table); }
     }
     const result = Reflect.apply(original, this, args);
-    if (afterSteerRequeue && method === "run" && Number(result.changes) === 1
-      && /^UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=.*WHERE seq=\? AND status='delivered'$/i.test(this.sourceSQL)) {
-      writeSync(1, `HELDSEND-KILL-POINT after-steer-requeue prompts=${prompts()}\n`);
-      process.kill(process.pid, "SIGKILL");
-    }
     return result;
   };
 }
@@ -55,6 +50,11 @@ DatabaseSync.prototype.exec = function (sql) {
   if (commit) {
     const tables = written.get(this);
     written.delete(this);
+    if (afterSteerHold && tables?.has("owner_sends") &&
+      this.prepare("SELECT 1 FROM owner_sends WHERE stopped=1 AND status='refused' AND notice='notConfirmed' AND message_id IS NOT NULL").get()) {
+      writeSync(1, `HELDSEND-KILL-POINT after-steer-hold prompts=${prompts()}\n`);
+      process.kill(process.pid, "SIGKILL");
+    }
     if (armed && tables && COUNTED.some((name) => tables.has(name))) {
       const p = prompts();
       writeSync(1, `HELDSEND-COMMIT ${commits} prompts=${p} ${[...tables].sort().join(",")}\n`);

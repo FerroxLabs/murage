@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor } from "../../shared/flux-route.ts";
 import { inspectFluxResponse } from "./flux-busyloop-readers.ts";
@@ -15,7 +16,7 @@ import { basename, isAbsolute, join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 import { mergeFluxCatalog } from "../flux-surface.ts";
-import { cliVersionReader, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { cliVersionReader, cliVersionUnanswered, execCli, killCliTree, spawnCli } from "../procs.ts";
 import "./codex-scope-spec.ts"; // registers how a scope this process did not build is rebuilt
 import { currentScopeHome, scopedCliHomeRoot, withScopeRetry } from "./scoped-cli-home.ts";
 import { mergeLocalInject } from "./local-inject.ts";
@@ -243,6 +244,18 @@ export function codexHome(env: Record<string, string | undefined>): string {
   return join(env.HOME || env.USERPROFILE || homedir(), ".codex");
 }
 
+/** A one-way mark of the ChatGPT account `codex login` saved here. Absent when the file does not name one (a keyring, a key), and when
+ * the owner's settings send OpenAI's own provider to another address: the account then does not say who answers. */
+export function codexSignInMark(env: Record<string, string | undefined>): string | undefined {
+  const home = codexHome(env);
+  if (/^\s*["']?(?:openai_base_url|chatgpt_base_url)["']?\s*=|^\s*\[\s*model_providers\s*\.\s*["']?openai["']?\s*\]/m.test(readText(join(home, "config.toml")) ?? "")) return undefined;
+  try {
+    const { tokens } = registerBusyloopPayloadSite("read", JSON.parse(readText(join(home, "auth.json")) ?? "null"));
+    const { sub } = registerBusyloopPayloadSite("read", JSON.parse(Buffer.from(tokens.id_token.split(".")[1], "base64url").toString("utf8")));
+    return tokens.account_id && sub ? createHash("sha256").update(JSON.stringify([tokens.account_id, sub])).digest("hex") : undefined;
+  } catch { return undefined; }
+}
+
 function unquote(raw: string): string {
   let value = raw.trim();
   const hash = value.indexOf(" #");
@@ -325,6 +338,14 @@ function readText(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Show the variable name only. The provider response may quote the credential. */
+export function codexProviderKeyLine(env: NodeJS.ProcessEnv, provider: string): string {
+  const config = readText(join(codexHome(env), "config.toml"));
+  const key = config && parseCodexToml(config).providers.find(row => row.id === provider)?.envKey;
+  const variable = key && /^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(key) ? ` (${key})` : "";
+  return `Check the ${provider} API key${variable} in Codex.`;
 }
 
 function listDir(path: string): string[] {
@@ -431,6 +452,10 @@ export class CodexCatalogUnavailable extends Error {
   }
 }
 
+export class CodexVersionUnverified extends CodexCatalogUnavailable {
+  constructor() { super("Murage could not check Codex just now. Try again."); }
+}
+
 export class CodexCatalogUpdateRequired extends CodexCatalogUnavailable {
   constructor(version: string) { super("Update Codex to 0.169.1 or newer: model support could not be established from the installed engine.", undefined, version); }
 }
@@ -447,8 +472,11 @@ export async function readCodexModelCatalog(
     // The pinned cloud binary establishes this support floor. A successful live
     // list or a previously qualified catalog needs no static fallback assumption.
     const read = cliVersionReader("codex");
-    const probe = await new Promise<ReturnType<typeof read>>(resolve => {
-      execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => resolve(read(error, stdout)));
+    const probe = await new Promise<ReturnType<typeof read>>((resolve, reject) => {
+      execCli(cli, ["--version"], { timeout: 8000, env }, (error, stdout) => {
+        if (cliVersionUnanswered(error, stdout)) reject(new CodexVersionUnverified());
+        else resolve(read(error, stdout));
+      });
     });
     if ("reason" in probe) throw new CodexCatalogUnavailable(probe.reason, probe.setupAction);
     const { version } = probe;

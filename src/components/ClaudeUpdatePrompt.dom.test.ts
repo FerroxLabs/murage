@@ -57,3 +57,16 @@ it("a Claude Code Murage cannot start: the failed card offers Models & engines, 
   act(() => open!.click());
   expect(dispatched).toContainEqual({ type: "toggleAppSettings", open: true, section: "engines" });
 }, 30_000);
+
+it("shows one plain sentence with the existing update action when the model needs newer Claude Code", async () => {
+  const { ErrorRow } = await import("./ChatView");
+  const instance = { instanceId: "fixture", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" } } as InstanceInfo;
+  const message = "API Error: 400 Claude Code does not support this model, a newer version is required.";
+  await act(async () => root.render(createElement(ErrorRow, { message, details: message, claudeUpdateInstance: instance, onOpenProviderSettings: () => {} })));
+  expect(host.textContent).toContain("Update Claude Code to use this model.");
+  // the engine's own words stay under Technical details, closed until the owner opens them
+  const closed = host.querySelector("details")!;
+  expect(closed.open).toBe(false);
+  expect(host.textContent!.replace(closed.textContent!, "")).not.toContain("API Error");
+  expect(host.textContent).toContain("Update Claude for me");
+});

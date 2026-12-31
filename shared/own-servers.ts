@@ -324,7 +324,7 @@ export const OWN_COMPUTER_READS: readonly string[] = [
   "get_screen_size", "get_cursor_position", "screenshot", "zoom",
 ];
 
-/** Whether a call on the own computer mount only looks at the screen. */
-export function isOwnComputerRead(mountId: string, tool: string): boolean {
-  return mountId === "own:computer" && OWN_COMPUTER_READS.includes(tool);
+/** Whether this screen read can run without a card on Murage's computer mount. */
+export function isOwnComputerRead(mountId: string, tool: string, unattendedHost = false): boolean {
+  return !unattendedHost && mountId === "own:computer" && OWN_COMPUTER_READS.includes(tool);
 }

@@ -1,10 +1,12 @@
+import { t } from "./i18n";
 import type { Routine } from "./routines";
 
 /** What a routine's own history says about it (upstream #1564): how many
  * settled runs in a row failed, and how many scheduled occurrences were
  * skipped because a run was still going. Empty when there is nothing to say. */
-export function routineHealthNotes(routine: Pick<Routine, "failureStreak" | "skippedRuns" | "lastSkippedAt">): Array<{ tone: "danger" | "muted"; text: string }> {
+export function routineHealthNotes(routine: Pick<Routine, "failureStreak" | "skippedRuns" | "lastSkippedAt"> & { runOn?: Routine["runOn"] }): Array<{ tone: "danger" | "muted"; text: string }> {
   const notes: Array<{ tone: "danger" | "muted"; text: string }> = [];
+  if (routine.runOn === "cloud") notes.push({ tone: "danger", text: t("routines.cloudUnavailable") });
   const streak = routine.failureStreak ?? 0;
   if (streak > 0) notes.push({ tone: "danger", text: streak === 1 ? "The last run failed." : `The last ${streak} runs failed.` });
   const skipped = routine.skippedRuns ?? 0;

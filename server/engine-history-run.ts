@@ -107,9 +107,20 @@ export function planEngineHistory(job: EngineHistoryJob, fs: EngineFs = realEngi
     // delholder-1024: a default-home CLI counts on this home only when it has it open or is in this conversation (engine-closed.ts homeScope)
     const conversation = { folders: job.folders, needles: [...(job.sessions[home.engine] ?? []), ...facts.get("sessionIds")].filter((id): id is string => typeof id === "string") };
     const before = engineState(home.engine, home.home, { identities, conversation });
-    // An engine that is open (or cannot be told) is not read at all: nothing of its home would be changed now anyway, and a read of
-    // its database could make SQLite create, checkpoint or remove the -wal and -shm the engine is using. Its ids stay as they were saved.
     if (before.state !== "closed") {
+      // An unreadable process list affects every configured engine. Rule out unused homes with the normal planner, but never
+      // open SQLite (even a read can change its WAL), authorize a step or count the home as closed for verification.
+      if (before.state === "unknown" && before.via !== "lock" && !conversation.needles.length && !job.known?.[key]) {
+        const probe = new Planner({ ...fs, withDb(path) {
+          if (["", "-wal", "-shm", "-journal"].some(suffix => fs.lstat(path + suffix))) throw new PlanError(path);
+          return null;
+        } }, facts);
+        if (!attempt(() => planHome(probe, home, job)) && !probe.steps.length && !probe.leftovers.length && !Object.keys(facts.toJSON()).length) {
+          plans[key] = { engine: home.engine, home: home.home, steps: [] };
+          uncheckedHomes.push(key);
+          continue;
+        }
+      }
       failedHomes.push(key);
       if (!failed.includes(home.home)) failed.push(home.home);
       // Open only by Murage's own processes (a turn of another instance on the same home, a one-shot run the hold does not cover): it is

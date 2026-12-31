@@ -84,11 +84,15 @@ export function pendingWindows(reads0: Array<(from:{id:string;version:number},n:
   return settled();
 }
 /** The payload is fetched only after its stored byte length fits the shared request allowance. */
-export function viewRecordText(db: DatabaseSync,ref: {id:string;version:number},budget: RecallWorkBudget): string | null {
-  const size=db.prepare('SELECT octet_length(text) AS n FROM memory_records WHERE id=? AND version=?').get(ref.id,ref.version);
-  if(!size || !budget.text(Number(size.n)))return null;
-  const row=db.prepare('SELECT text FROM memory_records WHERE id=? AND version=?').get(ref.id,ref.version);
-  return row?String(row.text):null;
+export function viewTextReader(db: DatabaseSync,budget: RecallWorkBudget) {
+  const size=db.prepare('SELECT octet_length(text) AS n FROM memory_records WHERE id=? AND version=?');
+  const text=db.prepare('SELECT text FROM memory_records WHERE id=? AND version=?');
+  return (ref: {id:string;version:number}): string | null => {
+    const bytes=size.get(ref.id,ref.version);
+    if(!bytes || !budget.text(Number(bytes.n)))return null;
+    const row=text.get(ref.id,ref.version);
+    return row?String(row.text):null;
+  };
 }
 export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewHandle,limit: number,offset=0,budget=new RecallWorkBudget(),_liveOnly=false,_historical=false) {
   { const held=scopeSetOf(view);if(held)return coldTextPage(db,held.set,query,limit,offset,budget,wordTerms); }

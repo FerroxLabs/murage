@@ -6,11 +6,12 @@
 // The dispatch step (if(early)bundle=await awaitRecall(early)) and recall-budget.ts are left as they are. The rewrite fails
 // loudly if the call moved, so the test can never pass on a turn whose recall was not held.
 const SLOW = 'globalThis[Symbol.for("murage.test.recallSlow")]';
-const EARLY = "const built = await buildMemoryBundle(query, access, memoryWorker, { ...options, signal, allowance });";
+const CALL = "buildMemoryBundle(query, access, memoryWorker, { ...options, signal, allowance, ownerTurn: ownerMayKeepPending })";
+const EARLY = `const built = await ${CALL};`;
 export async function load(url, context, nextLoad) {
   const loaded = await nextLoad(url, context);
   if (!/\/server\/index\.ts$/.test(new URL(url).pathname)) return loaded;
   const source = String(loaded.source);
   if (source.split(EARLY).length !== 2) throw new Error("RECALL_SLOW_PRELOAD: the overlapped recall moved");
-  return { ...loaded, shortCircuit: true, source: source.replace(EARLY, `const built = await ${SLOW}(buildMemoryBundle(query, access, memoryWorker, { ...options, signal, allowance }), signal);`) };
+  return { ...loaded, shortCircuit: true, source: source.replace(EARLY, `const built = await ${SLOW}(${CALL}, signal);`) };
 }

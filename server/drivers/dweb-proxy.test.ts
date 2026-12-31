@@ -18,6 +18,7 @@ const PROXY = join(dirname(fileURLToPath(import.meta.url)), "dweb-proxy.ts");
 let stub: Server;
 let stubPort = 0;
 let child: ChildProcess;
+let pings = 0;
 let repoStatus = 200;
 let runBody: unknown;
 let runResponse: unknown = { status: "ok", output: "model output" };
@@ -41,6 +42,7 @@ beforeAll(async () => {
   stub = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.method === "GET" && req.url === "/ping") {
+      pings++;
       return res.end(JSON.stringify({ status: "ok", server: "dweb-test", peers: 2 }));
     }
     if (req.method === "GET" && req.url === "/api/repo/status") {
@@ -93,6 +95,13 @@ afterAll(async () => {
 });
 
 describe("dweb-proxy MCP surface", () => {
+  it("refuses a malformed status call before contacting the daemon", async () => {
+    const before = pings;
+    const reply = await callTool("dweb_status", []);
+    expect(pings).toBe(before);
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.content[0].text).toMatch(/object/i);
+  });
   it("answers the handshake and lists all dweb tools", async () => {
     const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
     expect(init.result.serverInfo.name).toBe("dweb-proxy");

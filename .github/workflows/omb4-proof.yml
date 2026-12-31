@@ -54,7 +54,14 @@ jobs:
           set -euo pipefail
           mkdir -p proof/logs proof/bin proof/fixtures
           # Public ci/try commits are scrubbed rewrites, so prove the candidate by its third_party/browser tree hash.
-          test "$(git rev-parse HEAD:third_party/browser)" = 752696d865ae85bc11adf342ef6b92517533858f
+          # Each desktop release carries a different vendor tree alongside the same four proof patches.
+          version=$(git show HEAD:server/browser-engine-release.ts | sed -n 's/^export const AGENT_BROWSER_VERSION = "\([^"]*\)";$/\1/p')
+          case "$version" in
+            0.45.0) expected=c5ef6fd74ac6ebd03d7cf4478bb7bcdb3833f6b1 ;;
+            0.45.1) expected=b10ecec8163cf9879c8a7369fc45c570d95ab4ce ;;
+            *) echo "No reviewed browser tree for $version" >&2; exit 1 ;;
+          esac
+          test "$(git rev-parse HEAD:third_party/browser)" = "$expected"
           git rev-parse HEAD > proof/logs/workflow-source.txt
           git rev-parse HEAD:third_party/browser > proof/logs/candidate-tree.txt
           cat > proof/prepare.py <<'PY'

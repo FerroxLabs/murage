@@ -247,7 +247,7 @@ export function todayEngine(fallback: EngineHealthRow | null, engines: readonly 
 
 export function engineState(engine: EngineReading): EngineHealthRow["state"] {
   if (engine.enabled === false) return "off";
-  if (engine.snapshot.state !== "available") return "missing";
+  if (engine.snapshot.state !== "available") return engine.snapshot.authUnverified ? "checking" : "missing";
   if (engine.snapshot.authenticated === false && engine.driverKind !== "fuigoAgent") return "signed-out";
   if (engine.snapshot.authUnverified === true) return "checking";
   return "ready";
@@ -340,6 +340,7 @@ function firstLine(text: string): string {
 export interface LeadInput {
   /** the Needs you page's own count; 0 where it is not known, so nothing is claimed */
   needs: number;
+  /** distinct bots, including hidden ones */
   working: number;
   ran: number;
   failed: number;
@@ -347,19 +348,19 @@ export interface LeadInput {
   quiet: boolean;
 }
 
-/** "{n} need you · {n} working · {n} routines ran, {n} did not finish." as parts in that order, each part at 0 dropped
+/** "{n} bots working · {n} need you · {n} routines ran, {n} did not finish." as parts in that order, each part at 0 dropped
  *  (leadSentence joins them). With no part at all, the quiet line, and only where it is known to be true. What comes
  *  next is said once, in Your day. */
 export function leadLine(input: LeadInput): TodayText[] {
   const part = (name: string, n: number): TodayText[] => Number.isFinite(n) && n > 0 ? [{ key: `ux.l2a.today.lead.${name}`, params: { n: Math.floor(n) } }] : [];
-  const parts = [...part("need", input.needs), ...part("working", input.working), ...part("ran", input.ran), ...part("failed", input.failed)];
+  const parts = [...part("bots", input.working), ...part("need", input.needs), ...part("ran", input.ran), ...part("failed", input.failed)];
   return parts.length || !input.quiet ? parts : [{ key: "ux.l2a.today.lead.quiet" }];
 }
 
-/** Today's routine runs (the viewer's day): `ran` came to an end, `failed` of them or missed ones did not do so well. */
+/** The lead counts routines. Individual attempts stay in the results below it. */
 export function routinesRanToday(runs: readonly RoutineRun[], now: Date): { ran: number; failed: number } {
   const today = runs.filter((run) => sameDay(run.finishedAt ?? run.scheduledFor, now));
-  const count = (...statuses: RoutineRun["status"][]) => today.filter((run) => statuses.includes(run.status)).length;
+  const count = (...statuses: RoutineRun["status"][]) => new Set(today.filter(run => statuses.includes(run.status)).map(run => run.routineId)).size;
   return { ran: count("completed", "failed"), failed: count("failed", "missed") };
 }
 

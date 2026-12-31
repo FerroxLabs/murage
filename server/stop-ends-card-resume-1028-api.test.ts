@@ -42,14 +42,25 @@ describe.skipIf(process.platform === "win32")("a card answered during the turn",
   afterAll(async () => { await fixture?.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
 
   /** A bot in the middle of a turn, whose earlier card the owner has just answered. */
-  const answeredMidTurn = async (kind: Kind, place: Place, onThisComputer = false) => {
+  const answeredMidTurn = async (kind: Kind, place: Place, onThisComputer = false, calendar = false) => {
     const n = ++count, label = `Fixture ${kind} ${n}`, model = (await api("GET", "/api/instances")).instances.find((entry: any) => entry.instanceId === "verification").models.options[0].id;
     const bot = (await api("POST", "/api/bots", { name: `Alpha ${n}`, modelSelection: { instanceId: "verification", model } })).bot as { id: string; threadId: string };
     await api("PATCH", `/api/bots/${bot.id}`, { ...(onThisComputer ? { computer: "local", acknowledgeLocalAuto: true } : { computer: "off" }), browser: false, composio: false });
     const room = place === "room" ? (await api("POST", "/api/groups", { name: `Room ${n}`, memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group as { id: string; threadId: string } : undefined;
-    const threadId = room?.threadId ?? bot.threadId;
+    let threadId = room?.threadId ?? bot.threadId;
+    let routinePath: string | undefined, runId: string | undefined;
     const say = (text: string) => api("POST", room ? `/api/groups/${room.id}/messages` : `/api/bots/${bot.id}/messages`, { text });
-    await say(`Hello number ${n}`);
+    if (calendar) {
+      const { routine } = await api("POST", "/api/routines", { botId: bot.id, name: label, prompt: "Write a report",
+        schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 }, enabled: false });
+      routinePath = `/api/routines/${routine.id}`;
+      const { run } = await api("POST", routinePath + "/run");
+      await expect.poll(async () => {
+        const first = (await api("GET", "/api/routines")).runs.find((r: any) => r.id === run.id);
+        threadId = first.threadId;
+        return first.status;
+      }, { timeout: 40_000 }).toBe("completed");
+    } else await say(`Hello number ${n}`);
     const reply = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).messages.findLast((row: any) => row.role === "bot" && row.kind === "text");
     await expect.poll(async () => Boolean(await reply()), { timeout: 40_000 }).toBe(true);
     await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
@@ -63,13 +74,39 @@ describe.skipIf(process.platform === "win32")("a card answered during the turn",
         : { connector: { slug: "gmail", label, description: "Fixture", status: "connected", resumeKey: `card-${n}` } };
       expect(db.prepare("UPDATE messages SET kind=?,text=NULL,json=? WHERE id=?").run(kind, JSON.stringify({ ...saved, kind, ...card }), id).changes).toBe(1);
     } finally { db.close(); await fixture.restart(); await login(); }
-    await say(`please __fixture_end_text_${kind}-${n}__`);
+    const prompt = `please __fixture_end_text_${kind}-${n}__`;
+    if (routinePath) {
+      await api("PATCH", routinePath, { prompt });
+      runId = (await api("POST", routinePath + "/run")).run.id;
+    } else await say(prompt);
     await expect.poll(() => prompts().some(text => text.includes(`_${kind}-${n}__`)), { timeout: 40_000 }).toBe(true);
     await expect.poll(() => busy(bot.id), { timeout: 10_000 }).toBe(true);
     await api("POST", `/api/bots/${bot.id}/${kind === "secret" ? `secret-cards/${id}/dismiss` : `connector-cards/${id}/resume`}`, { threadId });
     expect(goesOn(label), "it waits for the running turn").toEqual([]);
-    return { bot, room, threadId, label, finish: () => writeFileSync(join(dir, `${kind}-${n}`), "finish") };
+    return { bot, room, threadId, label, runId, finish: () => writeFileSync(join(dir, `${kind}-${n}`), "finish") };
   };
+
+  it("a routine that finishes normally continues the answered card", async () => {
+    const { label, finish } = await answeredMidTurn("connector", "chat", false, true);
+    finish();
+    await expect.poll(() => goesOn(label).length, { timeout: 30_000 }).toBe(1);
+  }, 120_000);
+
+  it.each(["secret", "connector"] as const)("calendar cancellation ends the queued %s continuation", async kind => {
+    const { bot, label, runId, threadId } = await answeredMidTurn(kind, "chat", false, true);
+    const before = prompts();
+    const { run } = await api("POST", `/api/routine-runs/${runId}/cancel`);
+    expect(run).toMatchObject({ status: "cancelled", threadId });
+    await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 2_500));
+    expect(goesOn(label)).toEqual([]);
+    expect(prompts()).toEqual(before);
+    const text = `separate question after cancelling ${kind}`;
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text });
+    await expect.poll(() => prompts().at(-1), { timeout: 30_000 }).toContain(text);
+    await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
+    expect(goesOn(label)).toEqual([]);
+  }, 120_000);
 
   it.each([["secret", "chat", "button"], ["connector", "chat", "button"], ["connector", "chat", "everywhere"], ["connector", "room", "button"], ["secret", "room", "button"], ["secret", "room", "browser window"], ["connector", "chat", "this computer"]] as const)(
     "the owner's Stop also ends what waited for the %s card (%s, %s)", async (kind, place, how) => {

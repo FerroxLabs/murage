@@ -485,7 +485,7 @@ export const PHONE_HOW_THIS_WORKS_LINES = [
   "Without Tailscale, a phone on the same Wi-Fi can pair instead. Wi-Fi pairing is not encrypted, so Murage asks first.",
   "Allow remote access gives your devices a secure link with nothing extra to type. The Murage phone app needs it. It stays on until you turn it off, even after a restart.",
   `Keep this computer awake: ${KEEP_AWAKE_DETAIL}`,
-  "Revoke a device under Paired devices to end its sessions at once.",
+  "Remove a device under Paired devices to end its sessions at once.",
 ] as const;
 
 /** `moved` is the Simple-only sentences that left the card for this explanation, word for word (SIMPLE-COPY 10.2). */
@@ -998,7 +998,7 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
         title="Paired devices"
         subtitle={
           pairedCount
-            ? "Revoking one ends its sessions immediately."
+            ? "Removing one ends its sessions immediately."
             : "No devices paired yet."
         }
       >
@@ -1021,10 +1021,10 @@ export function CompanionSection({ profileEmail = "", mode, arrival }: { profile
                     <button
                       disabled={c.busy}
                       onClick={() => setRevoking(device.id)}
-                      aria-label={`Revoke ${device.name}`}
+                      aria-label={sw("settings.phone.removeName", { name: device.name })}
                       className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded px-2 py-1.5 text-[11.5px] text-ink-secondary hover:bg-control hover:text-danger disabled:opacity-40"
                     >
-                      <Trash2 size={14} aria-hidden="true" />Revoke
+                      <Trash2 size={14} aria-hidden="true" />{sw("settings.phone.remove")}
                     </button>
                   )}
                 </div>

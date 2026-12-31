@@ -36,6 +36,14 @@ describe("workingNow", () => {
     expect(workingNow([bot({ activity: "working", busy: true, tasks: [tasks[0]] })])).toHaveLength(1);
   });
 
+  it("rejects explicit non-busy work on a bot and on a task", () => {
+    expect(workingNow([
+      bot({ busy: false, activity: "working" }),
+      bot({ id: "stale", busy: false, tasks: [{ threadId: "old", activity: "working", busy: true }] }),
+      bot({ id: "quiet", tasks: [{ threadId: "off", activity: "working", busy: false }] }),
+    ])).toEqual([]);
+  });
+
   it("counts a hidden bot: hiding it does not stop it", () => {
     expect(workingNow([bot({ hidden: true, activity: "working" })])).toHaveLength(1);
   });

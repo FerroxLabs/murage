@@ -35,13 +35,14 @@ const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 // production handshake deadline waiting for a notification it never emits.
 // Bound mounts also require the per-server list, as the real Grok CLI provides.
 const GROK_MCP_READY = { FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_PERMISSION_SESSION: "1" };
+const windows = process.platform === "win32";
 /** A shell profile (an Auto "sensitive" stop) and a personal folder. */
-const PROTECTED_READ = "cat ~/.zshrc ~/Documents/notes.txt";
+const PROTECTED_READ = windows ? "Get-Content ~/.zshrc,~/Documents/notes.txt" : "cat ~/.zshrc ~/Documents/notes.txt";
 /** Auto's destructive guard stops this; inside its own folder, Full access
  * does not. */
-const CLEAN_BUILD = "rm -rf build";
+const CLEAN_BUILD = windows ? "Remove-Item -Recurse -Force .\\build" : "rm -rf build";
 /** An ordinary owner-local delete outside the work folder. */
-const DELETE_OUTSIDE = "rm -rf ~/Documents/old";
+const DELETE_OUTSIDE = windows ? "Remove-Item -Recurse -Force ~/Documents/old" : "rm -rf ~/Documents/old";
 
 let base: string;
 let desktopHeaders: Record<string, string>;
@@ -143,7 +144,8 @@ describe("Full access", () => {
           ...Object.fromEntries([
             ["payer", "stripe payouts create --amount 100"],
             ["publisher", "gh issue create --repo sample/example --title Notice --body Hello"],
-            ["wiper", "rm -rf ~"],
+            ["wiper", windows ? "Remove-Item -Recurse -Force ~" : "rm -rf ~"],
+            ...(windows ? [["unreadable", "rm -rf build"]] : []),
           ].map(([id, command]) => [id, {
             driver: "grokAgent",
             environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: command },
@@ -180,7 +182,8 @@ describe("Full access", () => {
         windowsHide: true,
         cwd: join(SERVER_DIR, ".."),
         env: { ...powerBlockTestEnv(), ...fixturePlatformEnv(),
-          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+          // Keep the fake engine's lookup inside a known, bounded path.
+          PATH: windows ? dirname(process.execPath) : process.env.PATH,
           HOME: home,
           USERPROFILE: home,
           NODE_ENV: "test",
@@ -222,6 +225,17 @@ describe("Full access", () => {
     expect(messages.filter(m => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
     expect(messages.find(m => m.tool?.name === "Approved 1 step (Full access)")?.tool?.steps)
       .toEqual([expect.stringContaining(CLEAN_BUILD)]);
+  }, 60_000);
+
+  if (windows) it("holds an unreadable cleanup request for the owner at Full access", async () => {
+    const bot = await makeBot("Review cleanup", "unreadable");
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+    expect((await taskState(bot.id, bot.threadId)).fullAccess).toBe(true);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Clean the build." })).status).toBe(202);
+    const card = await poll(() => liveCard(bot.threadId), 20_000);
+    expect(card?.card).toMatchObject({ subtitle: "rm -rf build", held: expect.stringContaining("could not read this command") });
+    await deny(bot.id, bot.threadId, card.card.requestId);
+    expect((await threadMessages(bot.threadId)).some(m => m.tool?.name === "Approved 1 step (Full access)")).toBe(false);
   }, 60_000);
 
   it("refuses to switch Full access on from anything but the desktop app", async () => {
@@ -295,7 +309,7 @@ describe("Full access", () => {
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "clean it again" })).status).toBe(202);
       expect(await waitIdle(bot.id, bot.threadId), `turn never finished. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
       expect((await threadMessages(bot.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
-      expect((await threadMessages(bot.threadId)).some((m) => /^auto-approved [^(]*: rm -rf build/.test(String(m.tool?.name ?? "")))).toBe(true);
+      expect((await threadMessages(bot.threadId)).some((m) => /^auto-approved [^(]*: /.test(String(m.tool?.name ?? "")) && m.tool.name.split(": ", 2)[1] === CLEAN_BUILD)).toBe(true);
     },
     60_000,
   );

@@ -65,7 +65,7 @@ it("refuses restoration before replacing a malformed destination mark table", as
 it("retains marks added after the snapshot before selecting a separately restored installation", async () => {
   const f = await fixture();
   const candidate = join(f.target, "..", "candidate");
-  await restoreInstallation(candidate, f.archive, f.sha);
+  await restoreInstallation(candidate, f.archive, f.sha, { requireNew: true });
   const current = new DatabaseSync(join(f.target, "messages.db"));
   markHighLevelThread(current, "t"); current.close();
   mergeOriginalMemoryDeletions(f.target, candidate);

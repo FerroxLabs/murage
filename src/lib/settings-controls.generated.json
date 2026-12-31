@@ -668,16 +668,16 @@
       "card": "general.startup",
       "control": "Keep running when the window closes",
       "kind": "switch",
-      "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = macOS true, else false",
-      "default": null,
-      "source": "src/components/StartupSettings.tsx:8; electron/background-lifecycle.mjs:3-8",
+      "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = on with tray or Dock",
+      "default": true,
+      "source": "src/components/StartupSettings.tsx:9; electron/background-lifecycle.mjs:3-8",
       "modelControl": null
     },
     {
       "card": "general.startup",
       "control": "Start when I sign in",
       "kind": "switch",
-      "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin",
+      "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin, automatic on first enable or pairing",
       "default": false,
       "source": "src/components/StartupSettings.tsx:13",
       "modelControl": "start-at-login"
@@ -3228,7 +3228,7 @@
     },
     {
       "card": "companion.pairing",
-      "control": "Revoke {device}",
+      "control": "Remove {device}",
       "kind": "button",
       "key": "muragebox.companion.revoke(deviceId)",
       "default": null,
@@ -3257,9 +3257,9 @@
       "card": "companion.pairing",
       "control": "Keep this computer awake while a phone is paired",
       "kind": "switch",
-      "key": "muragebox.companion.keepAwake(enabled)",
-      "default": false,
-      "source": "src/components/KeepAwakeOffer.tsx:15",
+      "key": "muragebox.companion.keepAwake(enabled) with a paired phone",
+      "default": "mains",
+      "source": "src/components/KeepAwakeOffer.tsx:16-24",
       "modelControl": null
     },
     {

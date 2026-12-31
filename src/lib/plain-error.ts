@@ -6,6 +6,7 @@
 // a sentence a person or a bot wrote is never rewritten.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
+import { ROUTINE_UNSAVED } from "../../shared/routine-request";
 import { plainTurnError } from "../../shared/turn-error-code.ts";
 import { LOCAL_SERVER_KIND_LABELS } from "../../shared/local-models";
 import { localTimeoutLine, CLAUDE_NO_ANSWER_SENTENCE, ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
@@ -23,6 +24,13 @@ export function localizedEngineClose(message: string, sidebar = false): string |
   const marker = /^error:\s*/.exec(message)?.[0] ?? "";
   const raw = message.slice(marker.length).trim();
   const line = plainTurnError(raw) ?? raw;
+  const codexKey = /^Check the ([a-z][\w-]{0,79}) API key( \([a-z_][\w]{0,79}\))? in Codex\.$/i.exec(line);
+  if (codexKey) return t("engineCheck.codexProvider", { provider: codexKey[1], variable: codexKey[2] ?? "" });
+  const refused = /^Your ([a-z][\w-]*) key was refused$/i.exec(line);
+  if (refused) return t("providerError.named.key.title", { service: refused[1] });
+  if (line === "The MiniMax login changed. Check the key and server address.") return t("engineCheck.miniMaxChanged");
+  if (line === "Choose another model for this bot.") return t("engineCheck.otherModel");
+  if (line === "Murage could not check Codex just now. Try again.") return t("connectorHealth.unverified", { app: "Codex" });
   const truncated = sidebar && [...message].length === SIDEBAR_TEXT_CHARS;
   const matches = (sentence: string) => line === sentence || (truncated &&
     [...`${marker}${sentence}`].slice(0, SIDEBAR_TEXT_CHARS).join("") === message);
@@ -75,6 +83,7 @@ export function plainError(message: string): PlainError {
   const text = message.trim();
   const keep: PlainError = { line: message, details: null };
   if (!text) return keep;
+  if (text === ROUTINE_UNSAVED) return { line: t("automations.routineUnsaved"), details: null };
   const engineClose = localizedEngineClose(text);
   if (engineClose !== undefined) return { line: engineClose, details: engineClose === message ? null : message };
   const plain = (key: LocaleKey): PlainError => ({ line: t(key), details: message });

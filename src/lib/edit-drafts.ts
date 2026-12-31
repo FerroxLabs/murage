@@ -78,6 +78,7 @@ export function createDraftStore<T, Key = string>(empty: T) {
   const get = (key: Key) => entries.get(key) ?? empty;
   return {
     get,
+    some: (test: (draft: T) => boolean) => [...entries.values()].some(test),
     update(key: Key, next: (draft: T) => T): void {
       const before = get(key);
       const after = next(before);

@@ -216,6 +216,20 @@ it("a tap holds the draft and offers no second send until the first is acknowled
   expect([pending, textarea().readOnly, sends().length]).toEqual([[true, STEPS[0], 0, 1], false, 1]);
 });
 
+it.each(["notes.txt", "bundle.zip"])("a clipboard file keeps its draft name for %s", async name => {
+  await start();
+  const file = new File(["text"], name, { type: name.endsWith(".txt") ? "text/plain" : "application/zip" });
+  Object.assign(file, { text: async () => "text", arrayBuffer: async () => new ArrayBuffer(4) });
+  const network = fetch;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => input.startsWith("/api/files?")
+    ? json({ path: "/fixture/attachments/stored.zip", name, bytes: 4 }) : network(input, init));
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { files: [file], items: [], types: ["Files"], getData: () => "" } });
+  await act(async () => { textarea().dispatchEvent(paste); });
+  await flush();
+  expect([paste.defaultPrevented, document.querySelector("[data-composer]")?.textContent?.includes(name), sends()]).toEqual([true, true, []]);
+});
+
 it.each(["notes.txt", "archive.dat"])("DAYFIX6 paste treats %s like the file button", async name => {
   await start();
   const file = new File(["a line"], name, { type: "application/octet-stream" });
@@ -570,7 +584,7 @@ it.each([true, false])("room picture follows the first picked namesake after a s
   const retry = posts().at(-1);
   expect([requests.some(r => r.url.includes("/api/attachments")), retry.text.includes("<attached-image "), retry.sendId !== sendId])
     .toEqual([images, images, images]);
-  expect(retry.text).toBe(images ? answer + '\n\n<attached-image path="/picture.png" />' : answer);
+  expect(retry.text).toBe(images ? answer + '\n\n<attached-image path="/picture.png" name="picture.png" />' : answer);
   expect(retry).not.toHaveProperty("responderId");
   expect(transcript).toHaveLength(1);
   expect(textarea().value).toBe("");

@@ -93,16 +93,50 @@ beforeAll(async () => {
     BUILT_IN_DRIVERS.push(late);
     for (const id of ['overlap','overlap-start','overlap-stop','blocked','worked','login','guard','missing','unknown','unproven']) cfg.instances[id] = {driver:'fakeLateTerminal',displayName:id,
       environment:{FAKE_LATE_SIGNED_OUT:join(dir,id), FAKE_LATE_BILLING:id==='unknown'||id==='unproven'?'unknown':'subscription', ...(id==='worked'?{FAKE_LATE_SIGNED_OUT_AFTER:'text'}:{})}};
+    cfg.instances.login.environment.FAKE_LATE_DUMP = join(dir, "login.log");
     const {mkdirSync} = await import('node:fs');
     for (const [id, driver] of [['subscription','grokAgent'], ['terminal','copilotAgent']]) {
       const home = join(dir,id+'-home'), script = join(dir,id+'.cjs');
       mkdirSync(home, {recursive:true});
       writeFileSync(script, 'if(require("node:fs").existsSync('+JSON.stringify(join(dir,id))+')) process.env.'+
         (id==='subscription'?'FAKE_ACP_AUTH_REJECT="1"':'FAKE_ACP_MODE="auth-required"')+';import('+JSON.stringify(${moduleUrl("testing/fake-acp-cli.ts")})+')');
+      const gate = join(home, 'ready');
+      writeFileSync(gate, '');
       cfg.instances[id] = {driver, displayName:id,config:{cli:JSON.stringify(process.execPath)+' '+JSON.stringify(script)},
-        environment:{GROK_HOME:home,COPILOT_HOME:home,FAKE_ACP_MODE:'text', FAKE_ACP_VERSION:'1.0.106',
+        environment:{GROK_HOME:home,COPILOT_HOME:home,FAKE_ACP_MCP_READY_GATE_FILE:gate,FAKE_ACP_PROMPT_DUMP:join(home,'prompt'),FAKE_ACP_MODE:'text', FAKE_ACP_VERSION:'1.0.106',
           FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODELS:'auto,grok-4.7'}};
     }
+    const claude = BUILT_IN_DRIVERS.find(d => d.driverKind === "claudeAgent");
+    const start = claude.create.bind(claude);
+    claude.create = async input => {
+      const instance = await start(input);
+      if (input.instanceId === "account") {
+        const snapshot = instance.snapshot.bind(instance);
+        let confirmed = false;
+        instance.snapshot = async options => {
+          if (options?.checkLogin && existsSync(join(dir, "account.hold"))) {
+            if (confirmed) {
+              writeFileSync(join(dir, "account.waiting"), "");
+              while (existsSync(join(dir, "account.hold"))) await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            confirmed = true;
+          }
+          return snapshot(options);
+        };
+        const send = instance.adapter.sendTurn.bind(instance.adapter);
+        instance.adapter.sendTurn = turn => {
+          if (existsSync(join(dir, "account.next"))) writeFileSync(join(dir, "account.other"), "");
+          return send(turn);
+        };
+      }
+      return instance;
+    };
+    const accountCli = join(dir,'account.cjs');
+    writeFileSync(accountCli, 'const fs=require("node:fs"),file='+JSON.stringify(join(dir,"account"))+';'+
+      'if(process.argv.includes("auth") && process.argv.includes("status"))console.log(JSON.stringify({loggedIn:!fs.existsSync(file),apiProvider:"firstParty",authMethod:"claude.ai",orgId:fs.existsSync(file+".other")?"other":"first"}));'+
+      'else {if(fs.existsSync(file))process.env.FAKE_CLAUDE_MODE="not-logged-in";import('+JSON.stringify(${moduleUrl("testing/fake-claude-cli.ts")})+')}');
+    cfg.instances.account = {driver:'claudeAgent',displayName:'Account',config:{cli:JSON.stringify(process.execPath)+' '+JSON.stringify(accountCli)},
+      environment:{FAKE_CLAUDE_DUMP_LOG:join(dir,"account.log")}};
     const {customAcpSupport} = await import(${moduleUrl("drivers/acp/custom.ts")});
     customAcpSupport.fluxReach = () => 'elsewhere';
     cfg.instances.absent = { driver:'customAcp', displayName:'Absent', config:{ cli:join(dir,'no-such-program') } };
@@ -138,7 +172,7 @@ const lines = async (bot: Chat) => (await api<{ messages: { id: string; role: st
 const answers = async (bot: Chat) => (await lines(bot)).filter(m => m.role === "bot" && m.kind === "text" && m.text?.includes(binary ? "Fixture Flux reply" : "hello from fake acp"));
 async function stopped(instanceId: string) {
   writeFileSync(join(fixture.info.dataDir, instanceId), "");
-  const { bot } = await api<{bot: Chat}>("/api/bots", { name: "Scout", modelSelection: { instanceId, model: instanceId === "subscription" ? "grok-4.7" : instanceId === "terminal" ? "auto" : instanceId === "absent" ? "agent-default" : "late-1" } });
+  const { bot } = await api<{bot: Chat}>("/api/bots", { name: "Scout", modelSelection: { instanceId, model: instanceId === "account" ? "sonnet" : instanceId === "subscription" ? "grok-4.7" : instanceId === "terminal" ? "auto" : instanceId === "absent" ? "agent-default" : "late-1" } });
   await api("/api/bots/" + bot.id, { computer: "off", browser: false, composio: false }, "PATCH");
   await api("/api/bots/" + bot.id + "/messages", { threadId: bot.threadId, text: "Send one fixture answer" });
   await expect.poll(async () => (await lines(bot)).some(m => m.tool?.authRequired || (instanceId === "terminal" && m.tool?.setup) || (["missing", "absent"].includes(instanceId) && m.tool?.setup) || (instanceId === "guard" && m.tool?.providerError)), { timeout: 20000 }).toBe(true);
@@ -429,6 +463,36 @@ it.each(["card", "Settings", "cancelled"])("Grok login from %s clears only a pro
   await request("/api/engine-signin-probe", confirm);
   await expect.poll(async () => (await answers(bot)).length, { timeout: 10000 }).toBe(1);
   expect((await lines(bot)).filter(row => row.role === "user")).toHaveLength(1);
+}, 60000);
+
+it.each(["same", "other", "empty"])("the restored chat finishes once (%s)", async choice => {
+  const instanceId = "subscription";
+  const home = join(fixture.info.dataDir, instanceId + "-home");
+  const gate = join(home, "ready"), prompt = join(home, "prompt");
+  const select = (value: string) => writeFileSync(join(home, "auth.json"), JSON.stringify({ "https://auth.x.ai::fixture": { key: value } }));
+  select("");
+  const bot = await stopped(instanceId);
+  await crash();
+  unlinkSync(join(fixture.info.dataDir, instanceId));
+  select("first");
+  for (const path of [gate, gate + ".waiting", prompt]) if (existsSync(path)) unlinkSync(path);
+  try {
+    expect(await api("/api/engine-signin-probe", { instanceId, signedIn: true, botId: bot.id, threadId: bot.threadId, messageId: bot.messageId })).toMatchObject({ resumed: true });
+    await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 10000 }).toBe(true);
+    expect(existsSync(prompt)).toBe(false);
+    if (choice !== "same") select(choice === "empty" ? "" : choice);
+  } finally { writeFileSync(gate, ""); }
+  const done = async () => (await api<any>("/api/bots?messages=0")).bots.find((b: Chat) => b.id === bot.id)?.busy;
+  await expect.poll(done, { timeout: 20000 }).toBe(false);
+  expect(existsSync(prompt)).toBe(choice === "same");
+  const rows = await lines(bot);
+  expect(rows.filter(m => m.role === "user").map(m => m.id)).toEqual([bot.messageId]);
+  if (choice !== "same") {
+    expect(rows.some(m => m.tool?.name?.includes("Murage didn't send your message again"))).toBe(true);
+    select("second");
+    await api(`/api/bots/${bot.id}/messages/${bot.messageId}/edit`, { threadId: bot.threadId, text: "Send one fixture answer" });
+  }
+  await expect.poll(async () => (await answers(bot)).length, { timeout: 10000 }).toBe(1);
 }, 60000);
 
 it.each(["card", "Settings", "Cancel"])("Copilot %s uses only this login's real reply", async entry => {
@@ -782,3 +846,45 @@ it("a second login gets its own refusal after Cancel even when the first reply s
   expect(resends(bot)).toHaveLength(0);
   expect(await answers(bot)).toHaveLength(0);
 });
+
+it.each([false, true])("a second desktop chat finishes once (change %s)", async change => {
+  const path = (file: string) => join(fixture.info.dataDir, file);
+  const calls = () => readFileSync(path("account.log"), "utf8").trim().split("\n").length;
+  for (const file of ["account.other", "account.next"]) if (existsSync(path(file))) unlinkSync(path(file));
+  const bot = await stopped("account");
+  const before = calls();
+  unlinkSync(path("account"));
+  if (change) writeFileSync(path("account.next"), "");
+  expect(await api("/api/engine-signin-probe", { instanceId: "account", signedIn: true, botId: bot.id, threadId: bot.threadId, messageId: bot.messageId })).toMatchObject({ resumed: true });
+  await expect.poll(() => change ? existsSync(path("account.other")) : calls() > before, { timeout: 20000 }).toBe(true);
+  await expect.poll(async () => (await api<any>("/api/bots?messages=0")).bots.find((b: Chat) => b.id === bot.id)?.busy, { timeout: 20000 }).toBe(false);
+  expect(calls() - before).toBe(change ? 0 : 1);
+  expect((await lines(bot)).filter(m => m.role === "user").map(m => m.id)).toEqual([bot.messageId]);
+}, 60000);
+
+it("the desktop picker keeps the question available for one retry", async () => {
+  const path = (file: string) => join(fixture.info.dataDir, file);
+  for (const file of ["account.other", "account.next", "login"]) if (existsSync(path(file))) unlinkSync(path(file));
+  const bot = await stopped("account");
+  const { threadId, messageId } = bot;
+  const chat = "/api/bots/" + bot.id;
+  const calls = (file: string) => readFileSync(path(file), "utf8").split("\n").filter(Boolean).length;
+  const before = calls("account.log");
+  writeFileSync(path("login.log"), "");
+  unlinkSync(path("account"));
+  writeFileSync(path("account.hold"), "");
+  try {
+    expect(await api("/api/engine-signin-probe", { instanceId: "account", signedIn: true, botId: bot.id, threadId, messageId })).toMatchObject({ resumed: true });
+    await expect.poll(() => existsSync(path("account.waiting"))).toBe(true);
+    await api(chat + "/tasks/" + threadId, { modelSelection: { instanceId: "login", model: "late-1" } }, "PATCH");
+  } finally { unlinkSync(path("account.hold")); }
+  const sent = () => [calls("account.log") - before, calls("login.log")];
+  const held = async () => (await lines(bot)).some(m => m.tool?.name?.includes("Murage didn't send your message again"));
+  await expect.poll(async () => sent().some(Boolean) || await held(), { timeout: 20000 }).toBe(true);
+  expect(sent()).toEqual([0, 0]);
+  expect(await held()).toBe(true);
+  expect((await lines(bot)).filter(m => m.role === "user").map(m => m.id)).toEqual([messageId]);
+  await api(chat + "/messages/" + messageId + "/edit", { threadId, text: "Send one fixture answer" });
+  await expect.poll(async () => (await lines(bot)).filter(m => m.text === "Hello from late").length, { timeout: 10000 }).toBe(1);
+  expect(sent()).toEqual([0, 1]);
+}, 60000);

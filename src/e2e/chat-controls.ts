@@ -81,7 +81,8 @@ export async function openBotProfile(page: Page, name?: string): Promise<void> {
 /** Bot settings shows one section at a time: buttons on a wide screen, a
  *  "Section" select below 640px. */
 export const openSettingsSection = async (page: Page, label: string) => {
-  const nav = page.getByRole("navigation", { name: "Bot settings sections" });
+  const pane = page.locator("[data-bot-settings-pane]");
+  const nav = pane.getByRole("navigation", { name: /Bot settings sections|['’]s? settings$/ });
   await expect(nav).toBeVisible();
   const select = nav.getByRole("combobox", { name: "Section", exact: true });
   if (await select.isVisible()) await select.selectOption({ label });
@@ -103,7 +104,7 @@ export async function openThreadModel(page: Page): Promise<void> {
   else await page.getByRole("button", { name: /^Thread model:/ }).click();
 }
 
-/** The open model picker, in any of its shapes: "<bot> runs on". */
+/** The open model picker, in any of its shapes. */
 export const modelPickerDialog = (page: Page): Locator => page.locator("[data-model-picker-content]");
 export const modelSearch = (picker: Locator): Locator => picker.getByRole("searchbox", { name: "Find a model in any engine", exact: true });
 /** Look at one account's models. In one column a press on the open account folds it, so an open one is left alone. */

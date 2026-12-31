@@ -1,10 +1,10 @@
 import "./testing/port-integrity.ts";
 import { threadHumanPrincipal as fixtureThreadHumanPrincipal } from "./human-principals.ts";
-import { bindInternalDispatch, clearInternalAuthorityFixtures, fixtureObservers } from "./testing/internal-authority-fixture.ts";
+import { clearInternalAuthorityFixtures, fixtureObservers } from "./testing/internal-authority-fixture.ts";
 
 import { executionStoreFixture } from "./testing/execution-store-fixture.ts";
 import { executionStore, setExecutionStore } from "./execution-audience.ts";
-import { completeIndexCallbackFixture, internalDispatchAuthorityFixture } from "./testing/internal-dispatch-fixture.ts";
+import { indexCallbackFixture, internalDispatchAuthorityFixture, internalDispatchFixture as prepareDispatch } from "./testing/internal-dispatch-fixture.ts";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
@@ -483,31 +483,6 @@ async function retainedCallbackScope(f: ReturnType<typeof fixture>, lineage?: Ru
   return {...(setup).scope};
 }
 
-let indexCallbackSource: import("typescript").SourceFile | undefined;
-async function indexCallbackFixture(name: string, scope: Record<string, unknown>): Promise<any> {
-  const ts = (await import("typescript")).default;
-  const { readFileSync } = await import("node:fs");
-  const source = indexCallbackSource ??= ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-  let callback = "";
-  const walk = (node: import("typescript").Node): void => {
-    if (name.startsWith("projectToolHandlers.set:") && ts.isCallExpression(node)
-      && node.expression.getText(source) === "projectToolHandlers.set"
-      && node.arguments[0] && ts.isStringLiteral(node.arguments[0])
-      && node.arguments[0].text === name.slice("projectToolHandlers.set:".length)) callback = node.arguments[1]!.getText(source);
-    if (ts.isCallExpression(node) && node.expression.getText(source) === name && node.arguments[0]
-      && (ts.isArrowFunction(node.arguments[0]) || ts.isFunctionExpression(node.arguments[0]) || ts.isObjectLiteralExpression(node.arguments[0]))) callback = node.arguments[0].getText(source);
-    if (ts.isFunctionDeclaration(node) && node.name?.text === name) callback = node.getText(source);
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer) callback = node.initializer.getText(source);
-    node.forEachChild(walk);
-  };
-  walk(source);
-  // Resolve the production declaration before nested locals with the same name.
-  const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
-  if (declaration) callback = declaration.getText(source);
-  expect(callback).not.toBe("");
-  return completeIndexCallbackFixture(callback,scope,source);
-}
-
 // red-at-4df086541: an attribution callback cannot append result provenance
 // after preflight. Capture the forbidden addition and roll back the proposal.
 it("T-RESPONSE-NO-EARLY-COMMIT rejects late parent additions from commit", () => {
@@ -530,10 +505,6 @@ it("T-RESPONSE-NO-EARLY-COMMIT replacement during preparation rolls back", () =>
   expect(commit).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled(); expect(f.turn.parents).toBe(before);
 });
 
-/** Execute the actual index.ts dispatch and json producer as source, with an
- * isolated destination and explicit dependencies. This avoids starting the app
- * or importing its live singleton. No copied dispatch implementation is tested.
- * Type erasure happens only when the container runs this test. */
 /** Roster DTOs are setup data; every lookup and write remains a Store method. */
 async function fixtureRoster(bots: Array<Partial<import("./store.ts").BotRecord>>,groups: Array<Partial<import("./store.ts").GroupRecord>>=[]) {
   const {Store}=await import("./store.ts"),previous=executionStore();
@@ -547,30 +518,10 @@ async function fixtureRoster(bots: Array<Partial<import("./store.ts").BotRecord>
 }
 const dispatchBindings = new WeakMap<object, Record<string, unknown>>();
 const dispatchWriters = new WeakMap<object, object>();
+// Parse each dispatcher once. Every invocation still binds a fresh authority and response writer.
+let direct: ReturnType<typeof prepareDispatch>, caught: ReturnType<typeof prepareDispatch>;
 async function internalDispatchFixture(catchErrors = false) {
-  const ts = (await import("typescript")).default;
-  const { readFileSync } = await import("node:fs");
-  const source = ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-  let branch = "", json = "", localJson = "", boundaryCatch = "";
-  const helpers: string[] = [];
-  const admission = new Map<string, string>();
-  const walk = (node: import("typescript").Node): void => {
-    if (ts.isVariableDeclaration(node) && ["consumingRequest", "requestClaim", "requestBinding"].includes(node.name.getText(source)))
-      admission.set(node.name.getText(source), `const ${node.getText(source)};`);
-    if (ts.isIfStatement(node) && node.expression.getText(source) === 'path.startsWith("/api/internal/")') branch = node.thenStatement.getText(source);
-    if (ts.isFunctionDeclaration(node) && node.name?.text === "json") json = node.getText(source);
-    if (ts.isFunctionDeclaration(node) && node.name?.text === "localJson") localJson = node.getText(source);
-    if (ts.isFunctionDeclaration(node) && ["serveVenuePost", "serveShareAsk", "toolJson"].includes(node.name?.text ?? "")) helpers.push(node.getText(source));
-    if (ts.isCatchClause(node) && node.variableDeclaration?.name.getText(source) === "e" && node.getText(source).includes("coordinationRefusalText(e)")) boundaryCatch = node.getText(source);
-    node.forEachChild(walk);
-  };
-  walk(source);
-  expect(branch.length).toBeGreaterThan(0); expect(json.length).toBeGreaterThan(0);
-  expect(branch.includes("res = consumingHttpWriter(originalResponse, responseBinding,"), "the real internal dispatcher must replace its raw response before invoking a consuming producer").toBe(true);
-  if (catchErrors) expect(boundaryCatch.includes("coordinationRefusalText(e)")).toBe(true);
-  expect(admission.size).toBe(3);
-
-  const expression = `async () => { ${[...admission.values()].join("\n")}\n${json}\n${localJson}\n${helpers.join("\n")}\n${catchErrors ? `try ${branch} ${boundaryCatch}` : branch} }`;
+  const dispatcher = await (catchErrors ? caught ??= prepareDispatch(true) : direct ??= prepareDispatch());
   return async (scope: Record<string, unknown>) => {
     const setup = scope.dispatchAuthoritySetup as { run<T>(work: () => Promise<T>): Promise<T> } | undefined;
     const run = async () => {
@@ -580,7 +531,7 @@ async function internalDispatchFixture(catchErrors = false) {
       const wrapped = { consumingHttpWriter, registerConsumingDescriptor, stageConsumingResponse, emitConsumingTurnResponse }[name as "consumingHttpWriter"];
       if (canonical[name] === wrapped) canonical[name] = responseApi![name as "consumingHttpWriter"];
     }
-    const { dispatch, bound, free: resolutions } = await bindInternalDispatch({ expression, scope: canonical, source });
+    const { dispatch, bound, free: resolutions } = await dispatcher.preflight(canonical);
     dispatchBindings.set(scope, bound);
     const free = new Set(resolutions.keys());
     let missing = 0, missingIndex = -1, missingName = "";

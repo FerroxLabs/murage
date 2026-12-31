@@ -1,0 +1,38 @@
+/* Copyright 2026 Ferrox Labs
+   SPDX-License-Identifier: AGPL-3.0-or-later */
+.forget-similar[open] {
+  position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none;
+  margin: 0; padding: 16px; border: 0; display: grid; place-items: center; background: rgb(0 0 0 / .42);
+}
+.forget-similar::backdrop { background: transparent }
+.fz {
+  position: relative; display: flex; flex-direction: column; width: min(560px, 100%); max-height: calc(100dvh - 32px);
+  padding: 28px 28px 24px; border-radius: 18px; overflow: auto; overflow-wrap: anywhere;
+  background: var(--color-raised); color: var(--color-ink); font: 400 13.5px/20px var(--font-sans);
+  box-shadow: inset 0 0 0 1px var(--lk-line), 0 28px 64px -16px rgb(0 0 0/.72), 0 3px 10px rgb(0 0 0/.4);
+}
+[data-skin="light"] .fz { box-shadow: inset 0 0 0 1px var(--lk-line), 0 28px 64px -20px rgb(0 0 0/.3), 0 2px 8px rgb(0 0 0/.08) }
+.fz h2 { margin: 0 36px 8px 0; font: 650 18px/26px var(--font-sans); letter-spacing: -.01em }
+.fz > p { margin: 0; color: var(--color-ink-secondary) }
+.fz > p em { font-style: normal; color: var(--color-ink) }
+.fz-top { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; font: 500 12.5px/18px var(--font-sans); color: var(--color-ink-secondary) }
+.fz-top button { color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px }
+.fz-list { min-height: 72px; overflow: auto; margin-top: 18px; border-bottom: 1px solid var(--lk-line) }
+.fz-list.many { margin-top: 8px; max-height: 318px; padding-right: 14px; scrollbar-width: thin }
+.fz-list.many:not(.at-end) { mask-image: linear-gradient(black calc(100% - 36px), transparent) }
+.fz-row { display: flex; align-items: flex-start; gap: 14px; padding: 14px 0; border-top: 1px solid var(--lk-line); cursor: pointer }
+.fz-row b { display: block; font: 500 14px/21px var(--font-sans); white-space: pre-wrap }
+.fz-row small { display: flex; align-items: center; gap: 6px; margin-top: 3px; font: 400 12.5px/18px var(--font-sans); color: var(--color-ink-secondary) }
+.fz > p.fz-note { margin: 18px 0 0; font: 400 12.5px/18px var(--font-sans) }
+.fz-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px }
+.fz-acts button { height: 36px; padding: 0 16px; border-radius: 9px; font-size: 13.5px; line-height: 18px }
+.fz-acts button:first-child { font-weight: 500 }
+@media (max-width: 599px) {
+  .forget-similar[open] { padding: 0; align-items: end }
+  .fz { width: 100%; max-height: calc(100dvh - 12px); border-radius: 22px 22px 0 0; padding: 26px 20px max(30px, env(safe-area-inset-bottom)) }
+  .fz::before { content: ""; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: color-mix(in srgb, var(--color-ink) 8%, transparent) }
+  .fz-acts { flex-direction: column-reverse; gap: 10px }
+  .fz-acts button { height: 46px; font-size: 15px; width: 100% }
+  .fz-row b { font-size: 15px; line-height: 22px }
+  .fz h2 { font-size: 19px }
+}

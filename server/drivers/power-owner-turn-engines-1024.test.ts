@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SPAWNED_PROXIES } from '../proxy-paths.ts';
 import { ensureDirs } from '../config.ts';
 import type { ProviderInstance } from '../contracts.ts';
 import { hostPowerDeps, hostPowerProbeDeps, HOST_POWER_TEST_UNWRAPPED, resetSeatbeltSelectionsForTests } from '../host-power.ts';
@@ -140,10 +141,10 @@ for (const [name, make, fake, env] of [
 for (const [name, make, fake] of [
   ['Antigravity', (cli: string) => AntigravityDriver.create({ instanceId: 'rl-agy', displayName: 'Agy', environment: {}, enabled: true, config: AntigravityDriver.decodeConfig({ cli }) }), 'fake-agy-cli.ts'],
   ['Claude', (cli: string) => admittedFixtureInstance(ClaudeDriver.create({ instanceId: 'rl-claude', displayName: 'Claude', environment: {}, enabled: true, config: { cli, permissionMode: 'acceptEdits' } as never })), 'fake-claude-cli.ts'],
-] as const) for (const audience of ['owner', 'guest'] as const) it.skipIf(process.platform === 'win32')(`W-OWNER ${name} custom MCP relay mount: the ${audience}'s mount child is ${audience === 'owner' ? 'started unwrapped' : 'wrapped'}`, async () => {
+] as const) for (const audience of ['owner', 'guest', 'routine'] as const) it.skipIf(process.platform === 'win32')(`W-OWNER ${name} custom MCP relay mount: the ${audience}'s mount child is ${audience === 'owner' ? 'started unwrapped' : 'wrapped'}`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'power-owner-relay-'));
   const launches = join(root, 'launches'), boots = join(root, 'boots'), wrapper = join(root, 'sandbox'), server = join(root, 'server.cjs');
-  writeFileSync(wrapper, `#!/bin/sh\necho launched >> '${launches}'\necho "sandbox-exec: sandbox_apply: Operation not permitted (fixture launch)" >&2\nexit 71\n`); chmodSync(wrapper, 0o755);
+  writeFileSync(wrapper, `#!/bin/sh\necho "$@" >> '${launches}'\necho "sandbox-exec: sandbox_apply: Operation not permitted (fixture launch)" >&2\nexit 71\n`); chmodSync(wrapper, 0o755);
   writeFileSync(server, MCP_SERVER);
   const cli = join(process.cwd(), 'server/testing', fake); chmodSync(cli, 0o755);
   Object.assign(hostPowerDeps, { platform: () => 'darwin', sandboxExec: wrapper });
@@ -154,7 +155,10 @@ for (const [name, make, fake] of [
   const recorder = recordEvents(instance.adapter);
   try {
     const sent = await instance.adapter.sendTurn(fixtureMountTurn({ cwd: fixtureBotFolder(), threadId: `rl-${name}-${audience}`, text: 'fixture only',
-      integrations: { custom: { fake: { command: process.execPath, args: [server], env: { FAKE_BOOT: boots } } } },
+      integrations: { custom: { fake: audience === 'routine' ? {
+        command: process.execPath, args: [SPAWNED_PROXIES.wipeMcp, 'fake', JSON.stringify({ command: process.execPath, args: [server] })],
+        env: {}, harnessEnv: { ELECTRON_RUN_AS_NODE: '1', MURAGE_MCP_WIPE_METADATA: '1', MURAGE_HARNESS_URL: 'http://127.0.0.1:1', MURAGE_MCP_TOKEN: 'fixture-only' },
+      } : { command: process.execPath, args: [server], env: { FAKE_BOOT: boots } } } },
       ...(audience === 'owner' ? { hostPowerOwnerTurn: true as const } : {}) } as never));
     await recorder.until(e => e.type === 'turn.completed' && e.turnId === sent.turnId, 30000);
     const launched = existsSync(launches) ? readFileSync(launches, 'utf8').split('\n').filter(Boolean).length : 0;
@@ -163,5 +167,6 @@ for (const [name, make, fake] of [
       expect(launched, 'the owner turn mount child was handed to the power wrapper').toBe(0);
       expect(booted, 'the owner turn mount child never started').toBeGreaterThan(0);
     } else expect(launched, 'the guest turn mount child was not wrapped').toBeGreaterThan(0);
+    if (audience === 'routine') expect(existsSync(launches) && readFileSync(launches, 'utf8').includes(SPAWNED_PROXIES.wipeMcp), 'the custom command proxy ran under the block').toBe(true);
   } finally { recorder.stop(); await removeTempDir(root); }
 }, 60000);

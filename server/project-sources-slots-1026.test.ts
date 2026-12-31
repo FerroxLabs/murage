@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
+import { stepBackMemoryFormatTo15 } from "./installation-memory-downgrade.ts";
 
 // A checkout of 1.0.25 (the lane base 86ed1c00b7, package version 1.0.25) sharing this tree's node_modules. The lane run
 // provides it; without it W27b cannot boot the old build and is skipped (W27 still runs).
@@ -123,6 +124,7 @@ it.runIf(existsSync(join(OLD_ROOT, "scripts", "control-murage.ts")))("W27b on 1.
       rmSync(join(previous.info.dataDir, name), { recursive: true, force: true });
       cpSync(join(snapshot, name), join(previous.info.dataDir, name), { recursive: true });
     }
+    expect(stepBackMemoryFormatTo15(previous.info.dataDir).memoryFormat).toEqual({ from: 16, to: 15 });
     await previous.restart();
     expect(await runBoth(previous)).toEqual(expected);
   } finally { await previous.close(); }

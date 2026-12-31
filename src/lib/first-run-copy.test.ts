@@ -643,22 +643,22 @@ describe("first run copy: the 1.0.12 lines (UX-FIRSTRUN-SCALE-1012 §1)", () => 
       .toBe("Found Claude Code and a local model. Details next.");
   });
 
-  it("names the next weekday the brief runs, never a weekend", () => {
+  it("names the next daily brief including weekends", () => {
     // 2026-10-29 is a Thursday, 10-30 a Friday, 10-31 a Saturday.
     expect(briefSavedLine("08:00", new Date(2026, 9, 29, 12))).toBe("Morning brief saved. Next run tomorrow at 8:00 am.");
-    expect(briefSavedLine("08:00", new Date(2026, 9, 30, 12))).toBe("Morning brief saved. Next run Monday at 8:00 am.");
-    expect(briefSavedLine("08:00", new Date(2026, 9, 31, 12))).toBe("Morning brief saved. Next run Monday at 8:00 am.");
+    expect(briefSavedLine("08:00", new Date(2026, 9, 30, 12))).toBe("Morning brief saved. Next run tomorrow at 8:00 am.");
+    expect(briefSavedLine("08:00", new Date(2026, 9, 31, 12))).toBe("Morning brief saved. Next run tomorrow at 8:00 am.");
     expect(briefSavedLine("08:00", new Date(2026, 10, 1, 12))).toBe("Morning brief saved. Next run tomorrow at 8:00 am.");
     // Before the hour on a weekday the scheduler runs today (Friday 07:00).
     expect(briefSavedLine("08:00", new Date(2026, 9, 30, 7))).toBe("Morning brief saved. Next run today at 8:00 am.");
-    expect(briefSavedLine("08:00", new Date(2026, 9, 30, 8))).toBe("Morning brief saved. Next run Monday at 8:00 am.");
-    expect(briefSavedLine("08:00", new Date(2026, 10, 1, 7))).toBe("Morning brief saved. Next run tomorrow at 8:00 am.");
+    expect(briefSavedLine("08:00", new Date(2026, 9, 30, 8))).toBe("Morning brief saved. Next run tomorrow at 8:00 am.");
+    expect(briefSavedLine("08:00", new Date(2026, 10, 1, 7))).toBe("Morning brief saved. Next run today at 8:00 am.");
   });
 
   it("runs the first-run brief at 8, the hour every line about it says", () => {
     expect(FIRST_RUN_BRIEF_TIME).toBe("08:00");
     expect(FIRST_RUN_COPY.chat.jobs.rows[0].sub).toMatch(/every morning at 8\./);
-    expect(FIRST_RUN_COPY.flow["do-it"].morning.yes).toBe("Yes, every weekday at 8");
+    expect(FIRST_RUN_COPY.flow["do-it"].morning.yes).toBe("Yes, every day at 8");
   });
 
   it("offers four Flux rows, routing first, and names the apps by example", () => {

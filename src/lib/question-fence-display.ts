@@ -24,12 +24,24 @@ export function questionFenceCards(messages: readonly FenceCardRow[]): Map<strin
   return new Map([...byMessage].map(([id, keys]) => [id, [...new Set(keys)].sort().join(",")]));
 }
 
+const hiddenFences = (closed: ReturnType<typeof scanMurageFences>["closed"], carded?: string) => {
+  const hidden = new Set((carded ?? "").split(",").filter(Boolean));
+  return closed.filter((fence) => hidden.has(`${fence.kind === WIDGET_FENCE ? "w" : ""}${fence.index}`) && (fence.kind === QUESTION_FENCE || fence.kind === WIDGET_FENCE));
+};
+
+/** The written text with its hidden fences blanked, every other character at its own offset. */
+export function blankHiddenFences(text: string, carded?: string): string {
+  if (!carded) return text;
+  let out = text;
+  for (const { start, end } of hiddenFences(scanMurageFences(text).closed, carded)) out = out.slice(0, start) + " ".repeat(end - start) + out.slice(end);
+  return out;
+}
+
 /** The text to render, and whether the quiet "preparing a question" line follows it. */
 export function questionFenceDisplay(text: string, streaming: boolean, carded?: string): { text: string; preparing: boolean } {
   if (!text.includes(QUESTION_FENCE) && !text.includes(WIDGET_FENCE)) return { text, preparing: false };
-  const hidden = new Set((carded ?? "").split(",").filter(Boolean));
   const scan = scanMurageFences(text);
-  const cut = scan.closed.filter((fence) => hidden.has(`${fence.kind === WIDGET_FENCE ? "w" : ""}${fence.index}`) && (fence.kind === QUESTION_FENCE || fence.kind === WIDGET_FENCE));
+  const cut = hiddenFences(scan.closed, carded);
   const preparing = streaming && scan.open?.kind === QUESTION_FENCE;
   if (!cut.length && !preparing) return { text, preparing: false };
   let out = "";

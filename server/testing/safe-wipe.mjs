@@ -28,6 +28,8 @@
 //     filesystem root, or
 //   - holds a live installation lease (`.murage-data-owner-*.lease`) owned by
 //     another process on this host, beside it or anywhere inside it.
+// One exception, for the app itself: wipeManagedEngine removes a single engine
+// folder Murage generated under its own data directory.
 // A refusal throws SafeWipeRefused naming the path. Nothing is deleted.
 //
 // This file is plain JavaScript so node --test files, installer tests,
@@ -94,6 +96,16 @@ export function canonicalPath(target, depth = 0) {
       suffix.unshift(current.slice(parent.length).replace(/^[\\/]+/, ""));
       current = parent;
     }
+  }
+}
+
+/** Check each component before opening the next one, including Windows junctions. */
+export function assertUnlinked(target) {
+  const absolute = resolve(target);
+  let current = parse(absolute).root;
+  for (const component of absolute.slice(current.length).split(sep)) {
+    current = join(current, component);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new SafeWipeRefused(target, "linked path");
   }
 }
 
@@ -280,8 +292,10 @@ function liveLeaseRule(path, ctx) {
 export function assertSafeToWipe(target, options = {}) {
   if (typeof target !== "string" || !target.trim()) throw new SafeWipeRefused(String(target), "empty or non-string path");
   if (/[\0\r\n]/.test(target)) throw new SafeWipeRefused(target, "control characters in path");
+  if (options.noLinks) assertUnlinked(target);
   const ctx = context(options);
   const path = canonicalPath(target);
+  if (options.noLinks && relative(resolve(target), path)) throw new SafeWipeRefused(target, "redirected path");
   denyRules(path, ctx);
   // The temp directory itself holds everybody's files; only something strictly inside it is a throwaway.
   if (ctx.tempRoots.some(root => sameOrInside(root, path, ctx.platform))) throw new SafeWipeRefused(path, "is or contains the OS temp directory");
@@ -405,6 +419,30 @@ export function wipeTargetPath(target) {
   if (isUrlLike(target)) return target.protocol === "file:" ? fileURLToPath(target) : String(target.href);
   if (Buffer.isBuffer(target)) return target.toString();
   return String(target);
+}
+
+/** The only folders wipeManagedEngine removes from a live installation: what Murage's engine installer creates by mkdtemp. */
+const ENGINE_FOLDER = /^(?:(?:codex-\d+\.\d+\.\d+|claude)-[a-zA-Z0-9]{6}|npm[\\/][\w-]+[\\/]build-[a-zA-Z0-9]{6})$/;
+
+/**
+ * Delete one engine folder Murage installed. Inside this installation's own DATA_DIR/managed-engines only a generated folder is admitted, with
+ * no link on the way and no live lease. The root is derived here, never passed in. Any other target gets the ordinary rules, which refuse
+ * live data. Judged once: a refusal is thrown and never retried.
+ * @param {string} target
+ */
+export async function wipeManagedEngine(target) {
+  const data = dataDirLeasePaths(process.env.MURAGE_DATA_DIR ?? join(osHomedir(), ".murage")).canonicalDataDir;
+  const root = join(data, "managed-engines"), path = resolve(target);
+  if (!sameOrInside(path, root, process.platform) && !isInside(root, path, process.platform)) {
+    await safeWipe(target, { noLinks: true, maxRetries: 0, retryDelay: 0 });
+    return;
+  }
+  if (!ENGINE_FOLDER.test(relative(root, path))) throw new SafeWipeRefused(target, "not a generated engine folder");
+  assertUnlinked(path);
+  const ctx = context({});
+  if ([ctx.cwd, ...ctx.homes.map(home => home.path)].some(used => sameOrInside(used, path, ctx.platform))) throw new SafeWipeRefused(target, "holds the working directory or a home directory");
+  liveLeaseRule(path, ctx);
+  await rm(path, { recursive: true, force: true });
 }
 
 let guardInstalled = false;

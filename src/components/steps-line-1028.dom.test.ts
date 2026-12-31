@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
 import { MessagesList } from './ChatView';
 import { Transcript } from './GroupView';
-import type { Message } from '@/state/store';
+import { api, type Message } from '@/state/store';
 import { flashMessage } from '@/lib/focus-message';
 
 const fixture = vi.hoisted(() => ({ state: { config: { features: { showToolCalls: false } }, showToolCalls: false, instances: [{ instanceId: 'fixture', driverKind: 'fuigoAgent' }], bots: [], focusMessage: null } as any, dispatch: vi.fn() }));
@@ -274,4 +274,17 @@ it("DAYFIX7b the blocked step explains the engine rule in the app language", asy
     await expect.poll(() => document.querySelector('[data-testid="tool-chip-reason"]')?.textContent)
       .toBe("Claude Code erlaubt diesen Schritt nur in seinen Arbeitsordnern.");
   } finally { await setLocale("en"); }
+});
+
+it.each(["chat", "room", "room bot"])("opens the saved file by name in %s", async where => {
+  const id = "0f1e2d3c-4b5a-4968-8776-655443322110";
+  const artifact = { id, name: "shopping-list.txt", relativePath: "shopping-list.txt", kind: "text", bytes: 42, botId: BOT.id, threadId: BOT.threadId, sourceState: "current", savedState: "available" };
+  vi.mocked(api).mockImplementation(async path => path === `/api/artifacts/${id}` ? { artifact } : {});
+  await render([ask, step(1, "Write"), done(2), note(3, "Saved file", { artifactIds: [id], actorKind: where === "room" ? "murage" : "bot" })], { room: where !== "chat" });
+  const card = () => document.querySelector(`[data-artifact-id="${id}"]`);
+  await expect.poll(async () => { await settle(); return card()?.textContent ?? ''; }).toContain(artifact.name);
+  const open = card()!.querySelector<HTMLButtonElement>('[data-pane-action="open-here"]')!;
+  expect(open.textContent).toContain("Open");
+  await press(open);
+  expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "workspacePane", action: expect.objectContaining({ type: "open", relativePath: artifact.relativePath }) }));
 });

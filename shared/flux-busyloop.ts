@@ -145,6 +145,8 @@ function refusalText({ status, text }: Signals): Reason | undefined {
   }
   if (status === 402) {
     if (/^account_disputed(?:$|, url: )|^This account is on hold pending dispute or payment review\./.test(line)) return 'accountDisputed';
+    if (/^Something's wrong on our side\. Try again in a few minutes\.(?:$|, url: )/.test(line)) return 'unresolved';
+    if (/^Your account is paused\. Write to support@fluxrouter\.ai and we'll look into it\.(?:$|, url: )/.test(line)) return 'creditReview';
     if (line.startsWith('A prior charge on this account could not be reconciled automatically')) return 'creditReview';
     if (line.startsWith('A prior charge is still being reconciled.')) return 'unresolved';
     if (line.startsWith('This key has reached its spending budget.')) return 'keyBudget';

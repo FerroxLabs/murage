@@ -1,3 +1,5 @@
+import { fluxPageHeaderEnabled } from "./flux-page-policy.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -21,10 +23,7 @@ import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.
 // NEVER sent: x-flux-memory-scope (the old name) and `required`. A lint test
 // and `assertNoForbiddenFluxHeaders` enforce it.
 //
-// x-flux-memory-space / x-flux-memory-read are computed here from Murage's
-// spaces but only sent while the `spaces` flag is on. It defaults OFF: Flux
-// returns no memory for them until its spaces PR ships, so turning it on later
-// is one switch (`MURAGE_FLUX_MEMORY_SPACES=1` or `setFluxMemorySettings`).
+// Bot-space reads follow the owner switch unless configuration overrides them.
 import { createHmac } from "node:crypto";
 
 import type { DriverKind, SendTurnInput } from "./contracts.ts";
@@ -70,7 +69,7 @@ export interface FluxMemorySettings {
   inject: "on" | "off";
   /** After the gates: owner turns send off/off too (Murage's local bundle carries memory). */
   ownerMemory: "on" | "off";
-  /** Send x-flux-memory-space / -read. Default OFF until Flux's spaces PR ships. */
+  /** Send x-flux-memory-space / -read. Follows the owner switch by default. */
   spaces: boolean;
   /** "Use Flux memory" (lane 2.2), the owner's switch in Settings: off sends off/off on owner turns too. Absent = on. */
   external?: boolean;
@@ -109,13 +108,14 @@ export function setFluxMemoryConfig(next: FluxMemoryConfig | undefined): void {
 export function fluxMemorySettings(env: NodeJS.ProcessEnv = process.env): FluxMemorySettings {
   const flag = (envValue: string | undefined, fromConfig: boolean | undefined, dflt: boolean): boolean =>
     onValue(envValue) ? true : offValue(envValue) ? false : (fromConfig ?? dflt);
+  const external = override.external ?? fluxExternalMemoryOn();
   return {
     // MURAGE_FLUX_MEMORY=off is the kill switch; config.enabled=false is the same switch.
     killSwitch: override.killSwitch ?? !flag(env.MURAGE_FLUX_MEMORY, configLayer.enabled, true),
     inject: override.inject ?? (flag(env.MURAGE_FLUX_MEMORY_INJECT, configLayer.inject, true) ? "on" : "off"),
     ownerMemory: override.ownerMemory ?? (flag(env.MURAGE_FLUX_MEMORY_OWNER, configLayer.owner, true) ? "on" : "off"),
-    spaces: override.spaces ?? flag(env.MURAGE_FLUX_MEMORY_SPACES, configLayer.spaces, false),
-    external: override.external ?? fluxExternalMemoryOn(),
+    spaces: override.spaces ?? flag(env.MURAGE_FLUX_MEMORY_SPACES, configLayer.spaces, external),
+    external,
   };
 }
 
@@ -225,7 +225,28 @@ export function computeFluxSpacePlan(input: { write: FluxSpaceRef | null; read: 
 
 export type FluxAudienceClass = "owner" | "non-owner" | "background" | "prewarm" | "unknown";
 
+export const fluxPageScope = new AsyncLocalStorage<(() => void) | undefined>();
+export const FLUX_PAGE_HEADER = "x-flux-no-retain";
+
+export function fluxPageFor(model?: string | null, page = fluxPageScope.getStore()) {
+  if (!fluxPageHeaderEnabled()) return undefined;
+  return /(?:^|::|\/)flux-verified$/i.test(model ?? "") ? undefined : page;
+}
+
+export function fluxPageHeaders(page: (() => void) | undefined): Record<string, string> {
+  return page ? { [FLUX_PAGE_HEADER]: "1" } : {};
+}
+
+export function checkFluxPageReply(response: Response, page: (() => void) | undefined): void {
+  if (!page || !response.ok || response.headers.get(FLUX_PAGE_HEADER) === "applied") return;
+  try {
+    console.warn("[flux] x-flux-no-retain unconfirmed");
+    page();
+  } catch { /* a local notice cannot fail the answer */ }
+}
+
 export interface FluxMemoryContext {
+  page?: () => void;
   audience: FluxAudienceClass;
   /** Off/off for an "ask first" owner turn. No dispatch sets it: an "Ask me before it changes anything" bot is kept out of Flux
    * Memory by the capture itself (flux-memory-capture.ts asksFirst, FLUX-SPACES-CAPTURE-FORGET-106 section 4), and recall is not a change. */
@@ -245,10 +266,11 @@ export const FLUX_MEMORY_UNKNOWN: FluxMemoryContext = Object.freeze({ audience: 
  * non-owner here. Background is never the owner's.
  */
 export function fluxMemoryContextForTurn(
-  turn: Pick<SendTurnInput, "background" | "prewarm" | "warmIdentity" | "fluxCaptureHold" | "fluxReadSpaces"> | undefined,
+  turn: Pick<SendTurnInput, "fluxPage" | "model" | "providerRoute" | "background" | "prewarm" | "warmIdentity" | "fluxCaptureHold" | "fluxMemoryDisabled" | "fluxReadSpaces"> | undefined,
   extra: Pick<FluxMemoryContext, "asksFirst" | "spaces"> = {},
 ): FluxMemoryContext {
-  if (!turn) return FLUX_MEMORY_UNKNOWN;
+  if (turn?.fluxPage) return { audience: "unknown", page: fluxPageFor(turn.providerRoute?.model ?? turn.model, turn.fluxPage) };
+  if (!turn || turn.fluxMemoryDisabled) return FLUX_MEMORY_UNKNOWN;
   if (turn.background) return { audience: "background" };
   const identity = turn.warmIdentity;
   // A prewarm sends no request, so its headers only fix the contract of the
@@ -328,6 +350,7 @@ function decisionOf(context: FluxMemoryContext, settings: FluxMemorySettings, ca
   // and bot shred never name. So every Flux-routed request says capture off, on every engine; a capture-on turn is captured only by
   // Murage's own explicit POST to the bot's space (flux-memory-capture.ts, gated on `capture` below).
   headers[FLUX_MEMORY_CAPTURE_HEADER] = "off";
+  Object.assign(headers, fluxPageHeaders(context.page));
   if (inject === "off") headers[FLUX_MEMORY_INJECT_HEADER] = "off";
   if (settings.spaces && context.spaces) {
     if (capture === "on" && context.spaces.write) headers[FLUX_MEMORY_SPACE_HEADER] = context.spaces.write;
@@ -359,7 +382,8 @@ export function fluxTurnDecision(
   extra: Parameters<typeof fluxMemoryContextForTurn>[1] = {},
   env: NodeJS.ProcessEnv = process.env,
 ): FluxMemoryDecision {
-  const decision = fluxMemoryDecision(fluxMemoryContextForTurn(turn, extra));
+  const context = fluxMemoryContextForTurn(turn, extra);
+  const decision = fluxMemoryDecision(engineUsageTagsAllowed(env) ? context : { ...context, page: undefined });
   return engineUsageTagsAllowed(env) ? withFluxUsage(decision, fluxUsageHeaders(fluxUsageForTurn(turn))) : decision;
 }
 
@@ -540,8 +564,9 @@ export interface FluxCallUsage { botId?: string | null; threadId?: string | null
  * headers go into an engine CLI's config overlay (FUIGO_CONFIG, GROK_CONFIG), which a Cloud home's launcher accepts only with the
  * memory headers in it, so a home's overlay carries no usage tags (flux-usage-tags.ts engineUsageTagsAllowed).
  */
-export function fluxCallHeaders(site: FluxCallSiteId, options: { settings?: FluxMemorySettings; usage?: FluxCallUsage; overlay?: boolean } = {}): Record<string, string> {
-  const memory = fluxMemoryDecision({ audience: "background" }, options).headers;
+export function fluxCallHeaders(site: FluxCallSiteId, options: { settings?: FluxMemorySettings; usage?: FluxCallUsage; overlay?: boolean; model?: string } = {}): Record<string, string> {
+  const page = options.overlay && !engineUsageTagsAllowed() ? undefined : fluxPageFor(options.model);
+  const memory = fluxMemoryDecision({ audience: "background", page }, options).headers;
   if (options.overlay && !engineUsageTagsAllowed()) return memory;
   const headers = { ...fluxUsageHeaders({ feature: FLUX_CALL_SITE_FEATURES[site] ?? "other", ...options.usage }), ...memory };
   assertNoForbiddenFluxHeaders(headers);
@@ -549,8 +574,8 @@ export function fluxCallHeaders(site: FluxCallSiteId, options: { settings?: Flux
 }
 
 /** `fluxCallHeaders` for an endpoint that may or may not be Flux (`via` names it): none when it is not. */
-export function fluxCallHeadersVia(site: FluxCallSiteId, via: string | undefined | null, usage?: FluxCallUsage): Record<string, string> {
-  return via === "flux" ? fluxCallHeaders(site, usage ? { usage } : {}) : {};
+export function fluxCallHeadersVia(site: FluxCallSiteId, via: string | undefined | null, usage?: FluxCallUsage, model?: string): Record<string, string> {
+  return via === "flux" ? fluxCallHeaders(site, { usage, model }) : {};
 }
 
 /**

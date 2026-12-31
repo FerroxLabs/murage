@@ -48,6 +48,7 @@ import { RoleIcon } from "./RoleBadge";
 import { StopTurn, useStopInHeader } from "./StopTurn";
 import { TaskPicker } from "./TaskPicker";
 import { findTask, taskCount } from "@/lib/task-window";
+import { localPickerModel } from "../../shared/local-models";
 import { catalogModelLabel } from "../../shared/catalog-model-label";
 import { useKnownModels } from "@/lib/use-known-models";
 import { useWindowDrag } from "@/hooks/use-window-drag";
@@ -118,7 +119,7 @@ export function ChatHeader({
   /** "...", the one control at every width: where focus goes when what opened a panel is no longer in the bar. */
   moreButtonRef?: RefObject<HTMLButtonElement | null>;
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, refreshInstances } = useStore();
   const windowDrag = useWindowDrag();
   const headerRef = useRef<HTMLDivElement>(null);
   const ownMoreRef = useRef<HTMLButtonElement>(null);
@@ -144,6 +145,15 @@ export function ChatHeader({
   const teachAvailable = skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host?.platform);
   const workspace = effectiveWorkspace(bot);
   const instances = useChatInstances(state.instances, bot.threadId, workspace.path, modelsOpen, JSON.stringify([bot.modelSelection.instanceId, bot.modelSelection.connectionId]));
+  const { instanceId, model, connectionId } = bot.modelSelection;
+  const missingLocal = !connectionId && !!localPickerModel(model) &&
+    !instances.some(i => i.instanceId === instanceId && i.models.options.some(option => option.id === model));
+  useEffect(() => {
+    if (!missingLocal) return;
+    // The local server can still be starting when the first list arrives.
+    const timer = setTimeout(() => { void refreshInstances().catch(() => {}); }, 2000);
+    return () => clearTimeout(timer);
+  }, [missingLocal, instanceId, model, refreshInstances]);
   const usage = usageMenuText(bot, instances);
   const task = findTask(bot, bot.threadId);
 

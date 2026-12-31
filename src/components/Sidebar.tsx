@@ -1,11 +1,12 @@
 import { WindowTopInset } from "./cloud/WorkspaceSwitch";
-import { leaveSettingsPage } from "@/lib/settings-leave";
+import { leaveSettingsPage, openSidebarChat } from "@/lib/settings-leave";
 import { recallNoticeText } from '@/lib/recall-copy';
 import { canHandleLayerEscape } from "@/lib/focus-trap";
 import { escapeCancels, imeComposing } from "@/lib/composer-enter";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { toolBudgetLabel } from "@/lib/tool-budget-copy";
 import { Loaded, retryableLazy } from "./LazyBoundary";
+const HelperSlot = retryableLazy(() => import("./HelperCard"));
 const NewProject = retryableLazy(() => import("./NewProjectDialog"));
 import { useProject, useProjectNeeds } from "@/lib/use-project";
 import { projectSurfaceEnabled } from "@/lib/project-client";
@@ -19,11 +20,12 @@ import { folderTrustLabel } from "@/lib/folder-trust";
 import { FOLDER_TRUST_PROCESS_NAME } from "../../shared/folder-trust";
 import { plainText } from "@/lib/plain-text";
 import { MENU_EDGE, type MenuAnchor } from "@/lib/menu-placement";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { closedDrawerInert, focusLeavesClosedDrawer } from "@/lib/drawer-close";
 import { showYourComputers, usePhoneLauncher } from "@/lib/phone-launcher";
-import { useMediaQuery, useNarrowViewport } from "@/lib/media-query";
+import { COARSE_POINTER_QUERY, useMediaQuery, useNarrowViewport } from "@/lib/media-query";
+import { FOCUS_COMPOSER_EVENT } from "@/lib/composer-focus";
 import {
   Archive,
   ArrowDownToLine,
@@ -59,7 +61,7 @@ import { openHelp } from "./help/HelpHost";
 import { sidebarRowTone } from "@/lib/sidebar-row-tone";
 import { arrowFocus } from "@/lib/arrow-focus";
 import { SIDEBAR_BOT_DRAG_TYPE, moveSidebarBot, planSidebarBotDrop, sidebarBotDraggable } from "@/lib/sidebar-bot-drop";
-import { api, roomAnswer, useStore, useStoreActions, type AppSettingsSection, type AppState, type Bot, type Group } from "@/state/store";
+import { api, opensEmptyChat, roomAnswer, useStore, useStoreActions, type AppSettingsSection, type AppState, type Bot, type Group } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
 import { newDeleteAttempt } from "@/state/page-intent";
 import type { SidebarLine } from "../../shared/sidebar-line";
@@ -69,7 +71,6 @@ import { useRelativeNow } from "@/lib/relative-now";
 import { BotAvatar } from "./Avatar";
 import { UpdateIndicator } from "./UpdateIndicator";
 import { UpdateDot } from "./UpdateDot";
-import { hasEmptyConversation } from "@/lib/new-chat-bots";
 import { isMascotAnimated, stateForBot } from "@/lib/mascot";
 import { useUpdaterState } from "@/lib/updater";
 import { openUpdateCard, showUpdatePopup, updatePopupAnchorRef } from "@/lib/update-card";
@@ -156,7 +157,7 @@ import { RailDoors, needsDoorName } from "./shell/RailDoors";
 import { StatusDot, healthLevelWords } from "./shell/StatusDot";
 import { doorForView, shellNav } from "./shell/shell-nav";
 import type { HealthStatus, NeedsSummary, ShellDoor } from "./shell/shell-contract";
-import { railWorkingTip, workingNow } from "@/lib/working-now";
+import { displayRoster, railWorkingTip, workingBotIds, workingNow } from "@/lib/working-now";
 import { SidebarYouMenu, type YouMenuItem } from "./SidebarYouMenu";
 import { t } from "@/lib/i18n";
 import { railFold, loadOpenRailFolds, saveOpenRailFolds, railSearchEscape, railRecency, railBotsLimit, RAIL_VISIBLE_BOTS } from "@/lib/rail-fold";
@@ -588,8 +589,8 @@ function SidebarRowMarks({ snoozed, snoozedActivity, now, questions, mark, unrea
   );
 }
 
-/** A face in a row: 28 beside a name, 36 beside two lines, 30 in the strip of pictures. */
-const faceSize = (density: SidebarDensity) => (density === "icons" ? 30 : density === "names" ? 28 : 36);
+/** A face in a row: 28 beside a name, 44 beside two lines, 30 in the strip of pictures. */
+const faceSize = (density: SidebarDensity) => (density === "icons" ? 30 : density === "names" ? 28 : 44);
 
 /** Room avatar: two overlapping embers in the same slot a bot gets. The row's own text says how many bots. */
 function StackedEmbers({ members, density }: { members: Bot[]; density: SidebarDensity }) {
@@ -672,7 +673,7 @@ function GroupListItem({
       data-sb-kind={noun}
       data-sb-stop=""
       data-mark={mark.kind}
-      onClick={() => { dispatch({ type: "select", id: group.id }); onNavigate(); }}
+      onClick={() => { openSidebarChat(dispatch, group.id); onNavigate(); }}
       // the room view is its own chunk: start it on the way to the click
       onPointerEnter={preloadGroupView}
       onFocus={preloadGroupView}
@@ -829,6 +830,7 @@ export const BotListItem = memo(function BotListItem({
   const markLabel = [sidebarMarkLabel(mark), alsoUnread && sidebarMarkLabel(ownMark), questionBadgeLabel(row.questions),
     row.snoozedUntil !== undefined ? formatSnoozedUntil(row.snoozedUntil, now, {}, row.snoozedUntilActivity) : ""].filter(Boolean).join(", ");
   const role = botRole(bot);
+  const badge = role === "leader" ? t("ux.face-g1a.lead") : BOT_ROLE_BADGE[role];
   const body = (
     <>
       <span data-sb-face className="pointer-events-none relative z-10 shrink-0">
@@ -848,7 +850,7 @@ export const BotListItem = memo(function BotListItem({
       </span>
       <div className={cn("sb-row__body relative z-10", !renaming && "pointer-events-none", iconOnly && "hidden")}>
         <div className="sb-row__heading">
-          <span className={cn("sb-row__name", sidebarMarkNameClass(alsoUnread ? ownMark : mark))}>
+          <span className={cn("sb-row__name", renaming && "flex-1", sidebarMarkNameClass(alsoUnread ? ownMark : mark))}>
             {bot.sidebarHidden && <EyeOff size={12} className="shrink-0 text-ink-secondary" aria-label="Hidden from sidebar" />}
             <RenameTitle
               key={iconOnly ? "icons" : "expanded"}
@@ -873,7 +875,7 @@ export const BotListItem = memo(function BotListItem({
               {formatRelativeListTime(last.at, clockNow)}
             </time>
           )}
-          <SidebarRowMarks unread={alsoUnread} snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />
+          {!renaming && <SidebarRowMarks unread={alsoUnread} snoozed={row.snoozedUntil} snoozedActivity={row.snoozedUntilActivity} now={now} questions={row.questions} mark={mark} />}
         </div>
         {density !== "names" && <span dir="auto" className="sb-row__line">{rowPreview}</span>}
       </div>
@@ -917,7 +919,7 @@ export const BotListItem = memo(function BotListItem({
           pressSelected.current = false;
           if (event.defaultPrevented || botListItemPointerIntent(event.type, insideRenameField(event.target), renaming, event.button) !== "select") return;
           pressSelected.current = true;
-          dispatch({ type: "select", id: bot.id });
+          openSidebarChat(dispatch, bot.id);
           onNavigate();
         }}
         onClick={(event) => {
@@ -925,14 +927,14 @@ export const BotListItem = memo(function BotListItem({
           // pointer click (detail > 0); assistive-technology clicks always select.
           if (pressSelected.current && event.detail > 0) { pressSelected.current = false; return; }
           if (botListItemPointerIntent(event.type, insideRenameField(event.target)) !== "select") return;
-          dispatch({ type: "select", id: bot.id });
+          openSidebarChat(dispatch, bot.id);
           onNavigate();
         }}
         onKeyDown={(event) => {
           if (renaming) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            dispatch({ type: "select", id: bot.id });
+            openSidebarChat(dispatch, bot.id);
             onNavigate();
             return;
           }
@@ -940,8 +942,8 @@ export const BotListItem = memo(function BotListItem({
         }}
         onContextMenu={onContextMenu}
         data-density={density}
-        data-tip={iconOnly ? railTip(bot.name, markLabel) : undefined}
-        className={cn("sb-row", iconOnly && "sb-tip", sidebarRowTone(selected))}
+        data-tip={iconOnly ? railTip([bot.name, badge].filter(Boolean).join(" · "), markLabel) : undefined}
+        className={cn("sb-row", iconOnly && "sb-tip", renaming && "pl-0! pr-7! gap-1!", sidebarRowTone(selected, role))}
       >
         {!renaming && <button
           type="button"
@@ -949,10 +951,7 @@ export const BotListItem = memo(function BotListItem({
           data-sb-stop=""
           // The marks are decoration, so waiting, working and unread all have
           // to reach a screen reader through this name.
-          aria-label={(iconOnly
-            ? [bot.name, markLabel]
-            : [bot.name, role !== "member" ? BOT_ROLE_BADGE[role] : "", markLabel, rowPreview]
-          ).filter(Boolean).join(" · ")}
+          aria-label={[bot.name, badge, markLabel, !iconOnly && rowPreview].filter(Boolean).join(" · ")}
           aria-pressed={selected}
           className="absolute inset-0 z-0 rounded-lg bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         />}
@@ -962,7 +961,7 @@ export const BotListItem = memo(function BotListItem({
           A touch device fires no `contextmenu` event, so on a phone the menu —
           pin, Chief of Staff, move, add a skill, duplicate, delete — did not
           exist at all. This is that menu, as a control you can see. */}
-      {!iconOnly && <div className="sb-acts opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
+      {!iconOnly && !renaming && <div className="sb-acts opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100">
       <button
         type="button"
         onClick={(event) => {
@@ -1034,7 +1033,7 @@ const NO_NEEDS: Pick<NeedsSummary, "count" | "stale"> = { count: undefined, stal
 const NO_HEALTH: HealthStatus = { level: "unknown", line: "" };
 
 
-export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health = NO_HEALTH, onLayoutChange, homeSlot, onManagePlan }: {
+export function Sidebar({ open, onClose, onReturnFocus, setupReady, needs = NO_NEEDS, health = NO_HEALTH, onLayoutChange, homeSlot, onManagePlan }: {
   /** The workspace switch, including the compact menu on the rail. */
   homeSlot?: (element: HTMLElement | null) => void;
   /** The Cloud plan's page, while the home switch sits in the sidebar and has no room for the link. */
@@ -1044,6 +1043,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   onClose: () => void;
   onReturnFocus?: () => void;
   /** UX 1.0.13: the one Needs you count (App reads it once, for the door and Today alike). */
+  setupReady?: boolean;
   needs?: Pick<NeedsSummary, "count" | "stale">;
   /** UX 1.0.13: the Health level, for the dot on the You menu's Health item and on your name. */
   health?: HealthStatus;
@@ -1059,6 +1059,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   }, []);
   // An app to sign in again: the Needs you door keeps a dot until it is, whether or not the line is put away.
   const reconnectLine = useReconnectLine();
+  const [startedAt] = useState(Date.now);
   const asideRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(open);
   // Before paint, so focus moves before the now inert drawer drops it.
@@ -1497,7 +1498,10 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   // instantly from local state; transcript hits are the SearchResults
   // section below the list (debounced, lands on the message).
 
-  const matchingBots = state.bots
+  const live = state.connected && !state.rosterPending;
+  const roster = useMemo(() => displayRoster(state.bots, live), [state.bots, live]);
+  const working = useMemo(() => workingBotIds(workingNow(roster)), [roster]);
+  const matchingBots = roster
     .filter((b) => sidebarBotVisible(b, showHidden))
     .filter(
       (b) =>
@@ -1511,7 +1515,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   const archivedChannels = state.groups.filter((g) => g.hidden && !g.dm);
   const visibleGroups = state.groups.filter((g) => !g.hidden && (!q || g.name.toLowerCase().includes(q)));
   // The Chief stands above the list and stays there while it scrolls or is searched.
-  const chief = partitionSidebarBots(state.bots.filter((bot) => sidebarBotVisible(bot, showHidden))).unsectionedChief;
+  const chief = partitionSidebarBots(roster.filter((bot) => sidebarBotVisible(bot, showHidden))).unsectionedChief;
   const {
     pinnedBots,
     sectionChiefs,
@@ -1970,6 +1974,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
   const rowHandlers = useRef({ archiveBot, startBotDrag, resetBotDrag, onNavigate, openChat, openNeeds, openSection, leaveList });
   rowHandlers.current = { archiveBot, startBotDrag, resetBotDrag, onNavigate, openChat, openNeeds, openSection, leaveList };
   const openChatRow = useCallback((botId: string, threadId?: string) => rowHandlers.current.openChat(botId, threadId), []);
+  const openTodayRow = useCallback(() => { dispatch({ type: "showToday" }); rowHandlers.current.onNavigate(); }, [dispatch]);
   const openNeedsRow = useCallback(() => rowHandlers.current.openNeeds(), []);
   const navigateRow = useCallback(() => rowHandlers.current.onNavigate(), []);
   const archiveRow = useCallback((bot: Bot) => void rowHandlers.current.archiveBot(bot), []);
@@ -2199,7 +2204,8 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                     // The same fresh-conversation path the task list's "new" uses: it makes the thread and sends nothing.
                     dispatch({ type: "select", id: bot.id });
                     // A bot whose current conversation is still empty is reused, not stacked with another empty one.
-                    if (!hasEmptyConversation(bot)) dispatch({ type: "newTask", botId: bot.id });
+                    if (!opensEmptyChat(state, bot)) dispatch({ type: "newTask", botId: bot.id });
+                    else if (!matchMedia(COARSE_POINTER_QUERY).matches) requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: { botId: bot.id } })));
                     onNavigate();
                   })}
                 /></Loaded>
@@ -2390,10 +2396,12 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
 
       {chief && (
         <SidebarChiefCard
+          key={rail ? "rail" : "card"}
           bot={chief}
           groups={state.groups}
           here={rowSelected(chief.id)}
-          rail={rail}
+          density={density}
+          working={working.size}
           needs={badge}
           needsTip={needsDoorName(needs.count, needs.stale)}
           canTalk={capabilities.dictation.available}
@@ -2401,6 +2409,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
           idleThread={nextRoutine?.threadId ?? undefined}
           onOpen={openChatRow}
           onNeeds={openNeedsRow}
+          onToday={openTodayRow}
           onMenu={setMenu}
         />
       )}
@@ -2412,7 +2421,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
         {showHidden ? "Hide hidden bots" : "Show hidden"} ({sidebarHiddenCount})
       </button>}
       {!rail && !searching && !headId && <div className="sb-lh"><span className="min-w-0 flex-1 truncate">{t("nav.yourBots")}</span>{viewButton}</div>}
-      <div ref={listRef} className="sb-list" style={{ "--sb-face": `${faceSize(density)}px` } as React.CSSProperties} data-rail={rail ? "" : undefined} onKeyDown={(event) => {
+      <div ref={listRef} className="sb-list" style={{ "--sb-glyph": `${Math.min(36, faceSize(density))}px` } as React.CSSProperties} data-rail={rail ? "" : undefined} onKeyDown={(event) => {
         if (searching && !event.defaultPrevented && escapeCancels(event)) {
           event.preventDefault();
           event.stopPropagation();
@@ -2444,6 +2453,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
             const fold = railFold(sectionBotItems, { open: Boolean(q) || foldOpen, keep: (bot) => rowSelected(bot.id), weigh: (bot) => sidebarBotAttention(bot, threadAttention, Date.now()), limit: foldLimit, rank: pins ? undefined : railRecency });
             const showFoldRow = !q && (fold.hidden.length > 0 || (foldOpen && sectionBotItems.length > foldLimit));
             const attention = collapsed ? rowsAttention(rows) : undefined;
+            const workingCount = [...sectionChiefItems, ...sectionBotItems].filter(bot => working.has(bot.id)).length;
             const rowCount = sectionChiefItems.length + sectionGroupItems.length + sectionBotItems.length;
             const mark = headingMark(id);
             const dropLine = sectionDropLine(sectionIds, index, draggingSectionId, dropTarget);
@@ -2482,6 +2492,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                     here={collapsed && state.activeView === "chat" && [...sectionChiefItems, ...sectionGroupItems, ...sectionBotItems].some((row) => row.id === state.selectedId)}
                     collapsed={collapsed}
                     count={rowCount}
+                    working={workingCount}
                     moveHere={mark === "over"}
                     refuses={filesOn !== undefined ? (id === PROJECTS_SECTION_ID ? "Drop on a project." : "Files can't go here.") : mark === "no" ? (draggingProjectId ? "Projects can't go here." : "Bots can't go here.") : undefined}
                     attention={attention}
@@ -2627,6 +2638,11 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       <p className="sr-only" aria-live="polite" aria-atomic="true">
         {reorderAnnouncement}
       </p>
+
+      {setupReady && <Loaded part={HelperSlot}>
+        <HelperSlot.Component startedAt={startedAt} desktop={desktop} approval={needs.stale || needs.count !== 0}
+          hidden={rail || searching || resizing || bars.length > 0} whatsNew={whatsNew.open} />
+      </Loaded>}
 
       {/* The four places (UX 1.0.13, L2A): Today, Chats, Needs you with its count, Routines. In a chat its own row is the one marked. */}
       <RailDoors

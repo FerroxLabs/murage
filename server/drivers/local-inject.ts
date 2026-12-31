@@ -24,6 +24,7 @@ import {
   LOCAL_ENGINE_SURFACE,
   LOCAL_SERVER_KIND_LABELS,
   USER_LOCAL_SERVER_ID,
+  localPickerModel,
   localServerDisplayLabel,
   type LocalContextReading,
   type LocalServerKind,
@@ -32,6 +33,8 @@ import {
 import { codexProviderTableArgs } from "../flux-routing.ts";
 import { checkLocalServerUrl } from "../local-address-guard.ts";
 import { cachedLocalToolTest, localAddressGeneration, localAddressOwner, localServerMoved, readLocalServers, userLocalServer, type StoredLocalServer } from "../local-servers.ts";
+
+export { localEntries } from "../local-servers.ts";
 
 export interface LocalHost {
   id: string;
@@ -85,7 +88,8 @@ function hostFromStored(server: StoredLocalServer): LocalHost {
 
 /** Built-in loopback hosts plus every valid user-added server. */
 export function allLocalHosts(): LocalHost[] {
-  return [...LOCAL_HOSTS, ...readLocalServers().map(hostFromStored)];
+  const added = readLocalServers().map(hostFromStored);
+  return [...LOCAL_HOSTS.filter(host => !added.some(row => row.baseUrl === host.baseUrl)), ...added];
 }
 
 // Loaded-context readings (spec T2). Filled by every probe and by the Local
@@ -173,6 +177,8 @@ export interface InjectedModel {
   tools?: "pass" | "partial" | "failed";
   /** In VRAM / running on the host right now — Custom pins these first. */
   loaded?: boolean;
+  /** A saved picker row alone cannot resolve a bare model to this host. */
+  offlinePin?: true;
   /** Where the answers come from, only when it is known (localModelPlace). */
   place?: "here" | "elsewhere";
   /** the host's own word on the model's context window (Ollama reports it
@@ -210,22 +216,40 @@ export function encodeInjectId(host: string, model: string): string {
   return `${host}${INJECT_SEP}${model}`;
 }
 
-export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
+function resolveInject(id: string | null | undefined) {
   if (!id) return null;
   const sep = id.indexOf(INJECT_SEP);
   if (sep <= 0) return null;
-  const host = id.slice(0, sep);
+  const provider = id.slice(0, sep);
   const model = id.slice(sep + INJECT_SEP.length);
-  if (!MODEL_ID.test(model) || !localHost(host)) return null;
-  return { host, model };
+  if (!MODEL_ID.test(model)) return null;
+  const host = localHost(provider);
+  return host ? { provider, host, model } : null;
+}
+
+/** Bind the original picker id before any startup wait. An engine alias is never a picker id. */
+export function localTurnModel(id: string | null | undefined) {
+  const inject = resolveInject(id);
+  if (!inject) return null;
+  const { owner, generation } = contextFence(inject.host);
+  return { ...inject, current: () => localAddressGeneration(owner) === generation };
+}
+
+export function modelUnavailable(model: string) {
+  return { message: `${model.slice(0, 200)}: unavailable`, errorKind: "model_unavailable", nothingSent: true as const };
+}
+
+export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
+  const inject = resolveInject(id);
+  return inject ? { host: inject.host.id, model: inject.model } : null;
 }
 
 /** A fixed loopback host, or a user-added server re-validated on this read. */
 export function localHost(id: string): LocalHost | undefined {
   const builtIn = HOST_BY_ID.get(id);
-  if (builtIn) return builtIn;
-  const stored = userLocalServer(id);
-  return stored ? hostFromStored(stored) : undefined;
+  // Existing automatic picks follow the saved server only while it owns this exact address.
+  const stored = builtIn ? readLocalServers().find(server => server.apiBase === builtIn.baseUrl) : userLocalServer(id);
+  return stored ? hostFromStored(stored) : builtIn;
 }
 
 export function injectedApiModel(id: string | null | undefined): string | null {
@@ -281,14 +305,14 @@ export async function codexLocalProviderArgs(
   env: Record<string, string | undefined>,
   modelId: string | null | undefined,
 ): Promise<string[]> {
-  const inject = decodeInjectId(modelId);
-  if (!inject || CODEX_RESERVED_PROVIDERS.has(inject.host)) return [];
-  const host = localHost(inject.host);
-  if (!host) return [];
+  // Codex selects the bot's original provider on start and resume, even after its address gets a saved server id.
+  const inject = resolveInject(modelId);
+  if (!inject || CODEX_RESERVED_PROVIDERS.has(inject.provider)) return [];
+  const { provider, host } = inject;
   if (!(await checkLocalServerUrl(host.baseUrl)).ok) return [];
-  const envKey = `MURAGE_LOCAL_${host.id.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
+  const envKey = `MURAGE_LOCAL_${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
   env[envKey] = hostApiKey(host, env);
-  return codexProviderTableArgs(host.id, { name: host.label, baseUrl: host.baseUrl, envKey });
+  return codexProviderTableArgs(provider, { name: host.label, baseUrl: host.baseUrl, envKey });
 }
 
 function firstUnslothToken(row: unknown): string | null {
@@ -697,6 +721,8 @@ export interface LocalHostPage {
   /** Every host id at this address (aliases such as `local_ollama`). */
   aliases: string[];
   reachable: boolean;
+  previouslyDetected?: boolean;
+  changed?: boolean;
   ids: string[];
   loaded: Set<string>;
   contexts: Map<string, LocalContextReading>;
@@ -806,10 +832,19 @@ async function probeHostGroup(
   const fence = fences.get(host.kind)!;
   for (const [id, reading] of contexts) rememberLocalContext(fence, id, reading);
   const page: LocalHostPage = { recognised: known, host, aliases, reachable: catalog !== null || tags !== null || extra !== null || native !== null, ids, loaded, contexts, ...(places ? { places } : {}) };
-  if (group.some((row) => row.source === "added")) {
-    if (localAddressGeneration(fence.owner) !== fence.generation) return { ...page, places: undefined, contexts: new Map() };
-    lastPages.set(catalogUrl.replace(/\/models$/, ""), { page, fence });
+  const added = host.source === "added";
+  if (added && localAddressGeneration(fence.owner) !== fence.generation) return { ...page, places: undefined, contexts: new Map() };
+  // A built-in port can change identity or be taken over by an added server. Keep its readings separate.
+  const key = added ? host.baseUrl.replace(/\/$/, "") : group[0]!.id;
+  const previous = added ? lastPage(host) : lastPages.get(key)?.page;
+  if (!added && !page.reachable) {
+    if (!previous) return page;
+    page.previouslyDetected = true;
+    page.host = previous.host;
+    page.aliases = previous.aliases;
   }
+  page.changed = !previous || previous.host.id !== page.host.id || previous.reachable !== page.reachable || JSON.stringify(previous.ids) !== JSON.stringify(ids);
+  lastPages.set(key, { page, fence });
   return page;
 }
 
@@ -844,6 +879,12 @@ function lastPage(host: LocalHost): LocalHostPage | undefined {
   return last && last.fence.owner === localAddressOwner(host.kind, host.baseUrl) && localAddressGeneration(last.fence.owner) === last.fence.generation ? last.page : undefined;
 }
 
+/** Boot skips added servers. A saved pick can still be used until its server has been checked. */
+export function unprobedAddedServer(id: string): boolean {
+  const host = localHost(id);
+  return host?.source === "added" && !lastPage(host);
+}
+
 /** What a turn says when the model's server is no longer on the owner's list (server/index.ts unavailableModelMessage). */
 export const MODEL_CONNECTION_GONE = "This bot's AI connection is unavailable. Choose another model, or reconnect your provider in App Settings.";
 /** A model of an added server that was removed. Its id means nothing to anyone else, and the message must not reach them. */
@@ -870,8 +911,12 @@ export function withoutServerNames(options: ModelCatalog["options"]): ModelCatal
  *  address the next turn goes to, and a server that moved goes by that address until it has answered. */
 export function withPlacesNow(options: ModelCatalog["options"]): ModelCatalog["options"] {
   return options.map((option) => {
-    const [id = "", model = ""] = option.localServer ? option.id.split(INJECT_SEP) : [];
-    if (!USER_LOCAL_SERVER_ID.test(id)) return option;
+    const pick = localPickerModel(option.id);
+    if (!pick) return option;
+    const { host: id, model } = pick;
+    const localTools = localToolsBadge(cachedLocalTestFor(id, model));
+    if (localTools !== option.localTools) option = { ...option, localTools };
+    if (!option.localServer || !USER_LOCAL_SERVER_ID.test(id)) return option;
     const { localPlace: _before, ...row } = option;
     const host = localHost(id);
     if (!host) return row;
@@ -883,6 +928,13 @@ export function withPlacesNow(options: ModelCatalog["options"]): ModelCatalog["o
 
 export function runInLocalProbeScope<T>(onDemand: boolean, run: () => Promise<T>): Promise<T> {
   return probeScope.run({ onDemand, pages: new Map() }, run);
+}
+
+/** Asks the servers the person added what they run now, for the model picker's opening. True when one says something else than before. */
+export async function askAddedServers(env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const added = new Map(allLocalHosts().filter((host) => host.source === "added").map((host) => [host.baseUrl.replace(/\/$/, ""), host]));
+  const pages = await Promise.all([...added.values()].map((host) => probeHostGroup([host], env, fetchImpl)));
+  return pages.some(page => page.changed);
 }
 
 /** Every local address, built-in and user-added, probed in parallel. */
@@ -948,7 +1000,7 @@ export async function probeLocalInjects(
     const place = localModelPlace(host, decoded.model);
     found.push({
       id: id!, host: host.id, model: decoded.model, label: `${decoded.model} · ${host.label}`, server: host.label,
-      ...(tools ? { tools } : {}), ...(place ? { place } : {}), loaded: false,
+      ...(tools ? { tools } : {}), ...(place ? { place } : {}), loaded: false, offlinePin: true,
     });
   }
   for (const page of pages) {
@@ -997,15 +1049,16 @@ function testHostIds(host: LocalHost): string[] {
 export function cachedLocalTestFor(hostId: string, model: string) {
   const host = localHost(hostId);
   if (!host) return undefined;
+  let latest;
   for (const id of testHostIds(host)) {
     const test = cachedLocalToolTest(id, host.baseUrl, model);
     // M10 R5: "context too small" saved from a local reading of a model now
     // known as cloud (1.0.22 read a sibling's 4k) reads as untested. The row
     // stays on disk until the next test overwrites it.
     if (test && test.outcome === "context-too-small" && test.context?.source !== "ollama-cloud" && isKnownOllamaCloudHost(host, model)) continue;
-    if (test) return test;
+    if (test && (!latest || test.testedAt > latest.testedAt)) latest = test;
   }
-  return undefined;
+  return latest;
 }
 
 /** The picker's three-state view of a tool test: passed, passed with gaps, or
@@ -1032,6 +1085,8 @@ export async function mergeLocalInject(
   // An engine may hand in the list it had: where its local models answer is only what this probe says.
   catalog = { ...catalog, options: catalog.options.map(({ localPlace: _before, ...option }) => option) };
   let extras = await probeLocalInjects(env, fetchImpl);
+  // Fuigo can choose a local row as its default. Other engines retain silent pins for display.
+  if (mergeOptions.driver === "fuigoAgent") extras = extras.filter(row => !row.offlinePin || unprobedAddedServer(row.host));
   // No dead ends (spec E3): Codex needs a working /v1/responses and Claude
   // Code a working /v1/messages. Only a model whose Local models test passed
   // that surface is offered to them; chat engines see every live model.

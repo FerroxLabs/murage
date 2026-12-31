@@ -21,7 +21,7 @@ the same reason.
 
 ## Long tool results in Fuigo
 
-Fuigo uses `FUIGO_MAX_MCP_OUTPUT_BYTES` first, then `max_output_bytes` in
+Fuigo checks the engine’s `FUIGO_MAX_MCP_OUTPUT_BYTES` or `MAX_MCP_OUTPUT_BYTES` before the shell’s limit, then uses `max_output_bytes` in
 the `[mcp]` section of your Fuigo `config.toml`. Either can raise or lower
 the default. Larger results can increase input costs or leave too little
 room for a reply.

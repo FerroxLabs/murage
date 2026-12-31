@@ -15,7 +15,7 @@ import type { FluxConnectionStatus } from "../../shared/flux-connection";
 import { FLUX_SIGNIN_KEY_REFUSED, proveFluxKey, readFluxStatus, type FluxKeyProof } from "./flux-key-paste";
 
 type Request = (path: string, init?: RequestInit) => Promise<any>;
-export type FluxSigninResult = { ok: true; status?: Pick<FluxConnectionStatus, "configured"> } | { ok: false; code?: string; message: string };
+export type FluxSigninResult = { ok: true; status?: Pick<FluxConnectionStatus, "configured"> & { revision?: string } } | { ok: false; code?: string; message: string };
 export interface FluxSigninBridge {
   start(input: { action: "connect" | "replace"; revision: string }): Promise<FluxSigninResult>;
   cancel(): Promise<void>;
@@ -34,7 +34,7 @@ export async function startFluxSignin(bridge: Pick<FluxSigninBridge, "start">, r
 }
 
 /** `cause` is the desktop's own sentence, or what was thrown. */
-export type FluxSigninOutcome = { ok: true; proof: Exclude<FluxKeyProof, "rejected"> } | { ok: false; code: string; cause: unknown };
+export type FluxSigninOutcome = { ok: true; revision?: string; proof: Exclude<FluxKeyProof, "rejected"> } | { ok: false; code: string; cause: unknown; revision?: string };
 
 let open: Promise<FluxSigninOutcome> | null = null;
 let stopped = false;
@@ -73,6 +73,18 @@ export function signInAndProveFlux(deps: {
   return open;
 }
 
+/** Always a sign-in of its own: a job cannot adopt another card's browser session, and it replaces a saved key only at the
+ *  `revision` its card showed. */
+export async function signInForJob(bridge: FluxSigninBridge, request: Request, refresh: () => Promise<unknown>, revision?: string): Promise<FluxSigninOutcome> {
+  const cancelled = {ok:false, code:"cancelled", message:"", cause:null} as const;
+  if (open) return cancelled;
+  return signInAndProveFlux({
+    bridge: {...bridge, start: async change =>
+      (revision === undefined ? change.action === "connect" : change.revision === revision) ? bridge.start(change) : cancelled},
+    request, refresh, answer: async () => {},
+  });
+}
+
 /** Ask Flux Router again about the key the last sign-in saved. No browser opens and no key is made. A trip that brings no
  *  answer leaves the refusal standing, and "no-key" means the key was removed meanwhile: only then is a sign-in the next step. */
 export async function recheckFluxSignin(deps: Omit<Parameters<typeof signInAndProveFlux>[0], "bridge">): Promise<FluxSigninOutcome> {
@@ -93,7 +105,8 @@ async function run({ bridge, request, refresh, answer }: Parameters<typeof signI
   }
   if (!result.ok && result.code === "unsaved") unsaved = result.message;
   if (!result.ok) return { ok: false, code: result.code ?? "", cause: result.message };
-  return prove({ request, refresh, answer });
+  const outcome = await prove({ request, refresh, answer });
+  return result.status?.revision ? { ...outcome, revision: result.status.revision } : outcome;
 }
 
 async function prove({ request, refresh, answer }: Parameters<typeof recheckFluxSignin>[0], again = false): Promise<FluxSigninOutcome> {

@@ -280,6 +280,7 @@ const INVENTORY_NO_RULE = [
   "POST /api/restore-job/start",
   "POST /api/room-shares/a/decline",
   "POST /api/room-shares/a/share",
+  "POST /api/routines/a/desk",
   "POST /api/sentinel/issues",
   "POST /api/sentinel/summary",
   "POST /api/signal/probe",

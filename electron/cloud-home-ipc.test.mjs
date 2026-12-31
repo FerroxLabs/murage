@@ -32,9 +32,9 @@ function setup({ token = "cp-secret-token", paired = [{ homeId: "home-1", origin
 }
 
 describe("registerCloudHomeIpc", () => {
-  it("registers exactly the twelve channels; the emailed-code channels are gone", () => {
+  it("registers exactly the supported channels; the emailed-code channels are gone", () => {
     const channels = [...setup().handlers.keys()].sort();
-    expect(channels).toEqual(["cloud-home:connect-cancel", "cloud-home:connect-paste", "cloud-home:connect-start", "cloud-home:connect-status", "cloud-home:disconnect", "cloud-home:disconnect-this", "cloud-home:list-bots", "cloud-home:list-engines", "cloud-home:list-homes", "cloud-home:open", "cloud-home:open-engine-sign-in", "cloud-home:reachable", "cloud-home:request-sign-in", "cloud-home:state"]);
+    expect(channels).toEqual(["cloud-home:connect-cancel", "cloud-home:connect-paste", "cloud-home:connect-start", "cloud-home:connect-status", "cloud-home:disconnect", "cloud-home:disconnect-this", "cloud-home:join-waitlist", "cloud-home:list-bots", "cloud-home:list-engines", "cloud-home:list-homes", "cloud-home:open", "cloud-home:open-engine-sign-in", "cloud-home:reachable", "cloud-home:request-sign-in", "cloud-home:state"]);
     expect(channels).not.toContain("cloud-home:start-pairing");
     expect(channels).not.toContain("cloud-home:pair");
   });
@@ -256,5 +256,64 @@ describe("registerCloudHomeIpc", () => {
     expect(friendlyCloudHomeError(new CloudHomeError("unreachable", "Your Cloud home isn't reachable"))).toBe("Your Cloud home isn't reachable. If it stays this way, My Cloud on the Murage site shows what is going on.");
     expect(friendlyCloudHomeError(new CloudHomeError("pin-mismatch", "This isn't the Cloud home you paired with. Pair it again."))).toBe("This isn't the Cloud home you paired with. Pair it again.");
     expect(friendlyCloudHomeError(new Error("boom"))).toBe("Something went wrong. Try again.");
+  });
+});
+
+describe("public Cloud waitlist", () => {
+  const page = "https://murage.ai/cloud";
+  const chunk = "/_next/static/chunks/form.js";
+  const reference = "a".repeat(42);
+  const ask = "Email me when my Murage Cloud place is ready, and when Team and Business plans open";
+  const note = "One short email now to confirm, then only those. No launch date until there is a real one.";
+  const html = `<script src="${chunk}"></script><section id="waitlist"><label>${ask}</label><p>${note}</p></section>`;
+  const script = `(0,r.createServerReference)("${reference}",r.callServer,void 0,r.findSourceMapURL,"joinCloudWaitlist")`;
+  const reply = (status) => `0:{"a":"$@1","f":""}\n1:{"data":{"status":"${status}"}}\n`;
+  const email = "reader@example.com";
+
+  async function submit({ form = html, js = script, result = reply("joined"), status = 200, args = [email] } = {}) {
+    const request = vi.fn(async (url, init) => {
+      if (init.method === "POST") return new Response(result, { status, headers: { "content-type": "text/x-component" } });
+      if (url === page) return new Response(form);
+      if (url === "https://murage.ai" + chunk) return new Response(js);
+      throw new Error("unexpected destination");
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      const handler = setup({ paired: [] }).handlers.get("cloud-home:join-waitlist");
+      const outcome = await handler?.({}, ...args);
+      return { outcome, calls: request.mock.calls };
+    } finally { vi.unstubAllGlobals(); }
+  }
+
+  it("submits only the public form to the fixed destination without credentials or redirects", async () => {
+    const { outcome, calls } = await submit();
+    expect(outcome).toBe("joined");
+    expect(calls.map(([url, init]) => [url, init.credentials, init.redirect, init.body])).toEqual([
+      [page, "omit", "error", undefined],
+      ["https://murage.ai" + chunk, "omit", "error", undefined],
+      [page, "omit", "error", JSON.stringify([{ email, source: "cloud" }])],
+    ]);
+    expect(new Headers(calls[2][1].headers).get("next-action")).toBe(reference);
+    expect(new Headers(calls[2][1].headers).has("authorization")).toBe(false);
+  });
+
+  it("rejects extra fields, invalid addresses and changed consent before disclosure", async () => {
+    for (const args of [[email, "extra"], ["a@b"], ["a".repeat(250) + "@example.com"], [{}]]) {
+      expect(await submit({ args })).toEqual({ outcome: "invalid", calls: [] });
+    }
+    for (const change of [{ form: html.replace(ask, "News") }, { form: html.replace(note, "Other") },
+      { form: html.replace(chunk, "https://other.example" + chunk) }, { js: script.replace("joinCloudWaitlist", "other") }]) {
+      const { outcome, calls } = await submit(change);
+      expect(outcome).toBe("error");
+      expect(calls.every(([url, init]) => url.startsWith("https://murage.ai/") && !init.body)).toBe(true);
+    }
+  });
+
+  it("only the action result counts, never another row, a failure status, or a malformed response", async () => {
+    expect((await submit({ result: reply("rate-limited") })).outcome).toBe("rate-limited");
+    for (const change of [{ status: 500 }, { result: "joined" }, { result: reply("ok") },
+      { result: reply("joined").replace("$@1", "$@2") }, { result: reply("joined").replace("data", "other") }]) {
+      expect((await submit(change)).outcome).toBe("error");
+    }
   });
 });

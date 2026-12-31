@@ -56,9 +56,11 @@ async function create(extra: Partial<AcpSupport> = {}) {
     environment: { HOME: root }, config: { cli: CLI, fullAuto: false } });
   return recordEvents(instance.adapter);
 }
-const mounted = (resumeCursor?: string, decidedOwner = true) => fixtureMountTurn({ threadId: "r2-mounted", cwd: root, text: "hello", resumeCursor,
+const mounted = (resumeCursor?: string, decidedOwner = true, listed = false) => fixtureMountTurn({ threadId: "r2-mounted", cwd: root, text: "hello", resumeCursor,
   warmIdentity: { botId: "r2-bot", audience: "owner", decidedOwner },
-  integrations: { agents: { command: process.execPath, args: ["-e", "process.stdin.resume()"], env: {} } } });
+  integrations: { agents: { command: process.execPath, args: ["-e", listed
+    ? "require('node:fs').writeFileSync(process.env.MURAGE_MCP_LISTED_FILE, String(Date.now())); process.stdin.resume()"
+    : "process.stdin.resume()"], env: {} } } });
 function sessions() { return wire.filter(row => ["session/new", "session/load"].includes(row.method)); }
 function expectShims(rows = sessions()) {
   expect(rows.length).toBeGreaterThan(0);
@@ -118,12 +120,12 @@ describe("LASTRESORT §6.2, §7.5a and §7.6 mounted ACP", () => {
     expect(wire.slice(failedCheck + 1).filter(row => ["session/new", "session/load", "session/prompt"].includes(row.method))).toEqual([]);
     expectShims();
   });
-  it.each(["unsupported", "all:error", "partial", "silent"])("native readiness needs positive complete proof (%s)", async state => {
-    vi.stubEnv("FAKE_ACP_MCP_LIST", state === "unsupported" || state === "silent" ? "" : state === "partial" ? "{}" : state);
+  it.each(["unsupported", "unproven", "all:error", "partial", "silent"])("native readiness needs positive complete proof (%s)", async state => {
+    vi.stubEnv("FAKE_ACP_MCP_LIST", state === "unsupported" || state === "unproven" || state === "silent" ? "" : state === "partial" ? "{}" : state);
     vi.stubEnv("FAKE_ACP_MCP_READY", state === "silent" ? "0" : "1");
     vi.stubEnv("MURAGE_ACP_MCP_READY_MS", "300");
     const records = await create({ mcpReadyNotification: "_fuigo/mcp_initialized" });
-    const sent = await instance!.adapter.sendTurn(mounted(undefined, false));
+    const sent = await instance!.adapter.sendTurn(mounted(undefined, false, state === "unsupported"));
     const done = await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
     if (state === "unsupported") expect(done).toMatchObject({ ok: true });
     else {

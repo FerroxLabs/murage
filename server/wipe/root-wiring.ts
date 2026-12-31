@@ -22,7 +22,7 @@ export function installWipeRootWiring(port:WipeRootPort,registry:RootRegistry=re
  registry.lazyBuild(build);
  const remove=port.onChange(change=>{
   if(change.type==='workroot'||change.type==='workroot-reset')registry.retryBuild();
-  if(change.type==='workroot-reset'){build();return;}
+  if(change.type==='workroot-reset'){registry.lazyBuild(build);registry.ensureBuilt();return;}
   if(change.type!=='workroot')return;
   if(change.owner===`bot:${change.botId}:*`&&change.paths===null){registry.dropBot(change.botId!);return;}
   registry.replace(change.owner,change.paths??[]);

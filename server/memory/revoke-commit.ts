@@ -18,7 +18,7 @@ import { AUDIENCE_COALESCED, CONSUMED_REF_KINDS, decodeNode, FIRST_LSN, objectCa
 import { threadNo } from "./thread-no.ts";
 import { rowToMessage } from "../transcript-seq.ts";
 import { drainReceiptFlips, receiptStart } from "./receipt-outputs.ts";
-import { DELETED_CHAT_REPLY } from "./deleted-chat-reply.ts";
+import { COALESCED_AUDIENCE, DELETED_CHAT_REPLY } from "./deleted-chat-reply.ts";
 import { BOUNDED_RANGE, noteRevokeJobRowsGoing, bumpDenyGeneration, enqueueNode, foldRefusesUndo, LATE_PREFIX, LATE_RESCAN, LATE_REVOKE, setLateRescan, hasWritetime, lineOf, markPending, withReapplied, withWriteSlot, seedWriteSlot, PENDING_ALL_SCOPES, resolveRevoke, setFlipDrain, st, writeLine, writeMemory, writeRange, writeSession } from "./revoke-marker.ts";
 import { wakeIfStarted } from "./memory-revocation.ts";
 import { revokeFlipCutoffRows } from "./revoke-budget.ts";
@@ -257,10 +257,12 @@ export function replyHiddenFromBots(tx: DatabaseSync, threadId: string, messageI
  * Forget's commit; a version > 0 names that version only, as the 1.0.25 walk's citing step did) goes with it for every reader, under this
  * content revoke: the receipt's session, its first output and the rest of that chat up to the commit, the rows a receipt root writes
  * (RECEIPTS R-1). One hop by stored key, in the request; nothing carried further is chased (S1). */
-/** This Forget's two index reads once the refs are ready (v16): every receipt citing the id (live or revoked); every revoked receipt with a
+/** This Forget's two index reads once the refs are ready (v16): every receipt with output citing the id (live or revoked); every revoked receipt with a
  * MALFORMED_REF row of the kind (X'FF', schema.ts MALFORMED_REF, written out here: schema.ts loads this module through revocation.ts, so a
  * value imported from it is not initialised yet when this one loads first). Both reach their rows through the (kind, CAST(ref_id AS TEXT)) index (forget-refs-v16-1026.test.ts EQP). */
-export const CITING_REFS_SQL = "SELECT x.bundle_id AS b,x.ref_version AS v FROM memory_disclosure_refs x WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=?";
+export const CITING_REFS_SQL = `SELECT x.bundle_id AS b,x.ref_version AS v,d.state FROM memory_disclosure_refs x
+  CROSS JOIN memory_receipt_lines r ON r.bundle_id=x.bundle_id
+  LEFT JOIN memory_disclosures d ON d.bundle_id=x.bundle_id WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=?`;
 export const CITING_MALFORMED_SQL = `SELECT x.bundle_id AS b FROM memory_disclosure_refs x JOIN memory_disclosures d ON d.bundle_id=x.bundle_id AND d.state='revoked' WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=CAST(X'FF' AS TEXT) AND typeof(x.ref_id)='blob'`;
 /** The revoked receipts that cite each of `ids` from their own cited lists, in one pass over them: any version; a list that cannot be read, or
  * an entry with no string id, counts as citing every one ("*"). For the time the refs index is being rebuilt after the v16 upgrade. */
@@ -275,36 +277,54 @@ function revokedCiters(tx: DatabaseSync, kind: "record" | "source", ids: readonl
   return id => [...by.get(`=${id}`) ?? [], ...by.get("*") ?? []];
 }
 function writeCitingReplies(tx: DatabaseSync, R: number, kind: "record" | "source", id: string, version: number, now: number, reason: string, revoked: RevokedCiters = one => revokedCiters(tx, kind, [one])(one)): void {
-  const done = new Set<string>();
-  const cite = (b: string) => {
+  const done = new Set<string>(), starts = new Map<string, number[]>();
+  const cite = (b: string, revoked: boolean) => {
     if (done.has(b)) return;
     done.add(b);
     const start = receiptStart(tx, b);
     if (!start) return;
     if (start.session) writeSession(tx, R, start.session.threadId, start.session.driverInstance, start.session.nativeSession);
-    writeLine(tx, R, start.threadId, start.firstLsn, reason);
-    writeCopies(tx, R, start.threadId, start.firstLsn, writeRange(tx, R, start.threadId, start.firstLsn, now, reason), reason);
+    // Revoked receipts keep their own point even when the version or the cited list cannot be relied on.
+    if (revoked) writeLine(tx, R, start.threadId, start.firstLsn, reason);
+    const held = starts.get(start.threadId);
+    if (held) held.push(start.firstLsn); else starts.set(start.threadId, [start.firstLsn]);
+  };
+  // Live receipts share a point and a range per chat: the range from the earliest such reply up to this commit holds every later one, and the memories taken from it, by
+  // its turn, so a chat's rows and the work of a Forget do not grow with the replies in it. A reply the range does not reach (no turn stored, an older
+  // file; a range already proven to end earlier) gets its own.
+  const hide = () => {
+    for (const [thread, lines] of starts) {
+      let until = 0;
+      for (const from of lines.sort((a, b) => a - b)) {
+        const turn = until ? st(tx, `SELECT turn_lsn AS t FROM memory_line_lineage WHERE thread_no=${NO_OF} AND lsn=?2`).get(thread, from)?.t : null;
+        if (typeof turn === "number" && turn < until) continue;
+        writeLine(tx, R, thread, from, reason);
+        const end = writeRange(tx, R, thread, from, now, reason);
+        writeCopies(tx, R, thread, from, end, reason);
+        until = Math.max(until, end);
+      }
+    }
   };
   // v16 (MAIN-RULING :33312 OPTION A): a receipt keeps its refs rows when it turns 'revoked' (memory switched off, a roster or settings change, an
   // identity rewrite), whether its flip is still queued or drained, so once the index is ready every citing receipt, live or revoked, is found by
   // the index: a live one by the version it names (a version > 0 names that version only), a revoked one at any version, and a revoked one
   // whose list holds an entry that is not an object or has no text id (its MALFORMED_REF row) counts as citing it: withholds more, never less.
   if (revocationIndexReady(tx)) {
-    // (the state is read only for a row the version would skip: a revoked receipt cites at any version; a source Forget never reads it)
     for (const row of st(tx, CITING_REFS_SQL).all(kind, id)) {
-      if (version > 0 && Number(row.v) !== version && st(tx, "SELECT state FROM memory_disclosures WHERE bundle_id=?").get(row.b)?.state !== "revoked") continue;
-      cite(String(row.b));
+      if (version > 0 && Number(row.v) !== version && row.state !== "revoked") continue;
+      cite(String(row.b), row.state === "revoked");
     }
-    for (const row of st(tx, CITING_MALFORMED_SQL).all(kind)) cite(String(row.b));
-    return;
+    for (const row of st(tx, CITING_MALFORMED_SQL).all(kind)) cite(String(row.b), true);
+    return hide();
   }
   // not ready (the background rebuild after the v16 upgrade, revocation-index.ts): the live receipts from the index as v15 kept it, and every
   // revoked receipt from its own cited lists (any version; an entry with no string id counts as citing it), one SQL pass.
-  for (const row of st(tx, "SELECT x.bundle_id AS b,x.ref_version AS v FROM memory_disclosure_refs x WHERE x.kind=? AND CAST(x.ref_id AS TEXT)=?").all(kind, id)) {
+  for (const row of st(tx, CITING_REFS_SQL).all(kind, id)) {
     if (version > 0 && Number(row.v) !== version) continue;
-    cite(String(row.b));
+    cite(String(row.b), row.state === "revoked");
   }
-  for (const b of revoked(id)) cite(b);
+  for (const b of revoked(id)) cite(b, true);
+  hide();
 }
 /** D1 (MAIN r322; deleted-chat-reply.ts): the replies of OTHER chats and rooms made with the deleted chat's words: the output lines of each
  * receipt that cites a source of it (the refs index, from the chat's sources), each generated line that carries a line of it directly, and
@@ -922,11 +942,13 @@ function restsOnDeletedChat(tx: DatabaseSync, own: string, refs: readonly Lineag
     || refs.some(ref => ref.kind === "memory" ? ref.ref.kind === "source" && Boolean(st(tx, `${DELETED_SOURCE_SQL}=?`).get(ref.ref.id))
       : ref.kind === "receipt" && Boolean(st(tx, `${DELETED_SOURCE_SQL} IN (SELECT CAST(x.ref_id AS TEXT) FROM memory_disclosure_refs x WHERE x.bundle_id=? AND x.kind='source') LIMIT 1`).get(ref.bundleId) ?? st(tx, UNREADABLE_CITES_SQL).get(ref.bundleId)));
 }
-const MARKED_BETWEEN_SQL = `SELECT 1 AS x FROM memory_deny_point p WHERE p.thread_id=? AND p.lsn BETWEEN ? AND ? AND p.reason='${DELETED_CHAT_REPLY}'`;
+/** A mark the kept-chat repair moved (MOVED_MARK) counts like this build's own, on a generated line, as every reader counts it (deletedChatReplyAuthorSql). */
+const MARKED_BETWEEN_SQL = `SELECT 1 AS x FROM memory_deny_point p WHERE p.thread_id=?1 AND p.lsn BETWEEN ?2 AND ?3 AND (p.reason='${DELETED_CHAT_REPLY}'
+  OR p.revoke_id=${AUDIENCE_COALESCED} AND p.reason<>'${COALESCED_AUDIENCE}' AND EXISTS (SELECT 1 FROM memory_line_lineage k WHERE k.thread_no=${NO_OF} AND k.lsn=p.lsn AND ${MARKABLE}))`;
 const MARKED_SOURCE_SQL = `SELECT 1 AS x FROM memory_disclosure_refs x CROSS JOIN memory_sources s ON s.id=CAST(x.ref_id AS TEXT) CROSS JOIN memory_thread_no n ON n.thread_id=s.thread_id
   CROSS JOIN memory_line_lineage l ON l.thread_no=n.no AND l.message_id=s.message_id CROSS JOIN memory_deny_point p ON p.thread_id=s.thread_id AND p.lsn=l.lsn AND p.reason='${DELETED_CHAT_REPLY}'
   WHERE x.bundle_id=? AND x.kind='source' AND s.thread_id<>?`;
-const UNDER_MARK = `r.revoke_id=${AUDIENCE_COALESCED} AND r.reason='${DELETED_CHAT_REPLY}'`;
+const UNDER_MARK = `r.revoke_id=${AUDIENCE_COALESCED} AND r.reason<>'${COALESCED_AUDIENCE}'`;
 /** A line of ?1 between ?2 and ?3 under a span, one that ends after ?4. */
 const SPAN_BETWEEN_SQL = `SELECT 1 AS x FROM memory_deny_range r WHERE r.thread_id=?1 AND r.from_lsn<?3 AND r.until_turn_lsn>?4 AND ${UNDER_MARK} AND EXISTS (SELECT 1 FROM memory_line_lineage k
   WHERE k.thread_no=${NO_OF} AND k.lsn>r.from_lsn AND k.lsn BETWEEN ?2 AND ?3 AND coalesce(k.turn_lsn,k.lsn)<r.until_turn_lsn AND ${MARKABLE}) LIMIT 1`;

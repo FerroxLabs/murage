@@ -5,6 +5,7 @@ export class ProviderBudgetReached extends Error {
 export interface SpeechPolicy {
   signal?: AbortSignal;
   attempts?: 1;
+  onFluxVoice?: (voice: string, refusal?: string) => void;
   /** Local network/body ownership, used to confirm cancellation before replacement. */
   track?: (closed: Promise<void>) => void;
 }

@@ -136,7 +136,7 @@ const release = (engine: string, place: string) => {
 async function play(row: Row, engines: any[]) {
   const { engine, place, when } = row;
   const instance = `x-${engine}-${place}`;
-  const model = engines.find(entry => entry.instanceId === `${instance}`)?.models?.options?.[0]?.id ?? "fixture-1";
+  const model = engines.find(entry => entry.instanceId === `${instance}`)?.models?.options?.[0]?.id ?? (engine === "hermesAgent" ? "hermes-default" : "fixture-1");
   const made = await api("POST", "/api/bots", { name: `${engine} ${place} ${CASES.indexOf(when as any)}`, modelSelection: { instanceId: instance, model } });
   if (made.status !== 201) throw new Error(`bot ${JSON.stringify(made.body)}`);
   const bot = made.body.bot;

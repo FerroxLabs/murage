@@ -82,6 +82,47 @@ async function start(answer: (posted: Posted) => Answer, argvName = "comfy", mar
 }
 
 describe("the stdio proxy for one link server", () => {
+  it.each([null, {}, "broken"])("broken call %j never reaches a connected link server", async args => {
+    const { posted, next, write } = await start(({ body }) => ({
+      body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: body.method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: { tools: {} } } : body.method === "tools/list"
+        ? { tools: [{ name: "save", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] }
+        : { content: [{ type: "text", text: "ran" }] } }),
+    }));
+    write({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } });
+    await next();
+    write({ id: 2, method: "tools/list", params: {} });
+    expect((await next()).result.tools[0].inputSchema.required).toEqual(["text"]);
+    write({ id: 3, method: "tools/call", params: { name: "save", arguments: args } });
+    const answer = await next();
+    expect(posted.filter(entry => entry.body.method === "tools/call")).toHaveLength(0);
+    expect(answer.result.isError).toBe(true);
+    expect(answer.result.content[0].text).toMatch(/object|text/);
+  });
+
+  it("keeps earlier pages until a fresh listing changes what the tool needs", async () => {
+    let first = true;
+    const { posted, next, write } = await start(({ body }) => {
+      const result = body.method !== "tools/list" ? { content: [{ type: "text", text: "ok" }] }
+        : body.params.cursor ? { tools: [] }
+        : { tools: [{ name: "save", inputSchema: { type: "object", required: first ? ["text"] : [] } }], ...(first ? { nextCursor: "more" } : {}) };
+      return { body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result }) };
+    });
+    write({ id: 1, method: "tools/list", params: {} });
+    expect((await next()).result.nextCursor).toBe("more");
+    write({ id: 2, method: "tools/list", params: { cursor: "more" } });
+    await next();
+    write({ id: 3, method: "tools/call", params: { name: "save" } });
+    const refused = await next();
+    expect(posted.filter(entry => entry.body.method === "tools/call")).toHaveLength(0);
+    expect(refused.result.content[0].text).toContain("text");
+    first = false;
+    write({ id: 4, method: "tools/list", params: {} });
+    await next();
+    write({ id: 5, method: "tools/call", params: { name: "save" } });
+    expect((await next()).result.content[0].text).toBe("ok");
+  });
+
   it("completes listed objects without rewriting call results", async () => {
     const inputSchema = { type: "object", additionalProperties: false, maxProperties: 0 };
     const result = { tools: [{ name: "echo", inputSchema }] };

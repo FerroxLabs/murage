@@ -1,0 +1,76 @@
+/* The sidebar is resizable. The top bar and page fit the space left to them. */
+.bot-center {
+  container: bot / size;
+  padding-block: var(--inset-top) var(--inset-bottom);
+  overflow-wrap: anywhere;
+}
+.bot-center header { position: relative; }
+.bot-center nav { width: 244px; }
+.bc-clear, .bc-picker, .bc-search > button:first-child { display: none; }
+.bc-search { width: 300px; }
+.bc-search kbd { border: 1px solid var(--color-hairline); padding: 1px 5px; border-radius: 6px; font-size: 11px; }
+.bc-content { max-width: 780px; margin: auto; padding: 26px 40px 0; }
+.bc-content aside { background: transparent; }
+.bc-content [data-settings-scroll] { padding: 0 0 40px; }
+.bc-content [data-settings-scroll] > div { padding-top: 20px; }
+.bc-content [data-settings-section] .bg-card.rounded-xl { border-radius: 16px; }
+.bc-content [data-settings-section] :is(select, input, textarea) { min-width: 0; max-width: 100%; }
+.bot-center nav button { letter-spacing: -.015em; padding-right: 6px; gap: 8px; }
+.bot-center .bc-icon {
+  display: block;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: 9px;
+  color: var(--color-ink-secondary);
+  background: var(--color-control);
+}
+.bot-center #bot-setting-apps > div { flex: 1; }
+.bot-center #bot-setting-apps { gap: 12px; border-radius: 16px 16px 0 0; padding-block: 11px; margin-block-end: 0; }
+.bot-center #bot-setting-app-access { margin-top: 0; border-top: 1px solid var(--color-hairline); }
+.bot-center #bot-setting-app-access > div { border-radius: 0 0 16px 16px; position: relative; padding-block: 11px; }
+.bot-center #bot-setting-app-access > div > :is(button, p) { padding-inline: 44px 20px; }
+.bot-center #bot-setting-app-access .bc-icon { position: absolute; left: 16px; top: 17px; }
+.bot-center .bc-next { display: block; position: absolute; right: 16px; top: 25px; }
+.bot-center [aria-expanded=true] > .bc-next { transform: rotate(90deg); }
+.bot-center [data-testid=phone-access-card]:has(select) { background: transparent; padding: 0; }
+.bot-center [data-testid=phone-access-card]:has(select) > div:first-child { margin: 22px 4px 8px; font-size: 13px; font-weight: 600; color: var(--color-ink-secondary); }
+.bot-center [data-testid=phone-access-card] > div:has(select) { background: var(--color-card); border-radius: 16px; padding: 12px 16px; font-size: 13px; }
+.bot-center [data-testid=phone-access-card] select { background: var(--color-control); }
+.bot-center [data-testid=phone-access-card] select { width: 132px; height: 32px; padding-block: 0; }
+.bot-center [data-testid=phone-access-card] > div > div:has(select) {
+  min-height: 48px;
+  margin-block: 0;
+  border-top: 1px solid var(--color-hairline);
+  font-size: 14px;
+  color: var(--color-ink);
+}
+@container bot (max-width: 880px) {
+  .bc-label, .bc-search > svg, .bc-search kbd { display: none; }
+  .bc-search > button:first-child { display: flex; padding: 8px; }
+  .bc-search { width: 34px; padding: 0; gap: 0; }
+  .bc-search:not([data-expanded=true]) > :not(:first-child),
+  .bot-center header:has([data-expanded=true]) > :not(.bc-search) { display: none; }
+  .bot-center:not(:has(.bc-search[data-expanded=true])) .bc-clear { display: inline-block; }
+  .bc-search[data-expanded=true] { position: absolute; inset-inline: 8px; width: auto; background: var(--color-raised); padding-right: 10px; }
+  .bot-center nav { width: 236px; }
+  .bot-center nav button svg { display: none; }
+  .bc-content { padding: 22px 16px 0; }
+  .bot-center [data-testid=phone-access-card] select { width: 96px; }
+}
+@container bot (max-width: 550px) {
+  .bot-center header > button span, .bot-center [role=tab]:first-child span { display: none; }
+}
+@media (width < 720px) {
+  .bc-body { flex-direction: column; }
+  .bot-center nav { width: auto; border: 0; padding: 8px 16px 0; }
+  .bot-center nav > :not(.bc-picker) { display: none; }
+  .bc-picker { display: block; }
+  .bc-body > div { min-height: 0; }
+  .bc-content { padding-top: 14px; }
+}
+@container bot (height < 580px) {
+  .bc-content { padding-top: 4px; }
+  .bc-content > p { display: none; }
+}

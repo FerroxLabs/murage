@@ -12,7 +12,8 @@ import { noteToolStartOutside } from './outside-wire.ts';
 import { autoVerdict } from './auto-approve.ts';
 
 useOutsideStoreFixture();
-for (const [command, card] of [
+const windows = process.platform === 'win32';
+for (const [input, card] of [
   ["bash -o pipefail -c 'git clean -fdx'", true],
   ["bash -euo pipefail -c 'rm -rf ~'", true],
   ["bash -o pipefail -c 'ls'", false],
@@ -38,12 +39,13 @@ for (const [command, card] of [
   ["bash -c 'rm -rf /home/alice/project/cache; echo hi'", true],
   ["bash -c 'eval rm -rf /home/alice/project/cache'", true],
   ["bash -c 'echo rm -rf /home/alice/project/cache'", true],
-] as const) it(`r2 entire interpreter tail card=${card}: ${command}`, () => {
-  const cwd='/home/alice/project', f=fixture();
+] as const) it(`r2 entire interpreter tail card=${card}: ${input}`, () => {
+  const cwd=windows?'C:/Users/alice/project':'/home/alice/project', f=fixture();
+  const command=windows?input.replaceAll('/home/alice/project',cwd).replaceAll('/tmp/','C:/Temp/').replaceAll('/x','C:/Temp/x').replaceAll('/y','C:/Temp/y'):input;
   try {
     d.installDecisionHost({store:f.store,view:()=>({title:'Fixture',subtitle:'Project'}),executionContext:()=>({cwd,project:cwd})});
     // MAIN RULING NARROW-WIPE 2026-11-14: ordinary cleanup, logging, unknown code slots and Git cleanup run; home and registered whole-project wipes still card.
-    const narrowCard=command==="bash -euo pipefail -c 'rm -rf ~'"||command==="bash -c 'rm -rf /home/alice/project'";
+    const narrowCard=command==="bash -euo pipefail -c 'rm -rf ~'"||input==="bash -c 'rm -rf /home/alice/project'";
     expect(d.decide(f.open(command,{command,cwd},{executionCwd:cwd}),baseRun).kind).toBe(narrowCard?'card':'run');
     expect(autoVerdict({autoApprove:true,fullAccess:true,noLimits:true},'Bash',command,
       {fullAccessOrigin:'owner',commandText:command,commandCwd:cwd,workFolder:cwd}).approve===null).toBe(narrowCard);
@@ -59,7 +61,7 @@ it(`r2 every language primitive cards before shebang parsing: ${body}`,()=>{
   try{
     d.installDecisionHost({store:f.store,view:()=>({title:'Fixture',subtitle:'Script'}),executionContext:()=>({cwd:root,project:root})});
     beginOutsideTurn('t','p','turn',false,Date.now()-20);
-    const file=join(root,'cleanup'),input={file_path:file,content:'#!/weird/interp\n'+body};
+    const file=join(root,'cleanup'),input={file_path:file,content:'#!/weird/interp\n'+(windows?body.replaceAll('/x','C:/Temp/x'):body)};
     noteToolStartOutside('t',{origin:'engine',title:'Write',input},root);writeFileSync(file,input.content);
     // MAIN RULING NARROW-WIPE 2026-11-14: bodies read from disk are outside the submitted-command breaker; preserve every language input.
     expect(d.decide(f.open('execute',{command:'./cleanup',cwd:root}),baseRun).kind).toBe('run');

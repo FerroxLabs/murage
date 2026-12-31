@@ -112,6 +112,27 @@ describe("Linux", () => {
 });
 
 describe("Windows", () => {
+  it.each(["codex.exe", "firefox-login.exe"])("Cancel in the Windows terminal closes the login and spares its browser (%s)", async exe => {
+    const alive = new Set([77, 78, 79, 80]);
+    const cmd = Object.assign(new EventEmitter(), { pid: 77, unref() {}, kill() { alive.delete(77); queueMicrotask(() => cmd.emit("exit")); } });
+    const start = file => {
+      if (file.endsWith("cmd.exe")) { queueMicrotask(() => cmd.emit("spawn")); return cmd; }
+      const killer = new EventEmitter();
+      queueMicrotask(() => { alive.clear(); killer.emit("exit"); });
+      return killer;
+    };
+    const argv = ["C:\\tools\\node.exe", "codex.js", "login"];
+    const native = {
+      processes: () => [["cmd.exe"], argv, [exe, "login"], ["browser.exe", "page"]].map((args, i) =>
+        ({ pid: 77 + i, ppid: 76 + i, start: 77 + i, mine: true, exe: args[0], argv: args })),
+      processStart: pid => String(pid * 1e7),
+      terminateIfStart(pid, start) { if (start !== this.processStart(pid)) return "mismatch"; alive.delete(pid); return "terminated"; },
+      processPresence: pid => alive.has(pid) ? "present" : "absent",
+    };
+    const { supervisor } = await launchRecipeTerminal({ argv, driverKind: "codex" }, { platform: "win32", start, native });
+    await supervisor.stop();
+    expect([...alive]).toEqual([80]);
+  });
   it("opens the recipe through cmd's start, so it has a real console, with the owner's env and every word quoted", async () => {
     const start = spawned();
     const windows = { argv: ["C:\\nodejs\\node.exe", "C:\\npm\\cli.js", "auth"], env: {}, accountEnv: { CODEX_HOME: "C:\\acct" } };

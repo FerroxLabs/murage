@@ -12,6 +12,7 @@ import * as procs from "../procs.ts";
 import { fixtureBoundTurn } from "../testing/mcp-admission-fixture.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { holdWindowsStop } from "../testing/hold-windows-stop.ts";
 import { recordEvents } from "../testing/events.ts";
 import { AntigravityDriver } from "./antigravity.ts";
 import { PiDriver } from "./pi.ts";
@@ -106,9 +107,15 @@ describe("R3 real engine acceptance windows", () => {
         let lease: ReturnType<typeof createLedgerLease>;
         f = consumingFixture(undefined, { threadId, onRefused: verdict => lease.onLedgerRefused(verdict) });
         const interrupt = vi.fn(async (turnId: string) => {
+          const release = holdWindowsStop();
           const stopped = instance!.adapter.interruptTurn(threadId, turnId);
-          // interruptTurn synchronously requests Stop before its first await.
-          writeFileSync(`${gate}.release`, "revoked");
+          try {
+            // interruptTurn synchronously requests Stop before its first await.
+            writeFileSync(`${gate}.release`, "revoked");
+            if (process.platform === "win32") {
+              await expect.poll(() => journal().some(row => row.event === "output-attempt"), { timeout: procs.CLI_TERM_GRACE_MS }).toBe(true);
+            }
+          } finally { release(); }
           const result = await stopped;
           return result?.closeConfirmed === true;
         });
@@ -250,7 +257,10 @@ describe("R3 real engine acceptance windows", () => {
           expect(existsSync(`${gate}.accepted`)).toBe(true);
           expect(journal().filter(row => row.event === "filter-return")).toHaveLength(1);
         } else {
-          expect(child.signalCode).toBe("SIGKILL");
+          if (process.platform === "win32") {
+            expect(journal().filter(row => row.event === "self-kill")).toEqual([{ pid, event: "self-kill", detail: "SIGKILL" }]);
+            expect(child.exitCode).toBe(1);
+          } else expect(child.signalCode).toBe("SIGKILL");
           expect(statusAtExit).toBe("refuse.pi.filter");
           expect(existsSync(`${gate}.accepted`)).toBe(false);
           expect(journal().filter(row => row.event === "filter-return" || row.event === "output-attempt")).toEqual([]);
