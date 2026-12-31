@@ -1,3 +1,4 @@
+import { withFluxThread } from "../flux-page.ts";
 import { fluxEmailAnswer } from "../../shared/email-copy.ts";
 import { serviceQueue, producerBase, serviceOwnerNoLimits, type ProducerApprovalQueue, type ServiceAuthorityReader } from "../narrow-denials.ts";
 import type { ProducerAuthority } from "../decision/index.ts";
@@ -708,9 +709,9 @@ export class EmailSendService {
     const attachments = draft.attachments.map(file => ({ filename: file.name, content_type: file.contentType, content: Buffer.from(file.bytes).toString("base64") }));
     const outcome = await this.locks.shared<FluxOutcome<SendBody>>(row.inboxId, async () => {
       if (!canDispatch()) return { kind: "local_refused", code: "dispatch_cancelled" };
-      return row.kind === "reply" && row.replyMessageId
+      return withFluxThread(row.threadId, () => row.kind === "reply" && row.replyMessageId
         ? this.client.reply(row.botId, row.inboxId, row.replyMessageId, { text: draft.text, cc: draft.cc, attachments, reply_all: false, client_reference: row.sendId }, idem, canDispatch)
-        : this.client.send(row.botId, row.inboxId, { to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, attachments, client_reference: row.sendId }, idem, canDispatch);
+        : this.client.send(row.botId, row.inboxId, { to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, attachments, client_reference: row.sendId }, idem, canDispatch));
     });
     if (outcome.kind === "refused" && outcome.code === "spend_limit") {
       // This is a definite local non-send, not an uncertain network outcome.

@@ -623,15 +623,17 @@ test("06 QCARD1: single + multi-select card: padded groups, gapped rounded rows,
     const answered = page.locator('section[data-question-state="answered"]').last();
     await expect(answered).toContainText("Answered");
     const inside = await answered.evaluate((section) => {
-      const footer = [...section.querySelectorAll("div")].find((d) => d.innerText.trim().startsWith("Answered"))!;
+      const footer = section.querySelector<HTMLElement>(".question-line .question-status")!;
       const s = section.getBoundingClientRect(), f = footer.getBoundingClientRect();
-      return { inside: f.top >= s.top && f.bottom <= s.bottom, footerText: footer.innerText.trim(), borderTop: getComputedStyle(footer).borderTopWidth };
+      return { inside: f.width > 1 && f.height > 1 && f.left >= s.left && f.right <= s.right && f.top >= s.top && f.bottom <= s.bottom, footerText: footer.innerText.trim(), borderTop: getComputedStyle(footer).borderTopWidth };
     });
     note(`${skin} answered footer: ${JSON.stringify(inside)}`);
     expect(inside.inside).toBe(true);
+    expect(inside.footerText).toMatch(/^Answered/);
     await answered.scrollIntoViewIfNeeded();
     await shot(page, `06b-question-card-answered-${skin}-${width}`, { clip: answered });
-    // The picked rows stay visible as selected once answered.
+    // Open the settled record to inspect every pick.
+    await answered.locator("button[aria-expanded=false]").click();
     await expect(answered.getByRole("radio", { name: /^Detailed/ })).toHaveAttribute("aria-checked", "true");
   }
 });

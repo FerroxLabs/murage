@@ -4,6 +4,8 @@ export interface SafeWipeOptions {
   /** Admit a target strictly inside this root (build outputs under the
    * repository). Never a home or data directory. */
   within?: string;
+  /** Require the target and its parents to be unlinked. */
+  noLinks?: boolean;
   /** Environment to read MURAGE_DATA_DIR / MURAGE_COMPANION_DIR from. Default process.env. */
   env?: Record<string, string | undefined>;
   /** Further data directories to refuse unless they are scratch (an ambient
@@ -41,6 +43,7 @@ export declare class SafeWipeRefused extends Error {
 
 /** Symlink-resolved path whose leaf need not exist; a symlink leaf resolves to its target even when dangling. */
 export declare function canonicalPath(target: string): string;
+export declare function assertUnlinked(target: string): void;
 /** Throws SafeWipeRefused unless `target` may be deleted recursively. */
 export declare function assertSafeToWipe(target: string, options?: SafeWipeOptions): { path: string; admitted: SafeWipeAdmission };
 /** Deny-only rules (home, data dirs, cwd, roots, live leases); used by the process-wide guard. */
@@ -49,6 +52,8 @@ export declare function assertNotProtected(target: string, options?: SafeWipeOpt
 export declare function safeWipeSync(target: string, options?: SafeWipeOptions): string;
 /** assertSafeToWipe on every attempt, then fs/promises rm with retries. Returns the canonical path. */
 export declare function safeWipe(target: string, options?: SafeWipeOptions): Promise<string>;
+/** Delete one engine folder Murage generated under this installation's DATA_DIR/managed-engines; any other target gets safeWipe's rules. Never retries. */
+export declare function wipeManagedEngine(target: string): Promise<void>;
 /** The path a node:fs delete names, from a string, `file:` URL, URL-like value (fs duck-types any object or function with truthy `{ href, protocol }` and deletes its `pathname`) or Buffer, for the guard's judgement. */
 export declare function wipeTargetPath(target: unknown): string;
 /** Patch node:fs so every recursive delete in this process runs assertNotProtected. Idempotent; true when it installed. */

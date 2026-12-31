@@ -730,7 +730,11 @@ function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string
   };
   const verifyPin = (label: "sink" | "caller", entry: { file: string; fn: string; anchor: string; n?: number; kind?: string; callee?: string }, call: ts.Node) => {
     const pin: Pin | CallerPin | undefined = label === "sink" ? pinSinks.get(keyOf(entry)) : pinCallers.get(keyOf(entry));
-    if (!pin) return; // unpinned: the diff reports it
+    if (!pin) {
+      if (label === "sink" && ts.isCallExpression(call) && call.arguments.some(reachesPayload))
+        problems.push(`a gate payload reaches an unguarded write at ${where(call)}`);
+      return;
+    }
     const by = pin.admittedBy ?? "", at = where(call);
     if (pin.reason === "learning-path") {
       const ok = by.startsWith("chain:") ? onChain(pin, by.slice("chain:".length)) : by.startsWith("fence:") && ts.isCallExpression(call) ? fenced(call, by.slice("fence:".length)) : false;
@@ -1493,6 +1497,7 @@ function lintWriterContracts(prog: ts.Program): string[] {
   requireNode("server/drivers/engine-input.ts", "final write runs the caller's write first", `write = (): R => {
       const taken = release();
       for (const budget of budgets) budget.accepted();
+      fence.checkRecall = undefined;
       return taken;
     }`, "engineWriter");
   if (cacheKey) writerContractObservations.set(cacheKey, out);
@@ -2266,8 +2271,8 @@ export const leak = (payload: string) => client.fetch("https://x.invalid", { met
         "server/drivers/acp/core.ts|send|learning-path|chain:acp",
         "server/drivers/acp/core.ts|writeTo|learning-path|chain:acp",
         "server/drivers/cli-memory-learning.ts|hiddenTurnRunner|learning-path|fence:fencedWrite",
+        "server/drivers/codex.ts|continueNative|learning-path|chain:codex",
         "server/drivers/codex.ts|launchAttempt|learning-path|chain:codex",
-        "server/drivers/codex.ts|onPostureChange|learning-path|chain:codex",
         "server/drivers/codex.ts|request|learning-path|chain:codex",
         "server/gepa-worker.ts|write|learning-local|child:spawn(command.executable,",
       ]);
@@ -2275,7 +2280,7 @@ export const leak = (payload: string) => client.fetch("https://x.invalid", { met
     it("physical dispatch admissions include fixed posture and unpooled response paths", () => {
       expect(lintChains(base, pins)).toEqual([]);
       const direct = pins.callers.find(pin => pin.file === "server/drivers/acp/core.ts" && pin.fn === "send" && pin.callee === "writeAcpResponse");
-      const posture = pins.callers.find(pin => pin.file === "server/drivers/codex.ts" && pin.fn === "onPostureChange" && pin.anchor.startsWith('request("turn/start",'));
+      const posture = pins.callers.find(pin => pin.file === "server/drivers/codex.ts" && pin.fn === "continueNative" && pin.anchor.startsWith('request("turn/start",'));
       expect(direct).toBeTruthy();
       expect(posture).toBeTruthy();
       for (const pin of [direct!, posture!]) {
@@ -2300,9 +2305,9 @@ export const leak = (payload: string) => client.fetch("https://x.invalid", { met
         "server/drivers/acp/core.ts|send|learning-path|chain:acp",
         "server/drivers/acp/core.ts|writeTo|learning-path|chain:acp",
         "server/drivers/cli-memory-learning.ts|hiddenTurnRunner|learning-path|fence:fencedWrite",
+        "server/drivers/codex.ts|continueNative|learning-path|chain:codex",
+        "server/drivers/codex.ts|continueNative|learning-path|chain:codex",
         "server/drivers/codex.ts|launchBody|learning-path|chain:codex",
-        "server/drivers/codex.ts|onPostureChange|learning-path|chain:codex",
-        "server/drivers/codex.ts|onPostureChange|learning-path|chain:codex",
         "server/drivers/codex.ts|request|learning-path|chain:codex",
         "server/gepa-worker.ts|write|learning-local|child:spawn(command.executable,",
       ]);

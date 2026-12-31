@@ -168,7 +168,7 @@ describe("ACP decodeConfig", () => {
     });
     expect(instance.models).toEqual({
       default: "dynamic-model",
-      options: [{ id: "dynamic-model", label: "Dynamic model" }],
+      options: [{ id: "dynamic-model", label: "Dynamic model" }, { id: "fallback", label: "Fallback" }],
     });
     await instance.dispose();
   });

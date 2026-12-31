@@ -61,12 +61,14 @@ const shotDir = (fallback: string) => { const dir = process.env.NAV_SHOTS_DIR ||
 const settings = (page: Page) => page.getByRole("dialog", { name: "Settings", exact: true });
 const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
-async function start(page: Page, width: number, height: number, skin = "dark") {
+async function start(page: Page, width: number, height: number, skin = "dark", floating = true) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width, height });
   // The email gate key makes this an install that has run before, which keeps
   // the density it showed; the 0.1.62 default (Names and last message at 280px) is set here.
   await page.addInitScript((value) => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("help.seen.chat.level-chip", "1"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("murage-skin", value); localStorage.setItem("murage.settings.mode", "advanced"); if (!localStorage.getItem("murage.sidebarDensity")) localStorage.setItem("murage.sidebarDensity", "compact"); }, skin);
+  // The dialog has its own grouped bot rows and scrolling. Fresh desktops now open Settings as a page.
+  if (floating) await page.addInitScript(() => localStorage.setItem("murage.settings.frame", "off"));
   await page.goto(origin);
   await expect(page.getByRole("complementary", { name: "Bots and navigation" })).toBeAttached({ timeout: 60_000 });
   // Juno is in no team, so every layout shows this bot (on Pictures only a team is behind Groups)
@@ -108,6 +110,7 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   expect(places.map((place) => place.left)).toEqual([...places.map((place) => place.left)].sort((a, b) => a - b));
   await expect(sidebar.locator("[data-sidebar-place]")).toHaveCount(0);
   await expect(sidebar).toHaveCSS("width", "280px");
+  await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "What your bots do on a schedule");
   await expect(sidebar.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0);
   await page.screenshot({ path: join(dir, `sidebar-${width}x${height}.png`) });
 
@@ -115,7 +118,7 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   await accountMenuTrigger(sidebar).click();
   const menu = page.getByRole("menu", { name: "Your menu" });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem")).toHaveText([/Health/, /About me/, /Phone/, /Files/, /Connected apps/, /Team map/, ...(HAS_WHATS_NEW ? [/What's new/] : []), /^Murage \d/, /Keyboard shortcuts/, /Get set up/, /Settings/]);
+  await expect(menu.getByRole("menuitem")).toHaveText([/Health/, /About me/, /Files/, /Connected apps/, /Team map/, /Phone/, /^More$/, /^Murage settings/]);
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem").nth(1)).toBeFocused();
@@ -123,6 +126,14 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(accountMenuTrigger(sidebar)).toBeFocused();
+  await accountMenuTrigger(sidebar).click();
+  await menu.getByRole("menuitem", { name: "More", exact: true }).click();
+  const more = menu.getByRole("menu", { name: "More", exact: true });
+  await expect(more.getByRole("menuitem")).toHaveText([...(HAS_WHATS_NEW ? [/What's new/] : []), /Keyboard shortcuts/, /Get set up/, /^Murage \d/]);
+  await page.keyboard.press("Escape");
+  await expect(more).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
 
   // Settings: grouped, the list and the page scroll apart, the dialog never
   await page.keyboard.press("ControlOrMeta+,");
@@ -188,13 +199,14 @@ for (const [width, height] of [[1440, 900], [1280, 720], [1280, 560]] as const) 
 
 test("Settings > General > Appearance picks the sidebar density", async ({ page }, info) => {
   const dir = shotDir(info.outputPath("shots"));
-  await start(page, 1440, 900);
+  await start(page, 1440, 900, "dark", false);
+  const frame = page.locator("[data-settings-frame]");
   const sidebar = await openSidebar(page);
   await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
-  await settings(page).getByRole("navigation").getByRole("button", { name: "General", exact: true }).click();
+  await frame.getByRole("navigation").getByRole("button", { name: "General", exact: true }).click();
   // The composed General page keeps density with Appearance, including in Simple mode.
-  await expect(settings(page).locator("#sidebar-density-heading")).toBeVisible();
-  const density = settings(page).getByRole("radiogroup", { name: "Sidebar" });
+  await expect(frame.locator("#sidebar-density-heading")).toBeVisible();
+  const density = frame.getByRole("radiogroup", { name: "Sidebar" });
   await expect(density.getByRole("radio", { name: "Names and last message" })).toHaveAttribute("aria-checked", "true");
   await density.getByRole("radio", { name: "Pictures only" }).click();
   await expect(sidebar).toHaveCSS("width", "72px");
@@ -212,7 +224,7 @@ test("a narrow desktop window folds the sidebar to the rail, and one click opens
   await expect(sidebar).toHaveCSS("width", "72px");
   // the doors stay on the rail as icons, named and with their tooltip
   for (const [door] of DOORS) await expect(sidebarDoor(sidebar, door)).toBeVisible();
-  await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "What your bots do on a schedule");
+  await expect(sidebarDoor(sidebar, "routines")).toHaveAttribute("title", "Routines");
   await expect(sidebarDoor(sidebar, "routines")).toHaveAccessibleName("Routines");
   expect(await noSideScroll(page)).toBe(true);
   await page.screenshot({ path: join(dir, "sidebar-rail-900x600.png") });
@@ -247,7 +259,7 @@ for (const skin of ["dark", "light"]) test(`phone: drawer, strip and Settings sh
   const menuBox = (await menu.boundingBox())!;
   expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(390);
   await page.screenshot({ path: join(dir, `you-menu-390x844-${skin}.png`) });
-  await menu.getByRole("menuitem", { name: /^Settings/ }).click();
+  await menu.getByRole("menuitem", { name: /^Murage settings/ }).click();
 
   const dialog = settings(page);
   await expect(dialog).toBeVisible();

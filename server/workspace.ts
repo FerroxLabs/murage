@@ -12,19 +12,35 @@ import { executionStore, partitionRoots, threadPartition, isHomePartition, type 
 import { writeFileSync } from "./counted-fs.ts";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import { renameWithRetry, syncParentDirectory, writeFileAtomic } from "./atomic.ts";
+import { flushWindowsFolder, renameWithRetry, syncParentDirectory, writeFileAtomic } from "./atomic.ts";
 
 import { DATA_DIR } from "./config.ts";
 import { dataRoots, ownedPath, rootsFor, WorkspaceTreeError, type RootSnapshot } from "./data-roots.ts";
 import { artifactWorkspaceIdentity, workspacePathWithin } from "./artifacts.ts";
 import type { Store } from "./store.ts";
 import { maskFinancialIdentifiers } from "../shared/financial-ids.ts";
-import { holdsWords, matchesInsideLine } from "./memory/forget-match.ts";
+import { holdsWords } from "./memory/forget-match.ts";
+import { listMarker } from "./memory/line-keys.ts";
 
 export const WORKSPACES_DIR = join(DATA_DIR, "workspaces");
+let notebookSeen: ((bot: string, file: string, missing: boolean) => boolean) | undefined;
+type LineFilter = (line: string, file: string, index: number, lines: string[]) => boolean | string;
+let withheldFor: ((bot: string) => LineFilter | undefined) | undefined;
+export function onNotebookSeen(remember: typeof notebookSeen, filter?: typeof withheldFor) {
+  notebookSeen = remember;
+  withheldFor = filter;
+}
+export function visibleNotebookText(bot: string, file: string, raw: string, withheld = withheldFor?.(bot)) {
+  if (!withheld) return raw;
+  return raw.split("\n").flatMap((line, index, lines) => {
+    if (index === 0 && basename(file) === "MEMORY.md" && line.trimEnd() === MEMORY_HEADING) return line;
+    const change = withheld(line, file, index, lines);
+    return change === true ? [] : change === false ? line : change;
+  }).join("\n");
+}
 
 /** The load budget: however large MEMORY.md grows, only this much rides
  * into the system prompt. Mirrors the shape of Claude Code's auto-memory
@@ -53,8 +69,13 @@ export function ensureWorkspace(botId: string, snapshot?: RootSnapshot): string 
   let seen: Stats | null = null;
   try { seen = lstatSync(memoryFile); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   // absent: temp + rename in the checked dir, which replaces a link planted at the name and never writes through it
-  if (!seen) writeFileAtomic(memoryFile, MEMORY_SEED, { mode: 0o600 });
-  else if (!seen.isFile() || seen.isSymbolicLink()) throw new WorkspaceTreeError("link-below-root", "workspaces");
+  if (seen && (!seen.isFile() || seen.isSymbolicLink())) throw new WorkspaceTreeError("link-below-root", "workspaces");
+  const file = join(dir, "MEMORY.md");
+  if (!seen) {
+    if (notebookSeen?.(botId, file, true) === false) return dir;
+    writeFileAtomic(memoryFile, MEMORY_SEED, { mode: 0o600 });
+  }
+  notebookSeen?.(botId, file, false);
   return dir;
 }
 
@@ -170,18 +191,16 @@ export function selectFileWorkspace(dataDir: string, store: Pick<Store, "bots" |
 /** MEMORY.md under the load budget: first MEMORY_MAX_LINES lines or
  * MEMORY_MAX_BYTES bytes, whichever cuts first. Returns null when the file
  * is missing or effectively empty (seed-only counts as empty). */
-export function loadMemory(botId: string, partition: Partition = { kind: "home" }, withheld?: (line: string, file: undefined, index: number, lines: string[]) => boolean | string): { text: string; truncated: boolean; shown?: { lines: number; bytes: number }; total?: { lines: number; bytes: number } } | null {
-  let raw: string;
+export function loadMemory(botId: string, partition: Partition = { kind: "home" }, withheld?: (line: string, file: string, index: number, lines: string[]) => boolean | string): { text: string; truncated: boolean; shown?: { lines: number; bytes: number }; total?: { lines: number; bytes: number } } | null {
+  let raw: string, file: string;
   try {
-    raw = readNotebookText(botId, partition, partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
+    file = join(notebookRoot(botId, partition), partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
+    raw = readNotebookAt(file, dataRoots());
   } catch {
     return null;
   }
   // a line a Forget still owes this file is never shown (memory/kept-passes.ts owedNotebookLine); the heading stays, as in rewriteNotebookLines
-  if (withheld) raw = raw.split("\n").flatMap((line, index, lines) => {
-    const change = !(index === 0 && line.trimEnd() === MEMORY_HEADING) && withheld(line, undefined, index, lines);
-    return change === true ? [] : change === false ? line : change;
-  }).join("\n");
+  raw = visibleNotebookText(botId, file, raw, withheld);
   if (!raw.trim() || raw === MEMORY_SEED) return null;
   let truncated = false;
   let text = raw;
@@ -421,15 +440,24 @@ export function writeMemoryFile(botId: string, text: string, partition: Partitio
 }
 
 /** A line as compared for Forget: no list marker, checkbox, emphasis, case, repeated spaces or closing punctuation. */
-export const forgetForm = (line: string): string => line.toLowerCase().replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\]\s*)?/, "")
+export const forgetForm = (line: string): string => line.toLowerCase().trimStart().replace(listMarker, "").replace(/^\[[ x]\]\s*/, "")
   .replace(/[*_`]/g, "").replace(/\s+/g, " ").replace(/[\s.!;,:]+$/, "").trim();
 
 /** GAPCHECK row 5: the owner forgot a memory, so its words leave each bot's own notebooks (MEMORY.md at home and in every team, project and room, GENERAL.md, and their memory/<topic>.md notes), which rides into
  * every owner prompt. A line goes when it is one of the forgotten lines, or holds the whole forgotten sentence; lines under 8
  * characters are never matched, and only a sentence of 4+ words and 20+ characters is matched inside a longer line. Each file is saved only at the revision read (a bot write meanwhile is read again, once). */
-export function forgetNotebookLines(botIds: readonly string[], texts: readonly string[], options: { contains?: boolean; minChars?: number; match?: (line: string, file: string, index: number, lines: string[]) => boolean | string; dataDir?: string } = {}): { removed: number; complete: boolean; lines: string[]; failed?: string } {
+type NotebookResult = { removed: number; complete: boolean; lines: string[]; failed?: string; missingTopicsOnly?: boolean };
+export function forgetNotebookLines(botIds: readonly string[], texts: readonly string[], options: { contains?: boolean; minChars?: number; match?: NotebookMatch; dataDir?: string; requireHome?: boolean; required?: readonly string[]; topic?: (id: string, clean: boolean) => void } = {}): NotebookResult {
   // DESIGN-FORGETONE2-1026 section 2: the start's pass of an owed forget matches by the call row's digests (memory/forget-one.ts), never by words
-  if (options.match) return rewriteNotebookLines(botIds, options.match, options.dataDir);
+  if (options.match) {
+    if (botIds.length && workspacesDiskEmpty(options.dataDir)) return { complete: false, removed: 0, lines: [], failed: "read ENOENT" };
+    const required = new Set(options.required);
+    const pass = rewriteNotebookLines(botIds, options.match, options.dataDir, options.requireHome, required, false, options.topic);
+    if ((!pass.complete && !pass.missingTopicsOnly) || !options.required) return pass;
+    // Verify a fresh enumeration, including folders created during the rewrite.
+    const check = rewriteNotebookLines(botIds, options.match, options.dataDir, options.requireHome, required, true, options.topic);
+    return check.complete ? pass : { ...check, removed: pass.removed, lines: pass.lines };
+  }
   // FABLE-DESIGN q1024-forgettool B4: `contains` is the words forget (memory_forget({words})): any line holding one of the words (3+
   // characters) as a whole word goes whole, by the one matcher the store uses (memory/forget-match.ts: words=[Sam] never takes "same")
   if (options.contains) {
@@ -438,11 +466,8 @@ export function forgetNotebookLines(botIds: readonly string[], texts: readonly s
     if (!words.length) return { removed: 0, complete: true, lines: [] };
     return rewriteNotebookLines(botIds, (line) => holdsWords(line, words));
   }
-  const needles = [...new Set(texts.flatMap((text) => text.split("\n")).map(forgetForm).filter((line) => line.length >= 8))];
-  if (!needles.length) return { removed: 0, complete: true, lines: [] };
-  // a whole sentence (4+ words, 20+ characters) also takes a longer line holding it; a shorter forgotten line only an equal line
-  const goes = (line: string): boolean => { const form = forgetForm(line); return form.length >= 8 && needles.some((n) => form === n || (matchesInsideLine(n) && form.includes(n))); };
-  return rewriteNotebookLines(botIds, goes);
+  const needles = new Set(texts.flatMap(text => text.split("\n")).map(forgetForm).filter(Boolean));
+  return rewriteNotebookLines(botIds, line => needles.has(forgetForm(line)));
 }
 /** A linked workspaces folder with nothing at all in it is what a disk that is not mounted leaves behind (its mount point): a Forget that waits for
  * the notebooks is not done by looking there. */
@@ -456,33 +481,107 @@ export function notebookFolderBot(name: string): string | undefined {
   return /^[\w-]+$/.test(id) ? id : undefined;
 }
 /** Every notebook a bot has on disk: its home, its general notes, and one per team, project and room it works in. A folder that is there but
- *  cannot be listed goes to `unseen`: that is never "no notebooks". */
-function notebookPartitions(botId: string, roots: ReturnType<typeof dataRoots>, dataDir: string, unseen: (error: unknown) => void): Partition[] {
+ *  cannot be listed reports the error: that is never "no notebooks". */
+function notebookPartitions(botId: string, roots: ReturnType<typeof dataRoots>, dataDir: string, listed: (path: string, error?: unknown) => void): Partition[] {
   const keyed = (suffix: string, of: (key: string) => Partition): Partition[] => {
+    const path = join(dataDir, "workspaces", botId + "." + suffix);
     try {
-      return readdirSync(roots.ownedPath(join(dataDir, "workspaces", `${botId}.${suffix}`)).canonical, { withFileTypes: true })
+      const entries = readdirSync(roots.ownedPath(path).canonical, { withFileTypes: true });
+      listed(path);
+      return entries
         .filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && /^[\w-]+$/.test(entry.name)).map(entry => of(entry.name));
-    } catch (error) { unseen(error); return []; }
+    } catch (error) { listed(path, error); return []; }
   };
   return [{ kind: "home" }, { kind: "general" }, ...keyed("teams", teamId => ({ kind: "team", teamId })),
     ...keyed("projects", groupId => ({ kind: "project", groupId })), ...keyed("rooms", groupId => ({ kind: "room", groupId }))];
 }
+// Save only path fingerprints. A missing file observed before the commit must still be read on retry.
+export const notebookFileId = (path: string, dataDir = DATA_DIR) => createHash("sha256").update(relative(dataDir, path).split(sep).join("/")).digest("hex");
+// Only stageText's private names. Never promote possibly incomplete bytes over the live file.
+function walkNotebooks(bot: string, roots: ReturnType<typeof dataRoots>, dataDir: string,
+  visit: (root: string, name: string, home: boolean, partition: Partition) => void, listed: (path: string, error?: unknown) => void,
+  staged: (dir: string, path: string) => void) {
+  for (const partition of notebookPartitions(bot, roots, dataDir, listed)) {
+    const root = notebookRoot(bot, partition, dataDir), main = partition.kind === "general" ? "GENERAL.md" : "MEMORY.md";
+    visit(root, main, partition.kind === "home", partition);
+    for (const dir of [root, join(root, "memory")]) {
+      try {
+        const path = roots.ownedPath(dir).canonical;
+        const entries = readdirSync(path, { withFileTypes: true });
+        listed(dir);
+        for (const entry of entries) {
+          const name = /^\.(.+)\.\d+\.[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.save$/.exec(entry.name)?.[1];
+          if (name && (dir === root ? name === main : isMemoryTopicName(name))) staged(dir, join(path, entry.name));
+          else if (dir !== root && !entry.isDirectory() && isMemoryTopicName(entry.name)) visit(root, join("memory", entry.name), false, partition);
+        }
+      } catch (error) { listed(dir, error); }
+    }
+  }
+}
+function removeStage(path: string) {
+  const stat = lstatOrNull(path);
+  if (!stat) return;
+  if (!isPlainNotebookFile(stat)) throw new Error("Notebook links are not editable.");
+  unlinkSync(path);
+  syncParentDirectory(path);
+}
+export function clearNotebookStages() {
+  const roots = dataRoots();
+  let entries: string[];
+  try { entries = readdirSync(roots.ownedPath(WORKSPACES_DIR).canonical); }
+  catch (error) { if (codeOf(error) !== "ENOENT") console.warn("[memory] workspaces unavailable at start"); return; }
+  for (const bot of new Set(entries.map(notebookFolderBot))) if (bot) {
+    walkNotebooks(bot, roots, DATA_DIR, () => {}, (_dir, error) => {
+      if (error && codeOf(error) !== "ENOENT") console.warn("[memory] notebook folder unavailable at start");
+    }, (_dir, path) => removeStage(path));
+  }
+}
+export function notebookFiles(botId: string): string[] {
+  const files: string[] = [], roots = dataRoots();
+  walkNotebooks(botId, roots, DATA_DIR, (root, name) => {
+    const id = notebookFileId(join(root, name));
+    if (dirname(name) !== ".") { files.push("topic:" + id); return; }
+    try {
+      if (lstatSync(join(roots.ownedPath(root).canonical, name), { throwIfNoEntry: false })) files.push(id);
+    } catch (error) { if (codeOf(error) !== "ENOENT") files.push(id); }
+  }, (path, error) => {
+    if (error && codeOf(error) !== "ENOENT") files.push("dir:" + notebookFileId(path));
+  }, dir => files.push("dir:" + notebookFileId(dir)));
+  return files;
+}
 /** `lines`: every removed line, as it was (the words door reports them, masked, in alsoSaid). `failed`: why a file could not be
  *  cleaned (the forget doors say it plainly; MAIN-RULING 2026-12-01T07:03:42Z: never an undo, never hidden). */
-function rewriteNotebookLines(botIds: readonly string[], goes: (line: string, file: string, index: number, lines: string[]) => boolean | string, dataDir = DATA_DIR): { removed: number; complete: boolean; lines: string[]; failed?: string } {
+type NotebookMatch = (line: string, file: string, index: number, lines: string[], partition: Partition, source: string) => boolean | string;
+/** Offline preflight must not even remove a stage before it knows the other files are reachable. */
+export function canReadNotebooks(bot: string, dataDir: string, required: Set<string>) {
+  return rewriteNotebookLines([bot], () => false, dataDir, false, required, "probe").complete;
+}
+function rewriteNotebookLines(botIds: readonly string[], goes: NotebookMatch, dataDir = DATA_DIR, requireHome = false, requiredFiles = new Set<string>(), verify: boolean | "probe" = false, topic?: (id: string, clean: boolean) => void): NotebookResult {
   let removed = 0, complete = true, failed: string | undefined;
-  const gone: string[] = [];
+  const gone: string[] = [], missing = new Set(requiredFiles);
+  const folders = process.platform === "win32" && verify !== "probe" ? new Set<string>() : undefined;
   const roots = rootsFor(dataDir);
   const why = (error: unknown) => codeOf(error) ?? (error instanceof Error ? error.message : String(error));
   const fail = (why: string) => { complete = false; failed ??= why; };
   const unseen = (error: unknown) => { if (codeOf(error) !== "ENOENT") fail(`read ${why(error)}`); };
-  const clean = (root: string, name: string) => {
+  const clean = (root: string, name: string, partition: Partition, required = false) => {
+    const id = notebookFileId(join(root, name), dataDir), note = dirname(name) === "." ? undefined : "topic:" + id;
+    if (note) topic?.(note, false);
+    const cleaned = () => {
+      if (!note) return;
+      topic?.(note, true);
+      requiredFiles.delete(note);
+      requiredFiles.delete(id);
+    };
     for (let attempt = 0; attempt < 2; attempt++) {
       let text: string;
-      try { text = readNotebookAt(join(root, name), roots); } catch (error) { unseen(error); return; }
+      try { text = readNotebookAt(join(root, name), roots); } catch (error) { if (required || note) fail(`read ${why(error)}`); else unseen(error); return; }
+      folders?.add(dirname(join(root, name)));
+      if (note) missing.delete(note); else requiredFiles.add(id);
+      missing.delete(id);
       if (name === "MEMORY.md" && text === MEMORY_SEED) return;
       const lines = text.split("\n"), remove = (line: string, index: number) =>
-        !(name === "MEMORY.md" && index === 0 && line.trimEnd() === MEMORY_HEADING) && goes(line, join(root, name), index, lines);
+        !(name === "MEMORY.md" && index === 0 && line.trimEnd() === MEMORY_HEADING) && goes(line, join(root, name), index, lines, partition, text);
       const changed: string[] = [];
       const kept = lines.flatMap((line, index) => {
         const change = remove(line, index);
@@ -490,32 +589,31 @@ function rewriteNotebookLines(botIds: readonly string[], goes: (line: string, fi
         changed.push(line);
         return change === true ? [] : change;
       });
-      if (!changed.length) return;
+      if (!changed.length) return cleaned();
+      if (verify) { fail("changed while it was being cleaned"); return; }
       try {
         if (saveNotebookFile(root, name, kept.join("\n"), memoryFileRevisionOf(text), roots).saved) {
-          removed += changed.length; gone.push(...changed); return;
+          removed += changed.length; gone.push(...changed); return cleaned();
         }
       } catch (error) { fail(`write ${why(error)}`); return; }
     }
     fail("changed while it was being cleaned");
   };
-  for (const botId of new Set(botIds)) {
-    for (const partition of notebookPartitions(botId, roots, dataDir, unseen)) {
-      const root = notebookRoot(botId, partition, dataDir);
-      clean(root, partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
-      // MAIN-RULING 2026-12-01T08:08:01Z (1): the notebook's topic notes (memory/<topic>.md, MEMORY_SEED tells the bot to keep longer notes
-      // there) are cleaned the same way, each at the revision read (as OpenMausBot server/memory-forget.ts rewrites its topic files)
-      // ASTRA q1026-forgetnote 047eac6 High: a memory/ folder or topic note that cannot be looked at is not "no notes" (listMemoryTopics
-      // reads it as none): the pass is not complete, so the Forget is never said done while one may still hold the words
-      try {
-        const topics = roots.ownedPath(join(root, "memory")).canonical;
-        for (const entry of readdirSync(topics, { withFileTypes: true })) {
-          if (!entry.isDirectory() && isMemoryTopicName(entry.name)) clean(root, join("memory", entry.name));
-        }
-      } catch (error) { unseen(error); }
-    }
+  for (const botId of new Set(botIds)) walkNotebooks(botId, roots, dataDir,
+    (root, name, home, partition) => clean(root, name, partition, requireHome && home),
+    (path, error) => { if (error) unseen(error); else missing.delete("dir:" + notebookFileId(path, dataDir)); },
+    (dir, path) => {
+      if (verify === true) fail("changed while it was being cleaned");
+      else if (!verify) { removeStage(path); folders?.add(dir); }
+    });
+  // Even an unchanged file can be the result of a previous rename whose folder flush failed.
+  if (folders) for (const dir of folders) {
+    try { if (!flushWindowsFolder(roots.ownedPath(dir).canonical)) fail("folder sync unavailable"); }
+    catch (error) { fail(`folder sync ${why(error)}`); }
   }
-  return { removed, complete, lines: gone, ...failed === undefined ? {} : { failed } };
+  const missingTopicsOnly = complete && missing.size > 0 && [...missing].every(id => id.startsWith("topic:"));
+  if (missing.size) fail("read ENOENT");
+  return { removed, complete, lines: gone, ...missingTopicsOnly ? { missingTopicsOnly } : {}, ...failed === undefined ? {} : { failed } };
 }
 
 // One path segment, starts with a word character, plain characters only,
@@ -556,7 +654,7 @@ export function listMemoryTopics(botId: string, partition: Partition = { kind: "
 export function readMemoryTopic(botId: string, name: string, partition: Partition = { kind: "home" }): string | null {
   if (!isMemoryTopicName(name)) return null;
   try {
-    return readNotebookText(botId, partition, "memory", name);
+    return visibleNotebookText(botId, join(notebookRoot(botId, partition), "memory", name), readNotebookText(botId, partition, "memory", name));
   } catch {
     return null;
   }
@@ -569,14 +667,14 @@ const SAVED_MEMORY_FORGET_WORDS = " When the owner asks you in their own chat wi
 // MAIN-RULING FORGETOFFER (board :32233): with the core off memory_forget is not offered (drivers/memory-proxy.ts forgetOffered), so the
 // bot is never told to call it then; it says plainly that nothing was forgotten and where the owner does it. Core on: the text above, unchanged.
 const SAVED_MEMORY_FORGET_SETTINGS = " When the owner asks you to forget something, say nothing was forgotten and point to Settings > Memory, where the owner chooses Forget. Never say the words again.";
-const savedMemoryForget = () => process.env.MURAGE_MEMCORE === "1" ? SAVED_MEMORY_FORGET_WORDS : SAVED_MEMORY_FORGET_SETTINGS;
+export const savedMemoryForget = () => process.env.MURAGE_MEMCORE === "1" ? SAVED_MEMORY_FORGET_WORDS : SAVED_MEMORY_FORGET_SETTINGS;
 
 /** The memory block appended to a bot's system prompt. Always present for
  * bots with a workspace, so the bot knows the mechanism exists even before
  * it has written anything. Content from other bots or imported files must
  * never be recorded as fact — memory is a prompt-injection persistence
  * vector the moment a bot copies untrusted text into it. */
-export function memorySystemPrompt(botId: string, opts: { fileTools?: boolean; withheld?: (line: string, file: undefined, index: number, lines: string[]) => boolean | string } = {}, partition: Partition = { kind: "home" }): string {
+export function memorySystemPrompt(botId: string, opts: { fileTools?: boolean; withheld?: (line: string, file: string, index: number, lines: string[]) => boolean | string } = {}, partition: Partition = { kind: "home" }): string {
   if (partition.kind === "isolated") return "";
   const memory = loadMemory(botId, partition, opts.withheld);
   const memoryFile = join(notebookRoot(botId, partition), partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");

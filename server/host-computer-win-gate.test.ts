@@ -4,6 +4,7 @@
 // Scope note: this exercises the gate the host route folds into authorized(); the route-level win32 cells (W-L1 at
 // the booted route) need a win32 descriptor and run on the Windows runner (section 7); the all-platform selection
 // term is witnessed at the booted route in server/host-computer-owner-path.test.ts (W-C5).
+import { stoppedDriver } from "./testing/stopped-driver.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -13,9 +14,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostComputerBroker, type HostComputerSpec } from "./host-computer-broker.ts";
 import { verifyExeIdentity, defaultIdentityFs } from "../shared/cua-driver-identity.mjs";
 import { WINDOWS_DRIVER_ENV } from "./local-computer.ts";
-import { createHostComputerBroker, createHostGateState, handleHostMessage, hostGateRefusal } from "./host-computer-gate.ts";
+import { createHostComputerBroker, createHostGateState, handleHostMessage, HOST_RESTART_MS, hostGateRefusal } from "./host-computer-gate.ts";
 import { hostRefusalText } from "./drivers/host-computer-proxy.ts";
-import { hostDesktopMessage, liveMessage, retiredMessage, withdrawnMessage } from "../shared/cua-host-messages.mjs";
+import { hostDesktopMessage, liveMessage, restartMessage, retiredMessage, withdrawnMessage } from "../shared/cua-host-messages.mjs";
 
 const G = "0123456789ab";
 const win = { command: "C:\\R\\cua-win32-x64\\cua-driver.exe", args: [], env: {}, platform: "win32" as const, generation: G, scope: "local-computer" as const };
@@ -53,6 +54,24 @@ describe("D10 desktop lock (R13, R13d)", () => {
   it("darwin/linux descriptors with no push are unchanged", () => {
     const state = createHostGateState();
     expect(refusal(state, { connection: linux, hostPlatform: "linux" })).toBeNull();
+  });
+});
+
+describe("one deadline per restarted generation", () => {
+  it("counts from the restart, ends on its own and is not renewed by a second restart of the same generation", () => {
+    vi.useFakeTimers();
+    try {
+      const state = ready();
+      expect(state.onHostMessage({ ...restartMessage(G), extra: 1 })).toBe(false);
+      state.onHostMessage(restartMessage(G));
+      state.onHostMessage(withdrawnMessage(G, "restart"));
+      vi.advanceTimersByTime(HOST_RESTART_MS - 1);
+      expect(state.restart).toBe(G);
+      vi.advanceTimersByTime(1);
+      expect(state.restart).toBeUndefined();
+      state.onHostMessage(restartMessage(G));
+      expect(state.restart).toBeUndefined();
+    } finally { vi.useRealTimers(); }
   });
 });
 
@@ -434,7 +453,7 @@ setInterval(() => {}, 1000);
     return { command: process.execPath, args: [script], env: {}, platform: "linux", generation };
   };
   /** The daemon's exit is held until the test releases it, so "claim kept until the exit is confirmed" is observable. */
-  const joined = () => {
+  const joined = (port?: ReturnType<typeof stoppedDriver>["port"]) => {
     const toMain: string[] = []; const toHarness: string[] = [];
     const daemons: Array<{ pid: number; exit: () => void; emitter: import("node:events").EventEmitter & { pid: number; exitCode: number | null } }> = [];
     const heldExits: Array<() => void> = [];
@@ -446,7 +465,7 @@ setInterval(() => {}, 1000);
     runtime = createWindowsCuaRuntime({
       resourcesPath: "C:\\R", runtimeDir: "C:\\U\\cua",
       preferenceStore: (() => { let value = false; return { read: () => value, write: (next: boolean) => { value = next; } }; })(),
-      port: harnessProc,
+      port: port ?? harnessProc,
       spawn: () => {
         const emitter = Object.assign(new (requireCjs("node:events").EventEmitter)(), { pid: nextPid++, exitCode: null as number | null });
         const exit = () => { if (emitter.exitCode === null) { emitter.exitCode = 0; emitter.emit("exit", 0); } };
@@ -471,6 +490,24 @@ setInterval(() => {}, 1000);
     return { runtime, broker, state, toMain, toHarness, daemons, heldExits, releaseExits, harnessProc };
   };
   const G1 = "000000000001"; const G2 = "000000000002";
+
+  it.each(["disable", "retry", "quit", "update"])("driver release after Stop holds Windows %s before taskkill", async cause => {
+    const driver = stoppedDriver();
+    const j = joined(driver.port);
+    await j.runtime.enable();
+    vi.useFakeTimers();
+    try {
+      await driver.stop(G1);
+      const stopping = cause === "disable" || cause === "retry" ? j.runtime[cause]() : j.runtime.shutdown(cause);
+      await vi.advanceTimersByTimeAsync(109);
+      expect(j.heldExits).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(j.heldExits).toHaveLength(1);
+      j.releaseExits();
+      await stopping;
+      await driver.broker.drain();
+    } finally { vi.useRealTimers(); }
+  });
 
   it("child loss under a click: the broker tells the runtime cua-stuck {G1}, the runtime withdraws G1 (claim kept while the daemon lives), retires it after the exit, starts G2, and the next call reaches the G2 child", async () => {
     const j = joined();

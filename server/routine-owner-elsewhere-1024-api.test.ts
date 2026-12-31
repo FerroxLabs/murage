@@ -35,7 +35,7 @@ import { RoutineManager } from "./routines.ts";
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 /** The production spread window (index.ts dispatchStaggerMs): a run starts at its due time plus its routine's offset. */
-const STAGGER_MS = 60_000;
+const STAGGER_MS = 1_000;
 /** The scheduler ticks every 10 s: on time is at most one tick and a little after the run's slot. */
 const ON_TIME_MS = 15_000;
 /** The production aging bound (routines.ts automaticAgingMs default). */

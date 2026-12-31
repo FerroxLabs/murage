@@ -5,11 +5,13 @@
 // REWRITE-THIN (q1026-l5revokewalk, RULING-22476): the fold, the walk, the drain, undo of fold bulks and every job/pending/frontier/fold/
 // mark count are deleted (DESIGN-REVOKE-SIMPLE-1026 D-1, D-2, D-5). The reader verdicts below run on the real commits (commitRevoke) and
 // the writers' inherit call. M18s (MAIN board :25683) updates T4's later reply verdict.
+import { activateRevokesAtUpgrade } from "./schema.ts";
+import { REVOKE_FOLD } from "./revoke-fold.ts";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { commitRevoke, inheritMarks } from "./revoke-commit.ts";
+import { commitRevoke, inheritEdges, inheritMarks } from "./revoke-commit.ts";
 import { denyLookup, refsLookup } from "./deny-read.ts";
-import { CONTENT, MEMBER, WritetimeFixture } from "./testing/writetime-fixture.ts";
+import { CONTENT, MEMBER, OWNER, WritetimeFixture } from "./testing/writetime-fixture.ts";
 import { SHARED, storm, THREADS } from "./testing/revoke-storm-fixture.ts";
 
 type Db = DatabaseSync;
@@ -121,6 +123,130 @@ describe("T8 no backlog", () => {
     try {
       tx(fx.db, () => commitRevoke(fx.db, { kind: "memory", ref: SHARED, cause: "forget" }, { inline: false }));
       expect(refsLookup(fx.db, [{ kind: "memory", ref: SHARED }], CONTENT).state).toBe("withheld");
+    } finally { fx.close(); }
+  });
+});
+
+const pathOf = (db: Db) => String((db.prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>).find(r => r.name === "main")!.file);
+
+const CLEAN = [{ id: "clean-root", thread: THREADS[0]! }, { id: "clean-other", thread: "quiet-thread" }] as const;
+const READERS = { member: MEMBER, owner: OWNER, content: CONTENT } as const;
+function states(db: Db): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const c of CLEAN) for (const [name, reader] of Object.entries(READERS))
+    out[`${c.id}/${name}`] = denyLookup(db, { threadId: c.thread, lines: [{ messageId: c.id, author: "bot" as never }] }, reader).get(c.id)?.state ?? "none";
+  return out;
+}
+
+/** writeHook: each reply's write-time inheritance runs with a carried range over its own thread from line 1 to its turn, so clean-root's
+ * recorded sources include the revoked line 10 (a reply that read it); clean-other's range holds no revoked line. */
+function run(opts: { upgrade: boolean; restart: boolean; writeHook: boolean }) {
+  const { fx, jobs } = legacy(6);
+  const file = pathOf(fx.db);
+  let db: Db = fx.db;
+  try {
+    if (opts.upgrade) tx(db, () => activateRevokesAtUpgrade(db)); // boot: the production upgrade step
+    const next = n(db, "SELECT next AS n FROM memory_lsn WHERE id=1");
+    const turn = next, lsn = next + 1; // a clean turn begun now, in the first seconds after boot
+    for (const c of CLEAN) {
+      fx.owner(c.thread, `${c.id}-q`, turn).reply(c.thread, c.id, lsn, { turnLsn: turn });
+      if (opts.writeHook) tx(db, () => inheritMarks(db, { kind: "line", threadId: c.thread, lsn }, [], [{ threadId: c.thread, from: 1, to: turn }]));
+    }
+    db.prepare("UPDATE memory_lsn SET next=? WHERE id=1").run(lsn + 1);
+    // REWRITE-THIN: no drain to watch (D-1/D-2); the restart is kept as a reopen of the file before the read
+    const first = states(db);
+    if (opts.restart) { db.close(); db = new DatabaseSync(file); }
+    const final = states(db);
+    const original = denyLookup(db, { threadId: THREADS[0]!, lines: [{ messageId: "r0", author: "generated" }] }, MEMBER).get("r0")?.state;
+    return { jobs, turn, lsn, first, final, original };
+  } finally { if (db !== fx.db) db.close(); fx.close(); }
+}
+
+function check(out: ReturnType<typeof run>): void {
+  for (const [key, s] of Object.entries(out.first)) expect(s, `${key} on first read`).toBe("shown");
+  for (const [key, s] of Object.entries(out.final)) expect(s, `${key} final`).toBe("shown");
+  expect(out.original, "M18s: the original receipt output stays withheld from the member").toBe("withheld");
+}
+
+describe("T5 with the revoke fold on: a clean turn begun after boot ends shown", () => {
+  for (const upgrade of [true, false]) for (const restart of [false, true]) for (const writeHook of [false, true]) {
+    it(`fold on: upgrade=${upgrade} restart=${restart} writeHook=${writeHook}`, () => {
+      const out = run({ upgrade, restart, writeHook });
+      console.log(`### FOLDON-T5 upgrade=${upgrade} restart=${restart} writeHook=${writeHook}\n` + JSON.stringify(out));
+      check(out);
+    });
+  }
+});
+
+describe("the same T5 with the fold off (per-job baseline)", () => {
+  for (const writeHook of [false, true]) it(`fold off: upgrade=true restart=false writeHook=${writeHook}`, () => {
+    REVOKE_FOLD.enabled = false;
+    try {
+      const out = run({ upgrade: true, restart: false, writeHook });
+      console.log(`### NOFOLD-T5 writeHook=${writeHook}\n` + JSON.stringify(out));
+      check(out);
+    } finally { REVOKE_FOLD.enabled = true; }
+  });
+});
+
+/** A room member's read (the revokes here are audience revokes: a receipt's disclosure taken back from its readers). */
+const lineState = (db: Db, T: string, id: string) => denyLookup(db, { threadId: T, lines: [{ messageId: id, author: "generated" }] }, MEMBER).get(id)?.state;
+
+/** `count` audience receipt revokes committed as their own jobs. */
+function backlog(count: number): { fx: WritetimeFixture; db: Db; jobs: number[] } {
+  const fx = storm(count);
+  const db = fx.db;
+  db.prepare("UPDATE memory_disclosures SET state='revoked'").run();
+  db.exec("DELETE FROM memory_receipt_flips");
+  const jobs = tx(db, () => Array.from({ length: count }, (_, i) => commitRevoke(db, { kind: "receipt", bundleId: `b${i}`, cause: "receipt-revoked" }, { inline: false })));
+  db.prepare("UPDATE memory_lsn SET next=max(next,5000) WHERE id=1").run();
+  return { fx, db, jobs };
+}
+
+describe("D3 across a fold: a late child's note goes with its revoke into the fold bulk, whose hold step looks the child up", () => {
+  for (const count of [6, 40]) {
+    it(`M18s (${count} receipts): a later reply in another chat reads shown to a member`, () => {
+      const { fx, db } = backlog(count);
+      try {
+        // a line carried from the first receipt's output line (r0, THREADS[0] lsn 10) is written now (the writers' inherit call)
+        tx(db, () => {
+          new WritetimeFixture(db).owner("C", "C-200", 5200).reply("C", "C-201", 5201, { turnLsn: 5200 });
+          inheritMarks(db, { kind: "line", threadId: "C", lsn: 5201 }, [], [{ threadId: THREADS[0]!, from: 10, to: 10 }]);
+          db.prepare("UPDATE memory_lsn SET next=max(next,6000) WHERE id=1").run();
+        });
+        expect(lineState(db, "C", "C-201"), "M18s later reply in another chat").toBe("shown");
+        expect(lineState(db, THREADS[0]!, "r0"), "M18s original reply").toBe("withheld");
+      } finally { fx.close(); }
+    });
+  }
+
+  it("G-FOLD-CLEAN: a line carried from an untouched line, written in the same gap, is held, then shown, and its note does not outlive the bulk", () => {
+    const { fx, db } = backlog(6);
+    try {
+      tx(db, () => {
+        const w = new WritetimeFixture(db);
+        w.owner("calm", "calm-0", 899).reply("calm", "calm-1", 900, { turnLsn: 899 });
+        w.owner("D", "D-300", 5300).reply("D", "D-301", 5301, { turnLsn: 5300 });
+        inheritMarks(db, { kind: "line", threadId: "D", lsn: 5301 }, [], [{ threadId: "calm", from: 900, to: 900 }]);
+        db.prepare("UPDATE memory_lsn SET next=max(next,6000) WHERE id=1").run();
+      });
+      expect(lineState(db, "D", "D-301")).toBe("shown");
+    } finally { fx.close(); }
+  });
+});
+
+const SCOPE = "s-late";
+const notes = (db: Db) => n(db, "SELECT count(*) AS n FROM memory_revoke_reached WHERE thread_id>='late:' AND thread_id<'late;'");
+
+describe("D3 (1.0.26): no background job, so a write takes no late-child note", () => {
+  it("G-D3-QUIET: a write with no revoke in flight notes nothing", () => {
+    const fx = new WritetimeFixture(); fx.cert(true);
+    const db = fx.db;
+    try {
+      fx.scope(SCOPE).owner("Z", "Z-20", 20).source("clean-src", SCOPE, { thread: "Z", message: "Z-20" });
+      tx(db, () => { new WritetimeFixture(db).record("clean", 1, SCOPE, ["clean-src"]); inheritEdges(db, { id: "clean", version: 1 }); });
+      expect(notes(db)).toBe(0);
+      expect(n(db, "SELECT count(*) AS n FROM memory_revoke_reached")).toBe(0);
     } finally { fx.close(); }
   });
 });

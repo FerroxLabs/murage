@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { routeBrowserRead } from "../browser-read-route.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -309,7 +310,7 @@ export const TOOLS = [
   {
     name: "browser_wait_for",
     description:
-      "Wait until text appears on the page and/or the address contains something, then return the page. Bounded by timeout_ms (default 10000, max 30000).",
+      "Send text to wait for words on the page, url to wait for part of the address, or both to wait for both conditions. Returns the page. Bounded by timeout_ms (default 10000, max 30000).",
     inputSchema: {
       type: "object",
       properties: {
@@ -317,7 +318,6 @@ export const TOOLS = [
         url: { type: "string", description: "A substring the address must contain." },
         timeout_ms: { type: "integer", minimum: 250, maximum: 30000 },
       },
-      anyOf: [{ required: ["text"] }, { required: ["url"] }],
     },
   },
   {
@@ -551,7 +551,12 @@ async function handle(line: string) {
   const { id, method, params } = parsed.data;
   if (id === undefined || method === "notifications/initialized" || method === "notifications/cancelled") return;
   const name = params?.name ?? "";
-  if (method === "tools/call" && !TOOLS.some(tool => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
+  if (method === "tools/call") {
+    const tool = TOOLS.find(t => t.name === name);
+    if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
+    const problem = toolArgumentProblem(params?.arguments, tool.inputSchema);
+    if (problem) return send(browserResult(id, textResult(problem, true)));
+  }
   try {
     const reply = await handleBrowserRpc(parsed.data, "murage-browser", {
       list: async () => ({ tools: TOOLS }),

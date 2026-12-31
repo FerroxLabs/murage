@@ -167,10 +167,16 @@ it("deletes a bot's only conversation and leaves a fresh one, like a channel's",
   expect(deleted.body.bot.tasks).toHaveLength(1);
   expect(deleted.body.bot.tasks[0]).toMatchObject({ threadId: deleted.body.bot.threadId, title: "New task" });
   expect(deleted.body.bot.messages).toEqual([]);
-  // Any failure left is a plain sentence, never internal wording.
+  const other = (await api("POST", "/api/bots", { name: "Other", modelSelection: bot.modelSelection })).body.bot;
+  for (const [owner, thread] of [[other.id, only], [other.id, deleted.body.bot.threadId], [bot.id, "never-created"]]) {
+    const missing = await api("DELETE", `/api/bots/${owner}/tasks/${thread}`);
+    expect(missing.status).toBe(404);
+    expect(missing.body.error).toBe("That conversation is already gone.");
+  }
   const again = await api("DELETE", `/api/bots/${bot.id}/tasks/${only}`);
-  expect(again.status).toBe(404);
-  expect(again.body.error).toBe("That conversation is already gone.");
+  expect(again.status).toBe(200);
+  expect(again.body.bot.tasks).toEqual(deleted.body.bot.tasks);
+  expect(again.body.bot.threadId).toBe(deleted.body.bot.threadId);
 }, 30_000);
 
 it("removes a project desk's own folder with its conversation, and nothing beside it", async () => {

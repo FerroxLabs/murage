@@ -1,6 +1,9 @@
+import bundle from "../electron/cua-linux-bundle.cjs";
+import { modifiedDriver } from "./cua-modified.mjs";
+import { verifyGlibcFloor, verifyNeededLibraries } from "./linux-floor.mjs";
 import { isRetryableStatus, mirrorUrlFor } from "./download-retry.mjs";
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   chmod,
   copyFile,
@@ -269,7 +272,7 @@ async function binaryVersion(binary) {
   return stdout.trim();
 }
 
-async function validateBinaryManifest(binary) {
+async function validateBinaryManifest(binary, version = LINUX_CUA_RELEASE.version) {
   const { stdout } = await run(binary, ["manifest"], {
     encoding: "utf8",
     timeout: 5_000,
@@ -289,9 +292,9 @@ async function validateBinaryManifest(binary) {
       : null;
   if (
     manifest.schema_version !== "1" ||
-    manifest.binary_version !== LINUX_CUA_RELEASE.version ||
+    manifest.binary_version !== version ||
     invocationPath !== (await realpath(binary)) ||
-    JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(["mcp", "--legacy-mcp"])
+    JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(version === "0.73.7" ? ["mcp"] : ["mcp", "--legacy-mcp"])
   ) {
     throw new Error("staged CUA Driver returned an incompatible manifest");
   }
@@ -401,6 +404,7 @@ export async function readBoundedResponseBody(response, maxBytes) {
 }
 
 async function readVerifiedArchive({
+  release = LINUX_CUA_RELEASE,
   archivePath,
   cachePath,
   fetchImpl,
@@ -414,8 +418,8 @@ async function readVerifiedArchive({
     try {
       const bytes = await readFile(candidate);
       if (
-        bytes.length === LINUX_CUA_RELEASE.archiveSize &&
-        sha256(bytes) === LINUX_CUA_RELEASE.archiveSha256
+        bytes.length === release.archiveSize &&
+        sha256(bytes) === release.archiveSha256
       ) {
         return bytes;
       }
@@ -429,7 +433,7 @@ async function readVerifiedArchive({
   let bytes;
   let failure;
   // Upstream first, then the Ferrox mirror of the same pinned file; size and sha256 are checked below either way.
-  for (const downloadUrl of [LINUX_CUA_RELEASE.url, mirrorUrlFor(LINUX_CUA_RELEASE.url)].filter(Boolean)) {
+  for (const downloadUrl of [release.url, mirrorUrlFor(release.url)].filter(Boolean)) {
   failure = undefined;
   for (let attempt = 1; ; attempt += 1) {
     const controller = new AbortController();
@@ -448,7 +452,7 @@ async function readVerifiedArchive({
         if (isRetryableStatus(status)) transient = error;
         else throw error;
       } else {
-        bytes = await readBoundedResponseBody(response, LINUX_CUA_RELEASE.maxArchiveBytes);
+        bytes = await readBoundedResponseBody(response, release.maxArchiveBytes);
       }
     } catch (error) {
       if (error?.message?.startsWith("CUA Driver download failed") || error?.message?.includes("exceeds")) { failure = error; break; }
@@ -463,23 +467,111 @@ async function readVerifiedArchive({
   if (!failure) break;
   }
   if (failure) throw failure;
-  if (bytes.length !== LINUX_CUA_RELEASE.archiveSize) {
+  if (bytes.length !== release.archiveSize) {
     throw new Error("downloaded CUA archive size does not match the pinned release");
   }
-  if (sha256(bytes) !== LINUX_CUA_RELEASE.archiveSha256) {
+  if (sha256(bytes) !== release.archiveSha256) {
     throw new Error("downloaded CUA archive checksum mismatch");
   }
   const cacheDirectory = path.dirname(cachePath);
   await mkdir(cacheDirectory, { recursive: true });
   const temporaryDirectory = await mkdtemp(path.join(cacheDirectory, ".cua-archive-"));
   try {
-    const temporaryArchive = path.join(temporaryDirectory, LINUX_CUA_RELEASE.archiveName);
+    const temporaryArchive = path.join(temporaryDirectory, release.archiveName);
     await writeFile(temporaryArchive, bytes, { mode: 0o600, flag: "wx" });
     await rename(temporaryArchive, cachePath);
   } finally {
     await safeWipe(temporaryDirectory, { within: cacheDirectory });
   }
   return bytes;
+}
+
+export const X11_FILES = bundle.X11_FILES;
+const previous = {
+  ...LINUX_CUA_RELEASE,
+  version: "0.73.7",
+  archiveName: "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+  archiveSize: 30_943_130,
+  archiveSha256: "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e",
+  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+  driverSha256: X11_FILES["cua-driver-previous"],
+  cursorThemeSha256: X11_FILES["cua-cursor-theme"],
+};
+const previousMembers = {
+  ...ARCHIVE_MEMBERS,
+  "cua-driver": { kind: "file", size: 38_317_088, sha256: previous.driverSha256, staged: true },
+  "cua-cursor-theme": { kind: "file", size: 2_167_088, sha256: previous.cursorThemeSha256, staged: true },
+  "libcua_driver_sdk.so": { kind: "file", size: 33_083_976, sha256: "fb286d9865f3203d3de2ac3046329350c09ecbe2ebfac775528402c9afcfc8b2" },
+  "cua_driver_node_runtime.node": { kind: "file", size: 972_488, sha256: "d7fb5d5ad1f53b535cc63c077d22d15d095bc2ed7eb2043446b1bf05be82f431" },
+  "cua_driver_abi.h": { kind: "file", size: 7_762, sha256: "e952620e41ac81b2d900886c7b0a24ebc6268a4edb8df88cc9971ae34af4ba0d" },
+};
+
+// electron-builder copies these directories directly, outside the executable stage.
+const X11_NOTICES = {
+  "cua-driver-modified": {
+    "LICENSE.md": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+    "SBOM.cdx.json": "3bfec849eead1d5de9f6fdbdb06764f7ffeac62da8f637852e8816470a1baa49",
+    "THIRD_PARTY_NOTICES.md": "7dbe56fb55eacd0eab93e4e677400256ca61685a73b52a6ff9dbbc4972152be6",
+  },
+  "cua-driver-previous": {
+    "Inter-OFL-1.1.txt": "ecfea75d8a36217d19528567070745a516072ffe907c9fffecbab92eb3b6fc59",
+    "LICENSE.md": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+    "SBOM.cdx.json": "2a3db12843936a83968956b2315a06012e4634a4f6d51ce8c50863dc5b889dcc",
+    "THIRD_PARTY_LICENSES.html": "593f22de4a4ae5ad19c2166914a06b61de861515c6eee728b196b6501442df2c",
+    "THIRD_PARTY_NOTICES.md": "d576e873a975c0067e718a280f2460328f9b43c3371320ec43b02e650c130df2",
+  },
+};
+
+async function verifyX11Files(directory, pins, executable = false) {
+  const root = await lstat(directory);
+  if (!root.isDirectory() || (executable && (root.mode & 0o7777) !== 0o755)
+      || (await readdir(directory)).length !== Object.keys(pins).length) {
+    throw new Error("Unexpected X11 directory layout: " + directory);
+  }
+  for (const [name, expected] of Object.entries(pins)) {
+    const file = path.join(directory, name);
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.nlink !== 1 || (executable && (stat.mode & 0o7777) !== 0o755)) {
+      throw new Error("Invalid X11 file: " + name);
+    }
+    if (sha256(await readFile(file)) !== expected) throw new Error("CUA X11 checksum mismatch: " + name);
+  }
+}
+
+async function validateX11Stage(directory) {
+  await verifyX11Files(directory, X11_FILES, true);
+  for (const [name, version] of [["cua-driver", "0.87.0"], ["cua-driver-previous", previous.version]]) {
+    const file = path.join(directory, name);
+    if (await binaryVersion(file) !== "cua-driver " + version) throw new Error("Unexpected X11 driver version");
+    await validateBinaryManifest(file, version);
+  }
+}
+
+export async function stageLinuxX11(rootDirectory, offline) {
+  const stageDirectory = path.join(rootDirectory, "dist-native/cua-x11-x64");
+  for (const [name, pins] of Object.entries(X11_NOTICES)) {
+    await verifyX11Files(path.join(rootDirectory, "third_party", name), pins);
+  }
+  if (offline && process.env.MURAGE_CUA_DRIVER_DIR === undefined) return validateX11Stage(stageDirectory);
+  const pin = { bytes: 34_174_016, sha256: X11_FILES["cua-driver"] };
+  const driver = await modifiedDriver({
+    name: "built-linux", pin, offline,
+    archive: {
+      tag: "driver-0.87.0-ttw.8",
+      name: "cua-driver-0.87.0-ttw.8-linux-x86_64.tar.xz", bytes: 10_338_928,
+      sha256: "424c38f6c0f7b160582ae507c048d3f9bc794c52f6b373c8dff7784e1dc47154",
+    },
+    extract: input => execFileSync("tar", ["-xJOf", "-", "cua-driver"], { input, maxBuffer: pin.bytes }),
+  });
+  const archive = await readVerifiedArchive({
+    release: previous, offline, fetchImpl: globalThis.fetch, downloadTimeoutMs: 120_000,
+    cachePath: path.join(rootDirectory, "node_modules/.cache/murage", previous.archiveName),
+  });
+  const pair = parseLinuxCuaArchive(archive, previous, previousMembers);
+  const files = new Map([
+    ["cua-driver", driver], ["cua-driver-previous", pair.get("cua-driver")], ["cua-cursor-theme", pair.get("cua-cursor-theme")],
+  ]);
+  await installStage(rootDirectory, stageDirectory, files, validateX11Stage);
 }
 
 export async function stageLinuxCua({
@@ -536,18 +628,7 @@ export async function stageLinuxCua({
   });
   const files = parseLinuxCuaArchive(archive);
 
-  const stageParent = path.dirname(stageDirectory);
-  await mkdir(stageParent, { recursive: true });
-  const temporary = await mkdtemp(path.join(stageParent, ".cua-linux-x64-"));
-  const backup = `${stageDirectory}.previous`;
-  let previousMoved = false;
-  try {
-    await chmod(temporary, 0o755);
-    for (const [name, bytes] of files) {
-      const expected = ARCHIVE_MEMBERS[name];
-      await writeFile(path.join(temporary, name), bytes, { mode: expected.mode, flag: "wx" });
-      await chmod(path.join(temporary, name), expected.mode);
-    }
+  await installStage(rootDirectory, stageDirectory, files, async temporary => {
     await mkdir(path.join(temporary, "licenses"), { mode: 0o755 });
     await chmod(path.join(temporary, "licenses"), 0o755);
     for (const name of LICENSE_FILES) {
@@ -559,7 +640,23 @@ export async function stageLinuxCua({
       flag: "wx",
     });
     await validateStagedRuntime(temporary, { licenseDirectory });
+  });
+  return { stageDirectory, source: archivePath ? "archive" : "official-release", manifest: releaseManifest() };
+}
 
+async function installStage(rootDirectory, stageDirectory, files, validate) {
+  const stageParent = path.dirname(stageDirectory);
+  await mkdir(stageParent, { recursive: true });
+  const temporary = await mkdtemp(path.join(stageParent, ".cua-"));
+  const backup = `${stageDirectory}.previous`;
+  let previousMoved = false;
+  try {
+    await chmod(temporary, 0o755);
+    for (const [name, bytes] of files) {
+      await writeFile(path.join(temporary, name), bytes, { mode: 0o755, flag: "wx" });
+      await chmod(path.join(temporary, name), 0o755);
+    }
+    await validate(temporary);
     await safeWipe(backup, { within: rootDirectory });
     try {
       await rename(stageDirectory, backup);
@@ -578,6 +675,14 @@ export async function stageLinuxCua({
     }
     throw error;
   }
+}
 
-  return { stageDirectory, source: archivePath ? "archive" : "official-release", manifest: releaseManifest() };
+export async function buildCuaDisplay(root) {
+  const display = path.join(root, "dist-native", "cua-x11.so");
+  await run("cc", [
+    "-std=gnu11", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "-Wl,-z,relro,-z,now",
+    path.join(root, "native/cua-x11/display.c"), "-o", display, "-Wl,--no-as-needed", "-l:libdl.so.2",
+  ]);
+  verifyGlibcFloor((await run("objdump", ["-T", display])).stdout);
+  verifyNeededLibraries((await run("readelf", ["-d", display])).stdout, ["libc.so.6", "libdl.so.2"]);
 }

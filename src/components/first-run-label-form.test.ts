@@ -1,6 +1,8 @@
 // The first-run cards connect an app the way Connected apps does (#758):
-// Connect opens the label form, filled in with a label, and the sign-in
-// starts only from the confirmed label. Nothing authorizes without one.
+// nothing authorizes without a label. The apps card asks for it in the label
+// form, filled in. Connect on a job signs in at once under the first free
+// label and asks only when that one is taken; those presses are driven in
+// FirstRunFluxSignin.dom.test.ts ("Connect on a job").
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
@@ -83,7 +85,7 @@ describe("first-run connect screen", () => {
   });
 });
 
-describe("the first-run cards start a sign-in only from the label form", () => {
+describe("the first-run cards never start a sign-in without a label", () => {
   for (const file of ["./FirstRunJobsCard.tsx", "./FirstRunAppsCard.tsx"]) {
     it(file, () => {
       const text = source(file);
@@ -103,13 +105,6 @@ describe("the first-run cards start a sign-in only from the label form", () => {
     expect(text).toContain("onClick={() => askLabel(row.slug)}");
     const askLabel = text.slice(text.indexOf("const askLabel"), text.indexOf("const connect ="));
     expect(askLabel).not.toMatch(/connectApp|\/authorize/);
-  });
-
-  it("the jobs card's Connect opens the form and starts nothing", () => {
-    const text = source("./FirstRunJobsCard.tsx");
-    const connect = text.slice(text.indexOf("const connect = async (need: FirstRunJobNeed)"), text.indexOf("const confirmLabel"));
-    expect(connect).toContain("setLabelling(");
-    expect(connect).not.toMatch(/connectApp|\/authorize/);
   });
 
   it("follows the copy rules", () => {

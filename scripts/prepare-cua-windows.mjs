@@ -2,7 +2,8 @@
 // Stage the Windows computer-use driver (DESIGN 1022-cua-windows D1, D2, R1, R2, R6c).
 // Owner: the Windows builder lane (build-1022-cua-windows).
 //
-// The published 0.87.0 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
+// Package builds use the pinned --modified release. For upstream archives and --previous,
+// the published 0.87.0 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
 // checksums.txt). The driver is hash-checked against its member pin. Only the previous version includes
 // cua-cursor-theme.exe. cua-driver-uia.exe, the dll, the .node and the header are never staged. The cursor helper
 // must not import a network library (import table and delay-load table). Usage:
@@ -153,6 +154,27 @@ async function main(argv) {
   const outAt = argv.indexOf("--out");
   const previous = argv.includes("--previous");
   const outDir = outAt >= 0 ? argv[outAt + 1] : path.join(ROOT, "dist-native", previous ? "cua-previous-win32-x64" : "cua-win32-x64");
+  if (argv.includes("--modified")) {
+    const { modifiedDriver } = await import("./cua-modified.mjs");
+    const bytes = await modifiedDriver({
+      name: "built.exe", offline: offlineAt >= 0,
+      archive: {
+        tag: "driver-0.87.0-ttw.7",
+        name: "cua-driver-0.87.0-ttw.7-windows-x86_64.zip", bytes: 11_105_417,
+        sha256: "54895c828cc55eebc9478647711541026944a7b3313ef3b6c85cd06d4c3c3233",
+      },
+      extract(zip) {
+        const drivers = readZip(zip).filter(entry => entry.name === "cua-driver.exe");
+        if (drivers.length !== 1) throw new Error("Expected one cua-driver.exe");
+        return drivers[0].read();
+      },
+    });
+    const out = checkedOutDir(outDir);
+    clearStaged(out);
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, "cua-driver.exe"), bytes, { flag: "wx" });
+    return;
+  }
   const record = previous ? path.join(ROOT, "scripts", "cua-driver-0.73.7-windows-provenance.json") : PROVENANCE_PATH;
   const provenance = JSON.parse(fs.readFileSync(record, "utf8"));
   let zipBytes;

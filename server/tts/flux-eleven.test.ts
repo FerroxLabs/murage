@@ -4,6 +4,7 @@
 // ElevenLabs' voices through Flux (flux-voice-speak-eleven) on the Flux key
 // alone. Every answer below is a fixture from the 1.0.7 contract
 // (FLUX-ELEVEN-CONTRACT-107): fetch is stubbed, nothing reaches the network.
+import { useOriginalVoices } from "./voice-moves.fixture.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { describeVoice, fluxElevenStatus, listVoices, recheckFluxEleven, speak, speakStreamed, useVoiceRoutes, NoVoiceConfigured } from "./index.ts";
@@ -23,6 +24,8 @@ import {
 } from "./flux-speech.ts";
 import { resetUnavailable, type VoiceEndpoint } from "../voice/voice-routes.ts";
 import type { AppConfig } from "../config.ts";
+
+useOriginalVoices();
 
 const cfg = (tts?: AppConfig["tts"]) => ({ tts }) as AppConfig;
 const FLUX: VoiceEndpoint = { via: "flux", label: "Flux Router", baseUrl: "https://flux.test/v1", key: "k1", model: "flux-voice-speak" };

@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { createContext, useContext, useLayoutEffect } from "react";
+import { type FocusEvent, createContext, useContext, useLayoutEffect, useState } from "react";
+
+// Leaving can focus the navigation or the discard question before the click reaches the frame.
+export function saveOnSettingsBlur(save: () => void) {
+  return (event: FocusEvent<HTMLInputElement>) => {
+    const frame = event.currentTarget.closest("[data-settings-frame] [data-settings-page-body]");
+    const next = event.relatedTarget;
+    if (!frame || (next instanceof Element && frame.contains(next) && !next.closest("[data-settings-ask-line]"))) save();
+  };
+}
 
 /** Run a chat action only after Settings has let go of its drafts and the chat is mounted. */
 export const SettingsChat = createContext<((operation: () => void) => void) | null>(null);
@@ -7,6 +16,23 @@ export const SettingsChat = createContext<((operation: () => void) => void) | nu
 // A mounted editor can protect local values (including credentials) without copying them into the shared text store.
 // Outside Settings, the same checks belong to the view that a switch to chat would replace.
 export const FrameDrafts = createContext(new Set<() => boolean>());
+
+// Reload and Back consult the same editors, only while the frame is open.
+let activeFrame: Set<() => boolean> | null = null;
+
+export function useFrameDrafts(framed: boolean) {
+  const [checks] = useState(() => new Set<() => boolean>());
+  useLayoutEffect(() => {
+    if (!framed) return;
+    activeFrame = checks;
+    return () => { if (activeFrame === checks) activeFrame = null; };
+  }, [framed, checks]);
+  return checks;
+}
+
+export function hasSettingsDrafts() {
+  return activeFrame !== null && (settingsDrafts.anyUnsaved() || [...activeFrame].some(check => check()));
+}
 
 export function useFrameDraft(dirty: boolean | (() => boolean)) {
   const checks = useContext(FrameDrafts);

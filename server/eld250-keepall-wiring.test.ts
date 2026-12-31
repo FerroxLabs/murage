@@ -83,7 +83,7 @@ describe("the keep-all repair gate in index.ts (ALL.eld250)", () => {
     expect(onStart).not.toBeNull();
     let stops = 0;
     // R15G (q1026-gg-server-am): onStart also records its shutdown step first (shutdownStep("graceful-started")).
-    new Function("keepAllRepair", "stopConnectorHealthMonitor", "stopConnectorRecovery", "stopConnectorChanges", "shutdownStep", onStart![1]!)({ stop: () => { stops++; } }, () => {}, () => {}, () => {}, () => {});
+    new Function("keepAllRepair", "stopConnectorHealthMonitor", "stopConnectorRecovery", "stopConnectorChanges", "shutdownStep", "engineManager", onStart![1]!)({ stop: () => { stops++; } }, () => {}, () => {}, () => {}, () => {}, { shutdown() {} });
     expect(stops).toBe(1);
     const writers = block("const dataWriterGate = createDataWriterGate(", "const gracefulShutdown");
     // R15G (q1026-gg-server-am): the memory helper now halts between the reader close and the writers' stop; the join still opens the callback.

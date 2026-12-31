@@ -10,7 +10,7 @@ const flush = async () => { for (let i = 0; i < 4; i += 1) await new Promise((re
 const build = (sendId: string, content: { text: string }) => ({ sendId, kind: "bot" as const, botId: "b1", threadId: "t1", text: content.text, at: 1, attempts: 0 });
 const dir = dirname(fileURLToPath(import.meta.url));
 const composer = readFileSync(join(dir, "..", "components", "Composer.tsx"), "utf8");
-const send = composer.slice(composer.indexOf("const send = () => {"), composer.indexOf("// native dictation"));
+const send = composer.slice(composer.indexOf("const send = ("), composer.indexOf("// native dictation"));
 
 it("a draft is cleared only by the acknowledgement of the send that owns it, and only if it still holds those words", async () => {
   const values = new Map<string, string>();

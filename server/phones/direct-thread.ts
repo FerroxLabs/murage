@@ -9,14 +9,13 @@ import { OWNER, threadHumanPrincipal } from "../human-principals.ts";
 
 export function isDirectOwnerThread(store: Store, db: DatabaseSync, botId: string, threadId: string): boolean {
   try {
-    const bot = store.bot(botId);
-    const task = bot?.tasks?.find((t) => t.threadId === threadId);
-    if (!bot || !task) return false;
+    const task = store.taskByThread(botId, threadId);
+    if (!task) return false;
     if (task.channelProjectDesk || task.sharedWork) return false;
     // A room record: the thread is a room's own thread or one of its tasks.
     if (store.groupByThread(threadId)) return false;
     // Another bot's task carrying the same thread id, or a thread one of its members shares.
-    if (store.bots.some((other) => other.id !== botId && (other.threadId === threadId || other.tasks?.some((t) => t.threadId === threadId)))) return false;
+    if (store.bots.some((other) => other.id !== botId && (other.threadId === threadId || store.taskByThread(other.id, threadId)))) return false;
     return JSON.stringify(threadHumanPrincipal(threadId, db)) === JSON.stringify(OWNER);
   } catch { return false; }
 }

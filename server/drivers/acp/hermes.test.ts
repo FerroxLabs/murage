@@ -269,7 +269,7 @@ import { parse as parseYaml } from "yaml";
 
 import { ensureDirs } from "../../config.ts";
 import { ConversationDeletions, runConversationDeletion } from "../../conversation-deletion.ts";
-import type { ProviderInstance } from "../../contracts.ts";
+import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { HERMES_FLUX_UPDATE_COPY, HermesAgentDriver, applyHermesFluxHome, applyHermesFluxMemory, fluxHermesHome, hermesFluxHeaderGate, parseHermesVersion, resetHermesUnknownVersionLog } from "./hermes.ts";
 import { FLUX_HEADER_REFUSAL, setFluxMemorySettings } from "../../flux-memory-headers.ts";
@@ -644,12 +644,76 @@ describe("hermes Flux routing — the scoped HERMES_HOME", () => {
     expect(existsSync(scopedYaml())).toBe(false);
   });
 
-  it("sends no session/set_model, so config.yaml's default is what runs", () => {
-    // hermesAcpModelId returning null is the mechanism: configureSession
-    // early-returns and hermes falls through to `model.default`.
+  it("answers on the picked tier from the overlay and sends no session/set_model", async () => {
     for (const tier of ["flux-auto", "flux-reasoning", "flux-standard", "flux-fast"]) {
-      expect(hermesAcpModelId(tier)).toBeNull();
+      const log = join(home, `${tier}.rpc`);
+      const { env } = await spawnFor(tier, { FAKE_ACP_RPC_FULL_LOG: log, FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: FAKE_ACP });
+      const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(calls.filter(call => call.method === "session/set_model")).toEqual([]);
+      expect(calls.filter(call => call.method === "session/prompt")).toHaveLength(1);
+      expect(recorder!.events.findLast(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(overlayOf(env).model.default).toBe(tier);
+      await instance?.dispose();
+      instance = undefined;
     }
+  });
+
+  const followUp = async (model: string, extra: Record<string, string>, providerRoute?: SendTurnInput["providerRoute"]) => {
+    const log = join(home, "follow-up.rpc");
+    const { env } = await spawnFor(model, {
+      FAKE_ACP_RPC_FULL_LOG: log, FAKE_ACP_MODE: "gated-result:text", FAKE_ACP_PROMPT_GATE: FAKE_ACP, ...extra,
+    }, {
+      resumeCursor: "previous", providerRoute, ownerMessageId: "latest",
+      transcript: [{ role: "user", text: "Remember blue" }, { role: "assistant", text: "Understood" }, { id: "latest", role: "user", text: "hi" }],
+    });
+    const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const prompts = calls.filter(call => call.method === "session/prompt").map(call => call.params);
+    const switches = calls.filter(call => call.method === "session/set_model").map(call => call.params.modelId);
+    return { env, prompts, switches };
+  };
+
+  const expectReplay = (prompts: unknown[], model: string) => {
+    const text = expect.stringMatching(/User: Remember blue\nAssistant: Understood\n\n\[Latest message:\]\nhi$/);
+    expect(prompts).toMatchObject([{ sessionId: "fake-acp-session", prompt: [{ text }] }]);
+    expect(recorder!.events).toContainEqual(expect.objectContaining({ type: "session.started", model, replacedWithReplay: true }));
+    expect(recorder!.events.findLast(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+  };
+
+  it("replays a connection chat when Hermes answers the missing session with an empty object", async () => {
+    const model = "team/model";
+    const { prompts, switches } = await followUp(model, {}, {
+      connectionId: "chosen", revision: "1", protocol: "openai", preset: "openai", baseUrl: "http://127.0.0.1:49999/v1", apiKey: "fixture", model,
+    });
+    expectReplay(prompts, model);
+    expect(switches).toEqual([]);
+  });
+
+  it("replays a reopened Flux chat on the newly picked tier", async () => {
+    const { env, prompts, switches } = await followUp("flux-fast", { FAKE_ACP_LOAD_MODEL: "custom:flux-auto", FAKE_ACP_SESSION_MODELS: "custom:flux-fast" });
+    expectReplay(prompts, "flux-fast");
+    expect(overlayOf(env).model.default).toBe("flux-fast");
+    expect(switches).toEqual([]);
+  });
+
+  it("resumes a matching Flux tier without duplicating history", async () => {
+    const { prompts, switches } = await followUp("flux-fast", { FAKE_ACP_SESSION_MODELS: "custom:flux-fast" });
+    expect(prompts).toMatchObject([{ sessionId: "previous", prompt: [{ text: expect.stringMatching(/\n\nhi$/) }] }]);
+    expect(prompts[0].prompt[0].text).not.toContain("Remember blue");
+    expect(switches).toEqual([]);
+  });
+
+  it("sends nothing if a fresh Flux session names another provider", async () => {
+    const { prompts, switches } = await followUp("flux-fast", { FAKE_ACP_SESSION_MODELS: "other:flux-fast" });
+    expect(prompts).toEqual([]);
+    expect(switches).toEqual([]);
+    expect(recorder!.events.findLast(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+
+  it("keeps a native Hermes chat on its own sign-in", async () => {
+    const { prompts, switches } = await followUp("openrouter:team/model", {});
+    expect(prompts).toMatchObject([{ sessionId: "previous", prompt: [{ text: expect.stringMatching(/\n\nhi$/) }] }]);
+    expect(prompts[0].prompt[0].text).not.toContain("Remember blue");
+    expect(switches).toEqual(["openrouter:team/model"]);
   });
 
   it("regenerates the scoped home per spawn, so a tier change lands", async () => {

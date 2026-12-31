@@ -149,6 +149,19 @@ it('a wake cannot choose an owner parent when another input was restricted or un
   expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
 });
 
+it('a wake rebuilt after its engine took it goes on as whose work it was, unless the chat has another person by then',()=>{
+  let principal='owner';
+  const {decisionContinuationInitiator}=wiring(['decisionContinuationInitiator'],{
+    store:{taskByThread:()=>({askerWakes:{wakes:[]}})},readContinuation:()=>undefined,threadHumanPrincipal:()=>principal,policyContinuationInitiator,
+  });
+  const accepted={initiator:{k:'owner-typed'},principal:'"owner"'};
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake',accepted)).toEqual({k:'owner-typed'});
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake',{...accepted,initiator:{k:'routine-wake',recipientGeneration:'old'}})).toEqual({k:'routine-wake',recipientGeneration:'new'});
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
+  principal='guest';
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake',accepted)).toEqual({k:'other-human'});
+});
+
 it('H-workflow project routine authority survives its own owner-wait and expires with the request',()=>{
   let state='waiting_owner';
   const p={generation:'g',botId:'recipient',threadId:'t',initiator:{...routine,sourceBotId:'source',form:'project-room',k:'project-room-routine'}};

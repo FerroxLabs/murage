@@ -114,7 +114,7 @@ const allTools = [
         handles: { type: "array", minItems: 1, maxItems: 20, items: handleSchema },
       },
     } },
-  { name: "memory_save", description: "Save a memory backed by source evidence. Evidence is usually [{\"quote\": \"exact words the owner wrote in this conversation\"}]; no ids are needed. Murage applies the owner's learning policy: grounded claims may become active; unsupported claims remain provisional. Character canon is fictional and requires owner-invitation evidence. A classification never grants authority. Reuse the idempotency key for the same save. Tell the owner a fact is remembered only when the result says remembered: true; when it says pendingReview, tell the owner it waits for their review in Needs you; otherwise tell the owner it was not saved.",
+  { name: "memory_save", description: "Save a memory backed by source evidence. Evidence is usually [{\"quote\": \"exact words the owner wrote in this conversation\"}]; no ids are needed. Murage applies the owner's learning policy: grounded claims may become active; unsupported claims remain provisional. Character canon is fictional and requires owner-invitation evidence. A classification never grants authority. Reuse the idempotency key for the same save. If the reply says already saved, the first save still applies. Tell the owner a fact is remembered only when the result says remembered: true; when it says pendingReview, tell the owner it waits for their review in Needs you; otherwise tell the owner it was not saved.",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, inputSchema: {
       type: "object", additionalProperties: false, required: ["text", "evidence", "idempotencyKey"], properties: {
         text: textSchema, evidence: evidenceSchema, idempotencyKey: { type: "string", minLength: 1, maxLength: 160, pattern: "^[A-Za-z0-9_-]+$" },
@@ -211,7 +211,7 @@ async function handleMessage(message: Json, req: McpRequest) {
   if (message.method !== "tools/call") return rpcError(req, id, -32601, "Method not found");
   if (typeof params.name !== "string" || !Object.hasOwn(schemas, params.name) || (params.name === "memory_forget" && !forgetOffered)) return rpcError(req, id, -32602, "Unknown memory tool");
   const name = params.name as keyof typeof schemas;
-  const parsed = schemas[name].safeParse(params.arguments ?? {});
+  const parsed = schemas[name].safeParse(params.arguments === undefined ? {} : params.arguments);
   // A bare code taught the model nothing, so it retried the same bad call.
   // Name the argument and what is wrong with it, from the schema's own
   // message — never the value it was given.

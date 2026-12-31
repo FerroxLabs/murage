@@ -464,7 +464,7 @@ function serverStop(name: string, deps: Record<string, unknown>) {
   const all: Record<string, unknown> = { replyState: { invalidate: () => {} }, askerWakes: { dropBot: () => {} }, dropHeldAskerWakes: () => {}, stopHeldHandoffs: () => {},
     stopBrowserSetupContinuations: () => {}, browserExtension: undefined, pendingConnectorResumes: new Map(), pendingSecretResumes: new Map(),
     // the in-memory project hand-off map a project Stop clears (index.ts projectHandoffs): this fixture holds none
-    projectHandoffs: new Map(),
+    projectHandoffs: new Map(), serviceQueue: () => ({ pendingApprovals: () => [] }),
     // a bot Stop first ends each conversation's pending automatic busy resend (gateway-busy-resend.ts); this fixture holds none
     cancelBusyResend: () => {}, ...deps };
   // a bot Stop also walks the bot's pending threads to drop their held wakes; this fixture holds none
@@ -523,7 +523,7 @@ it.each([["closed", { closeConfirmed: true }, { turns: 1, unconfirmed: 0 }], ["d
     database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
     dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
     projectHooks: { setRunState: () => f.setOpen(false) } })({ id: "g" });
-  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk");
+  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk", undefined, undefined);
   expect(stopped).toMatchObject(counted);
 });
 it("Stop all counts a lead turn as not confirmed when there is no engine to ask", async () => {

@@ -134,6 +134,9 @@ describe("browser MCP proxy", () => {
 
   it("advertises the browser tool surface", async () => {
     const list = await rpc("tools/list");
+    for (const { name, inputSchema } of list.result.tools) {
+      for (const key of ["oneOf", "allOf", "anyOf", "not"]) expect(inputSchema, name).not.toHaveProperty(key);
+    }
     expect(list.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
       "browser_navigate",
       "browser_snapshot",
@@ -207,6 +210,14 @@ describe("browser MCP proxy", () => {
     expect(hits).toEqual([]);
     const missing = await callTool("browser_click", {});
     expect(missing.result.isError).toBe(true);
+  });
+
+  it("does not capture a snapshot for null arguments", async () => {
+    hits.length = 0;
+    const reply = await callTool("browser_snapshot", null);
+    expect(hits).toEqual([]);
+    expect(reply.result.isError).toBe(true);
+    expect(text(reply)).toMatch(/object/i);
   });
 
   it("forwards the parity actions and relays the surface's notes", async () => {

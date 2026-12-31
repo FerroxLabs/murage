@@ -168,9 +168,17 @@ test("Appearance is open at the top of Name, face and instructions, and an image
 
 function botSettings(page: Page, windowed: boolean, name: string) {
   const surface = windowed ? page.getByRole("dialog", { name: `Bot settings: ${name}`, exact: true })
-    : page.getByRole("dialog", { name: `${name}'s settings`, exact: true }).filter({ has: page.getByRole("tab", { name, exact: true, selected: true }) });
+    : page.getByRole("region", { name: `${name}'s settings`, exact: true }).filter({ has: page.locator(`[role="tab"][aria-selected="true"][aria-label="${name}"]`) });
   const close = windowed ? surface.getByRole("button", { name: "Close bot settings", exact: true }) : surface.locator("[data-settings-back]");
-  const search = surface.locator("[data-bot-settings-pane]").getByRole("searchbox", { name: "Search settings" });
+  const search = async (value: string) => {
+    const field = surface.getByRole("searchbox", { name: windowed ? "Search settings" : `Search ${name}'s settings`, exact: true });
+    if (!windowed) {
+      await expect(surface).toBeVisible();
+      await page.keyboard.press("Control+f");
+      await expect(field).toBeFocused();
+    }
+    await field.fill(value);
+  };
   return { surface, close, search };
 }
 
@@ -202,12 +210,14 @@ for (const windowed of [false, true]) for (const skin of ["light", "dark"]) for 
   await expect(surface.getByText("The imported role is not active. Use the role control below to assign a role explicitly.", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath(`settings-overview-${width}-${skin}.png`), fullPage: true });
   // Every desktop panel must be reachable, including gated Email and desktop-only What shapes, Learning and Teams.
-  const nav = surface.getByRole("navigation", { name: "Bot settings sections" });
+  const nav = surface.getByRole("navigation", { name: windowed ? "Bot settings sections" : "Settings proof bot's settings", exact: true });
   const select = nav.getByRole("combobox", { name: "Section", exact: true });
   const panels = surface.locator("section[data-settings-section]");
   const required = await panels.evaluateAll(nodes => [...new Set(nodes.map(node => node.getAttribute("data-settings-section")))]);
   const reached = [];
-  for (const control of await (width < 640 ? select.locator("option") : nav.getByRole("button")).all()) {
+  const controls = width < 640 ? select.locator("option") : nav.getByRole("button");
+  await expect(controls).toHaveCount(15);
+  for (const control of await controls.all()) {
     if (width < 640) await select.selectOption(await control.getAttribute("value"));
     else await control.click();
     const active = panels.filter({ visible: true }).first();
@@ -232,26 +242,26 @@ for (const windowed of [false, true]) for (const skin of ["light", "dark"]) for 
     await expect(surface.getByRole("status")).toHaveText("Wait for the current operation to finish before closing.");
     finishUpload!(); await expect(surface.getByRole("button", { name: "Upload image", exact: true })).toBeEnabled();
   }
-  await search.fill("working folder"); await expect(surface.getByRole("heading", { name: reach, exact: true })).toBeVisible();
+  await search("working folder"); await expect(surface.getByRole("heading", { name: reach, exact: true })).toBeVisible();
   const folder = surface.getByRole("textbox", { name: "Working folder path", exact: true }); const original = await folder.inputValue();
   await folder.fill("/fixture-unsaved-folder");
-  await search.fill("personality"); await expect(surface.getByRole("textbox", { name: /^Personality/ })).toBeVisible();
-  await search.fill("folder"); await expect(folder).toHaveValue("/fixture-unsaved-folder");
-  await search.fill("model"); await surface.locator('[data-settings-section="model"] button[aria-haspopup="dialog"]').click();
+  await search("personality"); await expect(surface.getByRole("textbox", { name: /^Personality/ })).toBeVisible();
+  await search("folder"); await expect(folder).toHaveValue("/fixture-unsaved-folder");
+  await search("model"); await surface.locator('[data-settings-section="model"] button[aria-haspopup="dialog"]').click();
   // The accounts and keys are one press further in the picker, under "Add another".
   await surface.locator("[data-add-account]").click();
   page.once("dialog", confirm => confirm.dismiss()); await surface.getByRole("button", { name: "Manage models and providers", exact: true }).click();
   await expect(surface).toBeVisible();
   await surface.locator('[data-settings-section="model"] button[aria-haspopup="dialog"]').click();
-  await search.fill("folder"); await expect(folder).toHaveValue("/fixture-unsaved-folder");
+  await search("folder"); await expect(folder).toHaveValue("/fixture-unsaved-folder");
   await folder.focus(); page.once("dialog", confirm => confirm.dismiss()); await page.keyboard.press("Escape"); await expect(surface).toBeVisible();
   await expect(folder).toHaveValue("/fixture-unsaved-folder"); await folder.fill(original);
-  await search.fill("notebook"); await surface.getByRole("button", { name: /^Legacy notebook/ }).click();
+  await search("notebook"); await surface.getByRole("button", { name: /^Legacy notebook/ }).click();
   const notebook = surface.getByRole("textbox", { name: "Legacy bot notebook", exact: true }); await expect(notebook).toBeVisible();
   const note = `Draft retained ${width} ${skin} ${windowed ? "window" : "page"}`; await notebook.fill(note);
-  await search.fill("permissions");
+  await search("permissions");
   await expect(surface.getByRole("radio", { name: "Auto", exact: true })).not.toBeChecked();
-  await search.fill("notebook"); await expect(notebook).toHaveValue(note);
+  await search("notebook"); await expect(notebook).toHaveValue(note);
   let release: (() => void) | undefined;
   await page.route(`**/api/bots/${botId}/memory`, async route => {
     if (route.request().method() !== "PUT") return route.continue();
@@ -260,7 +270,7 @@ for (const windowed of [false, true]) for (const skin of ["light", "dark"]) for 
   await surface.getByRole("button", { name: "Save", exact: true }).click(); await expect.poll(() => Boolean(release)).toBe(true);
   await close.click(); await expect(surface.getByRole("status")).toHaveText("Wait for the current operation to finish before closing.");
   release!(); await expect(surface.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-  await search.fill("never-matching-section"); await expect(surface.getByText("No matching settings sections.", { exact: true })).toBeVisible();
+  await search("never-matching-section"); await expect(surface.getByText("No matching settings sections.", { exact: true })).toBeVisible();
   await surface.getByRole("button", { name: "Clear search", exact: true }).click();
   await openSettingsSection(page, identity);
   await expect(surface.getByRole("textbox", { name: /^Instructions/ })).toHaveValue("Use supplied evidence.");
@@ -322,14 +332,13 @@ for (const windowed of [false, true]) for (const width of [390, 1440]) test(`ano
   await openBotProfile(page, "Settings proof bot");
   const { surface, search } = botSettings(page, windowed, "Settings proof bot");
   await expect(surface).toBeVisible();
-  await search.fill("working folder");
+  await search("working folder");
   const folder = surface.getByRole("textbox", { name: "Working folder path", exact: true });
   await folder.fill("/tmp/unsaved-proof");
   const goToLevel = async () => {
     if (!windowed) {
       await surface.getByRole("tab", { name: "Settings proof bot", selected: true }).click();
-      const chooser = page.getByRole("dialog", { name: "Choose a bot" });
-      await chooser.getByRole("button", { name: /^Level proof bot/ }).click();
+      await surface.getByRole("menuitem", { name: "Level proof bot", exact: true }).click();
     } else {
       const nav = surface.getByRole("navigation", { name: "Settings sections", exact: true });
       if (width < 768) {
@@ -358,7 +367,8 @@ for (const windowed of [false, true]) for (const width of [390, 1440]) test(`ano
   expect(prompts).toEqual([question, question]);
   const other = botSettings(page, windowed, "Level proof bot").surface;
   await expect(other).toBeVisible();
-  await expect(other.locator(`[data-bot-settings-pane="${levelBotId}"]`)).toBeVisible();
+  await expect(windowed ? other.locator(`[data-bot-settings-pane="${levelBotId}"]`) : other.and(page.locator(`[data-bot-settings-pane="${levelBotId}"]`))).toBeVisible();
+  if (!windowed) await expect(other.getByRole("tab", { selected: true })).toHaveAccessibleName("Level proof bot");
   if (windowed) await expect(other.locator('[data-settings-bot][aria-current="page"]')).toHaveText("Level proof bot");
 });
 
@@ -489,7 +499,8 @@ for (const [width, text] of [[320, 100], [390, 100], [1440, 100], [320, 200]] as
   await page.goto(origin);
   await openBotProfile(page, "Settings proof bot");
   const { surface, search } = botSettings(page, false, "Settings proof bot");
-  await search.fill("model");
+  await search("model");
+  await surface.getByRole("heading", { name: "Model", level: 1 }).focus();
   const card = surface.locator("#bot-setting-model"), button = card.locator('button[aria-haspopup="dialog"]');
   await expect(button).toBeVisible();
   // The owner's larger text: every rem in the page grows with it.
@@ -499,8 +510,8 @@ for (const [width, text] of [[320, 100], [390, 100], [1440, 100], [320, 200]] as
   await expect.soft(button).toBeInViewport({ ratio: 1 });
   if (width < 640) {
     const header = surface.locator("header");
-    const selector = (await surface.getByRole("combobox", { name: "Settings page" }).boundingBox())!;
-    const find = (await header.getByRole("button", { name: "Search settings" }).boundingBox())!;
+    const selector = (await surface.getByRole("combobox", { name: "Section", exact: true }).boundingBox())!;
+    const find = (await header.getByRole("button", { name: "Search Settings proof bot's settings" }).boundingBox())!;
     expect.soft(selector.y - find.y - find.height, "space between the page selector and Search").toBeGreaterThanOrEqual(8);
   }
   const tabs = surface.getByRole("tablist");

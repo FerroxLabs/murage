@@ -66,6 +66,7 @@
   "ux.face-g5.skill.review": "Review what the bot learned",
   "ux.face-g5.skill.clean": "Remove anything private or irrelevant, then name the skill.",
   "ux.face-g5.skill.discard": "Discard recording",
+  "ux.face-g5.skill.discardFailed": "Recording may still be running. Try “Discard recording” again.",
   "ux.face-g5.skill.image": "Recorded screen at step {n}",
   "ux.face-g5.skill.remove": "Remove step {n}",
   "ux.face-g5.skill.empty": "No action steps remain. The narration can still become the skill.",

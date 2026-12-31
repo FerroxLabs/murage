@@ -158,10 +158,10 @@ it("the real mount relay at Quit: the mount server's stdin is ended and its tree
       pid: ROOT, exitCode: null, signalCode: null, connected: Boolean(env.MURAGE_RELEASE_INSTANCE),
       send: vi.fn((_message: unknown, callback: (error: Error | null) => void) => { callback(null); return true; }),
     }) as unknown as ChildProcess;
+    // Bind the relay on the host first. Only the descendant tracker needs the macOS ps fixture.
+    Object.defineProperty(process, "platform", { value: "darwin" });
     children.push(child); return child;
   });
-  // the relay builds its own ChatMcpDescendants for the running platform: off Linux its snapshot is the `ps` listing
-  Object.defineProperty(process, "platform", { value: "darwin" });
   const relay = await CliMountRelay.create(turn, { one: { command: "fixture-mcp", args: [], env: {} } }, { one: { MURAGE_COMMS_TOKEN: "turn-secret" } }, cred, spawn);
   cleanups.push(() => relay.finish());
   const cli = Object.assign(new EventEmitter(), { stdin: new PassThrough(), pid: undefined, exitCode: null, signalCode: null }) as unknown as ChildProcess;

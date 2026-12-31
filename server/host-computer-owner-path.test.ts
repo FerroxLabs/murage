@@ -15,6 +15,7 @@ import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 import { hostRefusalText } from "./drivers/host-computer-proxy.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
+import { viewOf } from "./testing/screen-view.ts";
 
 // The rows run on the CI host's own platform, linux (design R10c): there "This computer" mounts the fixture and Auto
 // never reaches the host, so after the PATCH only the missing selection term could let a click through. On darwin
@@ -28,8 +29,15 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 const log = process.env.FIXTURE_HOST_LOG;
 const gate = process.env.FIXTURE_HOLD_GATE;
 const rl = createInterface({ input: process.stdin });
+let held;
 for await (const line of rl) {
   const rpc = JSON.parse(line);
+  if (held && rpc.method === 'notifications/cancelled' && rpc.params.requestId === held) {
+    const start = performance.now();
+    process.stdin.once('end', () => writeFileSync(gate + '.elapsed', String(performance.now() - start)));
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: held, result: { content: [{ type: 'text', text: 'stopped' }] } }) + String.fromCharCode(10));
+    continue;
+  }
   if (rpc.id === undefined) continue;
   let result;
   if (rpc.method === 'initialize') appendFileSync(log + '.sessions', '1' + String.fromCharCode(10));
@@ -40,7 +48,17 @@ for await (const line of rl) {
   ] };
   else if (rpc.method === 'tools/call') {
     appendFileSync(log, rpc.params.name + String.fromCharCode(10));
+    if (rpc.params.name === 'press_key') {
+      held = rpc.id;
+      writeFileSync(gate + '.pressed', '1');
+      continue;
+    }
     if (rpc.params.name === 'check_permissions') process.exit(3);
+    if (rpc.params.name === 'get_window_state') {
+      const look = { content: [{ type: 'image', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', mimeType: 'image/png' }] };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: look }) + String.fromCharCode(10));
+      continue;
+    }
     if (rpc.params.name === 'get_session') { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, error: { code: -32603, message: 'fixture tool failed' } }) + String.fromCharCode(10)); continue; }
     if (rpc.params.name === 'health_report') {
       writeFileSync(gate + '.started', '1');
@@ -116,11 +134,11 @@ const hostSessions = () => {
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0;
 };
 const dump = () => { try { return withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))); } catch { return null; } };
-const hostRpc = async (token: string, tool: string) => {
+const hostRpc = async (token: string, tool: string, signal?: AbortSignal, args: Record<string, unknown> = {}) => {
   const response = await fetch(`${fixture.info.url}/api/internal/host-computer`, {
-    method: "POST",
+    method: "POST", signal,
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ method: "tools/call", params: { name: tool, arguments: {} } }),
+    body: JSON.stringify({ method: "tools/call", params: { name: tool, arguments: args } }),
   });
   return { status: response.status, body: await response.json() as any };
 };
@@ -188,6 +206,29 @@ it.runIf(LOCAL_MOUNTS)("W-C5 (d) the mount is not sealed: back on This computer,
     expect(again.status).toBe(200);
     expect(hostCalls().length).toBe(before + 1);
   } finally {
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second }).catch(() => undefined);
+  }
+}, 90_000);
+
+it.runIf(LOCAL_MOUNTS)("driver release after Stop keeps the MCP pipe open when the turn disconnects", async () => {
+  const gate = join(fixture.info.dataDir, "hold-gate");
+  const { bot, second, token } = await secondThreadOnScreen("held-key");
+  const disconnected = new AbortController();
+  const lists = join(fixture.info.dataDir, "lists.json");
+  writeFileSync(lists, JSON.stringify({ list_windows: { structuredContent: { windows: [{ pid: 4242, window_id: 1, app_name: "Editor" }] } } }));
+  try {
+    const target = { pid: 4242, window_id: 1 };
+    await hostRpc(token, "bring_to_front", undefined, target);
+    const screen_view = viewOf((await hostRpc(token, "get_window_state", undefined, target)).body);
+    const call = hostRpc(token, "press_key", disconnected.signal, { ...target, screen_view, key: "a" }).catch(() => undefined);
+    await expect.poll(() => existsSync(gate + ".pressed")).toBe(true);
+    disconnected.abort();
+    await call;
+    await expect.poll(() => existsSync(gate + ".elapsed")).toBe(true);
+    expect(Number(readFileSync(gate + ".elapsed", "utf8"))).toBeGreaterThanOrEqual(149);
+  } finally {
+    rmSync(lists, { force: true });
+    disconnected.abort();
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second }).catch(() => undefined);
   }
 }, 90_000);

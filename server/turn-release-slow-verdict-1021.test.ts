@@ -52,6 +52,22 @@ it.each(["verdict", "acknowledgement"])("C14-1 a %s answered after 6 s delivers 
   expect(release.sealed).toBe(false); expect(p.seal).not.toHaveBeenCalled(); expect(p.terminal).not.toHaveBeenCalled(); expect(p.close).not.toHaveBeenCalled();
 });
 
+it("an answer whose request was cancelled while it waited behind another is dropped; the next one is still let out in order", async () => {
+  const p = ports(), sent: string[] = [];
+  let open!: () => void;
+  const first = new Promise<void>(resolve => { open = resolve; });
+  const release = createProxyTurnRelease("proxy", { ...p,
+    verdict: async request => { if (request.sequence === 1) await first; return { instanceId: "proxy", sequence: request.sequence, frame: request.frame, permit: "a".repeat(43) }; },
+    envelope: async envelope => { sent.push(`${envelope.sequence}:${JSON.parse(envelope.frame).id}`); } });
+  const frame = (id: number) => ({ ...reply, frame: `{"jsonrpc":"2.0","id":${id},"result":{}}` });
+  const cancel = new AbortController();
+  const all = [release.release(1, frame(1)), release.release(2, frame(2), cancel.signal), release.release(3, frame(3))];
+  cancel.abort(); open();
+  await Promise.all(all);
+  expect(sent).toEqual(["1:1", "2:3"]);
+  expect(release.sealed).toBe(false);
+});
+
 it.each(["verdict", "acknowledgement"])("C14-2 a %s that never arrives seals at the wait, not before, and names verdict-timeout", async stage => {
   vi.useFakeTimers();
   const p = ports(), never = () => new Promise<never>(() => {});
@@ -84,6 +100,21 @@ const ingressWithCall = () => {
   ingress.request(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} }), () => {});
   return { f, ingress };
 };
+it("a cancellation during the verdict consumes the permit without releasing the answer", async () => {
+  const { ingress } = ingressWithCall(), write = vi.fn(), cancel = new AbortController();
+  const release = createProxyTurnRelease("proxy", { ...ports(),
+    verdict: async frame => {
+      const permit = ingress.issue(frame);
+      ingress.request(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } }), () => cancel.abort());
+      return permit;
+    },
+    envelope: async permit => ingress.deliver(permit, write),
+  });
+  await release.release(1, reply, cancel.signal);
+  expect(write).not.toHaveBeenCalled();
+  expect(ingress.sealed).toBe(false);
+});
+
 it("C14-4 the server keeps a permit whose envelope comes back after 6 s, and delivers it once", async () => {
   vi.useFakeTimers();
   const { f, ingress } = ingressWithCall(), write = vi.fn();

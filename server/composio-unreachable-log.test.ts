@@ -171,3 +171,43 @@ describe("connected apps unreachable log", () => {
     for (const line of lines()) expect(line).not.toMatch(/should-never-be-logged|bbbb|127\.0\.0\.1/);
   });
 });
+
+it("replays only confirmed unsent calls once on same-owner replacement", async () => {
+  const { setBrokerEventSink } = await import("./composio.ts");
+  const url = `${base}/composio`;
+  const send = (token: string, owner: string) => applyManagedBrokerMessage({
+    type: "murage:managed-composio", access: null, fluxBrokerUrl: url, fluxAccess: { url, token }, fluxOwner: owner,
+  });
+  const owner = "a".repeat(16);
+  health = { status: 200, body: { ready: true, secret: "" } };
+  for (const scenario of ["ambiguous", "changed", "success", "rejected", "startup", "reported", "unknown", "malformed", "expired"]) {
+    resetManagedBrokerState();
+    if (scenario === "startup") {
+      vi.stubEnv("MURAGE_FLUX_COMPOSIO_BROKER_URL", url);
+      vi.stubEnv("MURAGE_FLUX_COMPOSIO_BROKER_TOKEN", FLUX_TOKEN);
+      vi.stubEnv("MURAGE_FLUX_COMPOSIO_OWNER", owner);
+    } else send(FLUX_TOKEN, owner);
+    await primeBrokerReadiness();
+    // Flux rejects an expired token in its identity check, before adding a dispatch flag.
+    const expiry = { error: "This connected-apps token is no longer valid", code: "broker_token_revoked" };
+    dark = { status: 401, body: scenario === "expired" ? expiry
+      : scenario === "reported" ? { ...expiry, dispatched: true }
+      : scenario === "malformed" ? { ...expiry, dispatched: null }
+      : scenario === "unknown" ? { error: "expired", code: "broker_token_expired" }
+      : { code: "token_revoked", dispatched: scenario === "ambiguous" } };
+    let replacements = 0, attempts = 0;
+    setBrokerEventSink(event => {
+      if (event.type !== "murage:flux-composio-token-rejected") return;
+      replacements++;
+      if (scenario !== "rejected") dark = { status: 200, body: { id: 4, result: "done" } };
+      setImmediate(() => send(String(replacements).repeat(64), scenario === "changed" ? "f".repeat(16) : owner));
+    });
+    try {
+      const reply = await relayMcp(cfg(), { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "X", arguments: {} } }, undefined, () => { attempts++; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect([scenario, attempts, JSON.parse(new TextDecoder().decode(reply.bytes)).result === "done"]).toEqual([
+        scenario, ["success", "rejected", "startup", "expired"].includes(scenario) ? 2 : 1, ["success", "startup", "expired"].includes(scenario),
+      ]);
+    } finally { setBrokerEventSink(null); vi.unstubAllEnvs(); }
+  }
+});

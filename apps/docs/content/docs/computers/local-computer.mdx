@@ -14,6 +14,10 @@ The packaged app can request Accessibility and Screen Recording permission. Afte
 
 Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press **Enable local control (Beta)** and let the Cua Driver checks finish. At Ask first, every click, key press and other change asks you first, but looking at your screen doesn't; Full access, Auto and No limits act without asking. Full access and Auto may still ask before destructive or sensitive actions. At No limits, Murage normally asks only before a wipe it recognizes, but it can miss some. On Wayland, local control stays off until its input protection is validated: sign out, choose **Ubuntu on Xorg** at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both.
 
+## Browser windows
+
+While a bot can use its browser tools, it uses those first. If Murage leaves browser windows out of the screen list, it tells the bot how many it left out and why. That notice keeps window titles and addresses private. The bot can use the browser available to it or ask you for help.
+
 ## Safety model
 
 - On macOS, a bot left on **Auto** can use this computer once local control is installed, but it asks you once before it first acts on your screen, unless it is at No limits. Choose **Allow for this bot** and Murage remembers it for that bot. Choose **Don't allow** and Auto keeps that bot off your screen. To change your answer, open the bot's Computer panel and choose **Ask again**.

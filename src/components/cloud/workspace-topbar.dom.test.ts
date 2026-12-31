@@ -125,7 +125,7 @@ describe("W-LINK: a murage:// link by itself is not Cloud (anyone can open one)"
   });
 });
 
-describe("W-PLAN: the strip does not wait for a Cloud plan (G2): a buyer without one gets Get Murage Cloud", () => {
+describe("W-PLAN: the strip does not wait for a Cloud plan (G2): a buyer without one gets Join the waiting list", () => {
   // list-homes is still asked when signed in, but only for the DOOR410 update line; the strip never waits on its answer.
   it("signed in or not, plan or none: the strip shows; list-homes is asked only when signed in (DOOR410), never for the strip", async () => {
     const rows = [];
@@ -229,7 +229,7 @@ describe("W-VIEW: the Connect card lives only inside the Cloud home view, never 
 });
 
 describe("W-COPY: one plain line and the two ways in (G2), no repeated words", () => {
-  it("the Cloud home view says it once: Your Cloud home is not connected yet. + Connect my Cloud + Get Murage Cloud", async () => {
+  it("the Cloud home view says it once: Your Cloud home is not connected yet. + Connect my Cloud + Join the waiting list", async () => {
     const w = bridgeFor({ statuses: [PENDING, IDLE], owned: ["home-a"] });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
@@ -238,7 +238,7 @@ describe("W-COPY: one plain line and the two ways in (G2), no repeated words", (
     // The whole window, not one container: the words a person reads, and every button but the switch's own two.
     const view = text();
     const labels = [...document.querySelectorAll("button")].filter((b) => !b.closest('[role="group"]')).map((b) => b.textContent);
-    expect([count(view, "Your Cloud home is not connected yet."), labels, count(view, "Connect to your Cloud home")]).toEqual([1, ["Connect my Cloud", "Get Murage Cloud"], 0]);
+    expect([count(view, "Your Cloud home is not connected yet."), labels, count(view, "Connect to your Cloud home")]).toEqual([1, ["Connect my Cloud", "Join the waiting list"], 0]);
   });
 
   it("all 8 locales carry both strings, and no locale repeats the line as its button", () => {

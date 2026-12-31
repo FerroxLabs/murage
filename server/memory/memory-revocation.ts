@@ -24,6 +24,7 @@
 // 'system'/'memory-revocation') carries only the phase and a scalar cursor, so it stays under 1 KB and resumes after a restart
 // or any error; only completion removes it. When no job row waits, the runner fills the two late lookup tables instead.
 import { syncThreadSummary, bumpChatsGen } from "../thread-summary.ts";
+import { maskSpans, messageSpans, wholeAt } from "./forget-match.ts";
 import { holdForgottenSources } from "../turn-source-holds.ts";
 import { accountedPrepare, accountedDatabase, chargeReleaseStatement, chargeReleaseWork } from "./release-budget.ts";
 import { randomUUID } from "node:crypto";
@@ -477,7 +478,19 @@ export function scrubForgottenSpans(db: DatabaseSync, spans: ReadonlyArray<{ sou
     const spaces = " ".repeat(Buffer.byteLength(words)), forms = [words, JSON.stringify(words).slice(1, -1)];
     for (const holder of holders.get(String(span.source_id)) ?? []) {
       let text = holder.text;
-      for (const form of forms) text = text.split(form).join(spaces);
+      for (const form of new Set(forms)) {
+        // Match only the cited bytes. The escaped view changes the boundary, never the evidence.
+        const spans = messageSpans(text, view => {
+          const hits: [number, number][] = [];
+          for (let at = view.indexOf(form); at >= 0; at = view.indexOf(form, at + form.length)) {
+            if (!wholeAt(view, at, form)) continue;
+            const start = Buffer.byteLength(view.slice(0, at));
+            hits.push([start, start + Buffer.byteLength(form)]);
+          }
+          return hits;
+        });
+        if (spans.length) text = maskSpans(text, spans, spaces);
+      }
       for (const tail of tails) text = text.replace(tail, found => `${" ".repeat(found.length - 1)}"`);
       if (text === holder.text) continue;
       holder.text = text;

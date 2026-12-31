@@ -125,3 +125,13 @@ describe("409 key_bound_to_other_principal", () => {
     expect(fluxKeyOff(db, fp)).toBe(true);
   });
 });
+
+it("a capture retry belongs to the connection that started the turn", async () => {
+  let key = KEY;
+  const { sent, turn } = rig([{ status: 503 }, { status: 202 }], {
+    key: () => key,
+    sleep: async () => { key = OTHER_KEY; },
+  });
+  await turn();
+  expect(sent).toHaveLength(1);
+});

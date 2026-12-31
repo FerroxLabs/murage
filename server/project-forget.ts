@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { forgetRows, hasForgetRows } from "./memory/forgotten-phrases.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
-import { holdsForgottenPhrase } from "./memory/forgotten-phrases.ts";
+import { maskForgottenPhrases } from "./memory/forgotten-phrases.ts";
 
 const tableExists = (db: DatabaseSync, name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 
@@ -59,7 +59,7 @@ export function initializeProjectForgetClock(db: DatabaseSync): void {
   if (!db.prepare("SELECT 1 FROM project_forget_clock WHERE id=1").get()
     && hasForgetRows(db, "forgotten_phrases")) {
     const bots = db.prepare(`SELECT DISTINCT bot_id FROM ${forgetRows(db, "forgotten_phrases")}`).all();
-    noteProjectForget(db, text => bots.some(bot => holdsForgottenPhrase(db, String(bot.bot_id), text)));
+    noteProjectForget(db, text => bots.some(bot => maskForgottenPhrases(db, String(bot.bot_id), text) !== text));
   }
 }
 

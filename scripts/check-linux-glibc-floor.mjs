@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { compareVersions, GLIBC_FLOOR, maxGlibcVersion } from "./linux-floor.mjs";
-import { LINUX_CUA_RELEASE } from "./cua-linux-release.mjs";
+import { LINUX_CUA_RELEASE, X11_FILES } from "./cua-linux-release.mjs";
 
 // Linux cua-driver-rs 0.84.1 (LINUX_CUA_RELEASE.version) prebuilt: the owner
 // approved this ceiling on 2026-10-26 (0.55.0); 0.69.2 re-measured at GLIBC_2.30 on 2026-11-30, 0.73.3 on 2026-12-07, 0.73.7 on 2026-12-09,
@@ -15,6 +15,9 @@ import { LINUX_CUA_RELEASE } from "./cua-linux-release.mjs";
 // the same ceiling. Only these exact paths and hashes qualify.
 const CUA_REASON = `pinned Linux cua-driver-rs ${LINUX_CUA_RELEASE.version} prebuilt; ceiling approved by owner on 2026-10-26`;
 export const REVIEWED_CEILINGS = Object.freeze({
+  ...Object.fromEntries(Object.entries(X11_FILES).map(([name, sha256]) => [
+    "resources/cua-x11-x64/" + name, Object.freeze({ sha256, ceiling: "2.30", reason: "pinned X11 driver and fallback, same approved ceiling" }),
+  ])),
   "resources/cua-linux-x64/cua-driver": Object.freeze({ sha256: LINUX_CUA_RELEASE.driverSha256, ceiling: "2.30", reason: CUA_REASON }),
   "resources/cua-linux-x64/cua-cursor-theme": Object.freeze({ sha256: LINUX_CUA_RELEASE.cursorThemeSha256, ceiling: "2.30", reason: CUA_REASON }),
 });

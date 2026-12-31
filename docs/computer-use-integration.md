@@ -23,8 +23,10 @@ Electron main process
 - **Plugins = MCP servers over stdio.** The Plugins panel toggles which MCP
   servers get injected into each bot's `--mcp-config`. Same pattern as Claude
   Desktop / Cherry Studio / LibreChat.
-- **Local desktop use = `cua-driver`**. Mac and Windows bundle 0.87.0 and the previous 0.73.7 driver.
-  If startup fails, Murage tries the previous driver after cleanup without asking again.
+- **Local desktop use = `cua-driver`**. Mac, Windows and Linux X11 bundle 0.87.0 and the previous 0.73.7 driver.
+  On Mac and Windows, Murage tries the previous driver after startup failure and cleanup.
+  On Linux X11, startup failure shows an error. A running driver switches to the
+  previous version when an action requires it.
   Murage checks older calls against their original argument lists before translating them.
   For example, pass Shift+Enter as `keys: ["shift", "enter"]` to `hotkey`. A separate
   `modifiers` field or a single key results in an error without pressing anything.
@@ -41,11 +43,23 @@ Electron main process
   switch so that turn can keep working. Try again when the other turn finishes.
   The Windows Local control card shows the running driver version.
   A restarted driver needs a fresh window read. There is no startup download.
-  Linux and the managed images retain their existing versions to keep their tools and files.
-  On Linux, Ubuntu x64 packages the certified 0.84.1 ELF plus its cursor-theme
-  sidecar outside ASAR. Both remain paired with the application release. This
-  applies to the Ubuntu 24.04 GNOME/Xorg beta and guarded GNOME/Wayland beta;
-  remote/cloud boxes and the isolated Local VM remain separate providers.
+  For computer tools, Murage interprets plain decimal and `true` or `false` text
+  according to each tool's numeric and boolean fields. Text fields such as the
+  content of `type_text` stay text. If a window ID and process ID do not match an
+  open window, call `list_windows` again.
+  A screen action that takes an element token can use one from the latest look in
+  the same turn and driver connection. If a token sent on its own is out of date,
+  use `get_window_state` to look at the window again before acting. Murage checks
+  the window and its permissions for every action and checks the title on the
+  first input after a look. Typing can change a document title while another token
+  from that look still works.
+  The first input after taking or regaining control needs a fresh look
+  with `screen_view`. Fuigo can find its mounted screen tools with one `search_tool`
+  call using query `computer` and limit `40`, then reuse the returned inputs.
+  Windows and Linux X11 use the Murage-modified drag implementation. The Windows build
+  signs its driver with the app publisher and pins the signed bytes in the application manifest.
+  The Linux 0.84.1 compatibility bundle and the managed images remain unchanged.
+  Wayland local control remains unavailable.
   NOT Swift — the Swift file everyone remembers
   (`examples/embedded-host-macos/ExampleAgentHarness.swift`) is a 165-line
   reference host showing the embedding pattern, not the driver.
@@ -56,6 +70,12 @@ Electron main process
 
 ## Local desktop use: CUA only — Electron owns the driver lifecycle
 
+Stop answers the owner immediately. On macOS, Windows and Linux, the host
+broker keeps a cancelled action's connection and exclusive input claim for
+150 ms after the driver answers so it can release keys and mouse buttons.
+Quit and updates drain the same work. A driver restart waits for any time
+left in that interval.
+
 **Decision (Milind, 2026-08-12): CUA is the ONLY local desktop-control provider.
 No cliclick, no robotjs/nut.js, no Python computer-server, no fallbacks.**
 All local desktop-control and input actions go through the validated
@@ -63,6 +83,18 @@ All local desktop-control and input actions go through the validated
 user-initiated XDG portal capture path and is not a control provider. This rule
 does not replace remote/cloud boxes or the isolated Local VM provider. Local
 alternatives evaluated and rejected:
+
+On local X11, Stop returns immediately. A private display connection
+pairs background button and key events from the supervised driver.
+On cancellation or driver exit Murage sends any missing release to the
+original window. It never uses the physical keyboard or pointer state
+for this cleanup. Foreground and Wayland input stay with the driver.
+
+The Linux build compiles a small display adapter for the driver only.
+It keeps the original display environment for apps the driver launches.
+The private connection uses regular X11 image transfers instead of shared
+memory. Remote displays and installations without the adapter retain the
+driver's normal behavior.
 
 The Ubuntu GNOME beta uses the same official CUA provider with the Phase 5
 supply-chain contract tracked in [#113](https://github.com/milind-soni/Murage/issues/113): pinned archive
@@ -77,6 +109,32 @@ GNOME/Wayland additionally requires WinRects v8 plus the exact Cua health-report
 | cua `computer-server` (Python/FastAPI) | ✗ 200MB+ frozen Python, second TCC prompt under wrong identity |
 | axstream / cliclick / robotjs-class | ✗ rejected — CUA-only policy |
 | **cua-driver binary, embedded mode** | ✓ THE provider: one contract, 20+ tools, its own stdio MCP proxy + socket daemon + TS SDK (`@trycua/cua-driver`), agent-cursor overlay, permission tooling |
+
+### Sharing the local screen
+
+Murage takes the shared screen lock when a bot first sends input or changes an app or window.
+Lists and read-only views leave the screen free. Other Murage bots wait their turn.
+On every handoff, even without a wait, Murage discards input chosen before the bot took
+control. Select the window with `bring_to_front`, then call `get_window_state`. In a new
+model reply, copy the returned `screen_view` into the first input, even when opening a URL
+with `launch_app`. Window and keyboard actions must target the window you just read.
+If the app has several windows, include `window_id` with the key press. Both the text and
+`structuredContent.screen_view` carry the same value. Murage rejects stale input before
+its per-action approval card and removes the field before sending input to the driver.
+When a refused input names a window, Murage reads it under the lock if the look needs no approval.
+The reply says what happened and includes the current window and a new `screen_view`.
+Check that the action still fits before repeating it in a new reply. Murage never replays it.
+If there is no view, call `get_window_state` before acting.
+Later actions on that lease work as usual. After Continue, read the window you want to use.
+Then every first input needs that `screen_view`, also `bring_to_front` and opening an app by name.
+If the sign-in dialog closed, read the main window and use its new `screen_view`.
+A new title on the same window is fine once read. On Windows, a browser value write
+still requires a foreground click before Enter, even across a pause.
+If Fuigo or Take the Wheel already has control, the chat tells you who is using the screen.
+Try again after the other program finishes. Taking control back pauses input. Handing it
+back checks the lock again. Stop and turn completion return control after any action in progress ends.
+The lock is per system account and requires a local home folder. Linux needs util-linux (flock).
+Leave the lock file in place, even after a crash. Only an open handle holds the lock.
 
 ### The rules (from `cua/libs/cua-driver/rust/Skills/cua-driver/EMBEDDING.md` — read it end to end)
 

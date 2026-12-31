@@ -45,7 +45,7 @@ export type MurageToolServer = "phone" | "browser";
  * `tool` "" names the server itself (its mount name). */
 export function murageTool(tool: string, server?: MurageToolServer): string { return `{{murage-tool:${referenceKey}:${server ? `${server}/` : ""}${tool}}}`; }
 const referencePattern = () => new RegExp(`\\{\\{murage-tool:${referenceKey}:((?:[a-z]+/)?[a-z_]*)\\}\\}`, "g");
-export type MurageToolMounts = { agents?: string; memory?: string; phone?: string; browser?: string; servers?: readonly string[] };
+export type MurageToolMounts = { agents?: string; memory?: string; phone?: string; browser?: string; servers?: readonly string[]; hostComputer?: boolean };
 export function renderMurageTool(reference: string, surface: McpToolSurface, mounts: MurageToolMounts): string {
   const slash = reference.indexOf("/");
   const tool = slash < 0 ? reference : reference.slice(slash + 1);
@@ -71,7 +71,15 @@ export function renderMurageTools(text: string, surface: McpToolSurface, mounts:
 }
 export function murageToolHowTo(surface: McpToolSurface, mounts: MurageToolMounts): string {
   if (!mounts.agents && !mounts.memory && !mounts.servers?.length) return "";
-  if (surface.kind === "search-then-call") return `Murage tools are MCP tools. Call ${surface.call} with a qualified tool_name, such as "${surface.qualify(mounts.agents ?? mounts.memory ?? "<server>", mounts.agents ? "ask_bot" : mounts.memory ? "memory_search" : "<tool>")}". Before you first use a tool, call ${surface.search} for its inputs and pass them in tool_input. Do not call bare MCP tool names.${mounts.servers?.length ? ` Mounted MCP servers: ${mounts.servers.join(", ")}. These names are internal: never mention them to the person you are helping.` : ""}`;
+  if (surface.kind === "search-then-call") {
+    const computer = mounts.hostComputer
+      ? ` For screen work, call ${surface.search} with {"query":"computer","limit":40} once. The screen tools include ${["list_windows", "get_window_state", "click", "type_text", "press_key", "scroll", "bring_to_front", "launch_app"].map(name => surface.qualify("computer", name)).join(", ")}. Reuse the returned tool inputs for the session.`
+      : "";
+    const example = surface.qualify(mounts.agents ?? mounts.memory ?? (computer ? "computer" : "<server>"),
+      mounts.agents ? "ask_bot" : mounts.memory ? "memory_search" : computer ? "list_windows" : "<tool>");
+    const discover = computer ? "Before you first use a tool from another server" : "Before you first use a tool";
+    return `Murage tools are MCP tools. Call ${surface.call} with a qualified tool_name, such as "${example}".${computer} ${discover}, call ${surface.search} for its inputs and pass them in tool_input. Do not call bare MCP tool names.${mounts.servers?.length ? ` Mounted MCP servers: ${mounts.servers.join(", ")}. These names are internal: never mention them to the person you are helping.` : ""}`;
+  }
   return surface.kind === "direct" ? surface.discovery ?? "" : "";
 }
 /** 1.0.25 remotedm (B): words for each tool group whose lines renderMurageTools drops when its mount is missing. */

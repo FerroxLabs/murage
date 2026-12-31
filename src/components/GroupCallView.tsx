@@ -1,3 +1,5 @@
+import { isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { isSkillSwitchAction } from "../../shared/skill-request";
 // Conference call mode — one microphone, several room members.
 //
@@ -34,6 +36,8 @@ import { normalizeState } from "@/lib/mascot";
 import { speaker, type CallReplyHeard } from "@/lib/tts";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
+import { cardQuestions, spokenQuestionAction } from "./QuestionCard";
+import { pressOnly } from "../../shared/press-only";
 import { olderOpenCards, useStore, useStreaming, type Bot, type Group, type Message, type OptionCardData } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { MemberCallAvatar } from "./CallAvatar";
@@ -43,8 +47,8 @@ import { ReadAlong } from "./ReadAlong";
 import { botVoice } from "@/lib/audio-level";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
-import { isHostConsentApproval, isRoutineApproval, isSkillApproval, callQuestions, namedAloud, pendingApprovals, spokenApprovalPrompt, spokenQueueItem, spokenQueueList, QUEUE_OFFER, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
-import { ANSWER_NEEDS_BUTTON, answersRequest, approvalAnswer, askAgain, promptSaid, remind, speechStarted, type AskedAloud } from "@/lib/call-answers";
+import { allowNeedsPress, isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueItem, spokenQueueList, QUEUE_OFFER, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { ANSWER_NEEDS_BUTTON, ANSWER_ON_SCREEN, answersRequest, approvalAnswer, askAgain, promptSaid, questionLine, questionPrompted, remind, speechStarted, type AskedAloud } from "@/lib/call-answers";
 import { CallAudio, micFor } from "@/lib/call-audio";
 import { createFallbackMic, type CallMic, type MicEnd, type MicLine } from "@/lib/call-mic";
 import { followingRequest, nextSelection, queueCommand, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
@@ -91,6 +95,7 @@ export function GroupCall({
   const working = roomThreadWorking(group);
   const initialPhase: Phase = working ? "working" : "listening";
   const [phase, setPhase] = useState<Phase>(initialPhase);
+  const [textReply, setTextReply] = useState("");
   const [heard, setHeard] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [speakingMemberId, setSpeakingMemberId] = useState<string | null>(null);
@@ -129,7 +134,12 @@ export function GroupCall({
   routinesRef.current = state.routines;
   // the plain words an approval is spoken in (loaded after the first paint)
   const approvalWordsSettled = usePlainApprovalSettled();
-  const question = questionIn(olderOpenCards(group, messages));
+  /** Questions a line cannot answer: the owner was told to answer on screen. */
+  const leftToScreen = useRef<Set<string>>(new Set());
+  /** Any open question keeps the room busy: the owner can go on talking. */
+  const waitingRef = useRef(false);
+  waitingRef.current = Boolean(questionIn(olderOpenCards(group, messages)));
+  const question = questionIn(olderOpenCards(group, messages).filter((message) => !leftToScreen.current.has(message.card?.requestId ?? "")));
   const membersRef = useRef(members);
   const busyRef = useRef(working);
   const busyBotRef = useRef<string | null>(group.busyBotId ?? null);
@@ -178,8 +188,10 @@ export function GroupCall({
     needsButton: boolean;
     submitted: boolean;
   }) | null>(null);
-  const askedQuestion = useRef<{ requestId: string; member?: Bot } | null>(null);
-  useEffect(() => speaker.onStart((text) => speechStarted(askedApproval.current, text)), []);
+  const askedQuestion = useRef<AskedAloud & { card: OptionCardData; requestId: string; member?: Bot } | null>(null);
+  useEffect(() => speaker.onStart((text) => {
+    speechStarted(askedApproval.current, text);
+  }), []);
   const phaseRef = useRef<Phase>(initialPhase);
   const alive = useRef(true);
   const budgetStopped = useRef(false);
@@ -220,10 +232,11 @@ export function GroupCall({
     void micRef.current?.stop();
   }, []);
 
-  const stopForBudget = useCallback(() => {
+  const stopForBudget = useCallback((reason: "budget" | FluxCheckReason = "budget") => {
     if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
     budgetStopped.current = true;
-    dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current });
+    // the call is over: what it asked of any member waits for the owner
+    dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current, queueIds: [] });
     hostDisabled.current = true;
     ackGate.current?.cancel();
     hostAbort.current?.abort();
@@ -236,6 +249,11 @@ export function GroupCall({
     hush();
     speaker.stop();
     move("speaking");
+    if (isFluxCheckReason(reason)) {
+      endCall(group.id);
+      dispatch({ type: "error", message: fluxCheckLine(reason) });
+      return;
+    }
     endCall(group.id, "budget");
     // If the closing line cannot be spoken, the same words show in the app's banner (the store's, so it outlives the call view that
     // endCall just closed), and the person still reads why the call ended.
@@ -269,7 +287,7 @@ export function GroupCall({
       listenTimer.current = setTimeout(() => {
         listenTimer.current = null;
         if (!alive.current || currentCall() !== group.id || queuedJobs.current.size) return;
-        if (force || allowBargeIn.current || !busyRef.current) listen();
+        if (force || allowBargeIn.current || waitingRef.current || !busyRef.current) listen();
       }, delay);
     },
     [group.id, listen],
@@ -283,9 +301,12 @@ export function GroupCall({
       setSpeakingMemberId(member?.id ?? null);
       hush();
       const asked = askedApproval.current;
+      const spokenQuestion = askedQuestion.current;
+      questionPrompted(spokenQuestion, text, asked);
       const full = await speaker.speak(text, { botId: member?.id, voiceId: member?.voice, call: true, onBudget: stopForBudget });
       const stillMine = alive.current && currentCall() === group.id && sayGeneration.current === mine;
       promptSaid(asked, text, stillMine && full);
+      promptSaid(spokenQuestion, text, stillMine && full);
       return stillMine;
     },
     [group.id, hush, move, stopForBudget],
@@ -408,7 +429,7 @@ export function GroupCall({
     speaker.stop();
     setSpeakingMemberId(null);
     allowBargeIn.current = true;
-    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current });
+    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id, threadId: threadRef.current, speakerOnly: true });
     listen();
   }, [dispatch, group.id, listen]);
 
@@ -551,7 +572,7 @@ export function GroupCall({
         (event) => {
           if (!live()) return;
           if (budgetStopped.current) return;
-          if (event.type === "error" && event.reason === "budget") { gate.cancel(); stopForBudget(); return; }
+          if (event.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) { gate.cancel(); stopForBudget(event.reason); return; }
           if (event.type === "sentence") {
             replyStarted.current = true;
             gate.realPiece();
@@ -560,8 +581,12 @@ export function GroupCall({
             enqueueJob(async () => {
               if (!live() || controller.signal.aborted) return settleHeard("");
               move("speaking"); setSpeakingMemberId(member.id); hush();
-              const heard: CallReplyHeard = { heard: [], playingAt: null, ended: 0, cut: false };
+              const heard: CallReplyHeard = { heard: [], playingAt: null, ended: 0, cut: false, refused: false };
               if (await speaker.playCallReply(event, { botId: member.id, call: true, onBudget: stopForBudget }, controller.signal, heard)) return;
+              if (heard.refused && live() && !controller.signal.aborted && !budgetStopped.current) {
+                setTextReply(`${member.name}: ${turn.spoken.trim()}`);
+                return;
+              }
               // cut off or failed part-way
               settleHeard(heard.heard.join(" "));
             }, false, () => settleHeard(""));
@@ -639,6 +664,7 @@ export function GroupCall({
     (said: string) => {
       try {
         if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
+        setTextReply("");
         const routed = routeSpokenGroupMessage(said, membersRef.current);
         if (defaultResponderRef.current.kind === "mentions" && !routed.addressed) {
           listen();
@@ -649,6 +675,7 @@ export function GroupCall({
         const member = hostEnabled() ? roomHostMember(routed.text, membersRef.current, { defaultResponder: defaultResponderRef.current, dm: group.dm }) : null;
         if (member) return void hostReply(routed.text, member, said);
         sendToRoom(routed.text);
+        if (waitingRef.current) listen();
       } finally {
         floor.current.release();
       }
@@ -781,6 +808,7 @@ export function GroupCall({
             requestId: openApproval.requestId,
             behavior: allow ? "allow" : "deny",
             message: allow ? undefined : "Denied by the user, on a group call.",
+            spoken: true,
             card: openApproval.card,
             botName: openApproval.member?.name,
             onError: (error: string, answerCode?: FreshAuthCode | DeliveryCode) => {
@@ -817,15 +845,34 @@ export function GroupCall({
       }
 
       const openQuestion = askedQuestion.current;
-      if (openQuestion) {
+      const action = openQuestion ? spokenQuestionAction(openQuestion.card, said) : undefined;
+      if (openQuestion && cardQuestions(openQuestion.card).length > 1) {
+        // more than a line can answer
+        askedQuestion.current = null;
+        leftToScreen.current.add(openQuestion.requestId);
+        setHeard("");
+        enqueueSpeech("I couldn't send that answer from the call. You can answer it on screen.", openQuestion.member, true);
+        return;
+      }
+      // a card without display handles goes to the server as it always did, and is checked there
+      const clear = Boolean(action) || !openQuestion?.card.requestHandle?.startsWith("q.");
+      const kind = openQuestion ? questionLine(openQuestion, clear, line.beganAt) : "speech";
+      if (openQuestion && kind === "again") {
+        setHeard("");
+        enqueueSpeech(openQuestion.prompt!, openQuestion.member, true);
+        return;
+      }
+      if (openQuestion && kind === "answer") {
         askedQuestion.current = null;
         allowBargeIn.current = false;
-        dispatch({
+        if (action) dispatch({ type: "answerQuestion", threadId: threadRef.current, requestId: openQuestion.requestId, behavior: "answer", displayAction: action, spoken: true });
+        else dispatch({
           type: "decideRequest",
           threadId: threadRef.current,
           requestId: openQuestion.requestId,
           behavior: "answer",
           message: said,
+          spoken: true,
         });
         move("working");
         return;
@@ -839,7 +886,7 @@ export function GroupCall({
       sendSpokenRef.current(whole);
     };
     const onEnd = ({ code, reason }: MicEnd) => {
-      if (reason === "budget") { stopForBudget(); return; }
+      if (reason === "budget" || isFluxCheckReason(reason)) { stopForBudget(reason); return; }
       if (budgetStopped.current || !alive.current || currentCall() !== group.id) return;
       if (code === 2) {
         setNote("Calls need macOS dictation, which isn't available here yet.");
@@ -932,9 +979,9 @@ export function GroupCall({
       announceCount.current = false;
       choosingRequest.current = false;
     }
-    if (askedQuestion.current && question?.card?.requestId !== askedQuestion.current.requestId) {
-      askedQuestion.current = null;
-    }
+    if (askedQuestion.current && question?.card?.requestId !== askedQuestion.current.requestId) askedQuestion.current = null;
+    // Another request was asked after it and is settled: ask it again.
+    if (!approval && askedQuestion.current?.displaced) askedQuestion.current = null;
 
     if (resumeAfterRoutine && !approval && !question && !working) {
       scheduleListen(true);
@@ -957,7 +1004,7 @@ export function GroupCall({
         member,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
-        needsButton: isHostConsentApproval(approval) || !namedAloud(approval),
+        needsButton: allowNeedsPress(approval),
         submitted: false,
         waiting: true,
       };
@@ -991,18 +1038,21 @@ export function GroupCall({
     if (question?.card?.requestId && askedQuestion.current?.requestId !== question.card.requestId) {
       const member = members.find((candidate) => candidate.id === question.from?.botId);
       roomVoice.current!.end();
-      askedQuestion.current = { requestId: question.card.requestId, member };
       spokenIds.current.add(question.id);
       const name = member?.name ?? question.from?.name ?? "A channel member";
       const detail = question.card.subtitle.trim();
       const choices = question.card.options.length
         ? " The options are " + question.card.options.join(", ") + "."
         : "";
-      enqueueSpeech(
-        name + " asks: " + detail + (/[.!?]$/.test(detail) ? "" : ".") + choices,
-        member,
-        true,
-      );
+      const asks = name + " asks: " + detail + (/[.!?]$/.test(detail) ? "" : ".");
+      if (pressOnly(question.card)) {
+        leftToScreen.current.add(question.card.requestId);
+        enqueueSpeech(`${asks} ${ANSWER_ON_SCREEN}`, member, true);
+        return;
+      }
+      const prompt = asks + choices;
+      askedQuestion.current = { requestId: question.card.requestId, card: question.card, member, prompt };
+      enqueueSpeech(prompt, member, true);
     }
 
     // unheardMessages: a scrollback page loaded mid-call is not news.
@@ -1034,7 +1084,7 @@ export function GroupCall({
       lastBusy: busyRef.current,
       phase: phaseRef.current,
       asking: Boolean(askedApproval.current || askedQuestion.current),
-      allowBargeIn: allowBargeIn.current,
+      allowBargeIn: allowBargeIn.current || waitingRef.current,
     });
     busyRef.current = busy;
     if (group.threadId !== threadRef.current) return;
@@ -1122,6 +1172,7 @@ export function GroupCall({
       <CallMood phase={auraPhase} color={moodAura.mood} signals={signals} />
       <CallColumn name={group.name} status={status} waiting={phase === "working" || phase === "sending"}
         faces={<>
+          {textReply && <div role="status" className="max-h-32 w-full max-w-[620px] overflow-y-auto break-words text-center text-[15px] text-ink">{textReply}</div>}
           <CallEngineLimits messages={messages} room />
           <div className="max-w-full overflow-x-auto px-4 py-3">
             <div className="flex min-w-max items-start justify-center gap-3">

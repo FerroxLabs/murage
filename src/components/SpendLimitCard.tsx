@@ -68,7 +68,7 @@ export function SpendLimitCard() {
         </FormRow>
         {parsed === undefined && <div role="alert" className="text-danger">{t("ux.l2c.usage.invalid")}</div>}
         <details><summary className="lk-meta min-h-11 cursor-pointer py-2">{t("ux.face-g6c.limit")}</summary><div className="leading-relaxed text-ink-secondary">{t("ux.l2c.usage.fluxOnly")} {pause?.capability !== "on" && t("ux.l2c.month.chatOnly")}</div>
-        {pause?.capability === "on" && <details className="text-ink-secondary"><summary className="min-h-11 cursor-pointer py-2">{t("ux.l2c.pause.promiseTitle")}</summary><p>{t("ux.l2c.pause.promise")}</p><p className="mt-1">{t("ux.l2c.pause.promiseOff")}</p></details>}
+        {pause?.capability === "on" && <div className="mt-1 text-ink-secondary"><p>{t("ux.l2c.pause.promise")}</p><p className="mt-1">{t("ux.l2c.pause.promiseOff")}</p></div>}
         </details>
       </div>
     </SettingsCard>

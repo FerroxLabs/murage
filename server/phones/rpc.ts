@@ -11,7 +11,7 @@ import { PHONE_ACTIONS, PHONE_TOOL_NAMES, actionArgsSchema, type PhoneToolName }
 import { locationPrecision, phoneTools, type PhoneApps } from "../../shared/phone-apps.ts";
 import { PHONE_COPY } from "../../shared/phone-copy.ts";
 import type { PhoneAuthorities } from "./authority.ts";
-import type { PhoneRpcCopy } from "./copy.ts";
+import { invalidArgsDetail, type PhoneRpcCopy } from "./copy.ts";
 import type { FailCode, PhoneJobs } from "./jobs.ts";
 import type { PhoneRegistration, PhoneRegistry } from "./registry.ts";
 
@@ -45,8 +45,9 @@ export interface PhoneRpcDeps {
 
 export type PhoneRpcResult = { ok: true; text: string } | { ok: false; code: RpcRefusal | FailCode; text: string };
 
+export const PHONE_DECLINED = { ok: false, code: "declined", text: "The owner tapped Not now. Nothing was started. There is no prompt to answer. Do not try again unless the owner asks." } as const;
 
-function isTool(name: unknown): name is PhoneToolName {
+export function isPhoneTool(name: unknown): name is PhoneToolName {
   return typeof name === "string" && (PHONE_TOOL_NAMES as readonly string[]).includes(name);
 }
 
@@ -66,15 +67,12 @@ export function offeredPhoneTools(grant: PhoneApps, registry: PhoneRegistry, noL
 
 export const unrestrictedPhoneGrant: PhoneApps = { calendar: "change", reminders: "change", contacts: "read", location: "precise", alarms: "set", messages: "compose", calls: "dial" };
 
-const refuse = (copy: PhoneRpcCopy, code: RpcRefusal, log?: (code: string) => void): PhoneRpcResult => {
-  log?.(code);
-  return { ok: false, code, text: code === "invalid_args" ? copy.invalidArgs : copy.refused };
-};
-
 export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToolName; args: unknown }, deps: PhoneRpcDeps): Promise<PhoneRpcResult> {
   const { copy } = deps;
-  // A refused call logs the code only: never the arguments, never a phone's answer.
-  const no = (code: RpcRefusal): PhoneRpcResult => refuse(copy, code, (c) => console.warn(`[phone] call refused: ${c}`));
+  const no = (code: RpcRefusal, detail = ""): PhoneRpcResult => {
+    console.warn(`[phone] call refused: ${code}${detail}`);
+    return { ok: false, code, text: code === "invalid_args" ? copy.invalidArgs + detail : copy.refused };
+  };
   try {
     // 1. the authority is live for this very generation, on this thread and this bot
     const authority = deps.authorities.live(claim.generation);
@@ -87,7 +85,7 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     if (!noLimits && (facts === null || (facts.automationSource !== undefined && facts.automationSource !== null))) return no("refused");
     if (!noLimits && facts?.origin !== "desktop" && facts?.origin !== "companion") return no("refused");
     // 3. The phone must report the capability. Saved granular grants apply below No limits.
-    if (!isTool(call.tool)) return no("refused");
+    if (!isPhoneTool(call.tool)) return no("refused");
     const grant = noLimits ? unrestrictedPhoneGrant : deps.grant(claim.botId);
     const phone = phoneForTool(grant, deps.registry, call.tool, noLimits, deps.askingDevice?.(claim.generation));
     if (phone === null) return noLimits
@@ -95,8 +93,9 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
       : no("refused");
     // 4. the arguments parse, and a location ask is no more precise than the grant and the report allow
     const action = PHONE_ACTIONS[call.tool];
-    const parsed = actionArgsSchema[action.action].safeParse(call.args);
-    if (!parsed.success) return no("invalid_args");
+    const schema = actionArgsSchema[action.action];
+    const parsed = schema.safeParse(call.args);
+    if (!parsed.success) return no("invalid_args", invalidArgsDetail(schema, parsed.error));
     if (call.tool === "phone_location_get") {
       const allowed = locationPrecision(grant, phone.capabilities);
       const asked = (parsed.data as { precision: "approximate" | "precise" }).precision;
@@ -117,8 +116,8 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     const done = await outcome;
     // What the phone sent goes to this very turn, in a chat that is still private, or to nobody: the bot then hears it may have run.
     if (done.kind === "done" && (deps.authorities.live(claim.generation) !== authority || !privateNow())) return { ok: false, code: "timeout", text: PHONE_COPY.mayHaveRun };
-    if ((done.kind === "did_not_run" || done.kind === "may_have_run") && done.reason === "timeout" && privateNow()) {
-      try { deps.ownerLine(claim.threadId, done.kind === "did_not_run" ? PHONE_COPY.ownerNoAnswer : PHONE_COPY.ownerNoReport); } catch { /* the line is a courtesy; the bot still hears the outcome */ }
+    if (done.kind === "did_not_run" && done.reason === "timeout" && privateNow()) {
+      try { deps.ownerLine(claim.threadId, PHONE_COPY.ownerNoAnswer); } catch { /* the line is a courtesy; the bot still hears the outcome */ }
     }
     switch (done.kind) {
       // the phone name is appended last (plan 4.4)
@@ -127,7 +126,7 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
           && (done.result as { outcome?: string } | null)?.outcome === "clock_app_opened";
         return { ok: true, text: JSON.stringify({ result: done.result, ...(clock ? { note: PHONE_COPY.clockOpened } : {}), phone: done.phoneName }) };
       }
-      case "declined": return { ok: false, code: "declined", text: "The owner tapped Not now. Nothing was started. There is no prompt to answer. Do not try again unless the owner asks." };
+      case "declined": return PHONE_DECLINED;
       case "did_not_run": return { ok: false, code: "denied", text: done.line };
       case "may_have_run": return { ok: false, code: "timeout", text: done.line };
     }

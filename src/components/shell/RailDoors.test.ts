@@ -44,6 +44,7 @@ describe("RailDoors", () => {
     const markup = html();
     expect(markup).toContain('aria-label="Needs you, 3 waiting"');
     expect(markup).toMatch(/<span aria-hidden="true" data-needs-you-count[^>]*>3<\/span>/);
+    expect(needsDoorName(0, true)).toBe("Needs you, may be out of date");
     expect(needsDoorName(0, false)).toBe("Needs you, nothing waiting");
     expect(needsDoorName(undefined, false)).toBe("Needs you: details not yet available");
     expect(needsDoorName(2, true)).toBe("Needs you, 2 waiting, may be out of date");

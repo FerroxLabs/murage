@@ -14,9 +14,8 @@ import { RotateCcw } from "lucide-react";
 // Panels normally reload on "Tap to retry". A fresh React.lazy is not enough:
 // Chromium caches a failed dynamic import() in the module map, so the same
 // URL rejects again without touching the network (phone verification f5,
-// Chromium 143). Only a new document gets a new module map. The reload is
-// direct, not through chunk-reload.ts, so that module's once-a-minute guard
-// (meant for automatic reloads) never blocks a person who asked. Chat cards
+// Chromium 143). Only a new document gets a new module map. Retry checks
+// the same connection but skips the automatic once-a-minute guard. Chat cards
 // preload their bytes without caching a failed import and can retry in place.
 //
 // `retryableLazy` still swaps in a fresh lazy when a load fails, which lets a
@@ -29,6 +28,8 @@ import { RotateCcw } from "lucide-react";
 // panel with its own words, "Try again" re-renders only the panel, and
 // nothing reloads.
 import { Component, Suspense, lazy, useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { reloadForChunk } from "@/lib/chunk-reload";
+import { hasSettingsDrafts } from "@/lib/settings-drafts";
 import { readOnline } from "@/lib/first-run";
 import { useLayerContainer } from "./LayerSlot";
 import { LayerSurface } from "./LayerSurface";
@@ -161,12 +162,12 @@ export class LazyBoundary extends Component<
 
   retry = () => {
     if (!readOnline()) return;
-    if (this.props.retryInPlace) {
+    if (this.props.retryInPlace || hasSettingsDrafts()) {
       this.stopWatchingRetry();
       this.setState({ failed: false });
       return;
     }
-    (this.props.reload ?? (() => window.location.reload()))();
+    return reloadForChunk(this.props.reload);
   };
 
   /** A render error: draw the panel again, and only the panel. */

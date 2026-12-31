@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, ftruncateSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PiDriver } from "./drivers/pi.ts";
+import { recordEvents } from "./testing/events.ts";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { Store } from "./store.ts";
@@ -735,4 +737,54 @@ it("keeps each member's snapshot when two bots dispatch on one conversation", as
   await f.complete(f.lead.threadId, "turn-a");
   await f.complete(f.lead.threadId, "turn-b");
   expect(listArtifacts(database(), storage(), {}, f.access).items.map(item => item.relativePath).sort()).toEqual(["outputs/delegate.md", "outputs/lead.md"]);
+});
+
+it("only announces a successful local file tool's own bytes from this managed run", async () => {
+  const f = fixture();
+  f.dispatch();
+  const write = (name: string, ok = true, namespace = "fuigo_build", run = f.runId) => {
+    const path = f.write(name, "report");
+    const event = { eventId: randomUUID(), provider: "fuigoAgent", threadId: f.bot.threadId, itemId: name, createdAt: new Date().toISOString(), itemType: "tool" as const };
+    f.publisher.fileTool({ ...event, type: "item.started", origin: "engine", toolIdentity: { namespace, name: "write" }, input: { file_path: path, content: "report" } }, run, f.workspace);
+    f.publisher.fileTool({ ...event, type: "item.completed", ok }, run);
+  };
+  write("notes/report.txt");
+  write("draft.txt", false);
+  write("other.txt", true, "mcp");
+  write("old.txt", true, "fuigo_build", randomUUID());
+  write("memory/private.txt");
+  write("changed.txt");
+  f.write("changed.txt", "someone else's bytes");
+  f.write("unrelated.txt", "report");
+  await f.complete();
+  expect(f.cards().map(card => card.text)).toEqual(["Saved file: report.txt"]);
+  expect(f.cards()[0]!.artifactIds).toHaveLength(1);
+});
+
+it("publishes a Pi write in the chat folder with its saved contents", async () => {
+  const f = fixture();
+  f.dispatch();
+  const script = join(DATA_DIR, "write.json");
+  const args = { path: "shopping.txt", content: "Three pears" };
+  const message = { role: "assistant", stopReason: "stop" };
+  writeFileSync(script, JSON.stringify([
+    { type: "agent_start" }, { type: "turn_start" },
+    { type: "tool_execution_start", toolCallId: "write", toolName: "write", args },
+    { type: "tool_execution_end", toolCallId: "write", toolName: "write", isError: false },
+    { type: "message_end", message }, { type: "turn_end", message, toolResults: [] },
+    { type: "agent_end", willRetry: false }, { type: "agent_settled", aborted: false },
+  ]));
+  const pi = await PiDriver.create({ instanceId: "pi", displayName: "Pi", enabled: true,
+    environment: { FAKE_PI_SCRIPT: script }, config: { cli: join(import.meta.dirname, "testing", "fake-pi-cli.ts"), fullAuto: false } });
+  const events = recordEvents(pi.adapter);
+  try {
+    await pi.adapter.sendTurn({ threadId: f.bot.threadId, cwd: f.workspace, text: "Write a list" });
+    const done = await events.until(e => e.type === "turn.completed");
+    expect(done).toMatchObject({ ok: true });
+    for (const event of events.events) f.publisher.fileTool(event, f.runId, f.workspace);
+    f.write(args.path, args.content);
+    if (done.type === "turn.completed") await f.publisher.publishTerminalOutputs(done);
+    expect(f.cards().map(card => card.text)).toEqual(["Saved file: shopping.txt"]);
+    expect(previewArtifact(database(), storage(), f.cards()[0]!.artifactIds![0]!, f.access).content).toBe(args.content);
+  } finally { events.stop(); await pi.dispose(); }
 });

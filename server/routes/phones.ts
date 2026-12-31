@@ -28,7 +28,7 @@ export interface PhoneRouteDeps {
   /** The chat is the owner's own private chat with this bot, read now (index.ts ownerPhoneThread). An error or an unknown is false. */
   privateChat(botId: string, threadId: string): boolean;
   /** Posts one activity row to the thread. The text names the action and the phone, never contents. */
-  activity(threadId: string, text: string): void;
+  activity(threadId: string, text: string, action: string): void;
   /** Whether share and ask is offered right now (its own flag): an ask mint report is answered only then. */
   askOffered(): boolean;
 }
@@ -201,6 +201,7 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
     // result
     let raw: unknown;
     try { raw = await req.readBody(); } catch (cause) {
+      deps.jobs.result(deviceId, operationId, undefined);
       return answer((cause as { status?: unknown } | null)?.status === 413 ? 413 : 400, { error: "That result could not be read." });
     }
     const before = deps.jobs.detail(deviceId, operationId);
@@ -210,7 +211,7 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
     const after = deps.jobs.byOperation(deviceId, operationId);
     if (before && "handled" in after && after.reason === "done" && isPrivate(deps, before.authority)) {
       const outcome = (raw as { result?: { outcome?: string } }).result?.outcome;
-      try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform, outcome, before)); } catch { /* the row is a courtesy; the bot has its result */ }
+      try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform, outcome, before), before.action); } catch { /* the row is a courtesy; the bot has its result */ }
     }
     return answer(200, { ok: true });
   }

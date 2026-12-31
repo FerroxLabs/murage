@@ -72,6 +72,8 @@ const publicFunctions = [
   "relistQuestions",
   // 1021 Retry (RETRY-DESIGN-r2): re-send a delivery-failed engine card's stored answer through the release gate.
   "retryDelivery",
+  // A busy file delays the write even when work starts automatically.
+  "saveContinuationWhenFree",
   "saveContinuation", "readContinuation", "deleteContinuation", "executeService", "installDecisionObserver"
 ].sort();
 const publicTypes = [
@@ -166,10 +168,11 @@ describe('A13a: frozen r3.1 contract', () => {
       readTurnPolicy: (identity: TurnIdentity) => TurnPolicy | undefined;
       readTurnAuthority: (identity: TurnIdentity) => { actor: string; level: string; origin: string } | undefined;
       cancelRequests: (scope: RequestCancellation, state: 'cancelled' | 'expired' | 'superseded') => Promise<void>;
-      answerQuestionReply: (threadId: string, text: string, press?: string, fingerprint?: string, mayRecoverLegacySend?: () => boolean, claimSend?: (line: string) => void, skipFreshQuestion?: boolean, beforeAnswer?: (asker: unknown) => void, partAsker?: unknown) => Promise<QuestionReplyResult>;
+      answerQuestionReply: (threadId: string, text: string, press?: string, fingerprint?: string, mayRecoverLegacySend?: () => boolean, claimSend?: (line: string) => void, skipFreshQuestion?: boolean, beforeAnswer?: (asker: unknown) => void, partAsker?: unknown, questionHandle?: string, stop?: boolean) => Promise<QuestionReplyResult>;
       relistQuestions: (threadId: string) => Promise<void>;
       retryDelivery: (ref: ApprovalRef) => Promise<'accepted' | 'delivery_pending' | 'delivery_retry' | 'delivery_failed_terminal' | 'delivery_unconfirmed'>;
       saveContinuation: (key: ContinuationKey, parent: TurnIdentity) => Promise<void>;
+      saveContinuationWhenFree: (key: ContinuationKey, parent: TurnIdentity) => Promise<void>;
       readContinuation: (key: ContinuationKey) => ContinuationProvenance | undefined;
       deleteContinuation: (key: ContinuationKey) => Promise<void>;
       listContinuations: (filter: { kind: 'background-job'; namespace: 'shared-peer'; after?: string; limit: number }) => ContinuationPage;
@@ -214,7 +217,7 @@ describe('A13a: frozen r3.1 contract', () => {
   it('pins the shared card exports', () => {
     expect(exportsOf('shared/permission-card.ts')).toEqual([
       'CARD_DISPLAY_FIELDS', 'CARD_TERMINAL_FIELDS', 'PERMISSION_CARD_KEYS', 'PERMISSION_CARD_KINDS',
-      'QUEUE_REF_PATHS', 'actionProjection',
+      'QUEUE_REF_PATHS', 'SettledOutcome', 'actionProjection',
     ].sort());
   });
   it('pins the provider posture and gate tap hooks', () => {
@@ -301,6 +304,7 @@ describe('final S0 cross-slice amendment', () => {
       executionContext?: (threadId:string,botId:string) => {cwd?:string;project?:string;home?:string;projects?:readonly string[];dataDir?:string};
       // 1021 Retry: a failed engine card that ended settles its attention
       deliveryEnded?(ref: ApprovalRef): void;
+      deliveryAccepted?(threadId: string, messageId: string, approvalId: string): void;
       enginePartitionRefusal?(registration: Readonly<Registration>): string | null;
       // H202: the release guard renewed a still-asked engine card; the host's live ask follows it
       represented?(threadId: string, requestId: string, messageId: string): void;

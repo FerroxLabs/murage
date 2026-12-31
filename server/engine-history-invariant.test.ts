@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { executeEnginePlans } from "./engine-exec.ts";
-import { exclOps } from "./engine-fs.ts";
+import { exclOps, fsOps } from "./engine-fs.ts";
 import { applyFactsDelta, planEngineHistory, removeEngineHistoryFiles } from "./engine-history-run.ts";
 import { hasContentSteps, homeKey } from "./engine-plan-core.ts";
 import { ALL_KINDS, ERRNO_KINDS, instrument } from "./testing/engine-history-faults.ts";
@@ -45,6 +45,23 @@ function quietMachine() {
 
 describe.each(ENGINES)("engine history deletion invariant: %s", (engine) => {
   const record = () => (stats[engine] ??= { reads: 0, steps: 0, faultsRun: 0, faultsApplied: 0, crashes: 0 });
+
+  it("an unknown process list distinguishes absent history from a possible copy without opening a database", () => {
+    const fx = buildFixture(engine, scratch);
+    const before = treeDigest(fx.root);
+    quietMachine().list.mockImplementation(() => { throw new Error("unavailable"); });
+    const opens = vi.spyOn(fsOps, "openDb");
+    onTestFinished(() => { opens.mockRestore(); });
+    const held = planEngineHistory(job(fx));
+    expect(held.homeReasons?.[key(fx)]).toBe("engine-unchecked");
+    expect(held.plans).toEqual({});
+    expect(treeDigest(fx.root)).toBe(before);
+    const missing = { engine, home: join(fx.root, "absent") };
+    const empty = planEngineHistory({ ...job(fx), sessions: {}, homes: [missing] });
+    expect(empty.closedHomes).toEqual([]);
+    expect(opens).not.toHaveBeenCalled();
+    expect(empty.failedHomes).toEqual([]);
+  });
 
   it("planning reads and changes nothing, finds content, and lists every read it made", () => {
     const fx = buildFixture(engine, scratch);

@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, it } from 'vitest';
-import { sharedRecallTeam, withRecallViewTurns } from '../testing/recall-view-turn.ts';
+import { sharedRecallTeam, withRecallViewTurns } from '../testing/recall-scope-wire-turn.ts';
 
 const cells = [['direct', 50], ['room', 50], ['direct', 5_000], ['room', 5_000]] as const;
 const seeded = 'fixture-recall-expected';

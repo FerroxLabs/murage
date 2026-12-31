@@ -26,12 +26,12 @@ const section = (start: string, end: string) => {
 };
 const acceptStart = source.includes("const stopAcceptedSetup = async") ? "stopAcceptedSetup,(accepted)=>{" : "      },(accepted)=>{";
 const acceptCode = source.includes("acceptedDirectTurn = directRuns.accepted")
-  ? section(acceptStart, "\n      });\n      releaseEngineStart();").slice(acceptStart.length) : "";
-const cancelledCode = section('      if (dispatch.cancelled) {\n        retireProviderTurn(dispatch.value.turnId);', '      bindProviderTurn(turnLineage, dispatch.value.turnId);').split('      if (!acceptedDirectTurn) return;')[0];
+  ? section(acceptStart, "\n        releaseEngineStart();").slice(acceptStart.length) : "";
+const cancelledCode = section('      if (dispatch.cancelled) {\n        retireProviderTurn(dispatch.value.turnId);', '      if (!acceptedDirectTurn) return;').split('      if (!acceptedDirectTurn) return;')[0];
 const cleanupCode = source.includes("const stopAcceptedSetup = async")
   // the cleanup body ends at its own closing brace (six-space indent): index.ts now checks engine-command sessions between it and the dispatch
-  ? section("      const stopAcceptedSetup = async (accepted: { turnId: string }) => {", "\n      };\n")
-    .slice("      const stopAcceptedSetup = async (accepted: { turnId: string }) => {".length).replace(/      };\s*$/, "")
+  ? section("      const stopAcceptedSetup = async (accepted: { turnId: string; unsent?: true }) => {", "\n      };\n")
+    .slice("      const stopAcceptedSetup = async (accepted: { turnId: string; unsent?: true }) => {".length).replace(/      };\s*$/, "")
   : section("        acceptedTurnId=accepted.turnId;\n        retireProviderTurn", "      },(accepted)=>{");
 // Execute the production owner, Stop and catch with fake external ports; no server bootstrap or provider.
 function fixture() {
@@ -48,7 +48,7 @@ function fixture() {
     taskByThread: () => task,
     setTaskActivity: vi.fn((_botId: string, _threadId: string, activity: string) => { task.busy = activity !== "idle"; }),
     appendMessage: vi.fn(),
-    // the transcript the real requeueUnansweredSteers scans: this fixture's conversation holds no steered line
+    // this fixture's conversation holds no steered line
     scanNewest: () => {},
   };
   const noop = () => {};
@@ -60,7 +60,7 @@ function fixture() {
     generatedImagesByTurn: new Map(), refusedLeases: new Map(), chiefProposals: { ignores: () => false },
     isPipReflectThread: () => false, isMemoryLearningThread: () => false,
     murageLine: (line: unknown) => line, lateMemoryRedispatches: new Map(), turnRefusalNotes: new Map(),
-    endOutsideTurn: noop, turnSucceeded: () => false, turnWorkWhole: () => false,
+    endOutsideTurn: noop, turnSucceeded: () => false, turnWorkWhole: () => false, turnStopped: () => false, sendStore: { followUpsOf: () => [] }, confirmFollowUpStop: noop, followUpStopFailed: noop,
     // The ledger-lease lookup is its own contract; this fixture pins the run and quarantine routing around it.
     terminalDispatchFor: () => ({ identity: { dispatchGeneration: run.generation } }),
 
@@ -89,7 +89,7 @@ function fixture() {
     // CHIEF-TRIAGE: a confirmed Stop closes the triage proposals of its generation (index.ts:12775, the real store); this fixture issued none
     triageProposals: new TriageProposals({ now: Date.now, chiefBinding: () => undefined, patchClosed: () => {} }),
     unconfirmedDirectStop: () => new Error("unconfirmed"), screenPollers: new Map(), finalScreenFrame: noop,
-    settleDirectAttempts: noop, watchdog: { settle: noop, settleSetup: noop },
+    followUpStops: new Map(), settleDirectAttempts: noop, watchdog: { settle: noop, settleSetup: noop },
     replySpeakerTurns: { ended: vi.fn() }, finishDirectAttemptEffects: noop, projectTurnLeases: { markStopAsked: vi.fn(), markStopRequested: noop, releaseClosed: vi.fn(), complete: vi.fn() },
     handbackToken: undefined, awaitingHandback: new Map(), releaseEngineStart: noop, releaseTurnHold: noop,
     earlyBundle: undefined, ledgerLease: { completed: vi.fn(), attach: noop }, admittedLedgerLeases: new Map([[run.generation, {}]]), closeTurnLineage: vi.fn(),
@@ -113,6 +113,8 @@ function fixture() {
     + section("class DirectTurnSetupCancelled", "const isMemoryContextRevoked")
     + section("function directTurnRejectionOwner(", "type DirectRejectionOwner")
     + section("function clearDirectTurnDispatch(", "/** The browser is an optional tool")
+    + section("const handOverStops =", "function recordHandOver(")
+    + section("function rememberStopInterrupt(", "/** JOINT RULING STOP-VS-REFUSAL")
     + section("async function interruptDirectThread(", "/** Provider turns whose direct run a Stop released")
     // fpfixA r8 (5eb090256c, a0643e9823): the Stop joins only an owned refusal and closes one its own interrupt raised; both are the
     // production functions it calls (as acffeba12b extracts them for nativecrash-stop-schedules; refusedTurnOf stays this fixture's stub)
@@ -124,8 +126,8 @@ function fixture() {
     + section("function scrubKeptNotebook(", "/** W17: the released stopped turn")
     + section("function endKeptPasses(", "/** DESIGN-TURNKEEP-R8 T2")
     + section("function terminalDirectContext(", "const foldRuntimeEvent")
-    // the setup catch puts unanswered steers back in line (index.ts requeueUnansweredSteers), the production function as written
-    + section("function requeueUnansweredSteers(", "\nfunction drainQueuedSends()")
+    // the setup catch settles the second messages its turn took (index.ts endFollowUps), the production function as written
+    + "const followUpsSeen = new Map();\n" + section("function endFollowUps(", "function settleFollowUpAtEnd(")
     + section("directRuns.onReleased =", "// Owner first (owner-first.ts)")
     + section("function recallSetupFailure(", "/** MAIN 10:22Z (a)")
     + section("const MURAGE_INTERNAL_CODES:", "/** Gives back a direct turn's thread")

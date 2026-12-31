@@ -11,6 +11,7 @@ import { serviceQueue, producerBase } from "./narrow-denials.ts";
 // nothing and closes the card with MCP_CARD_STALE. Names and addresses only;
 // no value passes through here except on the dev/headless fallback, which
 // writes it to config.json exactly as the Settings form does there.
+import { ownMcpEntry } from "../shared/mount-identity.ts";
 import { MCP_CARD_STALE, mcpCredentialCardText, mcpCredentialId, parseMcpCredentialId } from "../shared/credential-request.ts";
 import {
   isRemoteMcpServer,
@@ -49,7 +50,7 @@ export type McpCardResolution =
 
 /** Resolve a card's (name, rev, key?) against the stored MCP map. */
 export function resolveMcpCard(servers: Record<string, unknown> | undefined, name: string, rev: string, key?: string): McpCardResolution {
-  const raw = servers?.[name];
+  const raw = ownMcpEntry(servers, name);
   if (raw === undefined) return { ok: false, stale: true };
   const parsed = parseAnyStoredMcpServer(name, raw, { envHeld: () => true });
   if (!parsed.ok || mcpEntryRev(name, parsed.server) !== rev) return { ok: false, stale: true };

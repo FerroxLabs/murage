@@ -40,8 +40,16 @@ it("T-GROUP-EXPAND: real grouped route expands an incomplete singleton and ordin
     const page=await browser.newPage();page.on("pageerror",error=>console.error(error));
     page.on("response", async response => { if (response.url().includes("/api/search")) { const body=await response.json(); console.log("Search fixture response",response.url(),JSON.stringify({gen:body.gen,next:body.next,partial:body.partial,hits:body.hits?.length,error:body.error})); } });
     await page.goto(`http://127.0.0.1:${(server.address() as {port:number}).port}`);
-    const hit=page.locator('button[aria-expanded="false"]').filter({hasText:"routepreview newest"});
-    await hit.waitFor();expect(await hit.textContent()).toContain("At least 1 match");await hit.click();
+    const expand = async () => {
+      const hit = page.getByRole("button", { expanded: false }).filter({ has: page.locator(`[data-chat-hit="${target.threadId}"]`) });
+      const description = await hit.getAttribute("aria-describedby");
+      expect(description).toBeTruthy();
+      const preview = await page.locator(`[id="${description}"]`).innerText();
+      expect(preview).toContain("routepreview newest");
+      expect(preview).toContain("At least 1 match");
+      await hit.click();
+    };
+    await expand();
     expect(await page.evaluate(()=>(globalThis as any).opened??0)).toBe(0);
     await page.getByRole("button",{name:"More results",exact:true}).click();
     await page.waitForFunction(()=>(globalThis as any).document.body.textContent.includes("routepreview older 0"));
@@ -53,7 +61,7 @@ it("T-GROUP-EXPAND: real grouped route expands an incomplete singleton and ordin
     expect(forgotten.body.hits.some((hit:any)=>hit.messageId==="older-0")).toBe(false);
     expect(forgotten.body.hits).toHaveLength(44);
     await page.reload();
-    await page.locator('button[aria-expanded="false"]').filter({hasText:"routepreview newest"}).click();
+    await expand();
     await page.getByRole("button",{name:"More results",exact:true}).click();
     await page.waitForFunction(()=>/routepreview older 1(?!\d)/.test((globalThis as any).document.body.textContent));
     expect(await page.locator("body").innerText()).not.toContain("routepreview older 0");

@@ -36,3 +36,34 @@ describe("keeping the computer awake", () => {
     expect(companionShouldStayAwake(state({ devices: undefined }))).toBe(false);
   });
 });
+
+it("A7 automatic wake follows mains, battery, unpair and unavailable power",()=>{
+  const auto=state({keepAwakeOnMains:true});
+  expect(companionShouldStayAwake(auto,false)).toBe(true);
+  expect(companionShouldStayAwake(auto,true)).toBe(false);
+  expect(companionShouldStayAwake(auto,undefined)).toBe(false);
+  expect(companionShouldStayAwake({...auto,devices:[]},false)).toBe(false);
+  expect(companionShouldStayAwake({...auto,devices:[{...phone,removalPending:true}]},false)).toBe(false);
+  expect(companionShouldStayAwake(state(),true)).toBe(true);
+});
+
+it("A7 desktop releases the actual blocker on battery and unpair",async()=>{
+  const {readFileSync}=await import("node:fs");
+  const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const slice=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+  const calls=[];
+  let battery=false;
+  const powerSaveBlocker={start:type=>{calls.push(type);return 4;},isStarted:()=>true,stop:id=>calls.push(id)};
+  const observe=new Function("powerSaveBlocker","powerMonitor","companionShouldStayAwake",`
+    const backgroundLifecycle=null,desktopShutdownStarted=false,companionRunning=()=>true;
+    const publicManagedCompanionState=()=>null,publicRemoteAccessState=()=>null,lanPairingView=()=>null,companionLanPairingAtRest=()=>false;
+    ${slice("let companionPowerBlocker", "const desktopMark")}
+    ${slice("function decorateDesktopCompanionState(", "function companionLaunchOptions(")}
+    return decorateDesktopCompanionState;
+  `)(powerSaveBlocker,{isOnBatteryPower:()=>battery},companionShouldStayAwake);
+  const paired=state({keepAwakeOnMains:true});
+  observe(paired);battery=true;observe(paired);
+  expect(calls).toEqual(["prevent-app-suspension",4]);
+  battery=false;observe(paired);observe({...paired,devices:[]});
+  expect(calls).toEqual(["prevent-app-suspension",4,"prevent-app-suspension",4]);
+});

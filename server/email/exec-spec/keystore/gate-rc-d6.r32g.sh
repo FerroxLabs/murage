@@ -9,7 +9,7 @@ K=server/email/exec-spec/keystore
 rc=0
 for P in ci ci-276; do
   LOG=gate-d6-$TAG-$P
-  "$L/runbig-r3.sh" "$LOG" 10000 14 "DEPTH=6 STATE_CAP=0 PROFILES=$P npx vitest run $K/iter.test.ts"
+  "$L/runbig-r3.sh" "$LOG" 10000 14 "KEYSTORE_RC=1 DEPTH=6 STATE_CAP=0 PROFILES=$P npx vitest run $K/keystore-ci.test.ts"
   LINE=$(grep "CHECK SUMMARY" "$L/$LOG.log" | tail -1)
   echo "[$P] $LINE"
   if echo "$LINE" | grep -q "profile=$P depth=6 violations=0 \[\] reducerFailures=0 cycles=0 truncated=false" && grep -q "^rc=0" "$L/$LOG.log"; then echo "[$P] PASS"; else echo "[$P] FAIL"; rc=1; fi

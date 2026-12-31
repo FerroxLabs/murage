@@ -186,11 +186,37 @@ it("a replacement waits for stop and cancellation wins during that wait", async 
   const opening = session.openTerminal();
   await settle();
   expect(rig.bridge.openTerminal).not.toHaveBeenCalled();
-  expect(rig.bridge.stop).toHaveBeenCalledWith({ id: "s1" });
+  expect(rig.bridge.stop.mock.calls).toEqual([[{ id: "s1", handoff: true }]]);
   session.stop();
+  expect(rig.bridge.stop.mock.calls).toEqual([[{ id: "s1", handoff: true }], [{ id: "s1" }]]);
   release();
   await opening;
   expect(rig.bridge.openTerminal).not.toHaveBeenCalled();
+});
+
+it.each(["refused", "failed later"])("another way %s: the first sign-in stays the one Close ends", async how => {
+  const rig = mock(how === "refused" ? { terminal: { ok: false, code: "no-terminal", message: "" } } : {});
+  const { session, last } = run(rig);
+  await settle();
+  await session.open();
+  await session.openTerminal();
+  if (how !== "refused") rig.close({ id: "s2", result: "failed" });
+  expect(last().phase).toBe("closed");
+  rig.bridge.stop.mockClear();
+  expect(await session.stop()).toBe(true);
+  expect(rig.bridge.stop.mock.calls).toEqual([[{ id: "s1" }]]);
+});
+
+it("another way that ran to its end leaves Close nothing to end", async () => {
+  const rig = mock();
+  const { session } = run(rig);
+  await settle();
+  await session.open();
+  await session.openTerminal();
+  rig.close({ id: "s2", result: "signed-in" });
+  rig.bridge.stop.mockClear();
+  expect(await session.stop()).toBe(true);
+  expect(rig.bridge.stop).not.toHaveBeenCalled();
 });
 
 it("an early second-window exit is never overwritten by the launch answer", async () => {

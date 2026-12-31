@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "startui-copy-reader",
+    "account": "Independent wording review of first connection cards by the first start screens lane"
+  },
+  "author": "startconnect",
+  "date": "2026-12-29",
+  "base": "84b393194d1c0e495c0f1ae17f99a742b270fb98",
+  "scope": "jobConnect",
+  "strings": {
+    "en:jobConnect.plan": {
+      "text": "Uses your {a} plan",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "en:jobConnect.manualStep": {
+      "text": "Needs one step by hand",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "en:jobConnect.keyField": {
+      "text": "Opens the field for its API key",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "de:jobConnect.plan": {
+      "text": "Nutzt dein {a}-Abo",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "de:jobConnect.manualStep": {
+      "text": "Ein Schritt von Hand ist nötig",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "de:jobConnect.keyField": {
+      "text": "Öffnet das Feld für den API-Schlüssel",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "es:jobConnect.plan": {
+      "text": "Usa tu plan de {a}",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "es:jobConnect.manualStep": {
+      "text": "Requiere un paso manual",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "es:jobConnect.keyField": {
+      "text": "Abre el campo para su clave de API",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.plan": {
+      "text": "Utilise ton abonnement {a}",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.manualStep": {
+      "text": "Une étape manuelle est nécessaire",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.keyField": {
+      "text": "Ouvre le champ pour sa clé API",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.plan": {
+      "text": "तुम्हारे {a} प्लान का इस्तेमाल करता है",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.manualStep": {
+      "text": "एक काम तुम्हें खुद करना होगा",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.keyField": {
+      "text": "उसकी एपीआई कुंजी डालने का फ़ील्ड खोलता है",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.plan": {
+      "text": "{a} のプランを使うよ",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.manualStep": {
+      "text": "手動の操作が1つ必要だよ",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.keyField": {
+      "text": "APIキーの入力欄を開くよ",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.plan": {
+      "text": "Usa seu plano do {a}",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.manualStep": {
+      "text": "Requer uma etapa manual",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.keyField": {
+      "text": "Abre o campo para a chave de API",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.plan": {
+      "text": "使用你的 {a} 套餐",
+      "en": "Uses your {a} plan",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.manualStep": {
+      "text": "需要手动完成一步",
+      "en": "Needs one step by hand",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.keyField": {
+      "text": "打开 API 密钥输入框",
+      "en": "Opens the field for its API key",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

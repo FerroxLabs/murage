@@ -6,7 +6,7 @@
 // it is pressed; answers follow server/memcore/door.ts and the refusal of server/memory/settings.ts.
 import { installDOMHarness } from "@/testing/dom-harness";
 import { act } from "react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { button, dispatched, host, open, press, refusal, reset, row, rowIds, rows, search, sent, server, settled, status, text, type, unmount, wait } from "./memory-panel/panel-fixture";
 
 beforeAll(() => installDOMHarness());
@@ -80,7 +80,7 @@ describe("the new store", () => {
     expect(sent("notes-forget")).toEqual([{ action: "notes-forget", noteIds: ["pay"] }]); expect(text()).toContain("Also remembered: pay on time");
     await act(async () => host.querySelector<HTMLInputElement>('article input[type=checkbox]')!.click());
     await press("Forget these too"); await settled(); expect(sent("lines-forget")).toEqual([{ action: "lines-forget", lines: [{ id: "l1", threadId: "task" }] }]);
-    expect(rowIds()).toEqual(["tea"]); expect(text()).toContain("Forgotten.");
+    expect(rowIds()).toEqual(["tea"]); expect(text()).toContain("A forget isn't finished"); expect(text()).not.toContain("Forgotten.");
   });
   it("a note whose copies are still being wiped is not called forgotten; no answer is not called unchanged", async () => {
     notes = [saved("pay")]; server.on["notes-forget"] = () => ({ notes: 1, entries: 1, stored: true, done: false, pending: ["legacy-copy"] });
@@ -194,7 +194,8 @@ it("3A12 panel keeps unticked matches and reports unfinished chat cleanup", asyn
   await act(async () => boxes[1]!.click());
   await press("Forget these too"); await settled();
   expect(sent("lines-forget")).toEqual([{ action: "lines-forget", lines: [match] }]);
-  expect(text()).toContain("at its next message");
+  expect(text()).toContain("A forget isn't finished");
+  expect(text()).not.toContain("Forgotten.");
 });
 
 it("2C3 remembered reply opens its precise record and version outside the visible list", async () => {
@@ -237,4 +238,31 @@ it.each(["team", "room", "project"])("3A13 a %s note without a bot never links t
   const detail = host.querySelector("article")!;
   expect(detail.textContent).toContain("tea text");
   expect(button("Memory settings", detail)).toBeUndefined();
+});
+
+it("FS8 saved note Forget on the memory page offers the unticked notebook", async () => {
+  const restore = installDOMHarness(); onTestFinished(restore);
+  newStore(); notes = [saved("note")];
+  server.on["notes-forget"] = () => ({ notes: 1, stored: true, pending: [], similar: [{ id: "one", text: "A second note.", kind: "notebook", place: "Sable's notebook" }] });
+  await open(); await act(async () => rows()[1].click()); await settled();
+  await press("Forget"); await press("Forget it"); await settled();
+  expect(button("Forget these 0 too")?.hasAttribute("disabled")).toBe(true);
+  await press("Keep them");
+  expect(text()).not.toContain("A second note.");
+});
+
+it("Memory keeps the matching chat optional after a notebook confirmation", async () => {
+  const restore = installDOMHarness(); onTestFinished(restore);
+  newStore(); notes = [saved("note")];
+  server.on["notes-forget"] = () => ({ notes: 1, stored: true, pending: [], also: [{ id: "chat", threadId: "task", text: "The gate is blue." }],
+    similar: [{ id: "one", text: "A second note.", kind: "notebook", place: "Sable's notebook" }] });
+  server.on["forget-similar"] = body => ({ removed: body.ids });
+  await open(); await act(async () => rows()[1].click()); await settled();
+  await press("Forget"); await press("Forget it"); await settled();
+  await act(async () => host.querySelector<HTMLInputElement>(".forget-similar input")!.click());
+  await press("Forget this 1 too"); await settled();
+  expect(sent("forget-similar")).toEqual([{ action: "forget-similar", ids: ["one"] }]);
+  expect(text()).toContain("The gate is blue.");
+  expect(host.querySelector<HTMLInputElement>("article input[type=checkbox]")!.checked).toBe(false);
+  expect(sent("lines-forget")).toEqual([]);
 });

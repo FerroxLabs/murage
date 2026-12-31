@@ -236,3 +236,20 @@ it("round trips an imported Hermes profile engine, its pin and the new-bot effor
   expect(config.hermesProfilesPinned).toBe(true);
   expect(config.newBots).toEqual({ effort: "high" });
 });
+
+it("round trips a closed paper decision and a first-job draft through an inactive restore", async () => {
+  const f = fixture();
+  const db = new DatabaseSync(join(f.data, "morning-brief.db"));
+  db.exec("CREATE TABLE items(id TEXT PRIMARY KEY, status TEXT); INSERT INTO items VALUES('permit','done')");
+  db.close();
+  writeFileSync(join(f.data, "setup-job.json"), JSON.stringify({ text: "Choose the glaze" }));
+  const archive = join(f.parent, "brief.zip");
+  await writeInstallationArchive(f.data, archive);
+  const restored = await prepareInstallationRestore(archive, f.parent);
+  const path = join(restored.stateDirectory, "morning-brief.db");
+  expect(existsSync(path)).toBe(true);
+  const copy = new DatabaseSync(path, { readOnly: true });
+  expect(copy.prepare("SELECT status FROM items WHERE id='permit'").get()?.status).toBe("done");
+  copy.close();
+  expect(JSON.parse(readFileSync(join(restored.stateDirectory, "setup-job.json"), "utf8")).text).toBe("Choose the glaze");
+});

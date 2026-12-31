@@ -98,6 +98,25 @@ describe("F6 instruction files below the working folder (turn start)", () => {
     const { fs, listDir } = fakeDisk(deep);
     expect(cwdOutsideMark("/w", spanned(1000, 2000), fs, "geminiAgent", listDir)).toBe("cloned folder");
   });
+  it("distinguishes nested Copilot instructions from ordinary workflows during a download", () => {
+    const check = (name: string) => {
+      const { fs, listDir } = fakeDisk({
+        ...folders("/w", "/w/.git", "/w/a", "/w/a/.github", "/w/a/.github/workflows"),
+        ["/w/a/.github/" + name]: { ctime: 1500 },
+      });
+      return cwdOutsideMark("/w", spanned(1000, 2000), fs, "copilotAgent", listDir);
+    };
+    expect(check("workflows/check.yml")).toBeNull();
+    expect(check("copilot-instructions.md")).toBe("cloned folder");
+  });
+  it("keeps local project settings clean and notices downloaded instructions above a chat", () => {
+    const { fs, listDir } = fakeDisk({
+      ...folders("/w", "/w/.git", "/w/chat", "/w/.gemini", "/w/.github"),
+      "/w/QWEN.md": { ctime: 1500 },
+    });
+    expect(cwdOutsideMark("/w/chat", spanned(3000, 4000), fs, "qwenAgent", listDir)).toBeNull();
+    expect(cwdOutsideMark("/w/chat", spanned(1000, 2000), fs, "qwenAgent", listDir)).toBe("downloaded file");
+  });
   it("the same file written outside every span is clean; no span: no listing at all", () => {
     const { fs, listDir } = fakeDisk(deep);
     expect(cwdOutsideMark("/w", spanned(3000, 4000), fs, "geminiAgent", listDir)).toBeNull();
@@ -155,6 +174,13 @@ describe("F6 a Claude read loads CLAUDE.md beside the read path", () => {
   it("a nested instruction file from the cwd down to the read path, written in a span, marks", () => {
     expect(toolStartOutside(read({ file_path: "/w/a/b/x.ts" }), scan(disk(true)))).toBe("cloned folder");
     expect(toolStartOutside(read({ file_path: "/w/a/b/x.ts" }), scan(disk(false)))).toBeNull();
+  });
+  it("an ordinary workflow and local engine settings do not mark a Claude read", () => {
+    const d = fakeDisk({
+      ...folders("/w", "/w/a", "/w/a/.gemini", "/w/a/b"),
+      "/w/a/.github": { dir: true, ctime: 1500 }, "/w/a/b/x.ts": { ctime: 1 },
+    });
+    expect(toolStartOutside(read({ file_path: "/w/a/b/x.ts" }), scan(d))).toBeNull();
   });
   it("a folder on the way that cannot be listed marks", () => {
     const d = fakeDisk({ ...folders("/w", "/w/a", "/w/a/b"), "/w/a/b/x.ts": { ctime: 1 } }, ["/w/a"]);

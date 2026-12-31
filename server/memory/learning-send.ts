@@ -22,6 +22,7 @@ import { noteIdentityEpoch } from "./provenance-stamp.ts";
 import { bumpLearningFence } from "./authority-epoch.ts";
 import { NOISY_SYSTEM_SUBJECTS } from "./noisy-subjects.ts";
 import { memoryLookup } from "./deny-read.ts";
+import { learningReleaseAllowed } from "./learning-pause.ts";
 import { MemorySendFenced } from "./learning-send-fence.ts";
 
 /** The lock was held by another connection past the background budget: nothing was released, the call is deferred, not dropped. */
@@ -352,6 +353,7 @@ export function learningGate(purpose: LearningPurpose, at: LearningFenceSample |
         return releaseTransaction(db, {
           validate: context => {
             checkHeld(db, context);
+            if (!learningReleaseAllowed(db, gate)) throw new MemorySendBusy();
             // Validation-only composition never owns BEGIN or charges a release.
             if (validate) joinReleaseTransaction(context, db, () => validate(context));
             if (options.onAdmit) joinReleaseTransaction(context, db, options.onAdmit);
@@ -370,7 +372,7 @@ export function learningGate(purpose: LearningPurpose, at: LearningFenceSample |
       try { setBusy(db, DEFAULT_BUSY_MS); } catch { /* handle closed */ }
     }
   };
-  return {
+  const gate: LearningGate = {
     purpose,
     get released() { return released; },
     get refused() { return refused; },
@@ -384,6 +386,7 @@ export function learningGate(purpose: LearningPurpose, at: LearningFenceSample |
     },
     send<R>(emit: () => R, validate?: (context: ReleaseContext) => void): R { return locked(emit, validate); },
   };
+  return gate;
 }
 
 /** The cheap early exit as a boolean: true with no gate, or when `check` passes. */

@@ -7,6 +7,8 @@
 //
 // Only opening punctuation and Markdown markers count as a boundary: `/@bot`
 // stays a URL path and `user@bot` stays an address.
+import { routingText } from "./attachment-tags.ts";
+
 const OPENING_MENTION_BOUNDARY = /[(*_~[{<'"‘“〈《「『【（]/u;
 
 /** Does the @ at `at` start a standalone mention? */
@@ -45,6 +47,7 @@ function mentionAt(text: string, at: number, name: string): boolean {
 
 /** Is `@everyone` mentioned anywhere in the text? */
 export function mentionsEveryone(text: string): boolean {
+  text = routingText(text);
   for (let at = text.indexOf("@"); at !== -1; at = text.indexOf("@", at + 1)) {
     if (isMentionBoundary(text, at) && mentionAt(text, at, "everyone")) return true;
   }
@@ -55,6 +58,7 @@ export function mentionsEveryone(text: string): boolean {
  * longest name wins (so "@New Bot 2" never half-matches "New Bot"), hidden
  * bots are skipped and results are deduped, in order of first mention. */
 export function mentionedPeers<T extends { name: string; hidden?: boolean }>(text: string, peers: readonly T[], onMatch?: (peer: T, at: number) => void): T[] {
+  text = routingText(text);
   const candidates = peers
     .filter((p) => !p.hidden && p.name.trim())
     .sort((a, b) => b.name.length - a.name.length);

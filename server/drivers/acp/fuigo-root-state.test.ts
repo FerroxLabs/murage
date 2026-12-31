@@ -231,12 +231,13 @@ it("T26j core records pending before setup failure and next load replays", async
   const js = transpileModule(`(async () => { ${block} })()`, { compilerOptions: { target: 99 } }).outputText;
   await expect(runInNewContext(js, {
     fuigoResume, sessionId: "replacement", grokBinding: null, commandCursor: null, turn: {},
+    explicitPick: undefined, localPick: undefined, init: undefined,
     adoptedShims: false,
     CommandNeedsSession: class CommandNeedsSession extends Error {}, threadId: "thread", turnId: "turn", base: () => ({}),
     emit: (e: typeof events[number]) => events.push(e), support: { configureSession: async () => { throw new Error("setup failed"); } },
     sessionResult: {}, turnConfig: {}, cliTurn: {}, env: {}, turnHalted: () => false,
     // d121dae1e: the block now also asks whether this turn resumed a session (a fresh one, here) before resetting a thinking variant.
-    resumeId: undefined,
+    resumeId: undefined, reconnect: undefined,
     // H145 I4: configureSession is told whether the turn goes to Flux (not here).
     fluxRoutedTurn: false,
     // ACP-EFFORT: the block now also builds the replacement-session bookkeeping and applies the effort rule (none here: no variants, no prewarm)

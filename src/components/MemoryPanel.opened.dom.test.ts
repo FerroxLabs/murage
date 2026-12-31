@@ -4,8 +4,10 @@
 //
 // Memory panel M5 (design memory-files-2, 2.3 to 2.7): a memory opened in place, Forget and Change doing exactly what their words say.
 // The real workspace pane; the server's answers follow server/memory/settings.ts and authority.ts.
+import { installDOMHarness } from "@/testing/dom-harness";
+import { t } from "@/lib/i18n";
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkReloadedText, draftCases, leavePrevented, tryDraftSave } from "@/testing/memory-drafts";
 
 vi.mock("@/state/store", () => (globalThis as any).panelStore);
@@ -95,6 +97,29 @@ describe("M5: Forget", () => {
     expect(text()).toContain("Forgotten. Sable no longer uses it. Murage is still clearing it from Sable's notebook.");
     server.status = status(); await press("Reload and help"); await press("Reload"); await settled();
     expect(text()).not.toContain("still clearing"); expect(text()).toContain("Forgotten.");
+  });
+  const FLUX_OPEN = "Flux has not confirmed every delete yet";
+  /** The server's answer about this one memory: its own copy at Flux is still there. */
+  const copyAtFlux = () => { const inspect = server.on.inspect!; server.on.inspect = body => ({ ...(inspect(body) as object), fluxOpen: true }); };
+  it("clean-up here is named before the copy at Flux, and the end of the first is not the end of the Forget", async () => {
+    server.status = status({ deletion: { pending: 1 } }); copyAtFlux();
+    const real = server.on.forget!; server.on.forget = body => ({ ...(real(body) as object), derivedCleanup: "pending", fluxOpen: true });
+    await openMemory(); await press("Forget"); await press("Forget it"); await settled();
+    expect(text()).toContain("Murage is still clearing it from Sable's notebook."); expect(text()).not.toContain(FLUX_OPEN);
+    server.status = status(); await press("Reload and help"); await press("Reload"); await settled();
+    expect(text()).toContain(FLUX_OPEN); expect(text()).not.toContain("Forgotten.");
+  });
+  it.each([true, false])("a lost Forget answer, then Check again: finished only when this memory's own copy at Flux is gone (still there: %s)", async there => {
+    // another delete is open with a key that was replaced: the status always says so
+    server.status = status({ fluxOpen: true });
+    await openMemory(); const real = server.on.forget!, inspect = server.on.inspect!;
+    server.on.forget = body => { real(body); return noAnswer(); }; server.on.inspect = noAnswer;
+    await press("Forget"); await press("Forget it"); await settled();
+    server.on.inspect = inspect; if (there) copyAtFlux();
+    await press("Check again"); await settled();
+    server.status = status({ fluxOpen: true }); await press("Reload and help"); await press("Reload"); await settled();
+    expect(text()).not.toContain("still clearing");
+    expect({ open: text().includes(FLUX_OPEN), said: text().includes("Forgotten.") }).toEqual({ open: there, said: !there });
   });
   it("changed meanwhile: nothing is forgotten and the new version is on screen", async () => {
     await openMemory(); holds({ state: "superseded" }, { text: "Harbor & Pine pay 30 days after." });
@@ -270,8 +295,18 @@ it("A1 failed notebook cleanup remains reachable even before status answers", as
   server.on.forget = body => { real(body); server.status = new Error("offline"); throw refusal(503, "MEMORY_NOTEBOOK_NOT_CLEANED"); };
   await press("Forget"); await press("Forget it");
   expect([rowIds(), !!button("Try again"), text().includes("A forget isn't finished")]).toEqual([[], true, true]);
-  server.on["forget-retry"] = () => { server.status = status(); return { forget: { bots: [], pending: [] } }; };
+  server.on["forget-retry"] = () => { const forget = { finished: true, bots: [], pending: [] }; server.status = status({ forget }); return { forget }; };
   await press("Try again"); expect(text()).toContain("Forget finished.");
+});
+
+it("a stalled clean-up that ends while Flux is unavailable is not finished", async () => {
+  const real = server.on.forget!;
+  await openMemory();
+  server.on.forget = body => { real(body); server.status = new Error("offline"); throw refusal(503, "MEMORY_NOTEBOOK_NOT_CLEANED"); };
+  await press("Forget"); await press("Forget it");
+  server.on["forget-retry"] = () => { const forget = { finished: true, bots: [], pending: [] }; server.status = status({ forget, fluxOpen: true }); return { forget, fluxOpen: true }; };
+  await press("Try again"); await settled();
+  expect({ open: text().includes("Flux has not confirmed every delete yet"), said: /Forget finished|Forgotten\./.test(text()) }).toEqual({ open: true, said: false });
 });
 
 it("an unreadable approval cannot promise nothing changed", async () => {
@@ -444,4 +479,152 @@ it("checks a lost change before reporting whether it was saved", async () => {
   expect(text()).not.toContain("Not saved.");
   await act(async () => resume()); await settled();
   expect(text()).toContain("Not saved. Your words are still here");
+});
+
+describe("Forget these too", () => {
+  const offer = async (count: number, more = false) => {
+    const restore = installDOMHarness(); onTestFinished(restore);
+    const real = server.on.forget!;
+    server.on.forget = body => ({ ...real(body) as object, similarMore: more, similar: Array.from({ length: count }, (_, n) => ({
+      id: String(n), kind: n ? "notebook" : "project", place: n ? "Sable's notebook" : "Project Kitchen", text: "Pine delivery " + n,
+    })) });
+    await openMemory(); await press("Forget"); await press("Forget it"); await settled();
+  };
+  const ticks = () => [...host.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type=checkbox]')];
+  const select = async (...indices: number[]) => {
+    for (const [i, box] of ticks().entries()) if (box.checked !== indices.includes(i)) await act(async () => box.click());
+  };
+  it("FS4 starts empty, sends only selected ids and counts removals", async () => {
+    server.on["forget-similar"] = body => ({ removed: body.ids });
+    await offer(3);
+    expect([ticks().map(box => box.checked), button("Forget these 0 too")?.hasAttribute("disabled")]).toEqual([[false, false, false], true]);
+    expect(host.querySelector(".forget-similar h2")?.textContent).toBe("These lines may be about the same thing");
+    expect(text()).toContain("You forgot “Harbor & Pine pay 14 days after the invoice date.” Tick the lines you want to forget.");
+    expect(text()).toContain("Project Kitchen"); expect(text()).toContain("Sable's notebook");
+    await select(0, 1, 2);
+    expect(button("Forget these 3 too")?.hasAttribute("disabled")).toBe(false);
+    await act(async () => ticks()[1].click()); await act(async () => ticks()[2].click());
+    await press("Forget this 1 too");
+    expect(sent("forget-similar")).toEqual([{ action: "forget-similar", ids: ["0"] }]);
+    expect(text()).toContain("1 similar line was forgotten too.");
+    expect(ticks()).toHaveLength(0);
+  });
+  it.each(["Keep them", "Close and keep them", "Escape"])("FS5 %s leaves all lines alone", async exit => {
+    await offer(10, true);
+    expect(text()).toContain("10 lines, 0 ticked");
+    expect(host.querySelector(".fz-list")?.nextElementSibling?.textContent).toBe("More");
+    await select(0, 9);
+    expect(text()).toContain("10 lines, 2 ticked");
+    await press("Untick all");
+    expect(button("Forget these 0 too")).toHaveProperty("disabled", true);
+    if (exit === "Escape") await key(ticks()[0], "Escape"); else await press(exit);
+    expect(text()).not.toContain("Pine delivery"); expect(sent("forget-similar")).toEqual([]);
+  });
+  it("S12 a line with a second copy is named as still there, without a tick", async () => {
+    const restore = installDOMHarness(); onTestFinished(restore);
+    const real = server.on.forget!, line = { id: "9", kind: "notebook", name: "Sable", place: "Sable's notebook", text: "Pine invoice 9" };
+    server.on.forget = body => ({ ...real(body) as object, similarLeft: [line] });
+    await openMemory(); await press("Forget"); await press("Forget it"); await settled();
+    expect(ticks()).toHaveLength(0);
+    expect(text()).toContain("1 is still there.Pine invoice 9 · Sable's notebook");
+    expect(text()).not.toContain(t("memoryPanel.forget.done"));
+  });
+  it("S13 a line left behind stays named after the ticked ones are gone", async () => {
+    const real = server.on.forget!, line = { id: "9", kind: "notebook", name: "Sable", place: "Sable's notebook", text: "Pine invoice 9" };
+    server.on.forget = body => ({ ...real(body) as object, similarLeft: [line] });
+    server.on["forget-similar"] = body => ({ removed: body.ids });
+    await offer(1);
+    await select(0);
+    await press("Forget this 1 too");
+    expect(text()).toContain("1 similar line was forgotten too.");
+    expect(text()).toContain("1 is still there.Pine invoice 9 · Sable's notebook");
+  });
+  it("S28 a second copy found at confirmation stays named in the result", async () => {
+    server.on["forget-similar"] = () => ({ removed: ["0"], changed: true, stillThere: ["1"] });
+    await offer(2);
+    await select(0, 1);
+    await press("Forget these 2 too");
+    expect(text()).toContain("1 is still there.Pine delivery 1 · Sable's notebook");
+    expect(text()).toContain("1 similar line was forgotten too.");
+  });
+  it("S6 ten matches alone have no more notice", async () => {
+    await offer(10);
+    expect(ticks()).toHaveLength(10);
+    expect(host.querySelector(".fz-list")?.nextElementSibling?.textContent).not.toBe("More");
+  });
+  it("S7 changed lines remain visible despite running sessions", async () => {
+    server.on["forget-similar"] = () => ({ removed: ["0"], changed: true, pending: ["engine-sessions"] });
+    await offer(3);
+    await select(0, 1);
+    await press("Forget these 2 too");
+    const dialog = host.querySelector(".forget-similar");
+    expect([dialog?.querySelector('[role="alert"]')?.textContent, dialog?.querySelector(".fz-list b")?.textContent,
+      ticks().map(box => [box.checked, box.disabled])]).toEqual(["Some lines changed and were left alone.", "Pine delivery 1", [[false, true]]]);
+    expect(text()).not.toContain("disk is connected");
+    await press("Keep them");
+    expect(text()).not.toContain("Pine delivery 1");
+    expect(text()).not.toContain(t("memoryNotes.forgotten"));
+  });
+  it("FS6 retries just the outstanding selection", async () => {
+    server.on["forget-similar"] = () => ({ removed: ["1", "2"], diskMissing: true });
+    await offer(3);
+    await select(0, 1, 2);
+    expect(button("Forget these 3 too")).toBeDefined();
+    await press("Forget these 3 too");
+    expect(text()).toContain("2 similar lines were forgotten. 1 is still there.");
+    expect(text()).toContain("“Pine delivery 0” is in Project Kitchen");
+    expect(text()).toContain("It is still there. Try again when the disk is connected.");
+    server.on["forget-similar"] = body => ({ removed: body.ids });
+    await press("Try again");
+    expect(sent("forget-similar")[1].ids).toEqual(["0"]);
+    expect(text()).toContain("3 similar lines were forgotten too.");
+  });
+  it("R9 a stale selection is never reported as a disconnected disk", async () => {
+    server.on["forget-similar"] = () => ({ removed: [], changed: true });
+    await offer(1);
+    await select(0);
+    await press("Forget this 1 too");
+    expect(text()).toContain("The line changed. Nothing was removed.");
+    expect(host.querySelector(".fz-list b")?.textContent).toBe("Pine delivery 0");
+    expect(text()).not.toContain("disk is connected");
+    expect(text()).not.toContain("Try again");
+  });
+  it.each([
+    [{ derivedCleanup: "pending" }, "Cleanup is still in progress."],
+    [{ pending: ["engine-sessions"] }, t("memoryNotes.forgotten")],
+    [{ pending: ["legacy-copy"] }, t("memoryNotes.forgottenAtNextStart")],
+  ] as const)("R10 cleanup still owed takes priority over a count %j", async (owed, message) => {
+    server.on["forget-similar"] = body => ({ removed: body.ids, ...owed });
+    await offer(1);
+    await select(0);
+    await press("Forget this 1 too");
+    expect(text()).toContain(message);
+    expect(text()).not.toContain("1 similar line was forgotten too.");
+  });
+  it("FS12 keeps the original pending cleanup notice after a similar line is removed", async () => {
+    server.status = status({ deletion: { pending: 1 } });
+    const real = server.on.forget!;
+    server.on.forget = body => ({ ...real(body) as object, derivedCleanup: "pending" });
+    server.on["forget-similar"] = body => ({ removed: body.ids });
+    await offer(1);
+    await select(0);
+    expect(button("Forget this 1 too")).toBeDefined();
+    await press("Forget this 1 too");
+    expect(text()).toContain("still clearing it from Sable's notebook.");
+    expect(text()).toContain("1 similar line was forgotten too.");
+  });
+});
+
+it("a retry cannot claim completion if the refreshed status still has a writer", async () => {
+  const real = server.on.forget!;
+  await openMemory();
+  server.on.forget = body => { real(body); server.status = new Error("offline"); throw refusal(503, "MEMORY_NOTEBOOK_NOT_CLEANED"); };
+  await press("Forget"); await press("Forget it");
+  server.on["forget-retry"] = () => {
+    server.status = status({ forget: { all: false, finished: false, bots: [], pending: ["turn"] } });
+    return { forget: { finished: true, bots: [], pending: [] } };
+  };
+  await press("Try again"); await settled();
+  expect(text()).toContain("A forget isn't finished");
+  expect(text()).not.toContain("Forget finished.");
 });

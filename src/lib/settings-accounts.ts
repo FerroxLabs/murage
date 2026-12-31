@@ -53,7 +53,7 @@ export interface SettingsAccount {
 
 /** An engine that is somewhere on this computer: EnginesSettings lists the others under "More engines". */
 const isHere = (instance: InstanceInfo): boolean =>
-  instance.snapshot.state === "available" || instance.snapshot.setupAction === "repair" || Boolean(instance.cli) || Boolean(instance.snapshot.version);
+  instance.snapshot.state === "available" || instance.snapshot.authUnverified === true || instance.snapshot.setupAction === "repair" || Boolean(instance.cli) || Boolean(instance.snapshot.version);
 const PLAN_NAME: Record<SignInPreset, string> = { chatgpt: "ChatGPT", supergrok: "Grok" };
 const isPlan = (preset: string): preset is SignInPreset => preset === "chatgpt" || preset === "supergrok";
 const connectionRow = ({ preset, id }: PublicProviderConnection) =>

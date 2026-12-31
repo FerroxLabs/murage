@@ -39,6 +39,7 @@ export type PutResult =
   | { ok: false; status: 400 | 403; error: string };
 
 export function initializePhones(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID");
   db.exec(`CREATE TABLE IF NOT EXISTS phone_registrations (
     device_id TEXT PRIMARY KEY,
     body TEXT NOT NULL,

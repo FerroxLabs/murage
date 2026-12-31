@@ -85,6 +85,10 @@
   "external update": [
     "- m1 (working notes; checkpoint) \"Working evidence; statements are not fulfilled commitments.",
     "- m2 (earlier assistant inference; source) \"<greeting>",
+    "- m2 (the owner said; source) \"Remind me what we settled.",
+    "- m3 (the owner said; source) \"Which date did I give you?",
+    "- m4 (the owner said; source) \"filler line 2",
+    "- m6 (earlier assistant inference; source) \"hello from fake claude",
     "Assistant hypothesis (completed): \\\"Bash",
     "Assistant hypothesis (recorded): \\\"<greeting>",
     "Assistant hypothesis (recorded): \\\"hello from fake claude",

@@ -9,7 +9,7 @@ import { classifyConnectedAppCall } from "../shared/connected-app-readonly.ts";
 import { accessRoleBinding, botAccessPolicy as baseBotAccessPolicy } from "./bot-access-role.ts";
 import { explicitPermission, inheritedPermissions, type PermissionSetting } from "./permission-inheritance.ts";
 import { isWorkspaceChief, sectionKey, type BotRecord, type Store } from "./store.ts";
-import { admission, admittedKnownSlugs, appAccessFor, assertLevelsCall, assertLevelsStored, commitAccess, fullyOpen, isReadSlug, levelsOf } from "./bot-access-levels.ts";
+import { admission, admittedKnownSlugs, appAccessFor, assertLevelsCall, assertLevelsStored, commitAccess, connectedAppRequestMeta, fullyOpen, isReadSlug, levelsOf } from "./bot-access-levels.ts";
 import type { InventoryServices } from "./connected-inventory.ts";
 /** Refusals outlive role-binding changes; only a matching later owner grant
  * clears them. The existing role checker still determines all positive grants. */
@@ -251,9 +251,6 @@ function deniedGrants(values: readonly AccessGrant[], source: AppAccessDenial["s
  }));
 }
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
-// RMCP adds protocol progress metadata outside tool arguments. It grants no
-// authority: admit only the supported token shape, then check every app call.
-const requestMeta=z.object({progressToken:z.union([z.string().max(256),z.number().int().safe()]).optional()}).strict();
 /** Enforce synchronously at the actual harness relay, before any auto-approval
  * or upstream request. No model-supplied safety classifications are trusted.
  * Discovery/workbench/proxy meta-tools can reveal other accounts or execute
@@ -272,7 +269,7 @@ export function assertConnectedAppCall(bot:BotRecord,input:unknown,options:{noLi
  if(["initialize","notifications/initialized","initialized","tools/list","ping"].includes(String(message.method)))return;
  if(message.method!=="tools/call"||!object(message.params))fail("This connected-app operation is not allowed by the owner’s restrictions.");
  const params=message.params as Record<string,unknown>;
- if(Object.keys(params).some(key=>!["name","arguments","_meta"].includes(key))||(params._meta!==undefined&&!requestMeta.safeParse(params._meta).success))fail("Unsupported connected-app request fields.");
+ if(Object.keys(params).some(key=>!["name","arguments","_meta"].includes(key))||(params._meta!==undefined&&!connectedAppRequestMeta.safeParse(params._meta).success))fail("Unsupported connected-app request fields.");
  // Collecting the outcome of this bot's own earlier action runs nothing new.
  if(isConnectedAppStatusTool(String(params.name??"")))return;
  if(params.name!=="COMPOSIO_MULTI_EXECUTE_TOOL"||!object(params.arguments))fail("Restricted access only permits approved tools with an explicit account. Dynamic and discovery tools are blocked.");

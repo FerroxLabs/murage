@@ -381,8 +381,9 @@ win:
         - "!@img/sharp-!(win32-${arch}|libvips-win32-${arch})/**"
         - "!**/*.d.{ts,cts,mts}"
         - "!**/.turbo/**"
-    # Windows computer-use driver (DESIGN 1022-cua-windows D2): only per-file entries, never the folder: a folder
-    # copy is re-signed with Murage's certificate under forceCodeSigning and breaks the pinned bytes.
+    # Preserve the signature and ASAR digest from beforePack and the exact previous pair.
+    - from: third_party/cua-driver-modified
+      to: licenses/cua-driver
     - from: dist-native/cua-win32-x64/cua-driver.exe
       to: cua-win32-x64/cua-driver.exe
     - from: dist-native/cua-previous-win32-x64/cua-driver.exe
@@ -559,8 +560,16 @@ linux:
       to: gepa-worker
     - from: dist-native/memory-model/linux-x64
       to: memory-model
+    - from: third_party/cua-driver-modified
+      to: licenses/cua-driver
+    - from: third_party/cua-driver-previous
+      to: licenses/cua-driver-previous
+    - from: dist-native/cua-x11-x64
+      to: cua-x11-x64
     - from: dist-native/cua-linux-x64
       to: cua-linux-x64
+    - from: dist-native/cua-x11.so
+      to: cua-x11.so
     - from: dist-native/backup-age-linux
       to: backup-tools
       filter:

@@ -58,7 +58,7 @@ test.describe("a skill the person wants gone", () => {
 
       await app.getByRole("button", { name: "Open E2E Remove Skill's profile" }).first().click();
       // A bot's skills are their own section of Bot settings (51786fe3).
-      await app.getByRole("dialog", { name: "Bot settings" }).getByRole("navigation", { name: "Bot settings sections" })
+      await app.getByRole("region", { name: "E2E Remove Skill's settings", exact: true }).getByRole("navigation", { name: "E2E Remove Skill's settings", exact: true })
         .getByRole("button", { name: "Skills", exact: true }).click();
       const remove = app.getByRole("button", { name: "Take off car-buying-guide" });
       await expect(remove).toBeVisible({ timeout: 30_000 });

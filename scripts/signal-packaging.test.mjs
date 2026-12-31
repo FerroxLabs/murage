@@ -2,11 +2,14 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, exist
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { parse } from 'yaml';
 import { safeWipeSync } from '../server/testing/safe-wipe.mjs';
 import { configureSignalPackaging, assertNoSignalRuntime } from './signal-packaging.mjs';
+
+// This fixture stages Signal resources only. The Windows signing suite exercises the driver hook.
+vi.mock('./cua-modified.mjs', () => ({ signWindowsDriver: vi.fn() }));
 
 const config = () => parse(readFileSync('electron-builder.yml', 'utf8'));
 const runtime = row => /(?:^|\/)signal-runtime(?:\/|$)/.test(row.to ?? '');

@@ -30,6 +30,8 @@ export interface EngineClient {
 }
 
 const WITHDRAW_GRACE_MS = 10_000;
+// Embedded Stop can acknowledge before the final button-up reaches the window.
+const INPUT_RELEASE_MS = 150;
 /** The longest close() waits for the child to be gone. */
 const CLOSE_BOUND_MS = 5_000;
 
@@ -40,7 +42,7 @@ export function startHeadlessEngine(spec: AgentBrowserSpec, accountUpstream?: (c
   let serial = 0;
   let stopped = false;
   let closePromise: Promise<void> | undefined;
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> | undefined }>();
+  const pending = new Map<number, { withdrawing?: boolean; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> | undefined }>();
   const fail = () => {
     stopped = true;
     for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error(FAILURE)); }
@@ -61,6 +63,8 @@ export function startHeadlessEngine(spec: AgentBrowserSpec, accountUpstream?: (c
     try { message = JSON.parse(line); } catch { fail(); child.kill("SIGKILL"); return; }
     const item = typeof message?.id === "number" ? pending.get(message.id) : undefined;
     if (!item) return;
+    // A cancelled action's RPC error says nothing about the daemon. Wait for its stop receipt.
+    if (item.withdrawing && (message.error || !Object.hasOwn(message, "result"))) return;
     pending.delete(message.id!);
     clearTimeout(item.timer);
     // SR24: an error REPLY is still the engine's answer to this id (its work on it ended), unlike a lost reply; the
@@ -78,7 +82,7 @@ export function startHeadlessEngine(spec: AgentBrowserSpec, accountUpstream?: (c
     }).catch(() => { fail(); child.kill("SIGKILL"); });
   });
   child.stdout.on("end", () => { void reads.then(() => splitter.flush()).catch(() => fail()); });
-  return {
+  const client: EngineClient & EngineTransport = {
     engineTransport: true,
     ended: () => stopped,
     async notify(method, params) {
@@ -95,12 +99,25 @@ export function startHeadlessEngine(spec: AgentBrowserSpec, accountUpstream?: (c
           const item = pending.get(id);
           if (stopped || !item) return;
           void NotModelRequest("MCP cancellation notification to the local browser child.", writeMcpLine(child.stdin, JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }))).catch(fail);
-          // a request with no clock still ends after a Stop
-          if (options?.timeoutMs === null) { clearTimeout(item.timer); item.timer = setTimeout(kill, WITHDRAW_GRACE_MS); }
+          if (options?.timeoutMs === null) {
+            item.withdrawing = true;
+            item.timer = setTimeout(kill, WITHDRAW_GRACE_MS);
+            // Embedded CUA omits the cancelled action reply. Its stop RPC has a separate id.
+            void NotModelRequest("Stop the local browser child action", client.request("stop", {}, { timeoutMs: null })).then(receipt => {
+              if (pending.get(id) !== item || (receipt as { stopped?: unknown } | null)?.stopped !== true) return;
+              pending.delete(id);
+              clearTimeout(item.timer);
+              item.resolve(receipt);
+            }, () => { /* Keep the action watchdog and exclusion. */ });
+          }
         };
         const settle = <T>(finish: (value: T) => void) => (value: T) => { signal?.removeEventListener("abort", withdraw); finish(value); };
         const timer = options?.timeoutMs === null ? undefined : setTimeout(kill, options?.timeoutMs ?? 60_000);
-        pending.set(id, { resolve: settle(resolve), reject: settle(reject), timer });
+        const answered = settle(resolve);
+        pending.set(id, { resolve: result => {
+          if (signal?.aborted && options?.timeoutMs === null) setTimeout(answered, INPUT_RELEASE_MS, result);
+          else answered(result);
+        }, reject: settle(reject), timer });
         void NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", writeMcpLine(child.stdin, JSON.stringify({ jsonrpc: "2.0", id, method, params }))).catch(fail);
         signal?.addEventListener("abort", withdraw, { once: true });
       });
@@ -119,4 +136,5 @@ export function startHeadlessEngine(spec: AgentBrowserSpec, accountUpstream?: (c
       return closePromise;
     },
   };
+  return client;
 }

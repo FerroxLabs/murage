@@ -1,5 +1,8 @@
+import { isFluxCheckReason } from "../../../shared/flux-refusal";
+import { FluxCreditCheck } from "../../../shared/flux-refusal-copy";
 /** Bounded framed audio. EOF without the server's terminal frame is a failure. */
 export interface CallReplyId { callSessionId: string; threadId: string; replyId: string }
+export class CallVoiceRefused extends Error {}
 export class CallAudioBudgetReached extends Error {}
 const MAX_FRAME = 6 * 1024 * 1024;
 /** One framed clip: its audio and the exact text the voice was given for it (the call screen's caption). The
@@ -20,6 +23,8 @@ export async function* callAudioClips(body: ReadableStream<Uint8Array>): AsyncGe
         if (complete) throw new Error("call audio after completion");
         const frame = JSON.parse(buffer.slice(0, end)) as Record<string, unknown>;
         buffer = buffer.slice(end + 1);
+        if (frame.type === "failed" && isFluxCheckReason(frame.code)) throw new FluxCreditCheck(frame.code);
+        if (frame.type === "failed" && frame.code === "voice_refused") throw new CallVoiceRefused();
         if (frame.type === "failed" && frame.code === "voice_budget_reached") throw new CallAudioBudgetReached();
         if (frame.type === "complete") { complete = true; continue; }
         if (frame.type !== "clip" || typeof frame.mime !== "string" || !/^audio\/[a-z0-9.+-]+$/i.test(frame.mime) || typeof frame.data !== "string" || !frame.data || !/^[A-Za-z0-9+/]*={0,2}$/.test(frame.data) || typeof frame.text !== "string") throw new Error("call audio failed");

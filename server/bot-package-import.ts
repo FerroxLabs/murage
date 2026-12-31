@@ -1,4 +1,5 @@
 // Caller-owned atomic commit is mandatory: createBot is not a transaction.
+import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -7,7 +8,7 @@ import { readBotPackageArchive } from "./bot-package-archive.ts";
 import { createBotPackageExportPreview, MAX_BOT_PACKAGE_ENTRIES, MAX_BOT_PACKAGE_EXPANDED_BYTES, normalizeBotPackagePath, parseBotPackageManifest, type BotPackageSelection } from "./bot-package-manifest.ts";
 import { ImportScanCancelled, scanBotPackageForImportAsync } from "./bot-package-guard-runner.ts";
 import { verifyOfficialPackage } from "./package-signature.ts";
-import { packageAgentAsMember } from "./bot-package.ts";
+import { packageAgentAsMember, packageRoutineInput } from "./bot-package.ts";
 import { importedMemberProfile } from "./team-manifest.ts";
 import { isSkillName, parseSkillMd } from "./skills.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -188,7 +189,7 @@ function prepare(intake: Intake, inspected: ReturnType<typeof inspect>, options:
       const bytes = payload(instructionPath);
       const instructions = decoder.decode(bytes);
       // Approved SOUL adapter uses existing description; never truncate.
-      if (instructions.length > 4000 || instructions.includes("\0")) fail("SOUL_INSTRUCTIONS_EXCEED_PROFILE_LIMIT");
+      if (instructions.length > BOT_PROFILE_LIMITS.description || instructions.includes("\0")) fail("SOUL_INSTRUCTIONS_EXCEED_PROFILE_LIMIT");
       profile.description = instructions;
       addFile("workspaces/" + id + "/SOUL.md", bytes);
     }
@@ -257,11 +258,7 @@ function prepare(intake: Intake, inspected: ReturnType<typeof inspect>, options:
     const botId = ids.get(routine.agent);
     if (!botId) fail("MISSING_ROUTINE_OWNER");
     result.routines.push({
-      id: freshId(), name: routine.name, prompt: routine.prompt, target: "bot", botId,
-      // Paused until enabled; omit a level so this routine inherits its owner bot.
-      runOn: routine.runOn, enabled: false, schedule: structuredClone(routine.schedule),
-      durationMinutes: routine.durationMinutes,
-      ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
+      id: freshId(), target: "bot", ...packageRoutineInput(routine, botId),
       nextRunAt: null, createdAt: at, updatedAt: at,
     });
   }

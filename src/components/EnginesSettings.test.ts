@@ -79,6 +79,15 @@ describe("the shell environment line", () => {
 });
 
 describe("EnginesSettings", () => {
+  it("keeps Codex visible when its version did not answer", () => {
+    const codex = instance("codex", "codex", "Codex");
+    codex.snapshot = { state: "unavailable", authUnverified: true };
+    store.instances = [codex];
+    const markup = renderToStaticMarkup(createElement(EnginesSettings));
+    expect(markup).toContain("Murage could not check Codex");
+    expect(markup).not.toContain("Install Codex");
+  });
+
   it("renders one Claude accounts section under the Claude family, with the store's refreshInstances as its fleet", () => {
     const refreshInstances = vi.fn(async () => {});
     store.refreshInstances = refreshInstances;

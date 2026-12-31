@@ -28,7 +28,7 @@ const connection = (id: string, catalog: Partial<PublicProviderConnection["catal
   id, label: id, enabled: true, catalog: { models: [], ...catalog },
 } as unknown as PublicProviderConnection);
 // The line points at the focus re-probe (the store re-probes the fleet on
-// window focus), not at Refresh models: that button also re-POSTs every
+// window focus), not at Check for new models: that button also re-POSTs every
 // enabled provider's catalog refresh, which is far more than a fleet probe
 // (FOLLOW7; the wording claudeAccounts.fleetRefreshError already uses).
 const fleetLine = "The engine list could not refresh; the engines shown are the last known ones. Switch to another window and back to check the engines again.";
@@ -258,7 +258,6 @@ describe("the picker's load-failure frame", () => {
   });
 });
 
-
 // MAIN RULING 1115-NO-SILENT-CAP: browsing another engine must move the note with its rows.
 const { store } = vi.hoisted(() => ({ store: { state: { instances: [] as unknown[], bots: [], engineNote: "", localOnlyEngines: [], config: null }, dispatch: vi.fn(), refreshInstances: async () => {} } }));
 vi.mock("@/state/store", async (original) => ({
@@ -355,6 +354,11 @@ describe("the engines column", () => {
   it("an engine that does not start says so", () => {
     const broken = engine("omp", { displayName: "OMP", state: "unavailable", reason: "It stopped at the start." });
     expect(tabs(render([broken], { instanceId: "claude", model: "x" })).at(-1)).toEqual(["engine:omp", "O / OMP / Not working"]);
+  });
+  it.each(["columns", "column"] as const)("names the chat scope in the %s model picker", shape => {
+    const html = render([claude], { instanceId: "claude", model: "claude-opus-5-6" }, { threadId: "chat", shape });
+    expect(html).toContain("Only this chat");
+    expect(html).not.toContain("Fixture runs on");
   });
   it("nothing beside who it is for, as drawn, and one row for one more account", () => {
     const html = render([claude], { instanceId: "claude", model: "claude-opus-5-6" });

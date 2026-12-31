@@ -9,7 +9,7 @@
 // over another one that comes later in the page. Each window is stamped when it is seen opening, and the newest stamp wins.
 
 type QueryRoot = Pick<Document, "querySelectorAll">;
-type ElementLike = Pick<Element, "matches">;
+type ElementLike = { matches(selector: string): boolean };
 let nextStamp = 0;
 const stamps = new WeakMap<object, number>();
 

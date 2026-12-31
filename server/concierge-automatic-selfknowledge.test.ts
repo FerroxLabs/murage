@@ -15,6 +15,7 @@ import { CAPABILITY_ENTRIES } from "../shared/capability-db.ts";
 const APPROVAL_FACTS = [
   "At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some.",
   "To be asked more often, click the arrow next to the level under the message box and choose Ask first.",
+  "Click Auto or No limits for the menu.",
   "Below No limits it asks before other payments, messaging someone new or public posts.",
   "An email you ask for can go to someone new without a card.",
 ];
@@ -75,9 +76,12 @@ describe("1.0.24 Automatic mode self-knowledge", () => {
     expect(levels.length).toBeGreaterThan(0);
     for (const entry of levels) {
       expect(entry.id).toContain("full-access-ask-first");
-      expect(entry.text).toContain("Full access");
+      expect(entry.heading).toBe("Approval levels: Full access, Ask first, Auto and No limits");
+      expect(entry.text).toContain("choose Ask first");
       expect(entry.text).not.toContain("**Ask** (Ask for approval)");
     }
+    const full = HELP_INDEX.find(entry => entry.id === "features/approvals-and-inspector#full-access-and-the-stop-line");
+    expect(full?.text).toContain("Under Full access a bot runs commands");
   });
   it("no current help page outside the changelog teaches Automatic as a level", () => {
     const stale = HELP_INDEX.filter((entry) => !entry.id.startsWith("changelog") && /Ask, Auto,? (and |or )?Full access|\bAutomatic\b(?! (?:updates|downloads)\b)/.test(entry.text)).map((entry) => entry.id);
@@ -107,7 +111,7 @@ describe("1.0.24 Automatic mode self-knowledge", () => {
 
 // Q1024-CONCIERGE round 3: the five other stale answers. One row per question, each driven through both production routes.
 const STALE = [
-  { id: "cap:engines.bundled-fuigo", question: "Which Fuigo version does Murage bundle?", facts: ["1.0.54 is the current one", "Desktop Murage bundles"] },
+  { id: "cap:engines.bundled-fuigo", question: "Which Fuigo version does Murage bundle?", facts: ["1.0.57 is the current one", "Desktop Murage bundles"] },
   { id: "cap:memory.unreachable", question: "What happens if a bot cannot reach its memory?", facts: ["still catching up", "Nothing is lost"] },
   { id: "cap:settings.whats-new", question: "Where do I find what's new in this version?", facts: ["menu under your name", "Read the full release notes"] },
   { id: "cap:engines.connect-provider", question: "How do I connect a model provider?", facts: ["Murage starts the AI apps installed", "Continue with ChatGPT"] },

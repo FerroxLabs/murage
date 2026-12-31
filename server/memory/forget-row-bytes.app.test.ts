@@ -49,3 +49,36 @@ it("the Settings forget of a phrase records the stored row for the engine and ke
   expect(stored.json).toBe(JSON.stringify(ROW));
   expect(withDb(db => forgottenForEngine(db, THREAD).message(ROW.id)), "the forgotten row is left out of engine input").toBe(true);
 }, 120_000);
+
+it("Try again returns while a reader holds the log after a restart", async () => {
+  const file = join(fixture.info.dataDir, "messages.db");
+  await fixture.stop();
+  withDb(db => db.exec("CREATE TABLE fixture_pages(data BLOB); INSERT INTO fixture_pages VALUES(zeroblob(268435456)); PRAGMA wal_checkpoint(TRUNCATE)"));
+  const start = async () => {
+    await fixture.restart();
+    desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret", undefined, {})).body.secret };
+  };
+  await start();
+  const reader = new DatabaseSync(file, { readOnly: true });
+  const pending = async () => (await api("GET", "/api/memory/status")).body.forget.pending;
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM messages").get();
+    const press = await api("POST", "/api/memory/action", { action: "notes-forget", phrase: "silver pebbles", idempotencyKey: `${Date.now()}-fixture-recovery` });
+    expect(press.status).toBe(200);
+    expect(await pending()).toContain("disk-log");
+    const child = fixture.child, gone = new Promise(resolve => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await gone;
+    const restart = performance.now();
+    await start();
+    const retry = performance.now();
+    const result = await api("POST", "/api/memory/action", { action: "forget-retry" });
+    const elapsed = performance.now() - retry;
+    console.log("Recovery timings", { readyMs: retry - restart, retryMs: elapsed });
+    expect(result.status).toBe(200);
+    expect(result.body.forget.pending).toContain("disk-log");
+    expect(elapsed, "a held reader must not stall Try again").toBeLessThan(500);
+  } finally { reader.close(); }
+  await expect.poll(pending, { timeout: 30000 }).not.toContain("disk-log");
+}, 120_000);

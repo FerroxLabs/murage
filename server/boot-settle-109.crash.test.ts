@@ -15,6 +15,8 @@ import { describe, expect, it } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { MiB, STRICT, fillTo, healthOk, onStrictMount, sleep, snapshot, startServer, waitExited } from "./testing/strict-fs.ts";
+import { leftoverRecallViews } from "./memory/recall-view-schema.ts";
+import { COUNT_AT_REVISION_SOURCE } from "./memory/upgrade-counts.ts";
 import { VENUE_POST_CARD_POST } from "./venue-post-held.ts";
 
 const CHILD = join(dirname(fileURLToPath(import.meta.url)), "testing", "boot-settle-109-child.ts");
@@ -97,16 +99,12 @@ const PER_START_ROWS: Record<string, (row: Row) => Row> = {
 // comparison (expectSettledOnce); the comparison after it (expectUnchanged) is in full. The list is closed: a name outside it in that diff is a failure.
 // - memory_scope_bindings rows memory-v2:M2..M5: the memory V2 migration cursors (memory/migration-v2.ts), held by ioBudget.shouldDefer("memory-upgrade")
 // - memory_scope_bindings row memory-shape-check, marks memory_records.assertion/.details only: rows read by the next start's shape check (schema.ts)
-// - the recall-view tables: the view of the records the first start captured, built after the capture the pace held (memory/recall-view.ts)
-const OWED_TABLES = ["memory_recall_changes", "memory_recall_epoch", "memory_recall_storage", "memory_recall_view_pending",
-  "memory_recall_view_records", "memory_recall_view_terms", "memory_recall_views"];
 const OWED_MARKS = ["memory_records.assertion", "memory_records.details"];
 const OWED_ROW = /^memory-v2:M[2-5]$/;
 function withoutOwed(same: Left["same"]): Left["same"] {
-  const tables = { ...same.tables }; for (const name of OWED_TABLES) { expect(tables[name], `${name} is in the snapshot`).toBeDefined(); delete tables[name]; }
   const bindings = same.rows.memory_scope_bindings!.map(text => JSON.parse(text) as Row).filter(row => !OWED_ROW.test(String(row.id)))
     .map(row => JSON.stringify(row.id === "memory-shape-check" ? { ...row, intent: withoutKey(row.intent, value => { for (const mark of OWED_MARKS) delete (value.marks as Row)[mark]; }) } : row));
-  return { ...same, tables, rows: { ...same.rows, memory_scope_bindings: bindings } };
+  return { ...same, rows: { ...same.rows, memory_scope_bindings: bindings } };
 }
 const HEALTH_LOG = join("health", "server.current.ndjson");
 /** Files a start only appends to: the health log gains this start's one line, the outside-run journal this start's one seal line. The earlier bytes are compared. */
@@ -117,6 +115,7 @@ function left(data: string) {
   const full = snapshot(data);
   const tables = { ...full.tables }, inventory = { ...full.inventory }, json = { ...full.json };
   const rows: Record<string, string[]> = {};
+  let alarmGeneration: unknown;
   const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
   try {
     for (const [table, strip] of Object.entries(PER_START_ROWS)) {
@@ -124,7 +123,15 @@ function left(data: string) {
       const all = db.prepare(`SELECT * FROM ${table} ORDER BY 1`); all.setReadBigInts(true);
       rows[table] = (all.all() as Row[]).map(row => JSON.stringify(strip(row), (_key, value) => typeof value === "bigint" ? `${value}n` : value as unknown));
     }
-    rows.transcript_index_state = db.prepare("SELECT * FROM transcript_index_state ORDER BY name").all().map(row => JSON.stringify(row));
+    // The phone consent seal gets a fresh generation on each real start.
+    expect(tables.transcript_index_state).toBeDefined();
+    delete tables.transcript_index_state;
+    rows.transcript_index_state = db.prepare("SELECT * FROM transcript_index_state ORDER BY name").all().map(row => {
+      if (row.name !== "phone-alarm:!run") return JSON.stringify(row);
+      expect(row).toMatchObject({ done: 1, cursor: expect.any(Number), skipped: expect.any(Number) });
+      alarmGeneration = [row.cursor, row.skipped];
+      return JSON.stringify({ ...row, cursor: START, skipped: START });
+    });
   } finally { db.close(); }
   const appended: Record<string, string> = {};
   for (const name of APPENDED) { expect(inventory[name], `${name} is in the snapshot`).toBeDefined(); delete inventory[name]; appended[name] = readFileSync(join(data, name), "utf8"); }
@@ -146,16 +153,19 @@ function left(data: string) {
   const revision = rows.app_write_revision!.map(row => JSON.parse(row) as { id: string; n: string });
   rows.app_write_revision = rows.app_write_revision!.map(row => JSON.stringify({ ...(JSON.parse(row) as Row), n: "(compared by expectUnchanged)" }));
   expect(revision.map(row => row.id)).toEqual(["1n"]);
-  return { same: { tables, rows, inventory, json, bots, upgradeCounts: hasCounts ? upgradeCounts : null }, appended, writes: Number(revision[0]!.n.slice(0, -1)), upgradeKey: String(upgradeKey) };
+  return { same: { tables, rows, inventory, json, bots, upgradeCounts: hasCounts ? upgradeCounts : null }, alarmGeneration, appended, writes: Number(revision[0]!.n.slice(0, -1)), upgradeKey: String(upgradeKey) };
 }
 /** One more start changed nothing: the full snapshot is equal, and the append-only files hold what they held plus this start's own line.
  * `rewrites`: the transcript writes this start makes that leave every row as it was. None, except in the card worlds: every start hands each changed
  * file-watch run to the card writer again (server/index.ts, after projects.linkLegacyRuns), which patches the existing card with the same content: the
  * `messages` table is equal, the write counter is exactly one higher. */
 function expectUnchanged(again: Left, settled: Left, rewrites: 0 | 1 = 0, view: (same: Left["same"]) => Left["same"] = same => same): void {
+  expect(settled.alarmGeneration).toBeDefined();
+  expect(again.alarmGeneration).toBeDefined();
+  expect(again.alarmGeneration).not.toEqual(settled.alarmGeneration);
   expect(view(again.same), "one more start changes nothing").toEqual(view(settled.same));
   expect(again.writes, "the transcript write counter").toBe(settled.writes + rewrites);
-  expect(again.upgradeKey).toBe(settled.upgradeKey === NO_COUNTS_FILE ? NO_COUNTS_FILE : settled.upgradeKey.replace(/:\d+$/, `:${settled.writes + rewrites}`));
+  expect(again.upgradeKey).toBe(settled.upgradeKey);
   for (const name of APPENDED) {
     expect(again.appended[name]!.startsWith(settled.appended[name]!), `${name}: the earlier lines are untouched`).toBe(true);
     expect(again.appended[name]!.slice(settled.appended[name]!.length).trim().split("\n"), `${name}: one line for the one start`).toHaveLength(1);
@@ -163,22 +173,27 @@ function expectUnchanged(again: Left, settled: Left, rewrites: 0 | 1 = 0, view: 
 }
 /** The start after the recovery changed nothing but the paced memory work the recovering start still owed (OWED above). */
 const expectSettledOnce = (again: Left, settled: Left, rewrites: 0 | 1 = 0) => expectUnchanged(again, settled, rewrites, withoutOwed);
-// The records a ready view must carry: every version of every record in a scope the view reads in full (memory/recall-view.ts:954, lineage_only=0), except
-// a checkpoint whose family head (memory/checkpoints.ts:67 checkpointFamily, by its newest member row) is not active or is another version (projectRecord :358-359, recordFacts :412-413).
-const IN_READY_VIEW = `FROM memory_recall_views v JOIN memory_recall_view_scopes s ON s.view_id=v.view_id AND s.generation=v.generation AND s.lineage_only=0
-  JOIN memory_records r ON r.scope_id=s.scope_id WHERE v.state='ready' AND (r.kind<>'checkpoint' OR coalesce((SELECT h.state='active' AND h.record_id=r.id
-  AND h.record_version=r.version FROM memory_checkpoint_members m JOIN memory_checkpoint_heads h ON h.family_id=m.family_id WHERE m.record_id=r.id
-  ORDER BY m.record_version DESC LIMIT 1), 1))`;
-/** The start after the recovery ran the owed work: the four migration cursors are done and a ready recall view carries every record it must. Without this,
- * starts that are all stopped under the pace would compare equal. Read from the data directory after that start stopped. */
-function expectOwedDone(second: Left, data: string, pairs: number): void {
+// Since 1.0.25 a writable open purges per-thread recall views. Check the underlying records and every retired table instead.
+function expectOwedDone(second: Left, data: string): void {
   const done = second.same.rows.memory_scope_bindings!.map(text => JSON.parse(text) as Row).filter(row => OWED_ROW.test(String(row.id)) && (JSON.parse(String(row.intent)) as Row).done === true);
   expect(done.map(row => row.id).sort(), "the second start finished the memory V2 migration").toEqual(["memory-v2:M2", "memory-v2:M3", "memory-v2:M4", "memory-v2:M5"]);
-  expect(count(data, "SELECT count(*) AS n FROM memory_recall_views WHERE state='building'"), "no recall view is left half built").toBe(0);
-  expect(count(data, "SELECT count(*) AS n FROM memory_recall_views WHERE state='ready'"), "a recall view is published").toBeGreaterThan(0);
-  expect(count(data, `SELECT count(*) AS n ${IN_READY_VIEW} AND NOT EXISTS(SELECT 1 FROM memory_recall_view_records x
-    WHERE x.view_id=v.view_id AND x.generation=v.generation AND x.record_id=r.id AND x.version=r.version)`), "every record a view must carry is in a ready view").toBe(0);
-  expect(count(data, `SELECT count(*) AS n ${IN_READY_VIEW}`), "the worlds' records a ready view must carry").toBe(pairs);
+  const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
+  try {
+    expect(leftoverRecallViews(db)).toBe(false);
+    expect(db.prepare("SELECT kind, version FROM memory_records ORDER BY kind").all()).toEqual([
+      { kind: "checkpoint", version: 1 }, { kind: "source", version: 1 },
+    ]);
+    if (second.same.upgradeCounts) {
+      // The upgrade counted a transaction snapshot before capture. An ordinary boot does not rewrite that cache.
+      const countAtRevision = new Function(`${COUNT_AT_REVISION_SOURCE}; return countAtRevision;`)();
+      const cached = JSON.parse(readFileSync(join(data, "memory-upgrade-counts.json"), "utf8"));
+      const current = countAtRevision(db, null, cached);
+      expect(current.key).toBe(`${db.prepare("SELECT epoch FROM app_write_revision").get()!.epoch}:${second.writes}`);
+      expect(current.fresh).toBe(cached.key !== current.key);
+      expect(current.counts).toEqual({ ...cached.counts, memoryRecords: 2 });
+      expect(cached.key).toBe(current.key.replace(/:\d+$/, `:${second.writes - (2 - cached.counts.memoryRecords)}`));
+    }
+  } finally { db.close(); }
 }
 /** One number read from the message database while a server has it open (a separate read-only connection): only to wait for the start's own recovery.
  * `idle`: the start has also finished building its skill index (a derived file it builds in the background; stopped mid-build it leaves a temp file). */
@@ -186,10 +201,9 @@ function count(data: string, sql: string): number {
   const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
   try { return Number((db.prepare(sql).get() as { n: number }).n); } finally { db.close(); }
 }
-/** What the worlds' memory holds for its ready views once the owed work ran: (view, record version) pairs selected by IN_READY_VIEW, counted on the
- * worlds the child builds (r20 logs/e2-tip): the card worlds hold their run's records (group 8, task 6), the venue worlds 8. */
-const OWED_RECORDS = { group: 8, task: 6, venue: 8 } as const;
-const idle = (data: string) => existsSync(join(data, "skill-index.db"));
+// The idle memory pass can start after a quiet second. Require its durable marks before comparing starts.
+const idle = (data: string) => existsSync(join(data, "skill-index.db")) && count(data,
+  "SELECT count(*) AS n FROM memory_scope_bindings WHERE id IN ('memory-origin-backfill','notebook-migration-done','reveal-scan-mark')") === 3;
 const cardWritten = (data: string) => () => idle(data) && count(data, "SELECT count(*) AS n FROM messages WHERE kind='routine.run'") > 0;
 const postMoved = (data: string) => () => idle(data) && count(data, "SELECT count(*) AS n FROM venue_posts WHERE state='posted'") > 0;
 function world(root: string) {
@@ -222,7 +236,7 @@ describe("E3 deterministic deaths at named points", () => {
         expect(read<CardState>(root, data, `inspect:card:${kind}`)).toEqual(after);
         // the run handed to the card writer once more: an existing card is patched, never added or announced again
         expect(read<{ run: boolean; cards: number; unread: boolean; notified: number }>(root, data, `replay:card:${kind}`)).toEqual({ run: true, cards: 1, unread: true, notified: 0 });
-        expectOwedDone(second, data, OWED_RECORDS[kind]);
+        expectOwedDone(second, data);
         expectUnchanged(await normalStart(home, data, port, cardWritten(data)), second, 1);
         expect(read<CardState>(root, data, `inspect:card:${kind}`)).toEqual(after);
         expect(read<{ run: boolean; cards: number; unread: boolean; notified: number }>(root, data, `replay:card:${kind}`)).toEqual({ run: true, cards: 1, unread: true, notified: 0 });
@@ -247,7 +261,7 @@ describe("E3 deterministic deaths at named points", () => {
       const second = await normalStart(home, data, port, postMoved(data));
       expectSettledOnce(second, settled);
       expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
-      expectOwedDone(second, data, OWED_RECORDS.venue);
+      expectOwedDone(second, data);
       expectUnchanged(await normalStart(home, data, port, postMoved(data)), second);
       expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
     } finally { removeTempDirSync(root); }
@@ -271,7 +285,7 @@ describe("E3 deterministic deaths at named points", () => {
       expect(settled.upgradeKey).toMatch(/^.+:\d+$/);
       const second = await normalStart(home, data, port, walked);
       expectSettledOnce(second, settled);
-      expectOwedDone(second, data, OWED_RECORDS.venue);
+      expectOwedDone(second, data);
       expectUnchanged(await normalStart(home, data, port, walked), second);
     } finally { removeTempDirSync(root); }
   });
@@ -306,7 +320,7 @@ describe("E3 deterministic deaths at named points", () => {
       const second = await normalStart(home, data, port, postMoved(data));
       expectSettledOnce(second, settled);
       expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
-      expectOwedDone(second, data, OWED_RECORDS.venue);
+      expectOwedDone(second, data);
       expectUnchanged(await normalStart(home, data, port, postMoved(data)), second);
       expect(read<VenueState>(root, data, "inspect:venue")).toEqual(after);
     } finally { rmSync(root, { recursive: true, force: true }); }

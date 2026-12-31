@@ -11,11 +11,13 @@ import type { SettingsMode } from "@/lib/settings-mode";
 import { AdvancedSection, HowThisWorks, SetInAdvancedButton, Switch } from "./SettingsPrimitives";
 import { MovingAdvice, OffsiteCleanup, OffsiteDetails, OffsiteRecover, OffsiteRefresh, OffsiteStatus, useBackupRemote } from "./BackupRemoteSettings";
 import { backupSwitchPress, enabledSchedule, scheduleCardNotice, scheduleDraft, scheduleError, scheduleNeedsReview, schedulePhase, closedJobLabel, closedResultLabel, type ScheduleDraft } from "./backup-schedule-ui";
-import { api, useStore } from "@/state/store";
+import { api, useStore, useStoreIfAny } from "@/state/store";
 import { HeldAfterRestore } from "./HeldAfterRestore";
 import { RestoreJobCard } from "./RestoreJobCard";
 import { openInboxLink } from "@/lib/open-inbox-link";
+import { ownerOfThread } from "@/lib/thread-owner";
 import { t } from "@/lib/face-last1-words";
+import { backupSkippedLines } from "../../shared/backup-skipped.mjs";
 import { backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupWaitSentence, captureFailureSentence } from "../../shared/backup-capture-failure.mjs";
 import { backupWords } from "./backup-words";
@@ -128,9 +130,8 @@ export function useBackupSchedule() {
     return()=>{mounted.current=false;version.current++;};
   },[]);
   useEffect(()=>{
-    // Also while the backup tool is still being checked after a start, so
-    // the page turns ready without being reopened.
-    if(!status?.pending&&!status?.enabled&&!(status&&!status.supported&&status.checking))return;
+    // The host continues checking after a failure, even with daily backups off.
+    if(!status?.pending&&!status?.enabled&&status?.unavailable!=="tool"&&!(status&&!status.supported&&status.checking))return;
     let active=true,inFlight=false;
     const timer=window.setInterval(async()=>{
       if(gate.current||inFlight)return;
@@ -140,7 +141,7 @@ export function useBackupSchedule() {
       finally{inFlight=false;}
     },2000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[status?.pending,status?.enabled,status?.supported,status?.checking,bridge,closedBridge]);
+  },[status?.pending,status?.enabled,status?.supported,status?.checking,status?.unavailable,bridge,closedBridge]);
   const run=async(where:ScheduleArea,work:(expected:number)=>Promise<void>,describe:(cause:unknown)=>string=scheduleError)=>{
     if(gate.current||!bridge)return;
     gate.current=true;const expected=++version.current;setBusy(true);setError(null);setNotice(null);setArea(where);
@@ -483,6 +484,7 @@ export function ScheduleCard({s,attention=[],keepsafe=true}:{s:ScheduleControlle
 
 /** Limits, pre-upgrade backup and the background job's manual controls. */
 function ScheduleAdvanced({s,panel}:{s:ScheduleController;panel:Panel|null}) {
+  const platform=typeof window!=="undefined"?window.muragebox?.platform:undefined;
   const {status,draft,editingLocked,locked,closed,closedBridge,closedStale,closedAction,lastClosed}=s;
   if(!status?.supported)return null;
   const w=backupWords();
@@ -493,7 +495,7 @@ function ScheduleAdvanced({s,panel}:{s:ScheduleController;panel:Panel|null}) {
       <label className="block text-[13px] text-ink-secondary">{w.late}<input id="backup-catchup" disabled={editingLocked} type="number" min={1/60} max={168} step="any" value={draft.catchup} onChange={event=>s.edit("catchup",event.target.value)} className={scheduleInput} aria-describedby="backup-catchup-help"/></label>
       <p id="backup-catchup-help" className="text-[12px] text-ink-secondary">{w.lateHelp}</p>
       <label className="block text-[13px] text-ink-secondary">{w.size}<input type="number" min={1/(1024**3)} max={1024} step="any" value={draft.size} onChange={event=>s.edit("size",event.target.value)} className={scheduleInput} aria-describedby="backup-size-help"/></label>
-      <p id="backup-size-help" className="text-[12px] text-ink-secondary">{w.sizeHelp}</p>
+      <p id="backup-size-help" className="text-[12px] text-ink-secondary">{w.sizeHelp}{platform==="win32"?" On Windows each backup must fit within 20 GiB, including its file list.":""}</p>
       <label className="block text-[13px] text-ink-secondary">{w.timeLimit}<input type="number" min={1/60} max={30} step="any" value={draft.duration} onChange={event=>s.edit("duration",event.target.value)} className={scheduleInput} aria-describedby="backup-duration-help"/></label>
       <p id="backup-duration-help" className="text-[12px] text-ink-secondary">{w.timeHelp}</p>
       {status.preUpgradeSupported===true&&<div className="flex min-h-11 items-center justify-between gap-3 py-2 text-[13px] text-ink">
@@ -545,7 +547,10 @@ function WaitingActions({held,onChanged}:{held:NonNullable<BackupScheduleStatus[
   });
   const end=async(bot:BackupWaitingBot)=>{
     setWorking(true);setError(null);
-    try{await api(`/api/bots/${encodeURIComponent(bot.botId)}/interrupt`,{method:"POST",body:JSON.stringify({threadId:bot.threadId})});setConfirmEnd(null);onChanged();}
+    try{
+      // Only a direct chat's Stop names what may go on: a room's run is stopped by its thread alone.
+      const direct=Boolean((await ownerOfThread(state,bot.threadId))?.bot);
+      await api(`/api/bots/${encodeURIComponent(bot.botId)}/interrupt`,{method:"POST",body:JSON.stringify({threadId:bot.threadId,...(direct?{queueIds:[]}:{})})});setConfirmEnd(null);onChanged();}
     catch{setError(`${bot.name}'s run couldn't be ended here. Open the conversation and choose Cancel turn on the card.`);}
     finally{setWorking(false);}
   };
@@ -581,7 +586,9 @@ function CopyButton({text,label,className=scheduleButton}:{text:string;label:str
 }
 
 /** What the last checked backup left out, in three groups by what is known (Show details). `raw` is the list as Murage wrote it. */
-export function BackupLeftOutDetails({skipped,raw}:{skipped:unknown;raw:readonly string[]}) {
+export function BackupLeftOutDetails({skipped}:{skipped:unknown}) {
+  const state=useStoreIfAny()?.state;
+  const raw=backupSkippedLines(skipped,state?[...state.bots,...state.groups]:[]);
   const view=backupLeftOutView(skipped);
   if(!view)return null;
   const icons={unreadable:CircleAlert,other:CircleX,rebuildable:Package};
@@ -658,7 +665,7 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
   ]:localized&&title===w.notSet?[w.before]:localized&&plain?[w.made+" · "+formatBackupSize(s.status!.lastVerified!.bytes),...(s.status?.lastSkipped?.count?[w.missing.replace("{count}",String(s.status.lastSkipped.count))+" · "+w.rebuild]:[]),w.changes]:head.lines;
   const facts=made?backupFacts({status:s.status!,closed:s.closedStale||s.status?.closedAppSupported===false?null:s.closed,remote,keyCopy:s.keyCopy,canSaveKey:Boolean(s.saveKeyCopy&&s.status!.refs)}):[];
   // Restore can be pressed in every state with a checked backup, so what that backup left out is said in every one.
-  const leftOut=s.status?.lastVerified?backupLeftOutView(s.status.lastSkipped):null,leftOutLine=made?null:backupLeftOutLine(s.status);
+  const leftOut=s.status?.lastVerified?backupLeftOutView(s.status.lastSkipped):null,leftOutLine=made&&head.verified?null:backupLeftOutLine(s.status);
   // SIMPLE-COPY 10.2: the interrupted-run attention item repeats the headline line, so Simple keeps it only in How this works.
   // What "What to do" already says is not said again below it.
   const failure=s.status?.captureFailure,said=head.todo&&failure&&!failure.path?captureFailureSentence(failure,{folderName:s.status?.refs?.destinationLabel,translate:t}):null;
@@ -698,7 +705,7 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
       {s.confirmRun?<p className="text-[13px] text-ink">{w.restart}</p>
         :made&&s.bridge?.runNow&&<p className={`text-[13px] ${quiet}`}>{w.closes}</p>}
     </div>}
-    {leftOut&&details&&<div id="backup-left-out"><BackupLeftOutDetails skipped={s.status!.lastSkipped} raw={summary.skipped??[]}/></div>}
+    {leftOut&&details&&<div id="backup-left-out"><BackupLeftOutDetails skipped={s.status!.lastSkipped}/></div>}
     {made&&<p className={`text-[12px] ${quiet}`}>{w.checked}</p>}
     {s.status?.supported&&s.status.refs&&!s.status.enabled&&(pageMode!=="simple"||pending||s.status.phase!=="idle")&&<p data-backup-consent className={`text-[12px] ${quiet}`}>{w.whileIdle}</p>}
     {pending&&<p role="status" className={`text-[13px] ${quiet}`}>{w.taking}</p>}

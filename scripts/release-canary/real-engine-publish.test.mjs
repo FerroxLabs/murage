@@ -5,7 +5,7 @@
 // the real `node scripts/release-guard.mjs publish-prepared` (release.yml "Publish (only when asked to)") and `publish`
 // commands, spawned on a copied guard with a recording `gh`. No receipts, no publish: refused before the draft=false PATCH.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,24 +31,28 @@ function publish(command, receipts, ci = custodyResponses(REPO, SHA)) {
   writeFileSync(join(assets, INSTALLER), INSTALLER_BYTES); writeFileSync(join(assets, "latest.yml"), "neutral feed");
   receipts?.(join(root, "real-engine-receipts"));
   const calls = join(root, "calls"), published = join(root, "published");
-  writeFileSync(join(bin, "gh"), `#!${process.execPath}
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');const args=process.argv.slice(2);
+  // Use a real executable on Windows and avoid splitting a space-bearing interpreter path on POSIX.
+  if (process.platform === "win32") copyFileSync(process.execPath, join(bin, "gh.exe"));
+  else symlinkSync(process.execPath, join(bin, "gh"));
+  writeFileSync(join(root, "gh.cjs"), `if (["gh", "gh.exe"].includes(require("node:path").basename(process.argv0))) {
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');const args=process.argv.slice(1); args[0]=path.basename(args[0]);
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');
 const ci = ${JSON.stringify(ci)};
 const endpoint = args.find(arg => arg.startsWith('repos/') && arg.includes('/actions/'));
 if (endpoint) {
   if (process.env.GH_TOKEN !== 'fixture-read' || !(endpoint in ci)) process.exit(1);
-  console.log(ci[endpoint]); return;
+  console.log(ci[endpoint]); process.exit(0);
 }
 if (process.env.GH_TOKEN !== 'fixture-write') process.exit(1);
-if(args[args.indexOf('--method')+1]==='PATCH'){fs.writeFileSync(${JSON.stringify(published)},'prerelease');console.log('{}');return;}
+if(args[args.indexOf('--method')+1]==='PATCH'){fs.writeFileSync(${JSON.stringify(published)},'prerelease');console.log('{}');process.exit(0);}
 const assets=fs.readdirSync('assets').map(name=>({name,state:'uploaded',digest:'sha256:'+crypto.createHash('sha256').update(fs.readFileSync(path.join('assets',name))).digest('hex')}));
 const live=fs.existsSync(${JSON.stringify(published)});
 console.log('HTTP/2.0 200 OK\\n\\n'+JSON.stringify({id:7,tag_name:'v1.0.19',name:'Murage 1.0.19',draft:!live,prerelease:live,immutable:false,assets}));
-`, { mode: 0o755 });
+process.exit(0); }
+`);
   const result = spawnSync(process.execPath, [join(scripts, "release-guard.mjs"), command, ...(command === "publish" ? ["1.0.19", "7", "assets"] : [])], {
     cwd: root, encoding: "utf8", timeout: 30_000,
-    env: { PATH: bin, VERSION: "1.0.19", RELEASE_ID: "7", SHA, GITHUB_REPOSITORY: REPO, RUNNER_TEMP: root,
+    env: { PATH: bin, NODE_OPTIONS: "--require=./gh.cjs", VERSION: "1.0.19", RELEASE_ID: "7", SHA, GITHUB_REPOSITORY: REPO, RUNNER_TEMP: root,
       GH_TOKEN: "fixture-write", RELEASE_CI_TOKEN: "fixture-read" } });
   const patches = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(args => args.includes("PATCH")) : [];
   return { status: result.status, err: result.stderr, published: existsSync(published), patches };

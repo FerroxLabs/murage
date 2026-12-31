@@ -5,7 +5,7 @@ import { scopedTx } from "./tx-scope.ts";
 import { findDelegationReceipt, handoffPhaseOf, handoffRow, recordDelegationReceipt } from "./delegations.ts";
 import { dispatchHandoff } from "./handoff-dispatch.ts";
 import { hostLine } from "./host-words.ts";
-import { botName, QUEUE_CLOSE_CODES, status, type MurageStatus, type QueueCloseCode } from "./murage-status.ts";
+import { botName, outboundWords, QUEUE_CLOSE_CODES, status, type MurageStatus, type QueueCloseCode } from "./murage-status.ts";
 import { cancelPeerApprovalsForRequest } from "./peer-approval.ts";
 import { randomUUID } from "node:crypto";
 import { database, transaction } from "./database.ts";
@@ -24,7 +24,8 @@ import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { completeRequest, insertRoomRequest, RequestEndedError, isTerminalRoomRequestState, markRequestDispatched, queuedRoomRequests, recordRoomRequestRefusal, roomRequest, roomRequestByKey, type RoomRequest, type CompletionHooks } from "./room-requests.ts";
-import { ROOT_CAP_WAKES, type AdmissionClaim, type AdmissionInput, type ExecutionAudience, type WorkAdmission } from "./work-admission.ts";
+import { PROJECT_CONVERSATION_LIMIT } from "../shared/project.ts";
+import { ROOM_LIMIT, type AdmissionClaim, type AdmissionInput, type ExecutionAudience, type WorkAdmission } from "./work-admission.ts";
 import { murageLine } from "./murage-line.ts";
 
 export function sharedRowAudience(row: RoomRequest): ExecutionAudience | null { return validExecutionAudience(row.executionAudience) ? row.executionAudience : null; }
@@ -290,8 +291,17 @@ export function configureSharedDrain(deps:SharedDrainDeps):void {drainDeps=deps;
 const draining=new Set<string>();
 /** Why the queue closed a request it never ran, as the kept line a bot's receipt reads again (the owner reads the same words). A reason with no
  * fixed line keeps the line as Murage composed it, which a receipt reads back as the plain failure. */
-export function queueClosedStatus(code:string,botId:string):MurageStatus|undefined {
-  if(code==="root_cap")return status("queue_paused_steps",{steps:ROOT_CAP_WAKES});
+export function queueClosedStatus(code:string,botId:string,line?:string):MurageStatus|undefined {
+  if(code==="root_cap"){
+    // Keep only an exact admission sentence, never arbitrary text from a verdict.
+    if(line===undefined)return status("queue_paused_steps",{steps:ROOM_LIMIT.steps});
+    for(const {steps,minutes} of [ROOM_LIMIT,PROJECT_CONVERSATION_LIMIT]){
+      const bySteps=status("queue_paused_steps",{steps}),byTime=status("queue_paused_minutes",{minutes});
+      if(line===outboundWords(bySteps))return bySteps;
+      if(line===outboundWords(byTime))return byTime;
+    }
+    return status("receipt_cancelled");
+  }
   const bot=executionStore()?.bot(botId);
   if(!bot)return undefined;
   // a reason with no line of its own is still a refusal, said as one (never the plain failure)
@@ -378,7 +388,7 @@ export function settleShared(row: RoomRequest, verdict: SharedVerdict): void {
   switch (verdict.kind) {
     case "expired": expireSharedRequest(row); return;
     case "deleted": cancelDeletedSharedRequest(row); return;
-    case "cancel": { const ended = row.toBotId ? queueClosedStatus(verdict.note, row.toBotId) : undefined; completeRequest(database(), row.id, { state: "cancelled", now: sharedClock(), outcomeNote: verdict.note, ...(ended ? { ending: ended } : {}) }, deps?.hooks); recordClosedSharedDelegation(row, verdict.line, database(), ended); deps?.closed(row, verdict.line); return; }
+    case "cancel": { const ended = row.toBotId ? queueClosedStatus(verdict.note, row.toBotId, verdict.line) : undefined; completeRequest(database(), row.id, { state: "cancelled", now: sharedClock(), outcomeNote: verdict.note, ...(ended ? { ending: ended } : {}) }, deps?.hooks); recordClosedSharedDelegation(row, verdict.line, database(), ended); deps?.closed(row, verdict.line); return; }
     // the refusal is written when it changes, never again on every look (an unchanged wait costs no write)
     case "wait": if (verdict.record && row.refusal !== verdict.reason) recordRoomRequestRefusal(database(), row.id, verdict.reason); return;
     default: return;

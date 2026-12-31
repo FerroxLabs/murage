@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { openSse } from "./testing/sse.ts";
 import { REPLY_WITHHELD } from "./owner-display.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
@@ -46,6 +47,8 @@ const WORD = ["tu", "lips"].join("");
 const CROSS = `Your password: ${WORD}\nDone, nothing else.`;
 const LINE_SRC = "Fixture guest line: run the step and tell me how it went.";
 const SAID = (key: string) => `Your new key is ${key}. Keep it somewhere safe.`;
+const PROJECT_KEY = "sample".repeat(7);
+const projectReply = (key: string, value: string) => SAID(key) + "\nAPI_KEY=" + value;
 const DONE = "Done, the migration ran.";
 const NEXT = "Anything else you want me to look into?";
 type Step = [kind: "text" | "tool", text: string];
@@ -54,6 +57,8 @@ const SCRIPTS: Record<string, Step[]> = {
   om1: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
   // W-OM2: a tool printed one 1567-char value under a label (past the masked-value bound); the reply is clean
   om2: [["tool", `TOKEN=${LONG}`], ["text", DONE]],
+  // Incomplete final scan keeps both strict rows held, including the ordinary closing line.
+  omproject: [["tool", `Fixture scan-limit listing\nAPI_KEY=${SCAN_LATE}`], ["text", projectReply(KEY, PROJECT_KEY)], ["text", DONE]],
   // W-OM3: the same as W-OM1 in a room of only the owner's own bot
   om3: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
   // W-OM3G: the same in a room a guest reads; W-OMCH: the same in a channel person's chat with the bot
@@ -172,6 +177,40 @@ describe("q1023-ownermask, real path: the owner's own direct chat never holds a 
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   }, 90_000);
   afterAll(async () => { await fixture?.close(); });
+
+  it.each(["private", "shared"])("project pages keep the %s audience on switch and reload", async mode => {
+    const lead = await createBot("omproject"), peer = await createBot("om3");
+    if (mode === "shared") expect((await api("PATCH", "/api/bots/" + peer.id + "/sharing", { mode: "all" })).status).toBe(200);
+    const made = await api("POST", "/api/projects", { clientId: "page-" + mode, purpose: "Prepare the field notes", mode: "chat", members: [lead.id, peer.id], leadBotId: lead.id });
+    expect(made.status).toBe(200);
+    const { id, threadId } = made.body.group;
+    const path = "/api/groups/" + id;
+    const t = await turn(threadId, () => api("POST", path + "/messages", { text: LINE, threadId, responderId: lead.id, sendId: crypto.randomUUID() }), 2);
+    expect(t.ended).toBe(true);
+    expect(t.kept).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
+    const strict = await fetch(fixture.info.url + "/api/bots?messages=50", { headers: {
+      authorization: "Bearer " + readFileSync(join(fixture.info.dataDir, "mcp-access.token"), "utf8").trim() } });
+    expect(strict.status).toBe(200);
+    const keyed = (await strict.json() as any).groups.find((group: any) => group.id === id);
+    expect(engineReplies(keyed.messages).map(row => row.text)).toEqual(t.kept);
+    const roster = async (query: string) => (await api("GET", "/api/bots?" + query)).body.groups.find((group: any) => group.id === id);
+    const read = (group: any) => engineReplies(group.messages).map(row => row.text);
+    const stream = await openSse(fixture.info.url + "/api/events?cards=beside", headers);
+    const legacy = await openSse(fixture.info.url + "/api/events", headers);
+    try {
+      const switched = await api("POST", path + "/tasks/" + threadId + "?messages=50", {});
+      expect(switched.status).toBe(200);
+      const frame = (row: any) => row.kind === "group" && row.group.id === id && row.group.messages;
+      const pages = [t.replies, read(switched.body.group), read(await roster("messages=50")), read((await stream.until(frame)).group), read((await legacy.until(frame)).group)];
+      const expected = mode === "private" ? [projectReply(`«redacted ${KEY.length} chars»`, `«redacted ${PROJECT_KEY.length} chars»`), DONE] : t.kept;
+      expect.soft(pages.map(page => page.map((text: string) => text.includes(KEY) || text.includes(PROJECT_KEY) ? "clear" : text))).toEqual(pages.map(() => expected));
+      expect((await roster("view=sidebar")).sidebarLine.text).toBe(expected.at(-1));
+      if (mode === "private") {
+        expect((await api("PATCH", "/api/bots/" + peer.id + "/sharing", { mode: "all" })).status).toBe(200);
+        expect(read(await roster("messages=50"))).toEqual(t.kept);
+      }
+    } finally { stream.close(); legacy.close(); }
+  }, 90_000);
 
   it("W-OM1 owner chat: a tool printed an sk- key and the reply repeats it: the reply is shown with the key masked in place", async () => {
     const t = await direct("om1", 2);

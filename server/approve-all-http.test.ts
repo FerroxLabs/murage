@@ -69,6 +69,7 @@ const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
 const POINT = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]).toString("base64url");
 const DEVICE = randomUUID();
 const appWithKey = { ...companion, "x-murage-approval-device": DEVICE, "x-murage-approval-class": "app", "x-murage-approval-key": POINT };
+const ownerApp = { ...appWithKey, "x-murage-paired-profile": COMPANION_TOKEN };
 const appNoKey = { ...companion, "x-murage-approval-device": DEVICE, "x-murage-approval-class": "app" };
 const pairedBrowser = { ...companion, "x-murage-approval-device": DEVICE, "x-murage-approval-class": "browser" };
 const signFor = (threadId: string, requestId: string, ch: { nonce: string; digest: string; decision: "allow" | "allow-task"; expiresAt: number }) =>
@@ -285,7 +286,6 @@ describe("Approve all in Inbox > Approvals", () => {
     expect(bare.body?.batchId).toBeUndefined();
     expect((await preview(companion)).status).toBe(403);
     // the owner's phone app: the same key with its paired-profile proof reads in the owner's own sender context
-    const ownerApp = { ...appWithKey, "x-murage-paired-profile": COMPANION_TOKEN };
     const shown = await previewWith([one.requestId, two.requestId], ownerApp);
     expect(shown.status).toBe(200);
     // the keyed app without its paired-profile proof reads outside the desktop's sender context (transcript-page.ts
@@ -344,8 +344,10 @@ describe("Approve all in Inbox > Approvals", () => {
     const nothingThread = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: "not-a-request", behavior: "allow" }, desktopHeaders);
     expect([nothing.status, nothing.body?.outcome, nothing.body?.error]).toEqual([nothingThread.status, nothingThread.body?.outcome, nothingThread.body?.error]);
     // the phone app needs a fresh proof on a card that is not low, on both routes alike
-    const viaBot = await botRespond(one.bot.id, { threadId: one.bot.threadId, requestId: one.requestId, behavior: "allow" }, appWithKey);
-    const viaThread = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow" }, appWithKey);
+    const hidden = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow" }, appWithKey);
+    expect(hidden).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+    const viaBot = await botRespond(one.bot.id, { threadId: one.bot.threadId, requestId: one.requestId, behavior: "allow" }, ownerApp);
+    const viaThread = await request("POST", `/api/threads/${one.bot.threadId}/respond`, { requestId: one.requestId, behavior: "allow" }, ownerApp);
     expect(viaBot.status, JSON.stringify(viaBot.body)).toBe(403);
     expect(viaBot.body.code).toBe("fresh_auth");
     expect([viaThread.status, viaThread.body?.code]).toEqual([403, "fresh_auth"]);
