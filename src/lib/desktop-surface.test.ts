@@ -43,7 +43,11 @@ describe("the desktop opts out of the scoped surface", () => {
     // object, taking the surface and the content-type with it.
     const source = read("../state/store.tsx");
     const call = source.slice(source.indexOf("export async function api("));
-    const body = call.slice(0, call.indexOf("\n}"));
+    const wrapper = call.slice(0, call.indexOf("\n}"));
+    expect(wrapper.match(/return (?:await )?apiCore\(path, init,/g)).toHaveLength(3);
+    const core = call.slice(call.indexOf("async function apiCore("));
+    const body = core.slice(0, core.indexOf("\n}"));
+    expect(body).toContain("...init,");
     expect(body).toContain('"x-murage-surface": "desktop"');
     expect(body.indexOf("...init,")).toBeLessThan(body.indexOf("headers:"));
     expect(body).toContain("...init?.headers");

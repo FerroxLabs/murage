@@ -29,29 +29,28 @@ function plainMessages(dir: string): string | null {
   return path;
 }
 
-/** What `dir` owes or marked forgotten at Flux: every message forget row, the receipts naming those messages or their turns, and, for a thread
- *  the hook forgot whole (a receipt with no ids, forgotten-messages-hook.ts), that thread's owed forget, tombstone, captures and receipts. */
+/** Message forgets, independent chat and bot deletions, and the evidence their workers use. */
 function readFluxForgets(path: string) {
   const db = openSqlite(path, { readOnly: true, timeout: 1000 });
   try {
-    if (!has(db, "flux_mem_forget_msg")) return null;
+    if (!has(db, "flux_mem_forget_msg") && !has(db, "flux_mem_owed")) return null;
     const cols = columns(db, "flux_mem_forget_msg"), windowed = cols.has("after_at") && cols.has("before_at");
-    const forgets = db.prepare(`SELECT thread_id,message_id,turn_id,${windowed ? "after_at,before_at" : "NULL AS after_at,NULL AS before_at"},state,attempts,next_at,created_at,last_status FROM flux_mem_forget_msg`).all() as Forget[];
+    const forgets = has(db, "flux_mem_forget_msg") ? db.prepare(`SELECT thread_id,message_id,turn_id,${windowed ? "after_at,before_at" : "NULL AS after_at,NULL AS before_at"},state,attempts,next_at,created_at,last_status FROM flux_mem_forget_msg`).all() as Forget[] : [];
     const receiptCols = has(db, "flux_mem_receipt") ? columns(db, "flux_mem_receipt") : new Set<string>();
     const ids = receiptCols.has("message_id") && receiptCols.has("turn_id");
-    const receipts: Array<Record<string, unknown>> = [], threads: Array<Record<string, unknown>> = [], tombs: Array<Record<string, unknown>> = [], used: Array<Record<string, unknown>> = [];
+    const rows = (table: string, where = "") => has(db, table) ? db.prepare(`SELECT * FROM ${table} ${where}`).all() : [];
+    const threads = rows("flux_mem_owed"), tombs = rows("flux_mem_tombstone");
+    const pending = (table: string) => threads.length ? rows(table,
+      `WHERE EXISTS (SELECT 1 FROM flux_mem_owed o WHERE o.space=${table}.space AND o.key_fp=${table}.key_fp${table === "flux_mem_proven" ? "" : ` AND (o.kind='bot' OR o.thread_id=${table}.thread_id)`})`) : [];
+    // A chat or bot can be deleted after the restore, even if its first capture was after the backup.
+    const used = rows("flux_mem_used"), proven = pending("flux_mem_proven");
+    const attempts = rows("transcript_index_state", "WHERE name>='flux_attempt:' AND name<'flux_attempt;'");
+    const receipts: Array<Record<string, unknown>> = pending("flux_mem_receipt");
     if (ids) {
       const named = db.prepare("SELECT space,key_fp,thread_id,source_id,at,message_id,turn_id FROM flux_mem_receipt WHERE thread_id=?1 AND ((message_id<>'' AND message_id=?2) OR (turn_id<>'' AND turn_id=?3))");
       for (const row of forgets) receipts.push(...named.all(row.thread_id, row.message_id, row.turn_id) as Array<Record<string, unknown>>);
     }
-    const whole = [...new Set(forgets.map(row => row.thread_id))].filter(thread => ids && db.prepare("SELECT 1 FROM flux_mem_receipt WHERE thread_id=? AND message_id='' AND turn_id='' LIMIT 1").get(thread));
-    for (const thread of whole) {
-      if (has(db, "flux_mem_owed")) threads.push(...db.prepare("SELECT * FROM flux_mem_owed WHERE kind='thread' AND thread_id=?").all(thread) as Array<Record<string, unknown>>);
-      if (has(db, "flux_mem_tombstone")) tombs.push(...db.prepare("SELECT * FROM flux_mem_tombstone WHERE kind='thread' AND subject=?").all(thread) as Array<Record<string, unknown>>);
-      if (has(db, "flux_mem_used")) used.push(...db.prepare("SELECT * FROM flux_mem_used WHERE thread_id=?").all(thread) as Array<Record<string, unknown>>);
-      receipts.push(...db.prepare("SELECT space,key_fp,thread_id,source_id,at,message_id,turn_id FROM flux_mem_receipt WHERE thread_id=?").all(thread) as Array<Record<string, unknown>>);
-    }
-    return { forgets, receipts, threads, tombs, used };
+    return { forgets, receipts, threads, tombs, used, proven, attempts };
   } finally { db.close(); }
 }
 
@@ -76,7 +75,7 @@ function holdsEveryForget(path: string, read: NonNullable<ReturnType<typeof read
         const state = (there.get(row.thread_id, row.message_id) as { state?: string } | undefined)?.state;
         if (state === undefined || (row.state === "owed" && state !== "owed")) return false;
       }
-      for (const [table, rows] of [["flux_mem_receipt", read.receipts], ["flux_mem_used", read.used], ["flux_mem_tombstone", read.tombs], ["flux_mem_owed", read.threads]] as const) {
+      for (const [table, rows] of [["flux_mem_receipt", read.receipts], ["flux_mem_used", read.used], ["transcript_index_state", read.attempts], ["flux_mem_proven", read.proven], ["flux_mem_tombstone", read.tombs], ["flux_mem_owed", read.threads]] as const) {
         if (!rows.length) continue;
         if (!has(db, table)) return false;
         const target = columns(db, table), names = Object.keys(rows[0]!).filter(name => target.has(name));
@@ -99,7 +98,7 @@ function holdsEveryForget(path: string, read: NonNullable<ReturnType<typeof read
 export function carryFluxForgets(from: string, to: string, claimTarget?: () => void): number {
   const source = plainMessages(from);
   const read = source ? readFluxForgets(source) : null;
-  if (!read?.forgets.length) return 0;
+  if (!read || !(read.forgets.length || read.threads.length || read.tombs.length || read.used.length || read.attempts.length)) return 0;
   const target = plainMessages(to);
   // the Undo of a separate installation claims the original only when a row moves (Astra r135): one holding them all already is left unclaimed
   if (claimTarget && target) {
@@ -107,7 +106,7 @@ export function carryFluxForgets(from: string, to: string, claimTarget?: () => v
     claimTarget();
   }
   if (!target) {
-    if (read.forgets.some(row => row.state === "owed")) throw new Error("FLUX_FORGET_CARRY_FAILED: the installation becoming live has no messages.db to keep its owed Flux forgets");
+    if (read.threads.length || read.forgets.some(row => row.state === "owed")) throw new Error("FLUX_FORGET_CARRY_FAILED: the installation becoming live has no messages.db to keep its owed Flux forgets");
     return 0;
   }
   const db = openSqlite(target, { timeout: 1000 });
@@ -127,6 +126,8 @@ export function carryFluxForgets(from: string, to: string, claimTarget?: () => v
       }
       insertRows(db, "flux_mem_receipt", read.receipts);
       insertRows(db, "flux_mem_used", read.used);
+      insertRows(db, "transcript_index_state", read.attempts);
+      insertRows(db, "flux_mem_proven", read.proven);
       insertRows(db, "flux_mem_tombstone", read.tombs);
       insertRows(db, "flux_mem_owed", read.threads);
       endWrite(db, "carry_flux_forgets");

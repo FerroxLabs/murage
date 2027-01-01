@@ -12,6 +12,7 @@ import { dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import * as procs from "./procs.ts";
+import * as exclusion from "./engine-exclusion.ts";
 import { checkEngineReply, sddlWritersOutside, ENGINE_CHECK_FOLDER_FAILURE, engineCheckBasePath, engineCheckFolder, engineCheckHost, EngineCheckFolderError, isEngineCheckFolder, type EngineCheckFs } from "./engine-reply-check.ts";
 
 const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
@@ -34,6 +35,17 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTempDirSync(sc
 describe("Windows owner fixed probe", () => {
   const sid = "S-1-5-21-7";
   const success = () => ({ pid: 123, output: [], stdout: Buffer.from(`${sid}\r\n`), stderr: Buffer.alloc(0), status: 0, signal: null });
+  const withModule = (fileOwnerSid?: (path: string) => string | null) =>
+    vi.spyOn(exclusion, "loadExclusionAddon").mockReturnValue(fileOwnerSid ? { fileOwnerSid } as unknown as exclusion.ExclusionAddon : null);
+  beforeEach(() => { withModule(); });
+
+  it.each([[sid, sid], [null, null], ["PC\\x S-1-5-18", null]])("Murage's own module answers %j, and no program is started", (answer, owner) => {
+    const asked = vi.fn(() => answer), run = vi.spyOn(procs, "execCliSync");
+    withModule(asked);
+    expect(engineCheckHost.owner("C:\\folder")).toBe(owner);
+    expect(asked).toHaveBeenCalledExactlyOnceWith("C:\\folder");
+    expect(run).not.toHaveBeenCalled();
+  });
 
   it.each([
     "C:\\ProgramData\\Murage\\engine-check\\run",
@@ -46,7 +58,7 @@ describe("Windows owner fixed probe", () => {
     expect(engineCheckHost.owner(folder)).toBe(sid);
     expect(run).toHaveBeenCalledExactlyOnceWith(
       "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:MURAGE_CHECK_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
+      ["-NoProfile", "-NonInteractive", "-Command", "[System.IO.Directory]::GetAccessControl($env:MURAGE_CHECK_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value"],
       { windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024, env: { ...process.env, MURAGE_CHECK_PATH: folder } },
     );
   });
@@ -62,6 +74,17 @@ describe("Windows owner fixed probe", () => {
     vi.spyOn(procs, "execCliSync").mockReturnValue({ ...success(), ...failure });
     expect(engineCheckHost.owner("C:\\folder")).toBeNull();
   });
+
+  // PowerShell 7 puts its own module folders first in PSModulePath, and every program started from its window inherits that.
+  it.runIf(process.platform === "win32")("without that module reads the owner when Murage was started from PowerShell 7", () => {
+    const name = "Microsoft.PowerShell.Security", modules = join(scratch, "modules"), folder = join(scratch, "owned");
+    mkdirSync(join(modules, name), { recursive: true });
+    mkdirSync(folder);
+    writeFileSync(join(modules, name, `${name}.psd1`),
+      `@{ ModuleVersion='7.0.0.0'; CompatiblePSEditions=@('Core'); PowerShellVersion='7.0'; CmdletsToExport=@('Get-Acl','Set-Acl'); NestedModules='${name}.dll' }`);
+    vi.stubEnv("PSModulePath", `${modules};${process.env.PSModulePath ?? ""}`);
+    expect(engineCheckHost.owner(folder)).toMatch(/^S-1-5-\d/);
+  }, 30_000);
 
   it("refuses an unpinned executable without launching a probe", () => {
     vi.stubEnv("SystemRoot", "relative");
@@ -101,7 +124,8 @@ it("proves the native owner and private permissions on both new levels", async (
       const sid = engineCheckHost.windowsUser()!.sid;
       expect(engineCheckHost.owner(dir)).toBe(sid);
       const acl = engineCheckHost.aclSddl(dir);
-      expect(acl).toContain(`(A;OICI;FA;;;${sid})`);
+      // Windows writes its built-in Administrator (number 500) as LA
+      expect(acl).toContain(`(A;OICI;FA;;;${sid.endsWith("-500") ? "LA" : sid})`);
       expect(acl).toContain("(A;OICI;FA;;;SY)");
       expect(sddlWritersOutside(acl, [sid, "S-1-5-18"], sid)).toEqual([]);
     } else {
@@ -258,6 +282,12 @@ describe("Windows ACL reading (by SID, icacls /save)", () => {
   it("accepts an owner-and-SYSTEM-only DACL, SYSTEM written as SY or as its SID", () => {
     expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;OICI;FA;;;SY)`), allowed, USER)).toEqual([]);
     expect(sddlWritersOutside(saved(`AI(A;OICIID;FA;;;${USER})(A;OICIID;FA;;;S-1-5-18)`), allowed, USER)).toEqual([]);
+  });
+  it("knows the computer's built-in Administrator by the short name Windows writes, for that person only", () => {
+    const computer = ["S-1-5", 21, 1, 2, 3].join("-"), admin = `${computer}-500`, other = `${computer}-1001`, acl = saved("PAI(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)");
+    expect(sddlWritersOutside(acl, [admin, "S-1-5-18"], admin)).toEqual([]);
+    expect(sddlWritersOutside(acl, [other, "S-1-5-18"], other)).toContain("LA");
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${other})(A;OICI;FA;;;LA)`), [other, "S-1-5-18"], other)).toEqual(["LA"]);
   });
   it("treats every right beyond read as write, an unknown right too, and an entry it cannot read as outside", () => {
     for (const rights of ["FA", "FW", "GA", "GW", "SD", "WD", "WO", "DC", "ZZ", "FRFW", "0x1301bf", "0x2", "0x10000", "F"]) {

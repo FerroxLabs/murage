@@ -7,6 +7,7 @@ import { wiring } from './decision-wiring/fixture.ts';
 import { isFluxHost } from './flux-usage-tags.ts';
 import { noteFluxTurnStart } from './flux-key-health.ts';
 import { fluxIdIsRoutable, fluxModelId, isFluxModel } from './flux-surface.ts';
+import { buildPrompt, promptPart } from './memory/prompt-parts.ts';
 import { assertRecallDispatch } from './memory/recall-readiness.ts';
 import { ShellSessionRegistry } from './shell-session-state.ts';
 
@@ -17,7 +18,7 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
   const lease = { admissionNotLaunched: () => {} };
   const system = 'Fixture persona';
   const built = {
-    threadId: 'thread', text: 'Fixture', warmIdentity: {}, background: false, usageFeature: 'chat', fluxCaptureHold: true,
+    threadId: 'thread', prompt: buildPrompt(undefined, [promptPart('Fixture', [])]), warmIdentity: {}, background: false, usageFeature: 'chat', fluxCaptureHold: true,
     recall: 'off', system, recallPrepared: { system, integrations: [], historyPrepared: mode === 'resumed', resumed: mode === 'resumed' },
   };
   const fence = { retained: mode === 'missing-retained' ? undefined : {}, invoked: () => events.push('invoked') };
@@ -29,6 +30,7 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
     return { turnId: 'native-turn' };
   } } };
   const { sendProjectUsageTurn } = wiring(['sendProjectUsageTurn', 'spawnFolder', 'dispatchSpendTurn', 'claimOwnerLimitDispatch', 'validateOwnerLimitDispatch', 'retainInternalResponseBinding', 'fluxDispatchScope'], {
+    phoneJobs: { alarms: { folder: vi.fn() } }, alarmPhoneAvailable: () => false,
     limitTurns: new LimitTurns(), limitActiveDispatches: new Map(),
     // H145 I1 (planpickfix b1b30d469d): the dispatch notes its Flux scope (index.ts fluxDispatchScope); a native engine with no saved Flux
     // connection has none, so nothing is noted and the order under test is unchanged
@@ -61,7 +63,7 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
     turnIsBackground: () => false, engineLimitText: () => null, engineLimitLine: () => '',
     fluxFirstTokenProbe: { begin: () => {} }, fluxMemoryCapture: { begin: () => {}, readSpace: () => undefined },
     randomUUID, shellSessions: new ShellSessionRegistry(),
-    projectGroupForThread: () => null, sharedOwnerUsageTurn: () => null, store: {},
+    projectGroupForThread: () => null, sharedOwnerUsageTurn: () => null, store: { taskByThread: () => undefined },
   });
   if (mode === 'admitted' || mode === 'resumed') {
     expect(await sendProjectUsageTurn(instance, built, fence)).toEqual({ turnId: 'native-turn' });

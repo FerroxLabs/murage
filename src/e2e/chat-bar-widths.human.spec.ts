@@ -24,6 +24,9 @@ import { withTurnSecrets } from "../../server/testing/fixture-dump.ts";
 import { openSidebar, SEND_KEY } from "./fixtures.ts";
 
 const BOT = "Widths fixture", TASK = "Running thread", IDLE = "Quiet thread";
+const TODAY_COMMAND = "mkdir ./draft-notes";
+const DELETE_COMMAND = ["rm", "-rf", "~/Documents"].join(" ");
+const PERMISSION_INPUT = "permission-input.json";
 /** The chat's width, and the window that gives it: below 768 the window is the phone form, above it the bot list takes the rest. */
 const COLUMNS = [
   { chat: 320, window: 800 }, { chat: 480, window: 960 }, { chat: 800, window: 1280 },
@@ -46,8 +49,14 @@ async function startWorkspace() {
     const fs = await import("node:fs"), path = await import("node:path");
     const file = path.join(process.env.MURAGE_DATA_DIR, "config.json");
     const config = JSON.parse(fs.readFileSync(file, "utf8"));
+    (config.instances.verification.environment ??= {}).FAKE_CLAUDE_PERM_INPUT_FILE = path.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(PERMISSION_INPUT)});
     config.instances.codex = { driver: "codex", config: { cli: path.resolve("server/testing/fake-codex-app-server.ts") },
       environment: { FAKE_CODEX_MODE: "limit-text", FAKE_CODEX_LIMIT_TEXT: "You've hit your usage limit. Try again in 2 hours." } };
+    fs.mkdirSync(path.join(process.env.HOME, ".fuigo"), { recursive: true });
+    fs.writeFileSync(path.join(process.env.HOME, ".fuigo", "auth.json"), "{}");
+    config.instances.writer = { driver: "fuigoAgent", config: { cli: path.resolve("server/testing/fake-acp-cli.ts"), fullAuto: false },
+      environment: { PATH: path.dirname(process.execPath), FAKE_ACP_BUSY_SCRIPT: path.join(process.env.MURAGE_DATA_DIR, "writer.json"),
+        FAKE_ACP_MODELS: "fixture", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_CONNECT: "1" } };
     fs.writeFileSync(file, JSON.stringify(config));
   ` });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).secret };
@@ -204,7 +213,12 @@ const CARDS = [
     ask: async (bot: Asker) => asBot(await heldTurn(bot, "plan my Mondays"), "/api/internal/routine-requests", { fromBotId: bot.id, fromThreadId: bot.threadId, action: "create",
       routine: { name: "Monday summary", instructions: "Summarize the week ahead.", schedule: { type: "weekly", time: "09:00", weekdays: ["monday"] } } }) },
   { card: "approval", after: "Cancelled", press: 800, shown: (page: Page) => page.locator("[data-approval-queue] [data-approval-primary]"),
-    ask: async (bot: Asker) => { await say(bot, "Remove the scratch folder __fixture_permission_tool__"); } },
+    ask: async (bot: Asker, command = DELETE_COMMAND, words = "Remove the scratch folder") => {
+      writeFileSync(join(fixture.info.dataDir, PERMISSION_INPUT), JSON.stringify({ command }));
+      await say(bot, `${words} __fixture_permission_tool__`);
+      // Sending starts a turn. Let its permission request arrive before starting another.
+      await expect.poll(async () => (await cards(bot.threadId)).length).toBe(1);
+    } },
   { card: "question", after: "expired", press: 320, shown: (page: Page) => page.getByText("Which channel should the summary go to?", { exact: true }).first(),
     ask: async (bot: Asker) => asBot(await heldTurn(bot, "where should it go"), "/api/internal/ask-user", { questions: [{ question: "Which channel should the summary go to?", options: [{ label: "Email" }, { label: "Slack" }], multiSelect: false }] }) },
 ] as const;
@@ -293,10 +307,10 @@ for (const n of [1, 3, 12]) test(`Today shows approval details once, including a
   while (bots.length < n) {
     const bot = await newBot(`Project ${bots.length + 1}`);
     bots.push(bot);
-    await CARDS[1].ask(bot);
-    if (bots.length === 1) await expect(popup).toContainText("Project 1 wants to delete Documents");
+    await CARDS[1].ask(bot, TODAY_COMMAND, "Create the draft-notes folder");
+    if (bots.length === 1) await expect(popup).toContainText("Project 1 wants to create a folder");
   }
-  await expect(popup).toContainText("wants to delete Documents");
+  await expect(popup).toContainText("wants to create a folder");
   if (n > 1) await expect(popup).toContainText(`1 of ${n}`);
   if (n === 12) {
     await expectReachable(popup.locator(".ac-next"), "Routines Next");
@@ -323,16 +337,14 @@ for (const n of [1, 3, 12]) test(`Today shows approval details once, including a
     expect.soft(split, "the time fits on one line").toBe(false);
   }
   const first = rows.first();
-  expect.soft(await first.locator("[data-today-line]").innerText(), "specific approval").toMatch(/Project \d+ wants to delete Documents/);
+  await expect(first.locator("[data-today-line]"), "specific approval").toContainText("Project 1 wants to create a folder");
   expect.soft(await first.innerText(), "approval warning").toContain("you approve each action");
   const show = first.getByText("Show command", { exact: true });
-  expect.soft(await show.isVisible(), "command available").toBe(true);
-  if (await show.isVisible()) {
-    await show.click();
-    await expect(first.locator("pre")).toContainText("Documents");
-    await expectReachable(first.locator("pre"), "Today command");
-    await show.click();
-  }
+  await expect(show, "command available").toBeVisible();
+  await show.click();
+  await expect(first.locator("pre")).toContainText(TODAY_COMMAND);
+  await expectReachable(first.locator("pre"), "Today command");
+  await show.click();
   if (n === 12) {
     await page.getByText("and 9 more", { exact: true }).click();
     await expect(rows).toHaveCount(12);
@@ -343,7 +355,7 @@ for (const n of [1, 3, 12]) test(`Today shows approval details once, including a
   for (const bot of bots) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
 });
 
-test("Today keeps Stop and Send clear with a file from the busy Chief chat and a short approval", async ({ page }) => {
+test("Today keeps Stop and Send clear with a file from the busy Chief chat and a deletion approval", async ({ page }) => {
   const release = await holdTodayChunk(page, "TodayQuickAnswer");
   const chief = await chiefOnFixture(), other = await newBot("Project files");
   await heldTurn(chief, "check the draft");
@@ -357,7 +369,8 @@ test("Today keeps Stop and Send clear with a file from the busy Chief chat and a
   await (await openSidebar(page)).locator('[data-door="today"]').first().click();
   const tell = page.locator('[data-today="tell"]'), card = page.locator('[data-answer-card="ask"]:not([data-quiet])');
   await expect(tell.locator("[data-composer-attachments]")).toContainText("notes.txt");
-  await expect(card).toContainText("Project files");
+  const deletionHeading = "Project files wants to delete Documents";
+  await expect(card.getByRole("heading", { name: deletionHeading, exact: true })).toBeVisible();
   expect.soft(await page.locator(".t-head").innerText(), "no all-clear with an approval").not.toContain("Nothing needs you");
   await expect(page.locator('[data-today="lead"]')).toContainText("1 needs you");
   await shot(page, "today-attachment-390x844");
@@ -367,13 +380,24 @@ test("Today keeps Stop and Send clear with a file from the busy Chief chat and a
   await expectReachable(card.getByRole("button", { name: "Allow once" }), "attachment approval");
   release();
   await page.mouse.move(0, 0);
-  await expect(page.locator("[data-needs-quick]")).toHaveCount(2);
+  const review = page.locator("li[data-today-row][data-review]");
+  await expect(review).toHaveCount(1);
+  await expect(review.locator("[data-today-line]")).toHaveText(deletionHeading);
+  await expect(page.locator("[data-needs-quick]")).toHaveCount(0);
+  expect(await card.isVisible(), "the loaded Review row takes over from the floating approval").toBe(false);
   await expect(page.locator('[data-answer-card="ask"]')).toBeHidden();
   await expectReachable(stop, "attachment Stop after the row loads");
   await expectReachable(tell.locator("[data-tell-send]"), "attachment Send after the row loads");
   await shot(page, "today-attachment-ready-390x844");
   await stop.click();
   await expect(stop).toHaveCount(0);
+  await review.locator("[data-today-line]").click();
+  const details = page.getByTestId("inbox-request-details");
+  const openReview = page.getByRole("dialog").filter({ has: details });
+  const command = openReview.getByTestId("inbox-request-details").locator("pre");
+  await expect(command).toBeVisible();
+  await expect(command).toHaveText(JSON.stringify({ command: DELETE_COMMAND }));
+  await expect(openReview.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
   await api("POST", `/api/bots/${other.id}/interrupt`, { threadId: other.threadId });
 });
 
@@ -445,7 +469,8 @@ test("Today shows the whole approval below the message box and keeps Stop reacha
   await expect(stop).toHaveCount(0);
   await expect(card).toContainText("1 of 12");
   release();
-  await expect(page.locator("[data-needs-quick]")).toHaveCount(6);
+  await expect(page.locator("li[data-today-row][data-review]")).toHaveCount(3);
+  await expect(page.locator("[data-needs-quick]")).toHaveCount(0);
   await expect(page.locator('[data-answer-card="ask"]')).toBeHidden();
   for (const bot of waiting) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
 });
@@ -638,8 +663,12 @@ for (const place of ["room", "project", "direct chat"] as const) for (const { ca
   } else {
     const option = page.getByText("Slack", { exact: true }).last();
     // The chat follows the window to its new height first; a finger that scrolls comes after that.
-    const top = async () => (await option.boundingBox())!.y;
-    await expect.poll(async () => { const before = await top(); await page.waitForTimeout(300); return Math.abs(await top() - before); }).toBeLessThan(1);
+    await expect.poll(async () => {
+      const before = await option.boundingBox();
+      await page.waitForTimeout(300);
+      const after = await option.boundingBox();
+      return before && after ? Math.abs(after.y - before.y) : Infinity;
+    }).toBeLessThan(1);
     // To the top of the messages, as a finger would: the message box lies over their end.
     await option.evaluate((node) => node.scrollIntoView({ block: "start" }));
     await expectReachable(option, `${where}: the question's answer`);
@@ -1151,7 +1180,10 @@ for (const [form, column] of [["a narrow chat beside the bot list", COLUMNS[0]],
     await shot(page, "find-with-request");
     await expect(find).toBeFocused();
   }
-  await expectReachable(find, `window ${column.window}: find`);
+  await expectReachable(find, `window ${column.window}: find`, 72);
+  await find.fill("project");
+  await expect(find).toHaveValue("project");
+  await expectReachable(find, `window ${column.window}: typing in Find`, 72);
   await expectReachable(page.getByRole("button", { name: "Close find", exact: true }), `window ${column.window}: find's last button`);
   expect((await page.getByRole("button", { name: "Close find", exact: true }).boundingBox())!.height, `window ${column.window}: find's last button`).toBeGreaterThanOrEqual(32);
   await expectBehindFind(panel);
@@ -1228,7 +1260,7 @@ test("the bot's settings panel says what it is for and leads to all of the bot's
   }
   await page.setViewportSize({ width: 1280, height: 800 });
   await panel.getByRole("button", { name: `All of ${BOT}'s settings`, exact: true }).click();
-  const settings = page.getByRole("dialog", { name: `${BOT}'s settings`, exact: true });
+  const settings = page.getByRole("region", { name: `${BOT}'s settings`, exact: true });
   await expect(settings.getByRole("tab", { name: BOT, selected: true })).toBeVisible();
 });
 
@@ -1353,7 +1385,7 @@ test("a folder sign-in makes the header, picker and limit offer agree on who pay
   await page.setViewportSize({ width: 1920, height: 900 });
   const button = bar(page).locator('button[aria-label^="Thread model"]');
   await expect(button).toBeVisible();
-  expect.soft(await button.textContent()).toMatch(/ · Verification fixture$/);
+  await expect.soft(button).toHaveText(/ · Verification fixture$/);
   await button.click();
   const dialog = page.locator("[data-model-picker-content]");
   await expect(dialog).toBeVisible();
@@ -1437,4 +1469,133 @@ test("the first limit offer read after a move cannot repeat the old plan", async
 const windowTest = test.extend({ channel: "chromium" });
 windowTest("pasting after switching windows sends the answer to the bot whose field had focus", async ({ page }) => {
   await answerAcrossChats(page, "paste");
+});
+
+async function refusingWriter(name: string) {
+  const { bot } = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "writer", model: "fixture" } });
+  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false, autoReview: "off" });
+  writeFileSync(join(fixture.info.dataDir, "writer.json"), JSON.stringify({
+    log: join(fixture.info.dataDir, bot.id + ".jsonl"),
+    refusal: { rpcError: { code: -32603, message: "Internal error", data: { error_kind: "compaction",
+      message: "Summary failed", upstream: { http_status: 413, code: "cloud_home_call_too_large" } } } },
+  }));
+  return bot;
+}
+
+const stepLine = "That request was too large for one step. Try breaking it into smaller parts.";
+
+test("one step too large lets the owner edit text and files and send a smaller message", async ({ page }) => {
+  const bot = await refusingWriter("Writer");
+  const words = "Compare all the chapters and write a summary.";
+  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: words + '\n\n<attached-file path="/notes/Outline.pdf" />' });
+  await openBot(page, bot.name);
+  const card = page.locator("[data-mid] [role=alert] .lk-error");
+  await expect(card).toBeVisible();
+  expect(await card.getByRole("heading").textContent()).toBe(stepLine);
+  const button = card.getByRole("button");
+  await expect(button).toHaveCount(1);
+  await expect(button).toHaveAccessibleName("Edit message");
+  for (const [width, skin] of [[1280, "light"], [1280, "dark"], [390, "light"]] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await setSkin(page, skin);
+    await expect(button).toBeInViewport();
+    await shot(page, `step-${width}-${skin}`);
+  }
+  for (const lang of ["de", "es", "fr", "hi", "ja", "pt-br", "zh", "en"]) {
+    const copy = JSON.parse(readFileSync(join("src/locales", lang + ".json"), "utf8"));
+    await page.evaluate(async lang => {
+      const modulePath = "/src/lib/i18n.ts";
+      await (await import(modulePath)).setLocale(lang);
+    }, lang);
+    await expect(card).toContainText(copy["runtimeError.stepTooLarge"]);
+    await expect(button).toHaveAccessibleName(copy["runtimeError.editMessage"]);
+    await expect(button).toBeInViewport();
+  }
+  const input = page.locator("[data-composer-pill] textarea");
+  await input.fill("Keep this draft.");
+  await button.click();
+  expect(await input.inputValue()).toBe("Keep this draft.\n" + words);
+  await expect(input).toBeFocused();
+  const box = page.locator("[data-composer]");
+  await expect(box.getByText("Outline.pdf", { exact: true })).toBeVisible();
+  await shot(page, "step-restored");
+  await box.getByRole("button", { name: "Remove file" }).click();
+  await input.fill("Just the first chapter.");
+  await input.press(SEND_KEY);
+  await expect(page.getByTestId("chat-scroll").getByText("The fixture answer.", { exact: true })).toBeVisible();
+  const { messages } = await api("GET", `/api/threads/${bot.threadId}/messages?limit=20`);
+  expect(messages.filter((m: any) => m.role === "user").map((m: any) => m.text)).toEqual([expect.stringContaining(words), "Just the first chapter."]);
+});
+
+test("one step too large in a room edits the owner's room message", async ({ page }) => {
+  const bot = await refusingWriter("Planner");
+  const { group } = await api("POST", "/api/groups", { name: "Planning", memberIds: [bot.id],
+    setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+  await api("POST", `/api/groups/${group.id}/messages`, { text: "Plan the whole book." });
+  await openBot(page, group.name);
+  const card = page.locator("[role=alert] .lk-error");
+  await expect(card).toBeVisible();
+  expect(await card.getByRole("heading").textContent()).toBe(stepLine);
+  await card.getByRole("button", { name: "Edit message" }).click();
+  expect(await page.locator("[data-composer-pill] textarea").inputValue()).toBe("Plan the whole book.");
+});
+
+test("one step too large on a routine gives the reason without a send or edit action", async ({ page }) => {
+  const bot = await refusingWriter("Reporter");
+  const { routine } = await api("POST", "/api/routines", { name: "Brief", prompt: "Write the brief.", botId: bot.id, enabled: false,
+    schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() + 3_600_000 } });
+  const { run } = await api("POST", `/api/routines/${routine.id}/run`);
+  const current = async () => (await api("GET", "/api/routines")).runs.find((r: any) => r.id === run.id);
+  await expect.poll(async () => (await current())?.status).toBe("failed");
+  await api("POST", `/api/bots/${bot.id}/tasks/${(await current()).threadId}`);
+  await openBot(page, bot.name);
+  const card = page.locator("[data-mid] [role=alert] .lk-error");
+  await expect(card).toBeVisible();
+  expect(await card.getByRole("heading").textContent()).toBe(stepLine);
+  expect(await card.getByRole("button").count()).toBe(0);
+});
+
+test("one step too large for a room routine has no owner message to edit", async ({ page }) => {
+  const bot = await refusingWriter("Editor");
+  const { group } = await api("POST", "/api/groups", { name: "Review", memberIds: [bot.id],
+    setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+  const { routine } = await api("POST", "/api/routines", { name: "Review notes", prompt: "Check the notes.", botId: bot.id,
+    target: "room-goal", groupId: group.id, enabled: false,
+    schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() + 3_600_000 } });
+  const { run } = await api("POST", `/api/routines/${routine.id}/run`);
+  const current = async () => (await api("GET", "/api/routines")).runs.find((r: any) => r.id === run.id);
+  await expect.poll(async () => (await current())?.threadId).toBeTruthy();
+  await api("POST", `/api/groups/${group.id}/tasks/${(await current()).threadId}`);
+  await openBot(page, group.name);
+  const card = page.locator("[role=alert] .lk-error");
+  await expect(card).toBeVisible();
+  expect(await card.getByRole("heading").textContent()).toBe(stepLine);
+  expect(await card.getByRole("button").count()).toBe(0);
+});
+
+test("one step too large restores both queued messages and the first file", async ({ page }) => {
+  const bot = await refusingWriter("Proofreader");
+  const file = join(fixture.info.dataDir, "writer.json");
+  const refusal = readFileSync(file, "utf8");
+  const log = join(fixture.info.dataDir, "first.jsonl"), release = log + ".release";
+  writeFileSync(file, JSON.stringify({ log, refusal: { release } }));
+  const send = (text: string, noSteer = false) => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, noSteer });
+  await openBot(page, bot.name);
+  await send("First question.", true);
+  await expect.poll(() => existsSync(log) && readFileSync(log, "utf8").includes("First question.")).toBe(true);
+  try {
+    expect((await send('Review the manuscript.\n<attached-file path="/notes/Book.pdf" />')).queued).toBe(true);
+    expect((await send("Include the appendix.")).queued).toBe(true);
+  } finally {
+    writeFileSync(file, refusal);
+    writeFileSync(release, "");
+  }
+  const card = page.locator("[data-mid] [role=alert] .lk-error");
+  await expect(card.getByRole("button", { name: "Edit message" })).toBeVisible();
+  await card.getByRole("button", { name: "Edit message" }).click();
+  expect(await page.locator("[data-composer-pill] textarea").inputValue()).toBe("Review the manuscript.\nInclude the appendix.");
+  await expect(page.locator("[data-composer]").getByText("Book.pdf", { exact: true })).toBeVisible();
+  await shot(page, "step-queue-restored");
+  await openBot(page, bot.name);
+  await expect(card.getByRole("button", { name: "Edit message" })).toBeVisible();
 });

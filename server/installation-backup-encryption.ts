@@ -105,12 +105,12 @@ async function runAge(executable: string,args: string[],input: Readable,output: 
   child.stderr!.on("data",(chunk:Buffer)=>{if(stderrHead.length<1024)stderrHead+=chunk.toString("utf8").slice(0,1024-stderrHead.length);});
   const withTool=(code:string)=>{const stderr=redactCauseText(stderrHead);return Object.assign(new InstallationSnapshotError(code),{toolDiagnostic:{...tool,...(stderr?{stderr}:{}),...(tool.errno?{errno:tool.errno,syscall:"spawn"}:{})}});};
   const destination=createWriteStream(output,{fd:outputFd,autoClose:true});
-  const bound=new Transform({transform(chunk,_encoding,done){bytes+=chunk.length;onBytes(bytes);done(bytes>options.maxBytes?new InstallationSnapshotError("BACKUP_LIMIT_EXCEEDED"):null,chunk);}});
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const bound=new Transform({transform(chunk,_encoding,done){bytes+=chunk.length;if(inputFd!==undefined)timer?.refresh();onBytes(bytes);done(bytes>options.maxBytes?new InstallationSnapshotError("BACKUP_LIMIT_EXCEEDED"):null,chunk);}});
   const abort=()=>{child.kill("SIGTERM");};
   options.signal?.addEventListener("abort",abort,{once:true});
   const transfers=[pipeline(input,child.stdin!,{signal:options.signal}),pipeline(child.stdout!,bound,destination,{signal:options.signal})];
   for(const transfer of transfers)void transfer.catch(()=>{});
-  let timer:ReturnType<typeof setTimeout>|undefined;
   const deadline=new Promise<never>((_resolve,reject)=>{if(timeoutMs!==null)timer=setTimeout(()=>reject(new InstallationSnapshotError("AGE_TOOL_TIMEOUT")),timeoutMs);});
   try {
     await Promise.race([Promise.all([...transfers,closed]),deadline]);

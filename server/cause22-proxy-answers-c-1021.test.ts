@@ -95,7 +95,7 @@ else if (args.includes("screencap")) {
     const far = await farEnd((_path, _body, res) => { res.writeHead(200, { "content-type": "application/json" }); writeBig(res, '{"ok":true,"text":"', BYTES, '"}'); });
     try {
       const script = "const m=await import('./server/drivers/phone-jobs-proxy.ts');void m.runPhoneJobsProxy();";
-      const { replies } = await drive("phoneJobs", script, call(1, "phone_location_get"),
+      const { replies } = await drive("phoneJobs", script, call(1, "phone_location_get", { precision: "approximate" }),
         { MURAGE_CONTROL_URL: far.url, MURAGE_PHONE_TOOLS: "phone_location_get" });
       expect(replies.map((reply) => reply.id).sort(), "C2: every call is answered").toEqual([0, 1, 2]);
       const answer = replies.find((reply) => reply.id === 1);

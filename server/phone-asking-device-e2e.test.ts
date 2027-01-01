@@ -10,11 +10,11 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFailed } from "vitest";
 
-import { registerPhoneFixture, PHONE_A, PHONE_B, LAPTOP, PHONE_C, ASKING_LINE, fixture, desktop, askDir, api, askEnv, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, offeredTo, finish, sendLine, TWO, typedParts, nextSendNumber, setDesktopSecret } from "./testing/phone-asking-device-fixture.ts";
+import { registerAskingDeviceFixture, PHONE_A, PHONE_B, LAPTOP, PHONE_C, ASKING_LINE, fixture, desktop, askDir, api, askEnv, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, offeredTo, finish, sendLine, TWO, typedParts, nextSendNumber, setDesktopSecret } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", () => {
-  registerPhoneFixture();
+  registerAskingDeviceFixture();
 
   it("a line sent from phone A: its phone tool runs on phone A, not on the newer phone B, and its context says my phone is the asking phone", async () => {
     const bot = await createBot("Asked from A");
@@ -260,7 +260,7 @@ posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", 
   it("a line from phone A when the bot has no phone tools: the bot is told what stops them and where to change it", async () => {
     const bot = await createBot("Told where");
     const NO_ACCESS = "Phone tools are on, but this bot has no access to your phone. Allow it on this bot's Access page, on the Phone card, in Murage on your computer.";
-    const OFF = "Phone tools are off. Turn them on in Settings → Phone and other devices → Preview → Phone tools (preview).";
+    const OFF = "Phone tools are off. Turn them on in Settings → Your phone → More → New phone features → Phone tools (preview).";
     const told = async () => {
       const { turn } = await holdTurn(bot, "set a timer on my phone", phoneDoor(PHONE_A));
       try { return String(turn.system); } finally { await finish(bot); }

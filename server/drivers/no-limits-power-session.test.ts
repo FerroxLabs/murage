@@ -19,6 +19,8 @@ import { PiDriver } from './pi.ts';
 import { MuseCodeDriver } from './muse-code.ts';
 import { createFixtureAcpDriver as createAcpDriver } from '../testing/acp-support-fixture.ts';
 import { canonFile, prepareHookCanon } from '../hook-safety.ts';
+// Shared setup can cache procs with the real addon before the failure fixture is installed.
+vi.hoisted(() => vi.resetModules());
 // The addon procs.ts asks for the Windows privilege removal: the real lookup unless a test puts a stand-in here.
 const addonState = vi.hoisted(() => ({ addon: undefined as unknown }));
 vi.mock('../engine-exclusion.ts', async original => {

@@ -100,6 +100,7 @@
 //                            what the signed-out turn does before it says it needs signing in: runs a tool, completes a message, begins an answer,
 //                            only shows Murage's own working chip, reports a tool's end with no start, says that work it did not show was seen,
 //                            reports used tokens, or thinks.
+//   FAKE_LATE_SIGNED_OUT_STEPS how many times "tool" or "notice" happens in that turn (default 1).
 //   FAKE_LATE_BILLING        The sign-in fixture has a subscription unless set to "metered" or "unknown".
 //                            With FAKE_LATE_SIGNED_OUT_EARLY all of it happens before sendTurn returns the turn id.
 //   FAKE_LATE_LIMIT          path (without FAKE_LATE_HANDBACK): while this file exists the next signed-in turn refuses at its usage limit before
@@ -363,9 +364,10 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
             const beforeSignedOut = () => {
               const after = input.environment.FAKE_LATE_SIGNED_OUT_AFTER;
               const on = { threadId: turn.threadId, turnId }, itemId = `before-${turnId}`;
-              if (after === "tool" || after === "notice") {
-                emit({ type: "item.started", itemType: "tool", origin: after === "tool" ? "engine" : "murage", itemId, title: after === "tool" ? "write_file" : "Waking up", ...on });
-                emit({ type: "item.completed", itemType: "tool", itemId, ok: true, ...on });
+              if (after === "tool" || after === "notice") for (let step = 0; step < Number(input.environment.FAKE_LATE_SIGNED_OUT_STEPS ?? 1); step++) {
+                const id = step ? `${itemId}-${step}` : itemId;
+                emit({ type: "item.started", itemType: "tool", origin: after === "tool" ? "engine" : "murage", itemId: id, title: after === "tool" ? "write_file" : "Waking up", ...on });
+                emit({ type: "item.completed", itemType: "tool", itemId: id, ok: true, ...on });
               } else if (after === "text") emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "First part of the answer", ...on });
               else if (after === "delta") emit({ type: "content.delta", streamKind: "assistant_text", delta: "First part", ...on });
               else if (after === "finished") emit({ type: "item.completed", itemType: "tool", itemId, ok: true, ...on });

@@ -692,14 +692,15 @@ it("R6 another active bot's chat starts its own engine; this chat keeps its own"
 if (!WIN) {
   // MAIN-RULING n4:24526: on the real 1.0.51 a mounted turn stays cold (the engine restarts the server Murage closed and
   // reports restart_failed; tool turns send tool_call_delta_chunk with no promptId), so every mounted turn spawns and the
-  // tool still reaches every turn. Ledger P15s flips this row to 1 spawn on a Fuigo build without those two frames.
-  it("R2 connectors mounted: 10 tool turns on the real 1.0.51 run cold every turn, the tool reaches every turn", async () => {
+  // tool still reaches every turn. Ledger P15s flips this row to 1 spawn on a Fuigo build without those two frames: 1.0.53 names the prompt
+  // on a tool call, and since 1.0.29 the connections stay with the engine, so it has nothing to restart.
+  it("R2 connectors mounted: 10 tool turns on the real engine start it once, the tool reaches every turn", async () => {
     const r = await run({ turns: 10, reuse: true, tool: true });
     record("R2", r);
     expect(rows(r).every(t => t.ok)).toBe(true);
     expect(rows(r).map(t => t.mcpCalls > 0), "the fixture server got a tools/call every turn").toEqual(rows(r).map(() => true));
     expect(rows(r).map(t => t.toolResult), "the tool's result reached the model every turn").toEqual(rows(r).map(() => true));
-    expect(rows(r).map(t => t.spawned), "mounted turns are cold on 1.0.51 (n4:24526)").toEqual(rows(r).map(() => 1));
+    expect(rows(r).map(t => t.spawned), "R2 one engine for every mounted turn").toEqual(rows(r).map((_, i) => i ? 0 : 1));
   }, T);
 
   // P15 on the shipped default (MAIN-RULING :35008, :35309 (a)): the real engine, no MURAGE_ACP_POOL, nothing written for either
@@ -738,14 +739,14 @@ if (!WIN) {
   }, T);
 
   // DECIDED P15s (:25679) on the shipped default (FABLE :35201 NOTE, :35309 (b)): with warm reuse ON by default the decided-owner
-  // mounted path is reachable without any env; every mounted turn still starts cold and the tool still reaches every turn.
-  it("R2d shipped default: 10 mounted tool turns on the real engine, nothing written, no env, run cold every turn", async () => {
+  // mounted path is reachable without any env: one engine serves the turns and the tool still reaches every turn.
+  it("R2d shipped default: 10 mounted tool turns on the real engine, nothing written, no env, start it once", async () => {
     const r = await run({ turns: 10, reuse: "default", tool: true });
     record("R2d", r);
     expect(rows(r).every(t => t.ok)).toBe(true);
     expect(rows(r).map(t => t.mcpCalls > 0), "R2d the fixture server got a tools/call every turn").toEqual(rows(r).map(() => true));
     expect(rows(r).map(t => t.toolResult), "R2d the tool's result reached the model every turn").toEqual(rows(r).map(() => true));
-    expect(rows(r).map(t => t.spawned), "R2d mounted turns are cold on the shipped default (P15s :25679)").toEqual(rows(r).map(() => 1));
+    expect(rows(r).map(t => t.spawned), "R2d one engine for every mounted turn on the shipped default").toEqual(rows(r).map((_, i) => i ? 0 : 1));
   }, T);
 
   it("R3 one wrong frame (unlisted method, no promptId) on turn 3 closes the process: turn 4 spawns", async () => {

@@ -392,11 +392,11 @@ try {
     }
     if (
       cuaRuntime?.driverSource !== "bundled" ||
-      cuaRuntime.driverVersion !== "0.84.1" ||
+      cuaRuntime.driverVersion !== "0.87.0" ||
       (appImage
         ? cuaRuntime.appImagePrivateStage !== true || cuaRuntime.exactBundledPath !== false
         : cuaRuntime.exactBundledPath !== true ||
-          !String(cuaRuntime.driverPath).endsWith("/resources/cua-linux-x64/cua-driver"))
+          !String(cuaRuntime.driverPath).endsWith("/resources/cua-x11-x64/cua-driver"))
     ) {
       throw new Error(`packaged Electron did not select its bundled driver: ${JSON.stringify(cuaRuntime)}`);
     }

@@ -36,6 +36,10 @@ export function composerUploadsPending(threadId?: string): boolean {
   return (pending.get(bucket(threadId)) ?? 0) > 0;
 }
 
+export function anyComposerUploadsPending(): boolean {
+  return pending.size > 0;
+}
+
 /** React's external-store subscription; every change to any thread's count
  * notifies, and the snapshot each composer reads is its own thread's. */
 export function subscribeComposerUploads(listener: () => void): () => void {

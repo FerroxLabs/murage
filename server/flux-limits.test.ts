@@ -115,6 +115,55 @@ describe("createFluxSpendReader (pull only)", () => {
     expect(r.calls()).toBe(3);
   });
 
+  it("shares the current key's monthly read with Today while keeping their figures distinct", async () => {
+    const r = rig(() => respond(200, { ...ok, key_monthly_budget_usd: 20, bot_id: "bot", bot_spent_usd_this_month: 30 }));
+    const [monthly, today] = await Promise.all([r.reader.readLimits(), r.reader.read()]);
+    expect(monthly).toMatchObject({ state: "ok", keyBudgetUsd: 20, spentUsd: 12.4 });
+    expect(today.total).toEqual({ state: "multiKey" });
+    expect(r.calls()).toBe(1);
+  });
+
+  const left = (value: unknown, unit = "microcents") => ({ data: { account: { credit_balance: { value, unit } } } });
+  it("the credit left: with its time and fingerprint, one read a minute for everyone who asks, and a settled turn never asks again", async () => {
+    const r = rig(() => respond(200, left(12_409_999)));
+    const [a, b] = await Promise.all([r.reader.readCredit(), r.reader.readCredit()]);
+    expect(a).toEqual({ fingerprint: fluxKeyFingerprint("sk-flux-old", 0), credit: { usd: 12.4, checkedAt: 1_000_000 } });
+    expect(b).toEqual(a);
+    r.reader.markStale();
+    r.tick(SPEND_CACHE_MS - 1);
+    expect(await r.reader.readCredit()).toEqual(a);
+    expect(r.calls()).toBe(1);
+    r.tick(1);
+    expect((await r.reader.readCredit()).credit).toEqual({ usd: 12.4, checkedAt: 1_000_000 + SPEND_CACHE_MS });
+    expect(r.calls()).toBe(2);
+  });
+
+  it("the credit left is nothing, never $0, when Flux refuses, fails or says no amount; a failed read waits as long too", async () => {
+    for (const res of [() => respond(401, { error: {} }), () => respond(200, "nope"), () => respond(200, {}), () => respond(200, left(null)), () => respond(200, left("5")), () => respond(200, left(-1)),
+      () => respond(200, left(5_000_000, "usd")), () => respond(200, left(0)), () => respond(200, left(9_999)), () => { throw new Error("offline"); }]) {
+      const r = rig(res);
+      expect((await r.reader.readCredit()).credit).toBeNull();
+      await r.reader.readCredit();
+      expect(r.calls()).toBe(1);
+    }
+    const busy = rig(() => respond(429, {}, { "retry-after": "300" }));
+    await busy.reader.readCredit();
+    busy.tick(299_999);
+    await busy.reader.readCredit();
+    expect(busy.calls()).toBe(1);
+    busy.tick(1);
+    await busy.reader.readCredit();
+    expect(busy.calls()).toBe(2);
+  });
+
+  it("the credit left is never another key's: no key asks nothing, and a key changed while Flux answers shows nothing", async () => {
+    const r = rig(() => { r.live.key = "sk-flux-new"; return respond(200, left(5_000_000)); });
+    expect(await r.reader.readCredit()).toEqual({ fingerprint: fluxKeyFingerprint("sk-flux-new", 0), credit: null });
+    r.live.key = null;
+    expect(await r.reader.readCredit()).toEqual({ fingerprint: null, credit: null });
+    expect(r.calls()).toBe(1);
+  });
+
   it("no key: no fingerprint, pending, never asks Flux", async () => {
     const r = rig(() => respond(200, ok));
     r.live.key = null;

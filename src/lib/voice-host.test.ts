@@ -76,18 +76,50 @@ describe("a turn that failed for the key's budget ends the call (VOICE-402-STOP)
   });
 });
 
-it("a terminal budget event cancels the host stream before any following hand-down", async () => {
+it.each([false, true])("Flux credit call ends without hand-down, stream=%s", async stream => {
   const { vi } = await import("vitest");
   const { hostTurn } = await import("./voice-host");
-  const cancel = vi.fn();
-  vi.stubGlobal("fetch", async () => new Response(new ReadableStream({
-    start(controller) { controller.enqueue(new TextEncoder().encode('data: {"type":"error","reason":"budget","message":"spent"}\n\ndata: {"type":"hand_down","request":"work"}\n\n')); }, cancel,
-  })));
+  const refusal = { type: "error", reason: "unresolved", message: "Flux couldn't check your credit just now." };
+  vi.stubGlobal("fetch", async () => stream
+    ? new Response(`data: ${JSON.stringify(refusal)}\n\ndata: {"type":"hand_down","request":"work"}\n\n`)
+    : Response.json({ error: { code: "credit_unresolved", message: "Top up at billing" } }, { status: 402 }));
   try {
     const events: unknown[] = [];
     await hostTurn("bot", { text: "hi", history: [] }, e => events.push(e));
-    expect(events).toEqual([{ type: "error", reason: "budget", message: "spent" }]);
+    expect(events).toEqual([refusal]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("delivers complete host events and cancels on a terminal budget event before any hand-down", async () => {
+  const { vi } = await import("vitest");
+  const { hostTurn } = await import("./voice-host");
+  const cancel = vi.fn();
+  const release = vi.fn();
+  const sentence = { type: "sentence", text: "Hello." };
+  const budget = { type: "error", reason: "budget", message: "spent" };
+  try {
+    for (const early of [false, true]) {
+      const frames = early ? [budget, { type: "hand_down", request: "work" }] : [sentence];
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(frames.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")));
+          if (!early) controller.close();
+        },
+        cancel,
+      });
+      const getReader = body.getReader.bind(body);
+      vi.spyOn(body, "getReader").mockImplementation(() => {
+        const reader = getReader();
+        vi.spyOn(reader, "releaseLock").mockImplementation(release);
+        return reader;
+      });
+      vi.stubGlobal("fetch", async () => new Response(body));
+      const events: unknown[] = [];
+      await hostTurn("bot", { text: "hi", history: [] }, e => events.push(e));
+      expect(events).toEqual([early ? budget : sentence]);
+    }
     expect(cancel).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
   } finally { vi.unstubAllGlobals(); }
 });
 

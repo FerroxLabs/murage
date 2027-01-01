@@ -1,4 +1,4 @@
-import { completeCatalogParameters, isChatClient } from "./mcp-tool-schema.ts";
+import { completeCatalogParameters, isChatClient, toolArgumentProblem } from "./mcp-tool-schema.ts";
 import { releaseProxyFrame } from "./proxy-turn-release.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -71,6 +71,8 @@ export function createMcpCatalogObserver(env: Record<string, string | undefined>
   let tail: Promise<unknown> = Promise.resolve();
   let revision = 0, generation = 0, resources: boolean | "unknown" = "unknown", ready = false;
   let snapshot: string[] | undefined;
+  // Only declarations delivered on this mount apply. A reconnect need not repeat tools/list.
+  const inputs = new Map<string, unknown>();
   const active = new Set<Chain>();
   const pending = new Map<string, Entry>();
   const cursors = new Map<string, Set<Chain>>();
@@ -115,6 +117,11 @@ export function createMcpCatalogObserver(env: Record<string, string | undefined>
     if (entry.chain) { entry.chain.tainted = true; endChain(entry.chain); }
   };
   return {
+    callError(frame: Frame | undefined) {
+      if (frame?.method !== "tools/call") return;
+      const problem = toolArgumentProblem(frame.params?.arguments, inputs.get(frame.params?.name));
+      if (problem) return { isError: true, content: [{ type: "text", text: problem }] };
+    },
     /** Resolves once every operation enqueued so far has settled. It never rejects. */
     flush: (): Promise<void> => tail.then(noop),
     /** The entry (when the frame is a request the catalog tracks) and the op of its dirty publication. */
@@ -188,6 +195,12 @@ export function createMcpCatalogObserver(env: Record<string, string | undefined>
         commit: () => {
           if (flushed) return Promise.resolve(true);
           flushed = true; chain.pending--;
+          if (valid && chain.generation === generation) {
+            for (const tool of tools) inputs.set(tool.name, tool.inputSchema);
+            if (cursor === undefined && !chain.tainted) {
+              for (const name of inputs.keys()) if (!chain.names.has(name)) inputs.delete(name);
+            }
+          }
           if (valid && cursor === undefined) ready = true;
           if (typeof cursor === "string") {
             const owners = cursors.get(cursor) ?? new Set<Chain>(); owners.add(chain); cursors.set(cursor, owners);
@@ -210,6 +223,7 @@ export function createMcpCatalogObserver(env: Record<string, string | undefined>
 /** The handle of one observed request. Delivery belongs to the handle, not to an id:
  * it writes at most one frame, and an engine that reuses an id gets a new handle. */
 export interface McpRequest {
+  readonly callError?: { isError: boolean; content: { type: string; text: string }[] };
   published: Promise<boolean>;
   /** `stillWanted` is asked inside the writer's turn, synchronously before the frame is written: when it returns false
    * the frame is revoked (nothing is written, the transaction aborts) and the promise resolves. */
@@ -220,7 +234,7 @@ export interface RespondOptions { stillWanted?: () => boolean }
 /** A failed output write is fatal to the caller, and is reported where it happens: the caller's own error fallback
  * (which answers through the same, already claimed handle and so writes nothing) can never swallow it. */
 export function guardHandle(req: McpRequest, onOutputFailure: (error: unknown) => void): McpRequest {
-  return { published: req.published, cancel: () => req.cancel(), respond: (frame, replace, options) => req.respond(frame, replace, options).catch(onOutputFailure) };
+  return { get callError() { return req.callError; }, published: req.published, cancel: () => req.cancel(), respond: (frame, replace, options) => req.respond(frame, replace, options).catch(onOutputFailure) };
 }
 const lineOf = (frame: unknown): string => typeof frame === "string" ? frame.replace(/[\r\n]+$/, "") + "\n" : JSON.stringify(frame) + "\n";
 /** The answer a request gets when the record of its catalog could not be published. */
@@ -290,6 +304,7 @@ export function createMcpCatalogWriter(env: Record<string, string | undefined> =
       const claim = (what: string) => { if (claimed) { logCatalog(`${what} dropped: this request already has its answer`); return false; } claimed = true; return true; };
       const req: McpRequest = {
         published,
+        get callError() { return observer.callError(shape); },
         respond: (answer, replace, options) => claim("a second response") ? emit(answer, entry ?? null, replace, true, options?.stillWanted) : Promise.resolve(),
         cancel: () => { if (claim("a cancel")) observer.cancelRequest(entry); },
       };

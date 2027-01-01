@@ -94,7 +94,7 @@ it('reuses one durable failover row and send id across an interrupted task save'
     const patchTask = vi.fn((_bot, _thread, patch) => { task = { ...task, ...patch }; return true; });
     patchTask.mockImplementationOnce(() => { throw new Error('fixture save interrupted'); });
     const { failOverThread } = wiring(['failOverThread'], {
-      backupVerdict: () => ({ ok: true }), limitFailovers: moves, structuredClone, limitState: { get: () => undefined }, engineKey: () => 'from',
+      backupVerdict: () => ({ ok: true }), limitFailovers: moves, structuredClone, limitState: { get: () => undefined }, engineKey: () => 'from', limitAccount: () => undefined,
       settleCarriedRefusal: () => true, failoverRefusalSteps: () => ({}),
       murageLine: (row: unknown) => row, failoverLine: () => 'Switched', engineLabelOf: () => 'Fixture',
       rememberCarry: vi.fn(), failoverPhoneCarry: new Map(), resendFailover: resend,

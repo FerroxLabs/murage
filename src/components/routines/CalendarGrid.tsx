@@ -417,7 +417,7 @@ export function EventDetails({ lifecycle,
   const executionThreadId = run?.executionThreadId ?? run?.threadId;
   // SL-L L1: a run waiting for its seat shows the same place in line as the chat chip.
   const runBot = run && executionThreadId ? bots.find((candidate) => candidate.id === run.botId) : undefined;
-  const selection = findTask(runBot, executionThreadId)?.modelSelection ?? runBot?.modelSelection;
+  const selection = run?.runOn === "cloud" ? undefined : runBot?.modelSelection;
   const engine = run?.target === "bot" && !selection?.connectionId
     ? state.instances.find(i => i.instanceId === selection?.instanceId) : undefined;
   const login = routineNeedsCodexLogin(run?.error)

@@ -9,12 +9,12 @@ import { cn } from "@/lib/cn";
 import { SavedMark, useSaved, type Saved } from "./SavedMark";
 import { Switch } from "../SettingsPrimitives";
 
-export function SetGroup({ title, aside, plain, children }: { title: string; aside?: ReactNode; /** The children bring their own ground (tiles). */ plain?: boolean; children: ReactNode }) {
+export function SetGroup({ title, icon: Icon, aside, plain, children }: { title: string; icon?: LucideIcon; aside?: ReactNode; /** The children bring their own ground (tiles). */ plain?: boolean; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="settings-group min-w-0">
       <div className="flex min-h-8 items-center justify-between gap-3 px-1 pb-1.5">
-        <h2 id={id} className="min-w-0 text-ink-secondary [font:var(--lk-t-strong)]">{title}</h2>
+        <h2 id={id} className="settings-small-label flex min-w-0 items-center gap-2 text-ink">{Icon && <Icon aria-hidden="true" className="size-3.5 text-warning" />}{title}</h2>
         {aside}
       </div>
       {plain ? children : <div className="lk-card divide-y divide-hairline/40">{children}</div>}
@@ -56,7 +56,7 @@ export function SetRow({ id, icon, mark, title, text, value, actions, onOpen, ex
   const note = useId();
   return (
     <div id={id} className={cn("min-w-0", under && "bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)]", needs && "bg-warning-soft")}>
-      <div className={cn("relative flex min-h-[60px] min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5", onOpen && "hover:bg-[var(--ui-hover)]")}>
+      <div className={cn("settings-row relative flex min-h-[60px] min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5", onOpen && "hover:bg-[var(--ui-hover)]")}>
         {mark ?? (icon ? <RowMark icon={icon} /> : under ? <span aria-hidden="true" className="w-9 shrink-0" /> : null)}
         <div className="min-w-[min(180px,100%)] flex-1 basis-0">
           <div className="text-ink [font:var(--lk-t-strong)]">
@@ -81,7 +81,7 @@ export function SetTiles({ children }: { children: ReactNode }) {
 }
 export function SetTile({ icon: Icon, mark, title, text, onOpen }: { icon?: LucideIcon; mark?: ReactNode; title: string; text?: string; onOpen: () => void }) {
   return (
-    <button type="button" onClick={onOpen} className="flex min-h-[55px] min-w-0 items-center gap-3 rounded-[var(--lk-r-control)] bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-3 py-2 text-start hover:bg-[var(--lk-btn-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus">
+    <button type="button" onClick={onOpen} className="lk-card flex min-h-[55px] min-w-0 items-center gap-3 px-3 py-2 text-start hover:bg-[var(--lk-btn-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus">
       {mark ?? (Icon && <Icon aria-hidden="true" className="size-4 shrink-0 text-ink-secondary" />)}
       <span className="min-w-0 flex-1">
         <span dir="auto" className="block break-words text-ink [font:var(--lk-t-strong)]">{title}</span>
@@ -93,13 +93,14 @@ export function SetTile({ icon: Icon, mark, title, text, onOpen }: { icon?: Luci
 }
 
 /** One line under "More". Closed until it is pressed, a link or a search result names something in it, or `open` says
- *  that something inside needs the person. What is inside is mounted only while open. */
-export function SetFold({ id, title, value, holds = [], arrival, open: forced = false, children }: { id?: string; title: string; value?: ReactNode; holds?: readonly string[]; arrival?: string | null; open?: boolean; children: ReactNode }) {
+ *  that something inside needs the person. The fold mounts its contents on open. Set `retainOnClose` for an in-progress workflow. */
+export function SetFold({ id, title, value, holds = [], arrival, open: forced = false, retainOnClose = false, children }: { id?: string; title: string; value?: ReactNode; holds?: readonly string[]; arrival?: string | null; open?: boolean; retainOnClose?: boolean; children: ReactNode }) {
   const region = useId();
   const named = Boolean(arrival && holds.includes(arrival));
   const [chosen, setChosen] = useState<boolean | null>(null);
   useEffect(() => { if (named) setChosen(true); }, [named, arrival]);
   const open = chosen ?? (named || forced);
+  const mounted = open || (retainOnClose && chosen === false);
   return (
     <div id={id}>
       <button type="button" aria-expanded={open} aria-controls={region} onClick={() => setChosen(!open)}
@@ -108,7 +109,7 @@ export function SetFold({ id, title, value, holds = [], arrival, open: forced = 
         <span dir="auto" className="min-w-0 flex-1 text-ink [font:var(--lk-t-strong)]">{title}</span>
         {value && <span dir="auto" className="min-w-0 text-end text-ink-secondary [font:var(--lk-t-meta)]">{value}</span>}
       </button>
-      <div id={region} role="region" aria-label={title} hidden={!open} className="px-4 pt-1 pb-4">{open && children}</div>
+      <div id={region} role="region" aria-label={title} hidden={!open} className="px-4 pt-1 pb-4">{mounted && children}</div>
     </div>
   );
 }

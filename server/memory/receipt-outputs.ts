@@ -35,6 +35,12 @@ export function noteReceiptOutput(db: DatabaseSync, bundleId: string, threadId: 
     .run(bundleId, ensureThreadNo(db, threadId), lsn, sessionNo);
 }
 
+/** Queues a receipt that was already revoked when its first output was linked, exactly as the trigger memory_receipt_flip queues one that
+ * had its range (schema.ts): the drain then commits it, and its lines are withheld from an audience as any revoked receipt's are. */
+export function queueLateReceiptFlip(db: DatabaseSync, bundleId: string): void {
+  accountedPrepare(db, "INSERT OR IGNORE INTO memory_receipt_flips(thread_no,first_lsn,bundle_id) SELECT thread_no,first_lsn,bundle_id FROM memory_receipt_lines WHERE bundle_id=?").run(bundleId);
+}
+
 /** The engine session a receipt was bound to (bindMemoryDisclosureSession), once it is known. */
 export function noteReceiptSession(db: DatabaseSync, bundleIds: readonly string[], session: SessionKey): void {
   const no = ensureSessionNo(db, session);

@@ -7,7 +7,7 @@ import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 // with rawInput `{patch}` and no locations (fuigo-shell acp_session_impl tool_calls.rs ToolInput::ApplyPatch).
 // The codex namespace was not read, so every patch of a Full access routine was unproven and waited on a card.
 // A, murage-releases #7 (a): a slow environment check held every command of a Full access routine run.
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import type { ProviderInstance } from "../../contracts.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { resolveCall, STAMP_SPELLING_WHY, type GrantCall } from "../../../shared/app-action-grant.ts";
+import { toolIdentity } from "../../../shared/tool-identity.ts";
 import { autoVerdict, type AutoApprover, type AutoContext } from "../../auto-approve.ts";
 import { classifyAsk, type StopLinePlace } from "../../stop-line.ts";
 import { acpApplyPatchCall, acpAskControlsComputer, acpStampedIdentity } from "./core.ts";
@@ -181,6 +182,43 @@ describe("ISSUE-PERMS-1010 on a fake ACP engine", () => {
     const stopLine = classifyAsk({ ...call, tool: opened.tool, summary: opened.summary }, place);
     return (bot: AutoApprover, patch: Partial<AutoContext> = ROUTINE) => autoVerdict(bot, opened.tool, opened.summary, { call, stopLine, ...patch });
   };
+
+  it.each([["list_dir", "list_dir"], ["read_file", "read"]])("ACP codex %s in the bot workspace", async (name, kind) => {
+    writeFileSync(join(workspace, "MEMORY.md"), "notes");
+    const list = name === "list_dir";
+    const rawInput = list ? { variant: "CodexListDir", dir_path: ".", offset: 1, limit: 200, depth: 3 }
+      : { variant: "CodexReadFile", file_path: join(workspace, "MEMORY.md"), files: null, offset: 1, limit: 200, mode: "slice", indentation: null };
+    const frame = { toolCallId: "workspace", kind: "other", title: "Tool call", rawInput,
+      _meta: { "fuigo/tool": { version: 1, namespace: "codex", name, kind, read_only: true } } };
+    const opened = await asked("workspace", frame);
+    expect(opened.toolIdentity).toMatchObject({ namespace: "codex", name, kind });
+    const check = (input: object, level: AutoApprover, cwd = workspace, commandCwd?: string, toolIdentity = opened.toolIdentity) =>
+      judged({ ...opened, toolIdentity, toolCall: { ...opened.toolCall, input } })({ id: "bot-ember", ...level },
+        { fullAccessOrigin: "owner", ownerStarted: true, threadId: "workspace", dataDir: dirname(dirname(workspace)), workFolder: cwd, commandCwd, outsideRead: null });
+    expect.soft(toolIdentity("fuigo", frame)).toMatchObject({ proven: true, namespace: "codex", name });
+    expect(toolIdentity("fuigo", { ...frame, rawInput: { ...rawInput, extra: true } }).proven).toBe(false);
+    expect(check(rawInput, { autoApprove: false }).approve).toBeNull();
+    for (const level of [AUTO, FULL]) {
+      expect.soft(check(opened.toolCall.input, level)).toMatchObject({ approve: expect.any(String) });
+      const path = list ? "dir_path" : "file_path";
+      for (const change of [{ variant: rawInput.variant + "2" }, { extra: true }, { cwd: workspace }, { command: "ri x" }, { limit: "200" }, { offset: 0 },
+        { [path]: "../bot-two" }, { [path]: join(dirname(workspace), "bot-two", "MEMORY.md") }, { [path]: ".env" }, { [path]: ".ssh/id_rsa" },
+        ...(list ? [{ depth: -1 }] : [{ files: [] }, { mode: "indentation" }, { indentation: {} }])]) {
+        expect(check({ ...rawInput, ...change }, level).approve, JSON.stringify(change)).toBeNull();
+      }
+      if (list) {
+        expect(check(rawInput, level, dirname(workspace)).approve).toBeNull();
+        expect.soft(check(rawInput, level, workspace, dirname(workspace)).approve).toBeNull();
+        expect.soft(check(rawInput, level, dirname(workspace), workspace).approve).toEqual(expect.any(String));
+      }
+      for (const wrong of [{ name: name + "2" }, { kind: "edit" }, { namespace: "unknown" }]) {
+        expect(check(opened.toolCall.input, level, workspace, undefined, { ...opened.toolIdentity, ...wrong }).approve).toBeNull();
+      }
+    }
+    const key = join(workspace, ".env");
+    writeFileSync(key, "fixture");
+    for (const level of [AUTO, FULL]) expect(check(list ? rawInput : { ...rawInput, file_path: key }, level).approve).toBeNull();
+  });
 
   it.each(["fuigo/tool", "x.ai/tool"])("a Full access routine's patch inside the project runs with no card (%s)", async (key) => {
     const file = join(workspace, "outputs", "brief.md");

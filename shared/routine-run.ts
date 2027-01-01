@@ -1,3 +1,13 @@
+export type RoutinePayer =
+  | { kind: "subscription" | "own-key" | "local"; name: string }
+  | { kind: "flux"; name: string; charge?: number }
+  /** `parts`: amounts proven for some of the run's work, never for all of it. */
+  | { kind: "unknown"; parts?: RoutinePaidPart[] };
+export interface RoutinePaidPart { kind: "flux" | "own-key"; name: string; amount: number }
+
+/** Off: Today names no payer for any run and says nothing about a subscription. */
+export const ROUTINE_PAYERS_SHOWN: boolean = true;
+
 export const CLOUD_ROUTINE_NOT_YET = "Cloud runs will be available when Cloud approvals are supported. Run this routine on this computer for now.";
 /** The same line as saved on runs from earlier versions; those runs keep showing it in the reader's language. */
 export const CLOUD_ROUTINE_NOT_YET_EARLIER = "Cloud runs begin when Cloud approvals arrive. Run this routine on this computer for now.";
@@ -34,6 +44,8 @@ export function sameRoutineWork(current: RoutineWork & { name: string; prompt: s
  * through the routines calendar.
  */
 export interface RoutineRunCardData {
+  outcome?: "done" | "nothing-new" | "could-not";
+  catchUp?: true;
   runId: string;
   routineId: string;
   routineName: string;

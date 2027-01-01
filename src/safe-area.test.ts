@@ -50,14 +50,13 @@ describe("the chat column's own controls", () => {
     // positioned overlay in App.tsx, so it inherits the row's inset padding
     // and is centred with the name by construction.
     expect(read("App.tsx")).not.toContain('aria-label="Open bot list"');
-    // The chat bar is 56 px high since 1.0.28, so its own padding is 8 px; the channel's row keeps 12.
-    for (const [file, inset, left] of [
-      ["components/ChatHeader.tsx", 'pt-[calc(0.5rem+env(safe-area-inset-top))]"', 'px-[12px] pb-2"'],
-      ["components/GroupView.tsx", '"pt-[calc(0.75rem+env(safe-area-inset-top))]"', '"pl-3 md:pl-5"'],
+    for (const [file, inset, left, button] of [
+      ["components/ChatHeader.tsx", 'pt-[calc(0.5rem+env(safe-area-inset-top))]"', 'px-[12px] pb-2"', '<OpenBotListButton circle={phone} />'],
+      ["components/GroupView.tsx", 'pr-3 pl-3.5 pt-[env(safe-area-inset-top)]">', '<header {...windowDrag} className="flex min-h-14 flex-wrap items-center', '<OpenBotListButton className="size-11 [&>svg]:mx-auto" />'],
     ] as const) {
       const source = read(file);
       expect(source, file).toContain(inset);
-      expect(source, file).toMatch(/<OpenBotListButton( circle=\{phone\})? \/>/);
+      expect(source, file).toContain(button);
       // No corner reserved for an overlay any more.
       expect(source, file).not.toContain("pl-11");
       expect(source, file).toContain(left);
@@ -68,7 +67,7 @@ describe("the chat column's own controls", () => {
     for (const file of ["components/BrowserWorkspace.tsx", "components/LocalVmWorkspace.tsx"]) {
       expect(read(file), file).toContain("pt-[calc(0.75rem+env(safe-area-inset-top))] max-md:pl-3");
     }
-    expect(read("components/TeamMapPage.tsx")).toContain("pt-[calc(1.25rem+env(safe-area-inset-top))]");
+    expect(read("components/TeamMapPage.tsx")).toContain('<BoxHead {...windowDrag} className="pt-[env(safe-area-inset-top)]">');
     expect(read("components/SkillRecorderPage.tsx")).toContain("h-[calc(60px+env(safe-area-inset-top))]");
     expect(read("components/SkillRecorderPage.tsx")).toContain("pt-[env(safe-area-inset-top)]");
     expect(read("components/OpenBotListButton.tsx")).toContain("pt-[calc(0.75rem+env(safe-area-inset-top))] md:hidden");
@@ -97,9 +96,12 @@ describe("full-screen sheets on a phone", () => {
     const pane = read("components/BotSettingsPane.tsx");
     expect(pane).not.toContain("<BoxHead");
     expect(pane).not.toContain("--inset-");
-    // With the visual viewport shrunk (keyboard up) the chips and the standing note give way, so the page keeps room for the profile-setup card.
-    expect(elementAt(pane, "data-bot-header-chips")).toContain("keyboard-open:hidden");
-    expect(pane).toContain("[@media(max-height:640px)]:hidden keyboard-open:hidden");
+    // With the visual viewport shrunk (keyboard up) the chips give way, so the page keeps room for the profile-setup card.
+    expect(elementAt(read("components/BotSettingsHeader.tsx"), "data-bot-header-chips")).toContain("keyboard-open:hidden");
+    // The standing note scrolls with the page (BotPanel), so the only pinned foot is a notice or unsaved changes.
+    expect(pane.split("<BoxFoot")).toHaveLength(2);
+    expect(pane).toContain("{(notice || dirty.length > 0) && <BoxFoot");
+    expect(read("components/bot-pages/BotPanel.tsx")).toContain('sw("settings.center.note")');
     expect(read("components/SettingsModal.tsx")).toContain("max-md:pt-[var(--inset-top)] max-md:pb-[var(--inset-bottom)]");
   });
 
@@ -110,10 +112,12 @@ describe("full-screen sheets on a phone", () => {
   it("pads each panel that covers the chat below md", () => {
     for (const file of ["components/bot-pages/BotPanel.tsx", "components/InspectorPanel.tsx", "components/ComputerPanel.tsx"]) {
       const source = read(file);
-      expect(source, file).toContain('"max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full",\n        // Covering the chat');
+      expect(source, file).toContain(file === "components/InspectorPanel.tsx"
+        ? '"md:w-[460px] md:shrink-0 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full",\n        over && PANEL_OVER,\n        // Covering the chat'
+        : '"max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full",\n        // Covering the chat');
       expect(source, file).toContain('"max-md:pt-[var(--inset-top)] max-md:pb-[var(--inset-bottom)]"');
     }
-    expect(read("components/WorkspacePane.tsx")).toContain('narrow && "absolute inset-0 z-40 w-full border-l-0 pt-[var(--inset-top)] pb-[var(--inset-bottom)]"');
+    expect(read("components/WorkspacePane.tsx")).toContain('covers && "absolute inset-0 z-40 w-full border-l-0 pt-[var(--inset-top)] pb-[var(--inset-bottom)]"');
   });
 
   it("keeps the image lightbox's header and footer clear of both insets", () => {
@@ -176,12 +180,12 @@ describe("every modal backdrop", () => {
 
   it("caps its dialog by --vvh, which overlay-inset shrinks, not by a bare 100dvh", () => {
     for (const [file, cap] of [
-      ["components/ChannelDetailsPanel.tsx", "max-h-[min(760px,calc(var(--vvh,100dvh)-1.5rem))]"],
+      ["components/ChannelDetailsPanel.tsx", "overlay-inset fixed inset-x-0 top-0 h-[var(--vvh,100dvh)]"],
       ["components/NewRoomPanel.tsx", "max-h-[calc(var(--vvh,100dvh)-24px)]"],
       ["components/SidebarArchived.tsx", "max-h-[min(680px,calc(var(--vvh,100dvh)-2rem))]"],
       ["components/PluginsPanel.tsx", "h-[var(--vvh,100dvh)]"],
       ["components/TeamLibraryPanel.tsx", "h-[min(640px,calc(var(--vvh,100dvh)-2rem))]"],
-      ["components/TeamSettingsDialog.tsx", "max-h-[min(760px,calc(var(--vvh,100dvh)-1.5rem))]"],
+      ["components/TeamSettingsDialog.tsx", "max-h-[calc(var(--vvh,100dvh)-1.5rem)]"],
     ] as const) {
       expect(read(file), file).toContain(cap);
     }

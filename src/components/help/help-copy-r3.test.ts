@@ -284,6 +284,18 @@ describe("Help copy follows the app's language (design section 5)", () => {
   });
 });
 
+it("shows Start fresh in German bot Memory Help without sending the owner to Advanced", async () => {
+  spyAllLoaders();
+  await setLocale("de");
+  ensureHelp("de");
+  await flush();
+  expect(helpStatus("de")).toBe("ready");
+  const result = searchHelpPack("Neu anfangen", hx, { name: "Fern" })
+    .find(hit => hit.key === "bot:memory");
+  expect(result?.line).toContain("Neu anfangen");
+  expect(result?.line).not.toContain("Erweitert");
+});
+
 describe("search help in a language other than English (option C)", () => {
   const ready = async (code: string) => {
     spyAllLoaders();
@@ -407,16 +419,17 @@ describe("What we send, in a language other than English", () => {
       resolveHelpScreen({ activeView: "all-chats", connected: true }),
       resolveHelpScreen({ activeView: "chat", settingsPage: "general" }),
     ];
-    const de = new Set([...Object.values(mainPack("de")), ...Object.values(helpPack("de"))]);
+    const main = mainPack("de"), help = helpPack("de"); // read once: the field check below runs per word of both packs
+    const de = new Set([...Object.values(main), ...Object.values(help)]);
     for (const shown of screens) {
       const envelope = feedbackEnvelopeForScreen(shown);
       const html = renderToStaticMarkup(createElement(FeedbackForm, {
         envelope, surface: "desktop", onCancel: vi.fn(), onAskBot: vi.fn(), initialChoice: "complicated", name: shown.params.name, now: () => now,
       }));
       expect(html).not.toContain("<pre data-feedback-preview");
-      expect(html).toContain(esc(mainPack("de")["ux.l4a.feedback.previewEnglish"]!));
+      expect(html).toContain(esc(main["ux.l4a.feedback.previewEnglish"]!));
       expect(html).not.toContain(esc(FEEDBACK_CHOICE_WORDS.complicated));
-      if (enHelp[screenEntry(envelope.screen)!.title] !== helpPack("de")[screenEntry(envelope.screen)!.title]) {
+      if (enHelp[screenEntry(envelope.screen)!.title] !== help[screenEntry(envelope.screen)!.title]) {
         expect(html).not.toContain(`>${esc(envelope.title)}<`);
       }
       const request = buildFeedbackRequest({ envelope, choice: "complicated", surface: "desktop", now });
@@ -424,7 +437,7 @@ describe("What we send, in a language other than English", () => {
         if (field.id === "createdAt") { expect(field.text).toBe(now.toLocaleString("de")); continue; }
         // every shown string is a de pack value, or one filled with the name the panel shows
         const filled = [...de].some((value) => value === field.text || (value.includes("{mod}") && value.replace("{mod}", modWord(false)) === field.text) || (value.includes("{name}") && value.replace("{name}", shown.params.name || "\u0000") === field.text)
-          || (value.includes("{name}") && [mainPack("de")["ux.l4a.feedback.chatWord"], mainPack("de")["ux.l4a.feedback.groupWord"]].some((word) => value.replace("{name}", word!) === field.text)));
+          || (value.includes("{name}") && [main["ux.l4a.feedback.chatWord"], main["ux.l4a.feedback.groupWord"]].some((word) => value.replace("{name}", word!) === field.text)));
         expect(filled, `${shown.key} ${field.id}: ${field.text}`).toBe(true);
         expect(field.text).not.toMatch(/^[a-z][a-z0-9:-]*$/);
       }

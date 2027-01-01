@@ -45,7 +45,7 @@ it.each(['steer', 'queue', 'queue-bold'])('drives public execution cards, words 
             emit({type:'turn.started',threadId:turn.threadId,turnId});
             if(${queue}&&count!==3&&count!==1) reply(count===2?'QUEUE_ACK':'RECOVERED');
             else if(count===1||${queue}) emit({type:'request.opened',requestType:'permission',tool:'Bash',summary:'Run sleep 45',requestId:'probe-permission'+(count===3?'-3':''),threadId:turn.threadId,turnId});
-            // the words added to the stopped turn run as their own turn and, like a real engine, ask before the command again
+            // the explicitly resent words run as their own turn and, like a real engine, ask before the command again
             else if(String(turn.text??turn.input??JSON.stringify(turn)).includes('STEER_ACK')&&!rerun) {rerun=true;emit({type:'request.opened',requestType:'permission',tool:'Bash',summary:'Run sleep 45',requestId:'probe-permission-2',threadId:turn.threadId,turnId});}
             else reply('RECOVERED');
           },25);
@@ -120,7 +120,16 @@ it.each(['steer', 'queue', 'queue-bold'])('drives public execution cards, words 
         const start=Date.now();const stopped=await call('POST',`/api/bots/${bot.id}/interrupt`,{threadId:bot.threadId});
         expect(stopped.status).toBe(200);
         for(let i=0;i<100&&await busy(bot);i++)await new Promise(r=>setTimeout(r,50));
-        return {settled:!await busy(bot),ms:Date.now()-start};
+        const settled=!await busy(bot), ms=Date.now()-start;
+        // A confirmed Stop holds the steer for the owner's explicit Send again.
+        if(!queue && settled && evidence.filter(row=>row.path.endsWith('/interrupt')).length===1) {
+          const pending=(await call('GET','/api/bots')).json.pendingSends?.[bot.threadId];
+          expect(pending).toMatchObject([{state:'refused',notice:'notConfirmed',text:expect.stringContaining('STEER_ACK'),stopGen:expect.any(String)}]);
+          const [{sendId,stopGen,text}]=pending;
+          const resent=await call('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text,sendId,stopGen,resend:true,actionId:crypto.randomUUID()});
+          expect(resent.status).toBe(202);
+        }
+        return {settled,ms};
       },
       messages,
       wait,

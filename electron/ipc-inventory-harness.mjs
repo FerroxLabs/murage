@@ -43,6 +43,21 @@ registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    if (url === process.env.MURAGE_TEST_MAIN_URL && process.env.MURAGE_TEST_OPEN_URLS) {
+      const loaded = nextLoad(url, context);
+      return { ...loaded, source: String(loaded.source) + [
+        "        const actions = globalThis.__murageIpc.openActions = [];",
+        "        backgroundLifecycle = { open: () => actions.push(\"open\") };",
+        "        for (const { ready, window, link } of JSON.parse(process.env.MURAGE_TEST_OPEN_URLS)) {",
+        "          cloudLinkReady = ready;",
+        "          mainWindow = !window ? null : {",
+        "            isDestroyed: () => false, isMinimized: () => true, isFocused: () => false,",
+        "            restore: () => actions.push(\"restore\"), show: () => actions.push(\"show\"), focus: () => actions.push(\"focus\"),",
+        "          };",
+        "          globalThis.__murageIpc.openUrl({ preventDefault: () => actions.push(\"handled\") }, link);",
+        "        }",
+      ].join("\n") };
+    }
     if (url !== stubUrl) return nextLoad(url, context);
     const lines = exportNames.filter((name) => name !== "app" && name !== "ipcMain")
       .map((name) => "export const " + name + " = inert(" + JSON.stringify(name) + ");");
@@ -64,6 +79,7 @@ registerHooks({
       "const paths = JSON.parse(process.env.MURAGE_TEST_ELECTRON_PATHS);",
       "export const app = new Proxy({",
       "  isPackaged: false,",
+      "  on(channel, listener) { if (channel === 'open-url') record.openUrl = listener; return this; },",
       "  getPath: (name) => paths[name] ?? paths.userData,",
       "  getVersion: () => '0.0.0-test',",
       "  getName: () => 'Murage',",
@@ -93,7 +109,7 @@ try {
     const mod = await import(new URL(specifier, mainUrl).href);
     register(mod, { handle: (channel) => record.handles.add(channel), on: (channel) => record.ons.add(channel) });
   }
-  process.stdout.write("MURAGE_IPC_INVENTORY " + JSON.stringify({ ok: true, handles: [...record.handles], ons: [...record.ons] }) + "\n");
+  process.stdout.write("MURAGE_IPC_INVENTORY " + JSON.stringify({ ok: true, openActions: record.openActions, handles: [...record.handles], ons: [...record.ons] }) + "\n");
   process.exit(0);
 } catch (error) {
   process.stdout.write("MURAGE_IPC_INVENTORY " + JSON.stringify({ ok: false, error: String(error?.stack ?? error) }) + "\n");
@@ -109,7 +125,7 @@ function androidChannels(electronDir) {
 
 /**
  * @param {{ electronDir?: string, env?: Record<string, string> }} [options]
- * @returns {{ handles: string[], ons: string[] }} sorted channel names main registers with this tree
+ * @returns {{ handles: string[], ons: string[], openActions?: string[] }} sorted channel names main registers with this tree
  */
 export function loadIpcInventory({ electronDir = here, env = {} } = {}) {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "murage-ipc-inventory-")));
@@ -137,7 +153,7 @@ export function loadIpcInventory({ electronDir = here, env = {} } = {}) {
     const report = JSON.parse(line.slice("MURAGE_IPC_INVENTORY ".length));
     if (!report.ok) throw new Error(report.error);
     const handles = new Set([...report.handles, ...androidChannels(electronDir)]);
-    return { handles: [...handles].sort(), ons: [...new Set(report.ons)].sort() };
+    return { ...(report.openActions && { openActions: report.openActions }), handles: [...handles].sort(), ons: [...new Set(report.ons)].sort() };
   } finally {
     safeWipeSync(scratch);
   }

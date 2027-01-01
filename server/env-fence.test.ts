@@ -107,7 +107,7 @@ describe("the capture fence (Rule 74a)", () => {
 });
 
 describe("the check fence (Rule 74d)", () => {
-  const handed = (): HandedEnv => ({ env: process.platform === "win32" ? { ...fixturePlatformEnv(), PATH: process.env.PATH ?? "", HOME: dir, USERPROFILE: dir, PAGER: "cat" } as Record<string, string> : { PATH: "/usr/bin:/bin", HOME: dir, PAGER: "cat" }, absent: ["POSIXLY_CORRECT"], capture: "session", ownerStartup: {}, pins: new Map() });
+  const handed = (): HandedEnv => ({ env: process.platform === "win32" ? { ...fixturePlatformEnv(), PATHEXT: ".COM;.EXE;.BAT;.CMD;.CPL", PATH: process.env.PATH ?? "", HOME: dir, USERPROFILE: dir, PAGER: "cat" } as Record<string, string> : { PATH: "/usr/bin:/bin", HOME: dir, PAGER: "cat" }, absent: ["POSIXLY_CORRECT"], capture: "session", ownerStartup: {}, pins: new Map() });
   const shell: readonly string[] = process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command"] : ["/bin/sh", "-c"];
 
   it("checks once per generation, and again after an invalidation", async () => {

@@ -67,6 +67,12 @@ const loopReplies = Array.from({ length: 13 }, (_, index) =>
     : `Approach ${Math.ceil(index / 2)} did not finish the task.`,
 );
 
+const refusedStartReplies = Array.from({ length: 9 }, (_, index) => index === 8
+  ? 'The work is done.\n<murage-goal>{"status":"completed","detail":"Finished the goal."}</murage-goal>'
+  : index % 2 === 0
+    ? `More work is needed.\n<murage-goal>{"status":"continue","next":"Steady lead","instruction":"Take step ${index / 2 + 1}","detail":"Still working"}</murage-goal>`
+    : `Step ${Math.ceil(index / 2)} is done.`);
+
 const api = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const response = await fetch(`${base}${path}`, {
     method,
@@ -243,6 +249,16 @@ beforeAll(async () => {
         },
         config: { cli: FAKE_CLAUDE },
       },
+      refusedStart: {
+        driver: "claudeAgent",
+        displayName: "Refused start fixture",
+        environment: {
+          FAKE_CLAUDE_MODE: "happy",
+          FAKE_CLAUDE_REPLIES: JSON.stringify(refusedStartReplies),
+          FAKE_CLAUDE_REPLY_STATE: join(home, "refused-start-replies.txt"),
+        },
+        config: { cli: FAKE_CLAUDE },
+      },
       crash: {
         driver: "claudeAgent",
         displayName: "Failing fixture",
@@ -256,6 +272,7 @@ beforeAll(async () => {
           FAKE_CLAUDE_MODE: "slow",
           FAKE_CLAUDE_REPLIES: JSON.stringify(["first response", "second response"]),
           FAKE_CLAUDE_REPLY_STATE: join(home, "slow-replies.txt"),
+          FAKE_CLAUDE_REPLY_GATE: join(home, "slow-replies-go.txt"),
         },
         config: { cli: FAKE_CLAUDE },
       },
@@ -496,10 +513,10 @@ afterAll(async () => {
 // reply BEFORE the tool whose summary prints the value (RF order, F-a), so the value is recorded only after the reply item ended.
 const F1_VALUE = "Fx7Qp2Lm9Rt4Vb8N3Kd";
 const F1_HELD = "Murage held back this message because it may repeat something that must stay hidden.";
-async function f1DirectTurn(instanceId: string, name: string, owner: boolean) {
+async function f1DirectTurn(instanceId: string, name: string, owner: boolean, text = "Say the value") {
   const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "claude-sonnet-5" }, requireAvailableModel: true })).body.bot;
   // owner = the owner sends from his own desktop (his own chat); otherwise the turn is not proven his and every reader is strict
-  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text: "Say the value" })).status).toBe(202);
+  expect((await (owner ? desktopApi : api)("POST", `/api/bots/${bot.id}/messages`, { text })).status).toBe(202);
   let reply: { text: string; ownerMasked?: true } | undefined;
   // the strict row leaves the held-back line only when its turn ends (or never, when it stays held)
   for (let i = 0; i < 60 && !(reply && reply.text !== F1_HELD); i++) {
@@ -687,17 +704,17 @@ describe("F1 a reply is released to strict readers at the turn's end", () => {
     }
   }, 40_000);
 
-  it("W-FLUX-RF an owner turn captured to Flux Memory sends its reply as released at the turn's end, never a value its tool printed after the reply", async () => {
-    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true);
+  it("W-FLUX-RF an owner turn captured to Flux Memory sends the owner's words, never its reply or a value its tool printed", async () => {
+    const { bot, ownerRead } = await f1DirectTurn("fluxRepeat", "F1 flux probe", true, "Say the value for the Flux probe");
     // the owner's own chat still reads the reply as written (the capture is a separate copy)
     expect(ownerRead.some((text: string) => text.includes(`The value is ${F1_VALUE}.`)), JSON.stringify(ownerRead)).toBe(true);
     const file = join(home, "flux-captures.jsonl");
     const sent = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { path: string; body: string }) : [])
-      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value") && row.event.text.includes("Flux reply."));
-    // the turn was captured with its reply (a dropped capture cannot pass)
+      .map(row => ({ ...row, event: JSON.parse(row.body) as { text: string } })).filter(row => row.event.text.startsWith("User: Say the value for the Flux probe"));
+    // the turn was captured (a dropped capture cannot pass)
     await expect.poll(() => sent().length, { timeout: 15_000 }).toBeGreaterThan(0);
     expect(sent().length, bot.threadId).toBe(1);
-    expect(sent()[0]!.event.text.includes(F1_VALUE), sent()[0]!.event.text).toBe(false);
+    expect({ value: sent()[0]!.event.text.includes(F1_VALUE), reply: sent()[0]!.event.text.includes("Flux reply.") }, sent()[0]!.event.text).toEqual({ value: false, reply: false });
   }, 40_000);
 
   it("C-ORDINARY a turn that withholds nothing ends with its reply stored byte for byte, as a plain row", async () => {
@@ -1821,7 +1838,47 @@ describe("goal-driven channel runs", () => {
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
       return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
     }, GOAL_RUN_WAIT(85_000));
-    expect(goalRun).toMatchObject({ status: "limit-reached", turnCount: 13, maxTurns: 13 });
+    expect(goalRun, JSON.stringify({ goalRun, stderr: stderr.slice(-2000) })).toMatchObject({ status: "limit-reached", turnCount: 13, maxTurns: 13 });
+  }, 90_000);
+
+  it("goes on with the goal when a member's start is refused while its tools are starting", async () => {
+    const lead = (await api("POST", "/api/bots", {
+      name: "Steady lead",
+      modelSelection: { instanceId: "refusedStart", model: "claude-sonnet-5" },
+      requireAvailableModel: true,
+    })).body.bot;
+    const spares: string[] = [];
+    for (let i = 1; i <= 8; i++) {
+      const made = await api("POST", "/api/bots", { name: `Leaving helper ${i}`, modelSelection: { instanceId: "refusedStart", model: "claude-sonnet-5" } });
+      expect(made.body.bot?.id, JSON.stringify(made.body)).toBeTruthy();
+      spares.push(made.body.bot.id);
+    }
+    const room = (await api("POST", "/api/groups", {
+      name: "Steady team",
+      memberIds: [lead.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
+    })).body.group;
+    const from = stdout.length, errorsFrom = stderr.length;
+    const starts = () => stdout.slice(from).split("\n").filter(line => line.startsWith("claude dispatch ")).length;
+    const refused = () => stderr.slice(errorsFrom).includes("native fence refusal engine=claudeAgent site=claude.mount kind=turn");
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Keep going until done", mode: "goal" })).status).toBe(202);
+
+    // Deleting a bot changes who may read what, so a turn that is starting right then is refused before its message goes out.
+    let seen = 1;
+    const goalRun = await pollWhileProgressing(async () => {
+      if (starts() > seen && !refused() && spares.length) {
+        seen = starts();
+        const gone = await fetch(`${base}/api/bots/${spares.shift()}`, { method: "DELETE",
+          headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET } });
+        expect(gone.status, await gone.text()).toBeLessThan(300);
+      }
+      const state = (await api("GET", "/api/bots?messages=200")).body;
+      const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
+      return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
+    }, GOAL_RUN_WAIT(60_000));
+    const told = JSON.stringify({ goalRun, stderr: stderr.slice(errorsFrom).slice(-2000) });
+    expect(refused(), told).toBe(true);
+    expect(goalRun, told).toMatchObject({ status: "completed" });
   }, 90_000);
 
   it("never treats a failed provider turn as a completed goal", async () => {
@@ -1892,6 +1949,8 @@ describe("goal-driven channel runs", () => {
       const state = (await api("GET", "/api/bots?messages=0")).body;
       return state.groups.find((candidate: { id: string }) => candidate.id === room.id)?.working;
     }).toBe(true);
+    // the engine has the first request and is held in it, so the second one is sent during a turn that really runs
+    await expect.poll(() => existsSync(join(home, "slow-replies.txt")), { timeout: 10_000 }).toBe(true);
 
     const queuedBody = { text: "second request", sendId: secondSendId };
     const queued = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
@@ -1902,6 +1961,7 @@ describe("goal-driven channel runs", () => {
 
     const retryWhileQueued = await desktopApi("POST", `/api/groups/${room.id}/messages`, queuedBody);
     expect(retryWhileQueued.body).toMatchObject({ queued: true, queueId: queued.body.queueId });
+    writeFileSync(join(home, "slow-replies-go.txt"), "");
 
     await expect.poll(async () => {
       const state = (await desktopApi("GET", "/api/bots?messages=30")).body;

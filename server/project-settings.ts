@@ -192,7 +192,7 @@ export function setProjectReopened(db: DatabaseSync, input: { groupId: string; a
 
 /** Pause and resume the whole project (control routes are lane E1's; the row
  * writes are R's). */
-export function setProjectRunState(db: DatabaseSync, input: { groupId: string; runState: "running" | "paused"; reason?: string | null; actor: ProjectActor | "owner"; now: number; publishHeldShared?: (requestId: string) => boolean }): SettingsOutcome {
+export function setProjectRunState(db: DatabaseSync, input: { groupId: string; runState: "running" | "paused"; reason?: string | null; actor: ProjectActor | "owner"; now: number; stopAll?: boolean; publishHeldShared?: (requestId: string) => boolean }): SettingsOutcome {
   const settings = projectSettingsFor(db, input.groupId);
   if (!settings) return { ok: false, error: "not_found", reason: "Not a project." };
   if (settings.endedAt !== null) return { ok: false, error: "not_allowed", reason: "This is a channel now." };
@@ -201,7 +201,7 @@ export function setProjectRunState(db: DatabaseSync, input: { groupId: string; r
   if (input.runState === "running" && (input.actor === "owner" || input.actor.kind === "owner")) { releaseHeldClosesForResume(db, input.groupId, input.now); releaseHeldCardDeliveries(db, input.groupId); releaseHeldSharedResults(db, input.groupId, input.publishHeldShared ?? (() => false)); }   // no publisher: the holds stay until the owner releases each item
   if (input.runState === "running" && projectIsClosing(db,input.groupId)) return { ok: false, error: "not_allowed", reason: "This project is closing." };
   writeSettings(db, input.groupId, { run_state: input.runState, run_state_reason: input.reason ?? null }, input.now);
-  insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { runState: input.runState } });
+  insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { runState: input.runState, ...(input.stopAll ? { stopAll: true } : {}) } });
   return { ok: true, settings: projectSettingsFor(db, input.groupId)! };
 }
 

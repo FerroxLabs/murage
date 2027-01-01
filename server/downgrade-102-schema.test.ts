@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { ensureForgetTable } from "./harness/event-log.ts";
@@ -334,11 +334,15 @@ function venuePost(id: string, state: string) {
   } finally { db.close(); }
 }
 
-for (const state of ["held", "posting"]) {
-  it(`refuses, before any change, while a Post in… post is ${state}: the row is the only copy of the bot's full post`, async () => {
+describe.each(["held", "posting"])("a Post in… post that is %s", state => {
+  let before: string[] = [];
+  // Building the 1.0.3 file is preparation and has its own limit.
+  beforeEach(async () => {
     await file103("eager");
     venuePost("p1", state);
-    const before = schemaOf(join(DATA_DIR, "messages.db")).map(key).sort();
+    before = schemaOf(join(DATA_DIR, "messages.db")).map(key).sort();
+  }, 150_000);
+  it(`refuses, before any change, while a Post in… post is ${state}: the row is the only copy of the bot's full post`, async () => {
     let thrown: unknown;
     try { await downgradeInstallationMemorySchema(DATA_DIR, 10); } catch (error) { thrown = error; }
     expect(thrown).toMatchObject({ code: "DOWNGRADE_WORK_PENDING", message: "You have 1 post from a bot still waiting for your answer. Post or decline it, then try again." });
@@ -346,7 +350,7 @@ for (const state of ["held", "posting"]) {
     const check = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
     try { expect(check.prepare("SELECT state, text FROM venue_posts WHERE id='p1'").get()).toEqual({ state, text: "the whole post the owner has not answered" }); } finally { check.close(); }
   });
-}
+});
 
 it("a 'shared' room share goes with the table, and after a re-upgrade the room line and its sharedFrom label are still read, with the ask card left to show the closed line", async () => {
   await file103("eager");

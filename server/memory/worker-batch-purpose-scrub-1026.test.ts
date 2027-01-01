@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { holdDatabasesUntilExit } from "../testing/left-open-databases.ts";
 
 vi.mock("./embeddings.ts", () => ({ MemoryEmbeddings: class { identity = "fixture"; backend = "native"; embed(texts: string[]) { return Promise.resolve(texts.map(() => [1])); } } }));
 
@@ -44,6 +45,7 @@ it("W-BATCH-PURPOSE-REAL-1025 the real helper loop on the real index: the owner'
     exit: { value: vi.fn() },
   });
   vi.stubGlobal("process", workerProcess);
+  const exited = holdDatabasesUntilExit();
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const acked = (requestId: string) => sent.find(message => message.type === "index-result" && message.requestId === requestId);
   const records = (deleted: boolean, from = 0, to = 4) => Array.from({ length: to - from }, (_, k) => k + from).map(n => ({ id: `record-${n}`, version: 1, scopeId: "fixture-scope", text: deleted ? "" : `fixture fact number ${n} about the garden`, deleted, archived: true }));
@@ -76,6 +78,6 @@ it("W-BATCH-PURPOSE-REAL-1025 the real helper loop on the real index: the owner'
     try { expect(INDEX_ROWS(index), "the deleted records are gone from the index").toEqual([]); } finally { index.close(); }
   } finally {
     try { await listeners.get("disconnect")?.(undefined); } catch { /* the helper is ending */ }
-    errors.mockRestore(); vi.unstubAllGlobals(); vi.resetModules(); auth.db.close(); removeTempDirSync(dir);
+    errors.mockRestore(); vi.unstubAllGlobals(); vi.resetModules(); exited(); auth.db.close(); removeTempDirSync(dir);
   }
 }, 120_000);

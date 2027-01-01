@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "usage-page-builder",
+  "date": "2026-12-31",
+  "base": "e99594e983509f7e0a563b53973e7693b2e3f307",
+  "scope": "Usage and cost in French",
+  "strings": {
+    "fr:settings.usagePage.limits": {
+      "text": "Tes limites actuelles",
+      "en": "Your limits right now",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxUsed": {
+      "text": "D’après Flux Router, tu as utilisé {amount} sur ta limite mensuelle de {limit}.",
+      "en": "Flux Router reports {amount} used of your {limit} monthly limit.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.plans": {
+      "text": "Inclus dans tes abonnements",
+      "en": "Included in your subscriptions",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.planExtras": {
+      "text": "Ton fournisseur peut facturer l’usage supplémentaire si tu l’as activé.",
+      "en": "Your provider may charge for extra usage if you switched that on.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.keys": {
+      "text": "Tes propres clés API",
+      "en": "Your own API keys",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.keyBilled": {
+      "text": "{names} te facture directement l’utilisation de ta clé. Tu peux consulter les frais et les limites dans ton compte chez ce fournisseur.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.noKeys": {
+      "text": "Aucun bot ne répond avec une de tes clés API.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.sourceKey": {
+      "text": "Ton fournisseur indique les frais et les limites dans ton compte.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.keyProvider": {
+      "text": "Ton fournisseur facture directement l’utilisation de ta clé et indique les frais et les limites dans ton compte.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

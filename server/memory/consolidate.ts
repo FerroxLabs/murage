@@ -1,3 +1,4 @@
+import { withFluxThread } from "../flux-page.ts";
 import { learningDeletionEpoch } from "./deny.ts";
 import { sourcesOfForgottenItems } from "./forget-siblings.ts";
 import { PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
@@ -9,8 +10,9 @@ import { withBotLearningFolder } from "./learning-folder.ts";
 import { readMemoryEvolutionPolicy } from "./evolution-policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { database, transaction } from "../database.ts";
-import { extractCandidates, extractionArm, groundMemoryClaim, ownerLocalIso, type ReservationRecord, type TextOnlyExtractor } from "./extract.ts";
-import { learningGate, recordDigest, sampleLearningFence, sourceDigest } from "./learning-send.ts";
+import { LEARNING_HTTP_TIMEOUT_MS } from "./learning-pause.ts";
+import { extractCandidates, extractionArm, groundMemoryClaim, ownerLocalIso, type MemoryExtractionCandidate, type ReservationRecord, type TextOnlyExtractor } from "./extract.ts";
+import { MemorySendFenced, learningGate, recordDigest, sampleLearningFence, sourceDigest } from "./learning-send.ts";
 import { SLICE_ATTEMPT_LIMIT, SLICE_CALL_GUARD, SLICE_CALL_LIMIT_REASON, SLICE_CUT_OFF_ARMS, type SkippedSlice, type SliceCutOff } from "../../shared/memory-learning-contract.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { activateGroundedMemory } from "./automatic-learning.ts";
@@ -144,12 +146,12 @@ function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,r
   // M20 (MAIN-RULING :21384): the roll is judged first on a read snapshot, where every write statement is refused (ROLL_WRITES). A roll that
   // writes nothing (evidence still being checked, a revoke's pending window) ends there and never takes the write lock; one that must write
   // is rolled again whole under the lock, which re-judges what it read. A caller's own transaction keeps its one roll.
-  const db=database();
-  if(!db.isTransaction){
-    db.exec("BEGIN");
-    try{return judge(readOnlyRoll(db));}
+  const connection=database();
+  if(!connection.isTransaction){
+    connection.exec("BEGIN");
+    try{return judge(readOnlyRoll(connection));}
     catch(error){if(error!==ROLL_WRITES)throw error;}
-    finally{if(db.isTransaction)db.exec("ROLLBACK");}
+    finally{if(connection.isTransaction)connection.exec("ROLLBACK");}
   }
   return transaction(judge);
   function judge(db:DatabaseSync){
@@ -276,7 +278,7 @@ function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,r
     const withheldOwners=new Set<string>();
     // A job outside the four quotes still needs terminal judgment if its own send withheld it; read only its keyed exclusion.
     const ownerMessages=rolled.flatMap(row=>typeof row.ownerMessageId==='string'?[row.ownerMessageId]:[]);
-    if(ownerMessages.length&&sendReplaySchema(db)){
+    if(ownerMessages.length&&sendReplaySchema(connection)){
       const excluded=new Set(db.prepare(`SELECT e.message_id FROM json_each(?) ids CROSS JOIN send_replay_exclusions e
         WHERE e.thread_id=? AND e.message_id=ids.value`).all(JSON.stringify(ownerMessages),source.thread_id).map(row=>row.message_id));
       for(const row of rolled)if(typeof row.ownerMessageId==='string'&&excluded.has(row.ownerMessageId))withheldOwners.add(row.sourceId);
@@ -392,6 +394,7 @@ function readOnlyRoll(db:DatabaseSync):DatabaseSync{
 }
 
 const CONSOLIDATION_CHUNK_BYTES=16*1024;
+type OpenCheck = Pick<MemoryExtractionCandidate,"claimType"|"update"> & {id:string;prior?:{id:string;version:number}|null};
 interface ConsolidationIntent {
   evolutionPolicyRevision?:string;
   jobId:string;sourceId:string;revision:number;cursor:number;totalBytes:number;
@@ -400,6 +403,10 @@ interface ConsolidationIntent {
   /** Per-slice limits (SETTINGS-REDESIGN r3.2): extraction calls and all calls charged for the slice at the cursor, written by the
    * reserve transaction only when a call is admitted (a refusal charges nothing), reset when the cursor moves. */
   extractionAttempts?:number;sliceCalls?:number;
+  /** A retry can move a cursor between the main slice, skipped list and retry queue. */
+  timeouts?:Record<number,number>;
+  /** Words stay in ordinary candidates and their evidence, covered by Forget. A queued retry can park the main cursor. */
+  checks?:Record<number,OpenCheck[]>;
   /** Slices given up on after SLICE_ATTEMPT_LIMIT attempts; only an explicit retry-skipped runs one again. */
   skipped?:SkippedSlice[];
   /** Retried slices waiting to run, in press order (Astra L3 r1): the head is the slice in work, and the main `cursor` never moves for
@@ -661,9 +668,10 @@ export async function consolidateCompletedMemorySource(jobId:string,extractor:Te
  * folder), the same folder its turns use. A source with no bot (a room, the owner's own thread) names none: the host default applies. */
 export async function consolidateMemorySource(completedJobId:string,extractor:TextOnlyExtractor|null,signal:AbortSignal,options:{connection?:string|null;reviewOnly?:boolean;budgetGate?:(scopeId:string)=>boolean}={}){
   let botId:string|undefined;
-  try{botId=learningSourceBot(String(completedSource(completedJobId).thread_id))?.id;}catch{/* the run below reports a missing source */}
+  let threadId:string|undefined;
+  try{threadId=String(completedSource(completedJobId).thread_id);botId=learningSourceBot(threadId)?.id;}catch{/* the run below reports a missing source */}
   const run=()=>consolidateSource(completedJobId,extractor,signal,options);
-  return withBotLearningFolder(botId,run);
+  return withFluxThread(threadId,()=>withBotLearningFolder(botId,run));
 }
 async function consolidateSource(completedJobId:string,extractor:TextOnlyExtractor|null,signal:AbortSignal,options:{connection?:string|null;reviewOnly?:boolean;budgetGate?:(scopeId:string)=>boolean}={}){
   const db=database(),id=consolidationId(completedJobId);
@@ -682,11 +690,18 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
       extractionAttempts:Number(saved?.extractionAttempts)||0,sliceCalls:Number(saved?.sliceCalls)||0,...Array.isArray(saved?.skipped)?{skipped:saved.skipped}:{},
       ...Array.isArray(saved?.retries)?{retries:saved.retries}:{},...Array.isArray(saved?.retried)?{retried:saved.retried}:{},...saved?.parked?{parked:saved.parked}:{},
       ...Number.isSafeInteger(saved?.queueRevision)?{queueRevision:saved.queueRevision}:{},...Array.isArray(saved?.cutOff)?{cutOff:saved.cutOff}:{}};
+    if(saved?.checks)state.checks=saved.checks;
+    if(saved?.timeouts)state.timeouts=Object.fromEntries(Object.entries(saved.timeouts as Record<string,number>).filter(([,until])=>until>Date.now()));
     if(saved?.status==="complete")return {done:{status:"unchanged" as const,candidateIds:state.candidateIds,cursor:state.totalBytes,candidateCount:state.candidateCount}};
     if(!Number.isSafeInteger(state.cursor)||state.cursor<0||state.cursor>state.totalBytes)throw new Error("MEMORY_CONSOLIDATION_CURSOR_INVALID");
     const work=sliceInWork(state);
     if(work.head&&!(Number.isSafeInteger(work.at)&&work.at>=0&&Number.isSafeInteger(work.size)&&work.size>0&&work.size<=CONSOLIDATION_CHUNK_BYTES&&work.at+work.size<=state.totalBytes))throw new Error("MEMORY_CONSOLIDATION_CURSOR_INVALID");
     if(saved?.status==="running"&&saved.expiresAt>Date.now())return {done:{status:"deferred" as const,reason:"extraction-already-running",candidateIds:[],cursor:state.cursor,candidateCount:state.candidateCount,retryAfter:saved.expiresAt as number}};
+    const until=state.timeouts?.[work.at];
+    if(until){
+      persist(source.scope_id,{...state,status:"deferred",reason:"learning-timeout",retryAfter:until});
+      return {done:{status:"deferred" as const,reason:"learning-timeout",candidateIds:[],cursor:state.cursor,candidateCount:state.candidateCount,retryAfter:until}};
+    }
     const gate=isLearnableSource(db,String(source.id),Number(source.revision));
     if(!gate.learnable||!budgetAllowed){
       const reason=!gate.learnable?gate.reason:"project-budget-reached",retry=!gate.learnable?null:Date.now()+600000;
@@ -729,7 +744,21 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
   // released under the write lock at its send (memory/learning-send.ts), so a Forget, delete or edit that commits while a call waits (an
   // engine queue, an earlier call of this slice) drops it unsent.
   const held={id:String(source!.id),revision:Number(source!.revision),digest:sourceDigest(database(),String(source!.id),Number(source!.revision))};
-  const fence=learningGate("extraction",fenceAt,{sources:[held]});
+  // Only a physical send extends the claim. An engine still queuing the words must yield to a newer generation.
+  const onAdmit=()=>{
+    const updated=db.prepare("UPDATE memory_scope_bindings SET intent=json_set(intent,'$.expiresAt',?) WHERE id=? AND json_extract(intent,'$.generation')=?")
+      .run(Date.now()+LEARNING_HTTP_TIMEOUT_MS+5000,id,generation!);
+    if(!updated.changes)throw new MemorySendFenced();
+  };
+  const saveOpen=(checks?:OpenCheck[])=>db.prepare("UPDATE memory_scope_bindings SET intent=json_patch(intent,?) WHERE id=? AND json_extract(intent,'$.generation')=?")
+    .run(JSON.stringify({checks:{[at!]:checks??null}}),id,generation!);
+  // Commit before release. A crash during dispatch must leave only unsent checks, even for the extraction itself.
+  const preSend=(check?:OpenCheck)=>{
+    const open=state!.checks?.[at!];
+    if(!transaction(()=>saveOpen(open?.filter(item=>item!==check)??[]),{busyMs:0}).changes)throw new MemorySendFenced();
+    return ()=>{transaction(()=>saveOpen(open),{busyMs:0});};
+  };
+  const fence=learningGate("extraction",fenceAt,{sources:[held]},{preSend,onAdmit});
   // A call the fence dropped after its reservation sent nothing: its slice charge is given back before the commit (which a moved
   // generation refuses), so a Forget never costs the slice one of its attempts.
   const unsent={extraction:0,calls:0};
@@ -753,107 +782,50 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
   // who said it, when and where (H31): the extractor names the subject and dates the fact instead of "the user" on an undated line
   const occurred=Number(source!.occurred_at),context={speaker:String(source!.speaker),...Number.isSafeInteger(occurred)&&occurred>=0?{date:ownerLocalIso(occurred)}:{},...source!.thread_id?{thread:String(source!.thread_id)}:{}};
   const cutOff=sliceInWork(state!).cutOff;
-  const result=text!.trim()?await extractCandidates(text!,extractor,signal,readMemoryEvolutionPolicy(state!.evolutionPolicyRevision),extraction.record,{ownerRetry,shown,fence,context,cutOff}):{status:"complete" as const,candidates:[]};
+  const resumed=state!.checks?.[at!];
+  const result=!resumed&&text!.trim()?await extractCandidates(text!,extractor,signal,readMemoryEvolutionPolicy(state!.evolutionPolicyRevision),extraction.record,{ownerRetry,shown,fence,context,cutOff}):{status:"complete" as const,candidates:[]};
   // the arm the slice's next call would take, read after this one (a pin a cut-off quarantined is flux-fast now)
   const nextArm=extractor?extractionArm(extractor):"";
   if(result.status==="deferred"&&result.reason==="extraction-fenced")dropped(extraction.call,true);
-  const corrections=new Map<object,{id:string;version:number}>();
-  const support=new Map<object,{supported:boolean;reason:string}>();
-  // One grounding call per candidate: with a correction target the same call answers the correction and the support check.
-  // At SLICE_CALL_GUARD calls the remaining candidates are left unjudged (never support) and the slice commits.
-  if(result.status==="complete")for(const candidate of result.candidates){
-    let prior:Record<string,unknown>[]=[];
-    // B2 (spec r3 2.4): a forgotten fact stays active with no words until its job; the owner saying it again is a new record, never a
-    // correction under the forgotten id (no reader would show it). The tombstone probe (an index prefix) runs only on the rows that already
-    // match the subject, so it adds nothing per record of the scope (a correlated probe in the scan cost +60% at 200,000 records).
-    if(candidate.subject&&candidate.predicate&&candidate.update&&source!.speaker==="owner")prior=db.prepare(`WITH matched AS MATERIALIZED (SELECT r.id,r.version,r.text,r.created_at FROM memory_records r JOIN memory_record_details d ON d.record_id=r.id AND d.record_version=r.version
-        WHERE r.scope_id=? AND r.state='active' AND r.owner_pinned=0 AND d.entities=? AND r.kind='fact' AND d.partition!='identity')
-        SELECT m.id,m.version,m.text FROM matched m WHERE NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=m.id) ORDER BY m.created_at DESC LIMIT 2`).all(source!.scope_id,JSON.stringify([candidate.subject,candidate.predicate]));
-    const correcting=prior.length===1&&prior[0]!.text!==candidate.text;
-    const needsSupport=Boolean(candidate.claimType&&candidate.claimType!=="inference"&&candidate.text!==candidate.quote);
-    if(!correcting&&!needsSupport)continue;
-    if(sliceCalls>=SLICE_CALL_GUARD){support.set(candidate,{supported:false,reason:SLICE_CALL_LIMIT_REASON});continue;}
-    const call=tracked(false);
-    if(correcting){
-      const checked=await groundMemoryClaim({text:candidate.text,quote:candidate.quote,claimType:candidate.claimType??"owner-statement",speaker:String(source!.speaker),outcome:String(source!.outcome),previousClaim:String(prior[0]!.text)},extractor,signal,call.record,learningGate("grounding",fenceAt,{sources:[held],records:[{id:String(prior[0]!.id),version:Number(prior[0]!.version),digest:recordDigest(database(),String(prior[0]!.id),Number(prior[0]!.version))}]}));
-      if(checked.reason==="grounding-fenced")dropped(call.call,false);
-      if(checked.supported){corrections.set(candidate,{id:String(prior[0]!.id),version:Number(prior[0]!.version)});support.set(candidate,{supported:true,reason:checked.reason});}
-      else if(needsSupport)support.set(candidate,checked.entailed?{supported:true,reason:"source-entailment"}:{supported:false,reason:checked.entailed===false?"unsupported-claim":checked.reason});
-    }else{
-      const checked=await groundMemoryClaim({text:candidate.text,quote:candidate.quote,claimType:candidate.claimType!,speaker:String(source!.speaker),outcome:String(source!.outcome)},extractor,signal,call.record,fence);
-      if(checked.reason==="grounding-fenced")dropped(call.call,false);
-      support.set(candidate,checked);
-    }
-  }
-  if(unsent.calls)transaction(chargeDb=>{
-    const row=chargeDb.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id);if(!row)return;
-    const intent=JSON.parse(String(row.intent)) as ConsolidationIntent;if(intent.generation!==generation)return;
-    intent.extractionAttempts=Math.max(0,(Number(intent.extractionAttempts)||0)-unsent.extraction);
-    intent.sliceCalls=sliceCalls=Math.max(0,(Number(intent.sliceCalls)||0)-unsent.calls);
-    chargeDb.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(intent),id);
-  });
-  return transaction(()=>{
+  const currentIntent=()=>{
     const current=db.prepare("SELECT mode,policy_revision,deletion_epoch FROM memory_meta").get()!;
     // a pause no longer moves policy_revision: a pass that began while memory was on writes nothing once it is paused or off
     if(!['capture','active'].includes(String(current.mode)))throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     completedSource(completedJobId);
-    const intent=JSON.parse(String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent));
+    const intent=JSON.parse(String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent)) as ConsolidationIntent;
     if(readMemoryLearning(db).revision!==learningRevision||intent.generation!==generation||(Number(intent.queueRevision)||0)!==(Number(state!.queueRevision)||0)||current.policy_revision!==meta!.policy_revision||current.deletion_epoch!==meta!.deletion_epoch||learningDeletionEpoch(db)!==claim.deletionFence||sourceIsWithheldMessage(LineageAllowance.tool(),source!)||writetimeSourceState(source!)!=="shown")throw new Error("MEMORY_CONSOLIDATION_REVOKED");
-    // the counters as the reserve transactions left them
-    // a call that never reached the provider gives back what it charged: a network failure is no mark against the slice
-    const refund="noReply" in result&&result.noReply===true;
-    const counted:ConsolidationIntent={...state!,extractionAttempts:refund?state!.extractionAttempts??0:Number(intent.extractionAttempts)||0,sliceCalls:refund?state!.sliceCalls??0:Number(intent.sliceCalls)||0};
-    if(result.status!=="complete"||signal.aborted){
-      const reason=result.status!=="complete"?result.reason:"extraction-incomplete";
-      // a cut-off reply is not asked again on the same arm with the same cap: when the next call would go to an arm this slice was cut
-      // off on, the slice is skipped now, not after more paid cut-offs (a pin cut off moves the next call to flux-fast, which may still try)
-      const cut=("cutOff" in result?result.cutOff:undefined) as SliceCutOff|undefined;
-      const marks=cut?[...(cutOff??[]).filter(mark=>mark.arm!==cut.arm),cut].slice(-SLICE_CUT_OFF_ARMS):cutOff;
-      if(marks?.length&&length&&marks.some(mark=>mark.arm===nextArm))return skipSlice(db,source!,counted,length!,persist,"cut-off",marks);
-      if((counted.extractionAttempts??0)>=SLICE_ATTEMPT_LIMIT&&length)return skipSlice(db,source!,counted,length!,persist,"failure" in result?result.failure:undefined,marks);
-      const nextRetry=("retryAfter" in result?result.retryAfter:undefined)??retryAfter(reason);
-      // the marks wait with the slice (OPUS r23 High 1): a pin cut off and resting is not asked again at the same cap once it is back
-      persist(source!.scope_id,withCutOff({...counted,status:"deferred",reason,retryAfter:nextRetry,updatedAt:Date.now()},marks));
-      return {status:"deferred" as const,reason,candidateIds:[],cursor:state!.cursor,candidateCount:state!.candidateCount,retryAfter:nextRetry,...("waitingFor" in result?{waitingFor:result.waitingFor}:{})};
+    return intent;
+  };
+  const publish=(candidateId:string,claimType:OpenCheck["claimType"],text:string,subject?:string,predicate?:string,support?:{supported:boolean;reason:string},prior?:{id:string;version:number})=>{
+    const decision=prior?learningWriteDecision(db,{writer:"correction-supersede",sourceId:String(source!.id),sourceRevision:Number(source!.revision),targetScopeId:String(source!.scope_id),evidenceScopeIds:[...learningEvidenceScopes(db,candidateId,1),...learningEvidenceScopes(db,prior.id,prior.version)],botId:learningSourceBot(String(source!.thread_id))?.id,target:"memory"}):undefined;
+    if(prior){
+      db.prepare("UPDATE memory_records SET supersedes_id=? WHERE id=? AND version=1").run(prior.id,candidateId);
+      db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,1)").run(prior.id,prior.version,candidateId);
+      inheritEdge(db,{kind:"record",id:candidateId,version:1},{kind:"record",id:String(prior.id),version:Number(prior.version)});
     }
-    const candidateIds:string[]=[];let added=0;
-    const phraseBot=learningSourceBot(String(source!.thread_id))?.id;
-    for(const candidate of result.candidates){
-      // MAIN-RULING 2026-12-01T08:08:01Z (5): background learning never saves a phrase the owner had this bot forget
-      if(holdsForgottenPhrase(db,phraseBot,candidate.text))continue;
-      const absolute={...candidate,startByte:at!+candidate.startByte,endByte:at!+candidate.endByte};
-      const candidateId=`candidate:${hash(JSON.stringify([source!.id,source!.revision,absolute]))}`;candidateIds.push(candidateId);
-      const inserted=insertMemoryRecord(db,{id:candidateId,version:1,scopeId:String(source!.scope_id),kind:"fact",text:candidate.text,assertion:"assistant-inference",state:"candidate",validFrom:Date.now(),createdAt:Date.now()},{orIgnore:true});
-      added+=Number(inserted.changes);
-      db.prepare("INSERT OR IGNORE INTO memory_evidence VALUES(?,1,?,?,?,?)").run(candidateId,source!.id,source!.revision,absolute.startByte,absolute.endByte);
-      inheritEdge(db,{kind:"record",id:candidateId,version:1},{kind:"source",id:String(source!.id)});
-      if(inserted.changes){
-        const prior=corrections.get(candidate);
-        const decision=prior?learningWriteDecision(db,{writer:"correction-supersede",sourceId:String(source!.id),sourceRevision:Number(source!.revision),targetScopeId:String(source!.scope_id),evidenceScopeIds:[...learningEvidenceScopes(db,candidateId,1),...learningEvidenceScopes(db,prior.id,prior.version)],botId:learningSourceBot(String(source!.thread_id))?.id,target:"memory"}):undefined;
-        if(prior){
-          db.prepare("UPDATE memory_records SET supersedes_id=? WHERE id=? AND version=1").run(prior.id,candidateId);
-          db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,1)").run(prior.id,prior.version,candidateId);
-          inheritEdge(db,{kind:"record",id:candidateId,version:1},{kind:"record",id:String(prior.id),version:Number(prior.version)});
-        }
-        const active=activateGroundedMemory(db,candidateId,candidate.claimType,support.get(candidate),{connection:options.connection,decision,superseding:Boolean(prior),reviewOnly:options.reviewOnly});
-        if(candidate.subject&&candidate.predicate)db.prepare("UPDATE memory_record_details SET entities=? WHERE record_id=? AND record_version=1").run(JSON.stringify([candidate.subject,candidate.predicate]),candidateId);
-        if(active&&prior){
-          const retired=db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=? AND state='active' AND owner_pinned=0").run(Date.now(),prior.id,prior.version);
-          if(retired.changes!==1)throw new Error("MEMORY_CORRECTION_TARGET_CHANGED");
-          db.prepare("UPDATE memory_projection_receipts SET lexical_status='pending-archive' WHERE record_id=? AND record_version=?").run(prior.id,prior.version);
-          revokeRecordDisclosures(db,"consolidate-supersede",{recordIds:[prior.id,candidateId]});
-          recordLearningEvent(db,{kind:"superseded",scopeId:String(source!.scope_id),recordId:candidateId,recordVersion:1,priorId:prior.id,priorVersion:prior.version,sourceId:String(source!.id),sourceRevision:Number(source!.revision),botId:learningSourceBot(String(source!.thread_id))?.id,connection:options.connection});
-          enqueueProcedureCorrectionReview(db,candidateId,1);
-        }else if(active&&candidate.subject&&candidate.predicate){
-          // a forgotten claim (active with no words until its job) is not a conflict (B2, spec r3 2.4); probed only on subject matches
-          const conflict=db.prepare(`WITH matched AS MATERIALIZED (SELECT r.id FROM memory_records r JOIN memory_record_details d ON d.record_id=r.id AND d.record_version=r.version WHERE r.scope_id=? AND r.state='active' AND r.kind NOT IN ${PIP_ALL_KINDS_SQL} AND r.id!=? AND r.text!=? AND d.entities=?)
-            SELECT m.id FROM matched m WHERE NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=m.id) LIMIT 1`).get(source!.scope_id,candidateId,candidate.text,JSON.stringify([candidate.subject,candidate.predicate]));
-          if(conflict)db.prepare("UPDATE memory_record_details SET claim_status='disputed' WHERE record_id=? AND record_version=1").run(candidateId);
-        }
-        if(!active&&support.has(candidate)&&!db.prepare("SELECT 1 FROM memory_record_details WHERE record_id=? AND confidence_basis IS NOT NULL").get(candidateId))db.prepare("UPDATE memory_record_details SET confidence_basis=? WHERE record_id=? AND record_version=1").run(support.get(candidate)!.reason,candidateId);
-      }
+    const active=activateGroundedMemory(db,candidateId,claimType,support,{connection:options.connection,decision,superseding:Boolean(prior),reviewOnly:options.reviewOnly});
+    if(active&&prior){
+      const retired=db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=? AND state='active' AND owner_pinned=0").run(Date.now(),prior.id,prior.version);
+      if(retired.changes!==1)throw new Error("MEMORY_CORRECTION_TARGET_CHANGED");
+      db.prepare("UPDATE memory_projection_receipts SET lexical_status='pending-archive' WHERE record_id=? AND record_version=?").run(prior.id,prior.version);
+      revokeRecordDisclosures(db,"consolidate-supersede",{recordIds:[prior.id,candidateId]});
+      recordLearningEvent(db,{kind:"superseded",scopeId:String(source!.scope_id),recordId:candidateId,recordVersion:1,priorId:prior.id,priorVersion:prior.version,sourceId:String(source!.id),sourceRevision:Number(source!.revision),botId:learningSourceBot(String(source!.thread_id))?.id,connection:options.connection});
+      enqueueProcedureCorrectionReview(db,candidateId,1);
+    }else if(active&&subject&&predicate){
+      // a forgotten claim (active with no words until its job) is not a conflict (B2, spec r3 2.4); probed only on subject matches
+      const conflict=db.prepare(`WITH matched AS MATERIALIZED (SELECT r.id FROM memory_records r JOIN memory_record_details d ON d.record_id=r.id AND d.record_version=r.version WHERE r.scope_id=? AND r.state='active' AND r.kind NOT IN ${PIP_ALL_KINDS_SQL} AND r.id!=? AND r.text!=? AND d.entities=?)
+        SELECT m.id FROM matched m WHERE NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=m.id) LIMIT 1`).get(source!.scope_id,candidateId,text,JSON.stringify([subject,predicate]));
+      if(conflict)db.prepare("UPDATE memory_record_details SET claim_status='disputed' WHERE record_id=? AND record_version=1").run(candidateId);
     }
-    const next=afterSlice(counted,length!),cursor=next.cursor,candidateCount=state!.candidateCount+added;
+    if(!active&&support&&!db.prepare("SELECT 1 FROM memory_record_details WHERE record_id=? AND confidence_basis IS NOT NULL").get(candidateId))db.prepare("UPDATE memory_record_details SET confidence_basis=? WHERE record_id=? AND record_version=1").run(support.reason,candidateId);
+  };
+  const finishSlice=(counted:ConsolidationIntent)=>{
+    if(counted.checks){
+      delete counted.checks[at!];
+      if(!Object.keys(counted.checks).length)delete counted.checks;
+    }
+    const {candidateIds,candidateCount}=counted;
+    const next=afterSlice(counted,length!),cursor=next.cursor;
     const status=cursor===state!.totalBytes&&!next.retries?.length?"complete" as const:"partial" as const;
     // a retried slice that committed is remembered, so a later press on it answers "done"
     const retried=counted.retries?.length?{retried:[...(counted.retried??[]).filter(item=>item!==at),at!]}:{};
@@ -861,5 +833,145 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     persist(source!.scope_id,{...counted,...next,...retried,status,candidateIds,candidateCount,retryAfter:status==="partial"?Date.now():null,updatedAt:Date.now()});
     db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
     return {status,candidateIds,cursor,candidateCount,retryAfter:status==="partial"?Date.now():null};
+  };
+  if(unsent.calls)transaction(chargeDb=>{
+    const row=chargeDb.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id);if(!row)return;
+    const intent=JSON.parse(String(row.intent)) as ConsolidationIntent;if(intent.generation!==generation)return;
+    intent.extractionAttempts=Math.max(0,(Number(intent.extractionAttempts)||0)-unsent.extraction);
+    intent.sliceCalls=sliceCalls=Math.max(0,(Number(intent.sliceCalls)||0)-unsent.calls);
+    chargeDb.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(intent),id);
+  });
+  const correctionTarget=(subject:string,predicate:string,text:string)=>{
+    // B2 (spec r3 2.4): a forgotten fact stays active with no words until its job; the owner saying it again is a new record, never a
+    // correction under the forgotten id (no reader would show it). The tombstone probe (an index prefix) runs only on the rows that already
+    // match the subject, so it adds nothing per record of the scope (a correlated probe in the scan cost +60% at 200,000 records).
+    const prior=db.prepare(`WITH matched AS MATERIALIZED (SELECT r.id,r.version,r.text,r.created_at FROM memory_records r JOIN memory_record_details d ON d.record_id=r.id AND d.record_version=r.version
+        WHERE r.scope_id=? AND r.state='active' AND r.owner_pinned=0 AND d.entities=? AND r.kind='fact' AND d.partition!='identity')
+        SELECT m.id,m.version,m.text FROM matched m WHERE NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=m.id) ORDER BY m.created_at DESC LIMIT 2`).all(source!.scope_id,JSON.stringify([subject,predicate]));
+    const row=prior.length===1?prior[0]:undefined;
+    return row&&row.text!==text?row:null;
+  };
+  const staged=transaction(()=>{
+    const intent=currentIntent();
+    // the counters as the reserve transactions left them
+    // a call that never reached the provider gives back what it charged: a network failure is no mark against the slice
+    const refund="noReply" in result&&result.noReply===true;
+    const counted:ConsolidationIntent={...state!,extractionAttempts:refund?state!.extractionAttempts??0:Number(intent.extractionAttempts)||0,sliceCalls:refund?state!.sliceCalls??0:Number(intent.sliceCalls)||0};
+    if(result.status!=="complete"||signal.aborted){
+      const reason=result.status!=="complete"?result.reason:"extraction-incomplete";
+      const timeout=reason==="learning-timeout"?Date.now()+HOUR_MS:undefined;
+      if(fence.released&&(timeout||signal.aborted||("interrupted" in result&&result.interrupted)))counted.checks=intent.checks;
+      if(timeout)counted.timeouts={...counted.timeouts,[sliceInWork(counted).at]:timeout};
+      // a cut-off reply is not asked again on the same arm with the same cap: when the next call would go to an arm this slice was cut
+      // off on, the slice is skipped now, not after more paid cut-offs (a pin cut off moves the next call to flux-fast, which may still try)
+      const cut=("cutOff" in result?result.cutOff:undefined) as SliceCutOff|undefined;
+      const marks=cut?[...(cutOff??[]).filter(mark=>mark.arm!==cut.arm),cut].slice(-SLICE_CUT_OFF_ARMS):cutOff;
+      if(marks?.length&&length&&marks.some(mark=>mark.arm===nextArm))return skipSlice(db,source!,counted,length!,persist,"cut-off",marks);
+      if((counted.extractionAttempts??0)>=SLICE_ATTEMPT_LIMIT&&length)return skipSlice(db,source!,counted,length!,persist,"failure" in result?result.failure:undefined,marks);
+      const nextRetry=timeout??("retryAfter" in result?result.retryAfter:undefined)??retryAfter(reason);
+      // the marks wait with the slice (OPUS r23 High 1): a pin cut off and resting is not asked again at the same cap once it is back
+      persist(source!.scope_id,withCutOff({...counted,status:"deferred",reason,retryAfter:nextRetry,updatedAt:Date.now()},marks));
+      return {status:"deferred" as const,reason,candidateIds:[],cursor:state!.cursor,candidateCount:state!.candidateCount,retryAfter:nextRetry,...("waitingFor" in result?{waitingFor:result.waitingFor}:{})};
+    }
+    if(resumed)return {open:resumed};
+    state!.candidateIds=[];
+    const open:OpenCheck[]=[];
+    const ready:(()=>void)[]=[];
+    const phraseBot=learningSourceBot(String(source!.thread_id))?.id;
+    for(const candidate of result.candidates){
+      // MAIN-RULING 2026-12-01T08:08:01Z (5): background learning never saves a phrase the owner had this bot forget
+      if(holdsForgottenPhrase(db,phraseBot,candidate.text))continue;
+      const absolute={...candidate,startByte:at!+candidate.startByte,endByte:at!+candidate.endByte};
+      const candidateId=`candidate:${hash(JSON.stringify([source!.id,source!.revision,absolute]))}`;state!.candidateIds.push(candidateId);
+      const inserted=insertMemoryRecord(db,{id:candidateId,version:1,scopeId:String(source!.scope_id),kind:"fact",text:candidate.text,assertion:"assistant-inference",state:"candidate",validFrom:Date.now(),createdAt:Date.now()},{orIgnore:true});
+      if(!inserted.changes)continue;
+      state!.candidateCount++;
+      db.prepare("INSERT OR IGNORE INTO memory_evidence VALUES(?,1,?,?,?,?)").run(candidateId,source!.id,source!.revision,absolute.startByte,absolute.endByte);
+      inheritEdge(db,{kind:"record",id:candidateId,version:1},{kind:"source",id:String(source!.id)});
+      const {subject,predicate,claimType,update}=candidate;
+      if(subject&&predicate)db.prepare("UPDATE memory_record_details SET entities=? WHERE record_id=? AND record_version=1").run(JSON.stringify([subject,predicate]),candidateId);
+      const target=subject&&predicate&&update&&source!.speaker==="owner"?correctionTarget(subject,predicate,candidate.text):null;
+      const prior=target?{id:String(target.id),version:Number(target.version)}:null;
+      if(prior||(claimType&&claimType!=="inference"&&candidate.text!==candidate.quote)){
+        open.push({id:candidateId,claimType,update,prior});
+      }else ready.push(()=>publish(candidateId,claimType,candidate.text,subject,predicate));
+    }
+    // A statement from this slice cannot be the previous fact for another statement in it.
+    for(const activate of ready)activate();
+    if(!open.length)return finishSlice(state!);
+    // Extraction succeeded. Its reservation stays spent, but checking support cannot consume a slice attempt.
+    state!.checks={...state!.checks,[at!]:open};
+    persist(source!.scope_id,{...intent,...state!,status:"running",generation,sliceCalls,expiresAt:intent.expiresAt});
+    db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
+    return {open};
+  });
+  if(!("open" in staged) || !staged.open)return staged;
+  const open=staged.open;
+  const bytes=Buffer.from(text!);
+  let wait:string|undefined;
+  for(const check of [...open]){
+    const {id:candidateId,claimType,update,prior}=check;
+    const row=db.prepare(`SELECT r.text,d.entities,e.start_byte,e.end_byte FROM memory_records r
+      JOIN memory_record_details d ON d.record_id=r.id AND d.record_version=r.version
+      JOIN memory_evidence e ON e.record_id=r.id AND e.record_version=r.version
+      WHERE r.id=? AND r.version=1 AND r.state='candidate' AND r.text<>'' AND e.source_id=? AND e.source_revision=?
+      AND NOT EXISTS(SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=r.id)`).get(candidateId,source!.id,source!.revision);
+    const close=()=>open.splice(open.indexOf(check),1);
+    if(!row||holdsForgottenPhrase(db,learningSourceBot(String(source!.thread_id))?.id,String(row.text))){close();continue;}
+    const [subject,predicate]=JSON.parse(String(row.entities));
+    const text=String(row.text),quote=bytes.subarray(Number(row.start_byte)-at!,Number(row.end_byte)-at!).toString("utf8");
+    // The original fact can still be active after another fact has made the correction ambiguous.
+    const currentPrior=()=>{
+      if(!prior)return null;
+      const match=correctionTarget(subject,predicate,text);
+      return match?.id===prior.id&&match.version===prior.version?match:null;
+    };
+    const previous=currentPrior();
+    if((update&&prior===undefined)||(prior&&!previous)){close();continue;}
+    const needsSupport=claimType&&claimType!=="inference"&&text!==quote;
+    let support:{supported:boolean;reason:string}|undefined,correction:{id:string;version:number}|undefined;
+    if(sliceCalls>=SLICE_CALL_GUARD)support={supported:false,reason:SLICE_CALL_LIMIT_REASON};
+    else if(previous||needsSupport){
+      const records=[{id:candidateId,version:1,digest:recordDigest(db,candidateId,1)}];
+      if(prior)records.push({...prior,digest:recordDigest(db,prior.id,prior.version)});
+      const call=tracked(false);
+      const gate=learningGate("grounding",fenceAt,{sources:[held],records},{
+        preSend:()=>preSend(check),
+        onAdmit:()=>{
+          if(prior&&!currentPrior())throw new MemorySendFenced();
+          onAdmit();
+        },
+      });
+      const checked=await groundMemoryClaim({text,quote,claimType:claimType??"owner-statement",speaker:String(source!.speaker),outcome:String(source!.outcome),
+        ...previous?{previousClaim:String(previous.text)}:{}},extractor,signal,call.record,gate);
+      if(checked.reason==="grounding-fenced"){dropped(call.call,false);wait="extraction-fenced";break;}
+      if(checked.reason==="learning-wait"||checked.reason==="grounding-busy-or-cancelled"){wait=checked.reason;break;}
+      if(prior&&(checked.reason==="budget-exhausted"||checked.reason==="spend-ceiling"||checked.reason==="extractor-busy")){wait=checked.reason;break;}
+      if(checked.reason==="learning-unreachable"){wait=checked.reason;close();continue;}
+      if(checked.reason==="learning-timeout"){wait=checked.reason;close();break;}
+      if(prior&&checked.entailed===undefined){close();continue;}
+      if(prior&&checked.supported)correction=prior;
+      if(!previous||checked.supported)support=checked;
+      else if(needsSupport)support=checked.entailed?{supported:true,reason:"source-entailment"}:{supported:false,reason:checked.entailed===false?"unsupported-claim":checked.reason};
+    }
+    close();
+    transaction(()=>{
+      const intent=currentIntent();
+      if(intent.checks?.[at!]?.some(item=>item.id===candidateId))saveOpen(open);
+      if(prior&&!currentPrior())return;
+      if(db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version=1 AND state='candidate' AND text=?").get(candidateId,text))
+        publish(candidateId,claimType,text,subject,predicate,support,correction);
+    });
+    if(signal.aborted)break;
+  }
+  return transaction(()=>{
+    const intent=currentIntent();
+    state!.sliceCalls=Number(intent.sliceCalls)-unsent.calls;
+    if(!wait&&!signal.aborted)return finishSlice(state!);
+    const reason=wait??"extraction-incomplete";
+    const nextRetry=reason==="learning-timeout"?Date.now()+HOUR_MS:retryAfter(reason);
+    if(reason==="learning-timeout")state!.timeouts={...state!.timeouts,[at!]:nextRetry};
+    persist(source!.scope_id,{...state!,status:"deferred",reason,retryAfter:nextRetry,updatedAt:Date.now()});
+    return {status:"deferred" as const,reason,candidateIds:state!.candidateIds,cursor:state!.cursor,candidateCount:state!.candidateCount,retryAfter:nextRetry};
   });
 }

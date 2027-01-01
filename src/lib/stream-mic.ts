@@ -1,4 +1,4 @@
-import { classifyFluxRefusal } from "../../shared/flux-refusal";
+import { classifyFluxRefusal, isFluxCheckReason } from "../../shared/flux-refusal";
 // src/lib/stream-mic.ts
 // The call's microphone on the streaming path (spec C.4). Everything FluxMic
 // does (Silero, the voice gate, onVoice, preroll, the batch upload) is kept.
@@ -271,7 +271,7 @@ export class StreamMic extends FluxMic {
   }
 
   private fromBatchEnd(end: MicEnd) {
-    if (end.reason === "budget") { this.endForRefusal(); return; }
+    if (end.reason === "budget" || isFluxCheckReason(end.reason)) { this.endForRefusal(end.reason); return; }
     const line = end.code === 0 ? this.batchLine : null;
     this.batchLine = null;
     const slot = this.adopted;
@@ -726,6 +726,8 @@ export class StreamMic extends FluxMic {
         this.endForRefusal(CALL_ADMISSION_UNKNOWN);
         return;
       }
+      const refusal = classifyFluxRefusal(0, error);
+      if (isFluxCheckReason(refusal)) { this.endForRefusal(refusal); return; }
       if (error?.retry_after_ms != null) this.retryUntil = Date.now() + error.retry_after_ms;
     }));
   }
@@ -867,7 +869,10 @@ export class StreamMic extends FluxMic {
       this.endForRefusal(CALL_ADMISSION_UNKNOWN);
       return;
     }
-    if (m.type === "error" && classifyFluxRefusal(0, m.error) === "budget") { this.endForRefusal(); return; }
+    if (m.type === "error") {
+      const refusal = classifyFluxRefusal(0, m.error);
+      if (refusal === "budget" || isFluxCheckReason(refusal)) { this.endForRefusal(refusal); return; }
+    }
     const st = this.states.get(from);
     if (!st) return;
     this.lastStreamEvent = Date.now();
@@ -991,7 +996,8 @@ export class StreamMic extends FluxMic {
       this.endForRefusal(CALL_ADMISSION_UNKNOWN);
       return;
     }
-    if (classifyFluxRefusal(code, error) === "budget") { this.endForRefusal(); return; }
+    const refusal = classifyFluxRefusal(code, error);
+    if (refusal === "budget" || isFluxCheckReason(refusal)) { this.endForRefusal(refusal); return; }
     const wasDraining = from === this.draining;
     this.detach(from);
     if (wasDraining) {

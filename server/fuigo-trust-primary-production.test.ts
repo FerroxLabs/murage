@@ -3,7 +3,7 @@ import type { Initiator } from './decision/types.ts';
 import { useOutsideStoreFixture } from './testing/outside-store-fixture.ts';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EVENTS_DIR, NATIVE_DIR } from './config.ts';
@@ -11,11 +11,13 @@ import type { FolderTrustTurnInput, ProviderInstance, SendTurnInput } from './co
 import * as delivery from './drivers/acp/approval-delivery.ts';
 import { FuigoAgentDriver } from './drivers/acp/fuigo.ts';
 import { FolderTrustStore } from './folder-trust.ts';
+import * as stamps from './folder-trust-stamp.ts';
 import * as seeds from './folder-trust-seed.ts';
 import { writeFuigoSeedDurable } from './folder-trust-seed.ts';
 import * as activity from './folder-trust-activity.ts';
 import * as procs from './procs.ts';
 import * as wipeGuard from './drivers/murage-exec-wipe.ts';
+import { setWarmAcpReuseSource } from './drivers/warm-acp-reuse-flag.ts';
 import { resetIsolationCache } from './drivers/isolation-cache.ts';
 import { nodeLinkIo } from './drivers/shared-login-link.ts';
 import { recordEvents, type EventRecorder } from './testing/events.ts';
@@ -44,9 +46,10 @@ beforeEach(() => {
   writeFileSync(join(home, '.fuigo/auth.json'), '{}');
   writeFileSync(join(cwd, 'AGENTS.md'), 'AUTHORIZED_CONFIGURATION_MARKER');
 });
-afterEach(async () => { authority?.dispose(); authority = undefined; vi.restoreAllMocks(); delete process.env.MURAGE_ACP_POOL; recorder?.stop(); await instance?.dispose(); instance = undefined; await removeTempDir(root); });
+afterEach(async () => { setWarmAcpReuseSource(() => undefined); authority?.dispose(); authority = undefined; vi.restoreAllMocks(); delete process.env.MURAGE_ACP_POOL; recorder?.stop(); await instance?.dispose(); instance = undefined; await removeTempDir(root); });
 
-async function run(options: { model?: string; cause?: string; version?: string; scoped?: boolean; ownGrant?: boolean; routed?: boolean; transport?: 'delay' | 'error' | 'stop' | 'authority-change'; drop?: AuthorityCut; dropEvery?: boolean; savedStore?: 'still' | 'moves'; rebuild?: 'trust' | 'reject' | 'none'; command?: string; slowStart?: boolean; localModel?: boolean; askedScope?: string; sourced?: boolean; login?: 'no-symlink' | 'symlink'; ownerAuthPath?: string; refresh?: string; models?: boolean } = {}) {
+const folderTrustAuthorityOf = (input: SendTurnInput) => input.folderTrustAuthorityNow!()!;
+async function run(options: { kept?: boolean; closesSlowly?: boolean; movesAtPrompt?: boolean;  model?: string; cause?: string; version?: string; scoped?: boolean; ownGrant?: boolean; routed?: boolean; transport?: 'delay' | 'error' | 'stop' | 'authority-change'; drop?: AuthorityCut; dropEvery?: boolean; savedStore?: 'still' | 'moves'; rebuild?: 'trust' | 'reject' | 'none'; command?: string; slowStart?: boolean; localModel?: boolean; askedScope?: string; sourced?: boolean; login?: 'no-symlink' | 'symlink'; ownerAuthPath?: string; refresh?: string; models?: boolean } = {}) {
   authority = decisionFixture();
   const timeline: string[] = [];
   let revision = 'fixture-revision';
@@ -115,7 +118,7 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     live: () => ({ botId: 'b', turnId: 'turn', providerInstanceId: 'trust-fixture', principal: 'owner', owner: true, level: 'unlimited', routine: { sourceRunId: 'run', sourceBotId: 'source', recipientGeneration: 'fixture-generation', owner: true } }) });
   const storeFile = join(root, 'saved-folders.json');
   const saved = new FolderTrustStore(storeFile);
-  saved.remember(cwd, cause === 'decline' ? 'reject' : 'trust', cause === 'decline' ? 'card' : 'picker');
+  saved.remember(cwd, cause === 'decline' ? 'reject' : 'trust', ['decline', 'saved-asks'].includes(cause) ? 'card' : 'picker', cause === 'saved-asks' ? { key: cwd, consent: 2 } : {});
   // Q3 re-base (DECISIONS.md R1): the descendant's saved no lives in the real store, where the production gate's snapshot reads it
   if (cause === 'descendant-decline') saved.remember(join(cwd, 'declined-child'), 'reject', 'card', { key: join(cwd, 'declined-child') });
   const savedBefore = readFileSync(storeFile, 'utf8');
@@ -127,7 +130,7 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   const before = existsSync(join(home, '.fuigo/trusted_folders.toml')) ? readFileSync(join(home, '.fuigo/trusted_folders.toml'), 'utf8') : null;
   instance = await FuigoAgentDriver.create({ instanceId: 'trust-fixture', displayName: 'Fuigo', enabled: true,
     environment: { HOME: home, FUIGO_HOME: join(home, '.fuigo'), FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_TRUST_V: scoped ? '2' : '', FAKE_ACP_VERSION: `fuigo ${version}`,
-      FAKE_ACP_RPC_LOG: join(root, 'rpc.jsonl'), FAKE_ACP_MCP_READY: '1', ...(options.askedScope ? { FAKE_ACP_TRUST_SCOPE: options.askedScope } : {}), ...(options.slowStart ? { FAKE_ACP_INIT_DELAY_MS: '2500', FAKE_ACP_TRUST_DELAY_MS: '300' } : {}), FAKE_ACP_TRUST_LOG: log, FAKE_ACP_DUMP: dump,
+      FAKE_ACP_RPC_LOG: join(root, 'rpc.jsonl'), FAKE_ACP_MCP_READY: '1', ...(options.kept ? { FAKE_ACP_PROMPT_SCOPE: '1' } : {}), ...(['full-unpicked', 'saved-asks'].includes(cause) ? { FAKE_ACP_TRUST_KINDS: '' } : {}), ...(options.closesSlowly ? { FAKE_ACP_TERM: 'linger', FAKE_ACP_TERM_MS: '1500' } : {}), ...(options.movesAtPrompt ? { FAKE_ACP_TRUST_ASK_AGAIN: '1' } : {}), ...(options.askedScope ? { FAKE_ACP_TRUST_SCOPE: options.askedScope } : {}), ...(options.slowStart ? { FAKE_ACP_INIT_DELAY_MS: '2500', FAKE_ACP_TRUST_DELAY_MS: '300' } : {}), FAKE_ACP_TRUST_LOG: log, FAKE_ACP_DUMP: dump,
       ...(options.login ? { FAKE_ACP_FUIGO_LOGIN: '1' } : {}), ...(options.refresh ? { FAKE_ACP_FUIGO_LOGIN_REFRESH: options.refresh } : {}), ...(options.ownerAuthPath ? { FUIGO_AUTH_PATH: options.ownerAuthPath } : {}),
       ...(cause === 'unpicked-request' ? { FAKE_ACP_TRUST_WORKSPACE: join(root, 'another-folder') } : {}),
       ...(options.command ? { FAKE_ACP_TRUST_THEN_COMMAND: options.command } : {}) },
@@ -148,9 +151,10 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     ...(cause === 'descendant-decline' ? { rejects: [{ key: join(cwd, 'declined-child'), folder: join(cwd, 'declined-child') }] } : {}),
     ...(cause === 'unreadable' ? { upstreamReadable: false } : {}),
     ...(cause === 'incomplete' ? { seedComplete: false } : {}),
-    ...(cause === 'unpicked' ? { noCardPickKeys: [] } : {}),
+    ...(cause === 'unpicked' ? { noCardPickKeys: [] } : {}), ...(cause === 'full-unpicked' ? { noCardPickKeys: [], sources: [], snapshot: { revision: 'store-revision-1', declines: () => [], hasDescendantDecline: () => false, rejectFor: () => null, trusts: () => false, seedComplete: true, rejectCount: 0, seed: { trustKeys: [], rejects: [] } } } : {}),
     ...(cause === 'forgotten' ? { noCardPickKeys: [], forgotten: true, forgottenNow: () => true } : {}),
     ...(ownGrant ? { upstreamTrusted: true } : {}),
+    ...(cause === 'saved-asks' ? { noCardPickKeys: [], decision: 'trust', fromRecord: true, trustKeys: [cwd] } : {}),
     ...(cause === 'saved-trust' ? { decision: 'trust', fromRecord: true, trustKeys: [cwd] } : {}),
     ...(options.savedStore ? {
       snapshot: { revision: 'store-revision-1', declines: () => [], hasDescendantDecline: () => false, rejectFor: () => null, seedComplete: true, rejectCount: 0, seed: { trustKeys: [], rejects: [] } },
@@ -164,6 +168,10 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   gate.snapshot ??= saved.snapshot();
   gate.sourceNow ??= () => ({ picked: gate.noCardPickKeys?.includes(cwd) === true, readable: gate.upstreamReadable === true, declined: gate.upstreamDeclined === true,
     seedComplete: gate.seedComplete === true, revision: `fixture-source-${saved.snapshot().revision}`, storeRevision: saved.snapshot().revision });
+  if (options.movesAtPrompt) {
+    const live = gate.sourceNow, prompted = () => existsSync(join(root, 'rpc.jsonl')) && readFileSync(join(root, 'rpc.jsonl'), 'utf8').includes('"session/prompt"');
+    gate.sourceNow = () => ({ ...live(), ...(prompted() ? { revision: 'another-source-revision' } : {}) });
+  }
   const snapshot = JSON.stringify(gate);
   // rebuild: the server's builder answers from the store as it is now, the owner's choice saved at the cut included ('none' = no gate)
   const folderTrustRebuild = async () => {
@@ -172,9 +180,9 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     const choice = options.rebuild === 'reject' ? { decision: 'reject', rejects: [{ key: cwd, folder: cwd }], trustKeys: [] } : { decision: 'trust', trustKeys: [cwd] };
     return { folderTrust: { ...gate, ...choice, fromRecord: true, snapshot: { ...gate.snapshot!, revision: storeRevision } } as FolderTrustTurnInput };
   };
-  const input = { warmIdentity: { botId: 'b', audience: 'owner' }, threadId: 'trust-fixture-thread', text: 'go', cwd, stopLine: true, noLimits: ['actor-filtered-level', 'unavailable-provenance', 'forgotten'].includes(cause) ? undefined : true,
+  const input = { warmIdentity: { botId: 'b', audience: 'owner' }, threadId: 'trust-fixture-thread', text: 'go', cwd, stopLine: true, noLimits: ['actor-filtered-level', 'unavailable-provenance', 'forgotten', 'asks', 'saved-asks', 'full-unpicked'].includes(cause) ? undefined : true,
     folderTrust: gate, ...(options.rebuild ? { folderTrustRebuild } : {}), ...(options.model ? { model: options.model } : {}), ...(options.localModel ? { model: 'omlx::fixture-model' } : {}),
-    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: cause === 'forgotten' ? 'ask' : 'unlimited', owner: !['actor-filtered-level'].includes(cause) && folderTrustOwner(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
+    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: cause === 'full-unpicked' ? 'full' : ['forgotten', 'asks', 'saved-asks'].includes(cause) ? 'ask' : 'unlimited', owner: !['actor-filtered-level'].includes(cause) && folderTrustOwner(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
     ...(routed ? { model: 'fixture-model', providerRoute: { connectionId: 'fixture-route', preset: 'openai', protocol: 'openai', baseUrl: 'http://127.0.0.1:49999/v1', apiKey: 'fixture-provider-key', model: 'fixture-model', revision: 'fixture-revision' } } : {}),
   } as SendTurnInput;
   const { turnId } = await instance.adapter.sendTurn(input);
@@ -190,7 +198,9 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
   expect(readFileSync(storeFile, 'utf8'), 'automatic configuration never rewrites the real saved store').toBe(savedBefore);
   expect(JSON.stringify(gate), 'automatic replies preserve their saved seed input').toBe(snapshot);
-  expect(existsSync(join(home, '.fuigo/trusted_folders.toml')) ? readFileSync(join(home, '.fuigo/trusted_folders.toml'), 'utf8') : null).toBe(before);
+  // a Trust the owner saved on a card is a lasting one: the engine writes it down itself; no automatic answer does
+  const after = existsSync(join(home, '.fuigo/trusted_folders.toml')) ? readFileSync(join(home, '.fuigo/trusted_folders.toml'), 'utf8') : null;
+  if (cause === 'saved-asks') expect(after).toContain('consent = 2'); else expect(after).toBe(before);
   // W-T18 counts its command cards itself; every other run must open none
   if (!options.command) expect(recorder.events.filter(e => e.type === 'request.opened'), 'configuration rejection adds no owner question').toEqual([]);
   const native = join(NATIVE_DIR, 'trust-fixture-thread.ndjson');
@@ -364,25 +374,170 @@ it('generation1-no-automatic-trust-flag (W-T05)', async () => {
   expect(result.wire.argv).not.toContain('--trust');
   expect(result.replies).toEqual([{ outcome: 'reject' }]);
 });
-it('picked-owner-process-trust-before-first-prompt (W-T06 control, real provenance)', async () => {
-  process.env.MURAGE_ACP_POOL = '1';
-  // Keep unrelated home and guard-file churn from hiding a broken trust retirement guard.
-  const guardEnvironment = wipeGuard.wipeGuardTurnEnvironment;
-  vi.spyOn(wipeGuard, 'wipeGuardTurnEnvironment').mockImplementation(o => guardEnvironment({ ...o,
-    start: async () => ({ file: join(root, 'fixture-wipe-guard'), end: async () => {} }) }));
-  const isolated = seeds.isolatedFuigoConfigurationHome({ sourceHome: join(home, '.fuigo') });
-  vi.spyOn(seeds, 'isolatedFuigoConfigurationHome').mockReturnValue({ home: isolated.home, release() {}, login: isolated.login });
-  try {
-    const result = await run({ model: 'fake-acp-model' });
-    const next = await instance!.adapter.sendTurn({ ...result.input, resumeCursor: 'fake-acp-session' });
-    expect(await recorder.until(e => e.type === 'turn.completed' && e.turnId === next.turnId)).toMatchObject({ ok: true });
-    const prompts = readFileSync(join(root, 'rpc.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method === 'session/prompt');
-    expect(prompts).toHaveLength(2);
-    expect(prompts[1].pid, 'the next turn processIdentity must differ after an automatic choice').not.toBe(prompts[0].pid);
-    expect(result.unfitRows, 'a process that took an automatic reply is marked and never handed to another turn').toEqual(['folder-trust-undecided']);
-    expect(result.replies).toEqual([{ outcome: 'trust', scope: 'configAndCommands', duration: 'process' }]);
-    expect(result.text).toContain('AUTHORIZED_CONFIGURATION_MARKER');
-  } finally { await instance?.dispose(); instance = undefined; isolated.release(); }
+/** W-T06 (1.0.29): the first message runs at No limits in a picked folder, so its engine takes an automatic "trust" for its life. The next
+ * message is sent as `next` changes it; the result says which engine ran each prompt and why an engine was closed in between. */
+async function twoMessages(next: (input: SendTurnInput) => SendTurnInput, first: Parameters<typeof run>[0] = {}, ok = true) {
+  // the shipped switches and the shipped engine's prompt scope: without either no engine is kept at all
+  process.env.MURAGE_ACP_POOL = '1'; setWarmAcpReuseSource(() => ({ warmAcpReuse: true }));
+  const result = await run({ model: 'fake-acp-model', kept: true, ...first });
+  const wireRows = () => readFileSync(join(root, 'rpc.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { method: string; pid: number });
+  const turn = next({ ...result.input, folderTrust: { ...result.input.folderTrust! }, resumeCursor: 'fake-acp-session' });
+  const { turnId } = await instance!.adapter.sendTurn(turn);
+  expect(await recorder.until(e => e.type === 'turn.completed' && e.turnId === turnId)).toMatchObject({ ok });
+  const rows = readFileSync(join(NATIVE_DIR, 'trust-fixture-thread.ndjson'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line).msg);
+  return { ...result, prompts: wireRows().filter(row => row.method === 'session/prompt').map(row => row.pid),
+    pool: rows.map(msg => msg?.acpPool === 'close' || msg?.acpPool === 'unfit' ? `${msg.acpPool}:${msg.reason}` : msg?.acpPool).filter(word => word && word !== 'folder-config-seed') };
+}
+it.each(['asks', 'saved-asks', 'full-unpicked'])('below No limits (%s) the next message keeps the engine while nothing that decided the answer changed (W-T06)', async cause => {
+  const result = await twoMessages(input => input, { cause });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).toBe(result.prompts[0]);
+});
+it('picked-owner-process-trust-before-first-prompt (W-T06 control, real provenance): the next message keeps the engine while nothing that decided the answer changed', async () => {
+  const result = await twoMessages(input => input);
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).toBe(result.prompts[0]);
+  expect(result.replies, 'one answer, given once').toEqual([{ outcome: 'trust', scope: 'configAndCommands', duration: 'process' }]);
+  expect(result.text).toContain('AUTHORIZED_CONFIGURATION_MARKER');
+  // the engine still runs on the home it was started on; the second message's own, never used, is gone; the last one goes with the engine
+  const started = result.wire.env.FUIGO_HOME as string, homes = () => readdirSync(dirname(started)).filter(name => name.split('-')[0] === basename(started).split('-')[0]);
+  expect(homes()).toEqual([basename(started)]);
+  await instance!.dispose(); instance = undefined;
+  expect(homes()).toEqual([]);
+});
+it.each(['unreadable', 'missing-proof', 'actor-filtered-level'])('an answer given while what it rests on could not be read, or not for the owner, never keeps its engine (W-T06: %s)', async cause => {
+  const result = await twoMessages(input => input, { cause });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it('a settings file edited in a folder with a saved Trust starts a fresh engine (W-T06)', async () => {
+  const result = await twoMessages(input => { writeFileSync(join(cwd, 'AGENTS.md'), 'EDITED_CONFIGURATION_MARKER'); return input; }, { cause: 'saved-asks' });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it('the owner\'s own hooks changed between messages at No limits start a fresh engine (W-T06)', async () => {
+  const hooks = join(home, '.fuigo/hooks'); mkdirSync(hooks); writeFileSync(join(hooks, 'own.json'), '{}');
+  const result = await twoMessages(input => { writeFileSync(join(hooks, 'own.json'), '{"edited":true}'); return input; });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it('the owner\'s own engine settings changed between messages start a fresh engine (W-T06)', async () => {
+  const result = await twoMessages(input => { writeFileSync(join(home, '.fuigo/config.toml'), '[model."another-model"]\nmodel = "another-model"\n'); return input; });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it.each<[string, (input: SendTurnInput) => SendTurnInput]>([
+  ['a lower level', input => ({ ...input, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), level: 'auto' }) as never })],
+  ['somebody other than the owner', input => ({ ...input, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), owner: false }) as never })],
+  ['an owner who is not there in person', input => ({ ...input, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), ownerDirect: false }) as never })],
+])('in the bot\'s own folder a live authority that now names %s starts a fresh engine (W-T06)', async (_what, next) => {
+  const result = await twoMessages(next, { cause: 'full-unpicked' });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it('an engine answered again after the saved choices moved still counts by its first answer (W-T06)', async () => {
+  const result = await twoMessages(input => input, { cause: 'full-unpicked', movesAtPrompt: true });
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it('an engine started without a wipe guard never serves a message that has one (W-T06)', async () => {
+  const guarded = wipeGuard.wipeGuardTurnEnvironment;
+  vi.spyOn(wipeGuard, 'wipeGuardTurnEnvironment').mockImplementationOnce(async options => options.env).mockImplementation(guarded);
+  const result = await twoMessages(input => input);
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+it('a wipe guard that cannot be put where the kept engine looks starts a fresh engine (W-T06)', async () => {
+  let file = '';
+  const guarded = wipeGuard.wipeGuardTurnEnvironment;
+  vi.spyOn(wipeGuard, 'wipeGuardTurnEnvironment').mockImplementation(async options => { const env = await guarded(options); file ||= env.MURAGE_WIPE_GUARD ?? ''; return env; });
+  const result = await twoMessages(input => {
+    expect(file).not.toBe('');
+    renameSync(dirname(file), `${dirname(file)}-moved`); mkdirSync(dirname(file), { mode: 0o700 }); writeFileSync(file, '{}'); // somebody else's folder and file
+    return input;
+  });
+  expect(result.pool.join(' ')).not.toContain('reuse');
+  expect(result.prompts).toHaveLength(2);
+  expect(result.prompts[1]).not.toBe(result.prompts[0]);
+});
+it('the kept engine\'s wipe guard goes with the engine (W-T06)', async () => {
+  const files: string[] = [], guarded = wipeGuard.wipeGuardTurnEnvironment;
+  vi.spyOn(wipeGuard, 'wipeGuardTurnEnvironment').mockImplementation(async options => { const env = await guarded(options); files.push(env.MURAGE_WIPE_GUARD ?? ''); return env; });
+  const result = await twoMessages(input => input);
+  expect(result.prompts[1]).toBe(result.prompts[0]);
+  expect(files.map(file => existsSync(file)), 'the first message\'s file stands for the engine, the second\'s own is gone').toEqual([true, false]);
+  await instance!.dispose(); instance = undefined;
+  await expect.poll(() => existsSync(dirname(files[0]!))).toBe(false);
+});
+const withGate = (input: SendTurnInput, gate: Partial<FolderTrustTurnInput>): SendTurnInput => ({ ...input, folderTrust: { ...input.folderTrust!, ...gate } });
+const sourceOf = (input: SendTurnInput) => input.folderTrust!.sourceNow!();
+it.each<[string, (input: SendTurnInput) => SendTurnInput]>([
+  ['the access level was lowered', input => ({ ...input, noLimits: undefined, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), level: 'ask' }) as never })],
+  ['only the live authority says a lower level', input => ({ ...input, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), level: 'full' }) as never })],
+  ['the authority cannot be read', input => ({ ...input, folderTrustAuthorityNow: () => null })],
+  ['trust was withdrawn', input => withGate(input, { noCardPickKeys: [], decision: 'reject', fromRecord: true, rejects: [{ key: cwd, folder: cwd }] })],
+  ['only the live source says trust was withdrawn', input => withGate(input, { sourceNow: () => ({ ...sourceOf(input), declined: true }) })],
+  ['the saved choices moved', input => withGate(input, { sourceNow: () => ({ ...sourceOf(input), revision: 'another-source-revision' }) })],
+  ['the saved choices cannot be read', input => withGate(input, { sourceNow: () => ({ ...sourceOf(input), readable: false }) })],
+  ['the folder was forgotten', input => withGate({ ...input, noLimits: undefined, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), level: 'ask' }) as never }, { noCardPickKeys: [], forgotten: true, forgottenNow: () => true })],
+  ['a settings file of the folder was edited', input => { writeFileSync(join(cwd, 'AGENTS.md'), 'EDITED_CONFIGURATION_MARKER'); return input; }],
+  ['a settings file was added to the folder', input => { writeFileSync(join(cwd, 'CLAUDE.md'), 'ADDED_CONFIGURATION_MARKER'); return withGate(input, { sources: ['AGENTS.md', 'CLAUDE.md'] }); }],
+  ['the next message is a guest\'s', input => ({ ...input, warmIdentity: { botId: 'b', audience: 'non-owner' }, folderTrustAuthorityNow: () => ({ ...folderTrustAuthorityOf(input), owner: false }) as never })],
+  ['the next message runs as another bot', input => ({ ...input, warmIdentity: { botId: 'another-bot', audience: 'owner' } })],
+])('an engine that took an automatic answer never serves the next message when %s (W-T06)', async (_what, next) => {
+  const result = await twoMessages(next);
+  expect(result.prompts).toHaveLength(2);
+  expect(result.pool, 'nothing of this message reached the earlier engine').not.toContain('reuse');
+  expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+});
+describe('a change that lands after the kept engine was taken, before its prompt (W-T06)', () => {
+  /** The saved choices move once the pool has handed the kept engine to this message (its own record of that, written at once). */
+  const movesAfterAdoption = (input: SendTurnInput) => {
+    const live = input.folderTrust!.sourceNow!, taken = () => readFileSync(join(NATIVE_DIR, 'trust-fixture-thread.ndjson'), 'utf8').includes('"acpPool":"reuse"');
+    return withGate(input, { sourceNow: () => ({ ...live(), ...(taken() ? { revision: 'another-source-revision' } : {}) }) });
+  };
+  it('at Full access in the bot\'s own folder the message starts a fresh engine', async () => {
+    const result = await twoMessages(movesAfterAdoption, { cause: 'full-unpicked' });
+    expect(result.pool, 'the kept engine was taken first').toContain('reuse');
+    expect(result.pool).toContain('folder_trust_changed');
+    expect(result.prompts).toHaveLength(2);
+    expect(result.prompts[1]).not.toBe(result.prompts[0]);
+  });
+  /** A settings file is edited once the kept engine was handed to this message: the next look at the files is the one before the prompt. */
+  const editsAfterAdoption = () => {
+    const look = stamps.folderTrustFileStamp;
+    vi.spyOn(stamps, 'folderTrustFileStamp').mockImplementation(async (...args) => {
+      const native = join(NATIVE_DIR, 'trust-fixture-thread.ndjson');
+      if (existsSync(native) && readFileSync(native, 'utf8').includes('"acpPool":"reuse"')) writeFileSync(join(cwd, 'AGENTS.md'), 'EDITED_CONFIGURATION_MARKER');
+      return look(...args);
+    });
+  };
+  it.each(['picked', 'saved-asks'])('a settings file edited then (%s) starts a fresh engine', async cause => {
+    editsAfterAdoption();
+    const result = await twoMessages(input => input, { cause });
+    expect(result.pool, 'the kept engine was taken first').toContain('reuse');
+    expect(result.prompts).toHaveLength(2);
+    expect(result.prompts[1], result.pool.join(' ')).not.toBe(result.prompts[0]);
+  });
+  it.skipIf(process.platform === 'win32')('the fresh engine keeps its private home when the earlier engine closes after the message', async () => {
+    editsAfterAdoption();
+    const result = await twoMessages(input => input, { closesSlowly: true });
+    expect(result.prompts).toHaveLength(2);
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect(result.pool.at(-1), 'the fresh engine is kept for the next message').toBe('park');
+    expect(alive(result.prompts[0]!), 'the earlier engine is still closing when the message ends').toBe(true);
+    await expect.poll(() => alive(result.prompts[0]!), { timeout: 8_000 }).toBe(false);
+    await new Promise(done => setTimeout(done, 300));
+    const started = JSON.parse(readFileSync(dump, 'utf8')).env.FUIGO_HOME as string;
+    expect(existsSync(started)).toBe(true);
+    await instance!.dispose(); instance = undefined;
+    await expect.poll(() => existsSync(started)).toBe(false);
+  });
+  it.each(['picked', 'asks'])('in a folder the owner picked (%s) the message is refused before its prompt, as on a first engine', async cause => {
+    const result = await twoMessages(movesAfterAdoption, { cause }, false);
+    expect(result.pool, 'the kept engine was taken first').toContain('reuse');
+    expect(result.prompts, 'only the first message was ever sent to an engine').toHaveLength(1);
+  });
 });
 // W-T18, driver half: a configuration reject leaves the command path untouched. The driver hands every
 // engine ask to the owner decision layer (which alone decides wipe-only at No limits), and the answer reaches the engine.

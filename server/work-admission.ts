@@ -23,6 +23,7 @@
 //
 // Its in-memory state starts empty at boot: every request that was running
 // has been turned `unknown` (room-requests.ts) before anything is admitted.
+import { conversationCapped, PROJECT_CONVERSATION_LIMIT } from "../shared/project.ts";
 import { randomUUID } from "node:crypto";
 import type { HumanPrincipal } from "./human-principals.ts";
 
@@ -171,7 +172,17 @@ export interface WorkAdmissionDeps {
 
 /** Conversation cap (6.2, plan 3.2). */
 export const ROOT_CAP_WAKES = 6;
-export const ROOT_CAP_WORK_MS = 30 * 60_000;
+export const ROOM_LIMIT = { steps: ROOT_CAP_WAKES, minutes: 30 };
+
+export function conversationPause(project: ProjectContext | undefined, counters: () => { wakes: number; workMs: number }): string | null {
+  if (project && !conversationCapped(project.mode, project.goalId ? project.goalState : undefined)) return null;
+  const limit = project?.isProject ? PROJECT_CONVERSATION_LIMIT : ROOM_LIMIT;
+  const { wakes, workMs } = counters();
+  const reason = wakes >= limit.steps ? `${limit.steps} team steps`
+    : workMs >= limit.minutes * 60_000 ? `${limit.minutes} minutes of team work` : null;
+  return reason && `Paused: ${reason} since your last message. Say continue.`;
+}
+
 /** Card starts are staggered install-wide (plan 3.3 E2b). */
 export const CARD_STAGGER_MS = 2_000;
 
@@ -234,14 +245,9 @@ export function createWorkAdmission(deps: WorkAdmissionDeps): WorkAdmission {
       return refuse("dependency", "Waiting for another card");
     }
     // 5. conversation cap: no active goal and not ongoing
-    const conversation = !project || (project.mode === "conversation" && !(project.goalId && project.goalState && !["done", "stopped", "failed", "draft"].includes(project.goalState)));
-    if (conversation && ROOT_CAPPED_KINDS.has(input.kind) && input.rootId && !input.closeSummary) {
-      const counters = deps.rootCounters(input.rootId, input);
-      if (counters.wakes >= ROOT_CAP_WAKES || counters.workMs >= ROOT_CAP_WORK_MS) {
-        // stays queued behind the owner's next message, whose budget it then
-        // runs under (6.2)
-        return refuse("root_cap", `Paused: ${ROOT_CAP_WAKES} team steps since your last message. Say continue.`);
-      }
+    if (ROOT_CAPPED_KINDS.has(input.kind) && input.rootId && !input.closeSummary) {
+      const pause = conversationPause(project, () => deps.rootCounters(input.rootId!, input));
+      if (pause) return refuse("root_cap", pause);
     }
     // 5a. spend limit: Flux work only, owner included (the project budget step below exempts owners; this one does not)
     const spend = deps.spendHold?.(input);

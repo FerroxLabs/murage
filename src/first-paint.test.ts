@@ -270,7 +270,7 @@ describe("the first paint", () => {
     // The room is warm before the click: a pointer or focus on a rail room
     // starts it, so its composer is there to take the first keystroke.
     const sidebar = readFileSync(join(root, "src/components/Sidebar.tsx"), "utf8");
-    const row = sidebar.slice(sidebar.indexOf('onClick={() => { dispatch({ type: "select", id: group.id }); onNavigate(); }}'));
+    const row = sidebar.slice(sidebar.indexOf('onClick={() => { openSidebarChat(dispatch, group.id); onNavigate(); }}'));
     expect(row.slice(0, 400)).toMatch(/onPointerEnter=\{preloadGroupView\}[\s\S]*onFocus=\{preloadGroupView\}/);
     // A one-to-one chat still paints with the first frame.
     expect(reached).toContain("src/components/ChatView.tsx");
@@ -471,9 +471,16 @@ describe("the first paint", () => {
     const moved = (key: string) => /^(?:whatsapp|imageSettings|imageLibrary)\./.test(key) && key !== "imageSettings.refresh";
     expect(Object.keys(boot).filter(moved)).toEqual([]);
     // Every file that reads one of them reads it from the pack, and each word it asks for is there.
-    const readers = Object.keys(graph.inputs).filter((file) => /\.tsx?$/.test(file)
-      && [...readFileSync(join(root, file), "utf8").matchAll(/["'`]((?:whatsapp|imageSettings|imageLibrary)\.[A-Za-z.]+)["'`]/g)].some((match) => moved(match[1]!))).sort();
-    expect(readers).toEqual(["ImageLibrary", "ImageSettings", "ToolsSettings", "WhatsAppSettings"].map((name) => `src/components/${name}.tsx`));
+    const readers = Object.keys(graph.inputs).filter((file) => {
+      if (!/\.tsx?$/.test(file)) return false;
+      let source = readFileSync(join(root, file), "utf8");
+      // RuntimeErrorCard.test renders all locales. Only non-English packs supply this word here.
+      if (file === "src/components/RuntimeErrorCard.tsx") {
+        source = source.replace('localeCode() === "en" ? unavailable[0] : sw("imageSettings.modelUnavailable", { model: unavailable[1]! })', "");
+      }
+      return [...source.matchAll(/["'`]((?:whatsapp|imageSettings|imageLibrary)\.[A-Za-z.]+)["'`]/g)].some((match) => moved(match[1]!));
+    }).sort();
+    expect(readers).toEqual(["ImageLibrary", "ImageSettings", "ToolsSettings", "WhatsAppSettings", "settings/pages/ChannelsPage"].map((name) => `src/components/${name}.tsx`));
     for (const file of readers) {
       const source = readFileSync(join(root, file), "utf8");
       expect([...source.matchAll(/(?<![\w.])t\(\s*["'`]([\w.]+)/g)].map((match) => match[1]!).filter(moved), file).toEqual([]);

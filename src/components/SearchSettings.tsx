@@ -2,6 +2,9 @@ import { useFrameDraft } from "@/lib/settings-drafts";
 import { useRef, useState } from "react";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
+import { SetRow } from "./settings/SettingRows";
+import { Field, Select } from "./ui/Field";
 import { InAdvanced, Switch } from "./SettingsPrimitives";
 import { enterSaves } from "@/lib/composer-enter";
 
@@ -62,40 +65,37 @@ export function SearchSettings() {
     } catch { setError(t(clear ? "searchSettings.keyRemoveError" : "searchSettings.keySaveError", { provider: labels[provider] })); }
     finally { gate.current = false; setBusy(null); }
   };
-  return <><section aria-labelledby="web-search-settings-title" className="rounded-xl border border-hairline/40 bg-card p-4">
-    <h3 id="web-search-settings-title" className="text-[15px] font-medium text-ink">{t("searchSettings.title")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("searchSettings.intro")}</p>
-    {!search && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("searchSettings.unavailable")}</p>}
-    <label className="mt-3 block text-[12px] font-medium text-ink" htmlFor="web-search-provider">{t("searchSettings.provider")}</label>
-    <select id="web-search-provider" data-setting-control="search-settings-heading" value={search?.provider ?? "engine"} disabled={!search || Boolean(busy)}
-      onChange={event => void choose({ provider: event.target.value as SearchProvider })}
-      className={"mt-1 min-h-11 w-full rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink disabled:opacity-50 " + focus}>
-      <option value="engine">Engine search first, then Parallel and DuckDuckGo if needed</option>
-      <option value="auto">No key needed: Parallel, then DuckDuckGo</option>
-      <option value="flux">{t("searchSettings.fluxOption")}</option>
-      <option value="tavily">Tavily</option>
-      <option value="exa">Exa</option>
-      <option value="firecrawl">Firecrawl</option>
-      <option value="off">{t("searchSettings.offOption")}</option>
-    </select>
-    <p id="web-search-provider-help" className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{search?.provider === "off"
-      ? t("searchSettings.offHelp")
-      : search?.provider === "auto"
-        ? "No API key required. Queries go to Parallel and, if it fails, DuckDuckGo. Either service may change what it offers."
+  const providerHelp = search?.provider === "off"
+    ? t("searchSettings.offHelp")
+    : search?.provider === "auto"
+      ? "No API key required. Queries go to Parallel and, if it fails, DuckDuckGo. Either service may change what it offers."
       : search?.provider === "flux"
         ? t(search.fluxConfigured ? "searchSettings.fluxHelp" : "searchSettings.fluxNoKey")
-      : search?.provider === "engine"
-        ? "Use the engine's own search first. If unavailable, failed or limited, the bot can use Murage's backup: Parallel, then DuckDuckGo. Backup queries are sent to those services; your own search keys are never used automatically."
-        : t("searchSettings.externalHelp")}</p>
-    {typeof search?.readEnabled === "boolean" && <div className="mt-3 flex min-h-11 items-center justify-between gap-3 text-[13px] text-ink">
-      <span id="web-page-reading">{t("searchSettings.readPages")}</span>
-      <Switch aria-labelledby="web-page-reading" aria-describedby={search.provider === "off" ? "web-search-provider-help" : undefined}
+        : search?.provider === "engine"
+          ? "Use the engine's own search first. If unavailable, failed or limited, the bot can use Murage's backup: Parallel, then DuckDuckGo. Backup queries are sent to those services; your own search keys are never used automatically."
+          : t("searchSettings.externalHelp");
+  return <><section aria-label={t("searchSettings.title")} className="divide-y divide-hairline/40">
+    <SetRow title={sw("settings.lookc.tools.searchWith")} text={<span id="web-search-provider-help">{search ? providerHelp : t("searchSettings.unavailable")}</span>}
+      actions={<Select id="web-search-provider" data-setting-control="search-settings-heading" label={t("searchSettings.provider")} value={search?.provider ?? "engine"} disabled={!search || Boolean(busy)}
+        aria-describedby="web-search-provider-help" onChange={event => void choose({ provider: event.target.value as SearchProvider })}
+        className="max-w-[min(100%,19rem)]">
+        <option value="engine">Engine search first, then Parallel and DuckDuckGo if needed</option>
+        <option value="auto">No key needed: Parallel, then DuckDuckGo</option>
+        <option value="flux">{t("searchSettings.fluxOption")}</option>
+        <option value="tavily">Tavily</option>
+        <option value="exa">Exa</option>
+        <option value="firecrawl">Firecrawl</option>
+        <option value="off">{t("searchSettings.offOption")}</option>
+      </Select>}>
+      {busy === "provider" && <p role="status" className="text-[12px] text-ink-secondary">{t("searchSettings.savingProvider")}</p>}
+      {where === "provider" && notice && <p role="status" className="text-[12px] text-success">{notice}</p>}
+      {where === "provider" && error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
+    </SetRow>
+    {typeof search?.readEnabled === "boolean" && <SetRow title={t("searchSettings.readPages")} actions={
+      <Switch aria-label={t("searchSettings.readPages")} aria-describedby={search.provider === "off" ? "web-search-provider-help" : undefined}
         checked={search.readEnabled} disabled={search.provider === "off" || Boolean(busy)}
-        onClick={() => void choose({ readEnabled: !search.readEnabled })} className={focus} />
-    </div>}
-    {busy === "provider" && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("searchSettings.savingProvider")}</p>}
-    {where === "provider" && notice && <p role="status" className="mt-3 text-[12px] text-success">{notice}</p>}
-    {where === "provider" && error && <p role="alert" className="mt-3 text-[12px] text-danger">{error}</p>}
+        onClick={() => void choose({ readEnabled: !search.readEnabled })} className={`settings-switch ${focus}`} />
+    } />}
   </section>
   <InAdvanced part="webSearch.provider-keys"><section data-setting-control="search-keys-heading" tabIndex={-1} aria-label={t("settings.l4.searchKeys.title")} className="rounded-xl bg-card p-4 outline-none">
     <h3 className="text-[15px] font-medium text-ink">{t("settings.l4.searchKeys.title")}</h3>
@@ -110,11 +110,11 @@ export function SearchSettings() {
             <span className={"text-[11px] " + (configured ? "text-success" : "text-ink-secondary")}>{t(configured ? "searchSettings.keySaved" : "searchSettings.noKey")}</span>
           </div>
           <div className="mt-1.5 flex flex-wrap gap-2">
-            <input id={provider + "-search-key"} type="password" value={values[provider]} autoComplete="off" spellCheck={false}
+            <Field id={provider + "-search-key"} label={t("searchSettings.apiKey", { provider: name })} type="password" value={values[provider]} autoComplete="off" spellCheck={false}
               placeholder={t(configured ? "searchSettings.pasteReplacement" : "searchSettings.pasteKey")} disabled={!search || Boolean(busy)}
               onChange={event => { setValues(current => ({ ...current, [provider]: event.target.value })); setError(""); setNotice(""); }}
               onKeyDown={event => { if (enterSaves(event)) { event.preventDefault(); void saveKey(provider); } }}
-              className={"min-h-11 min-w-0 flex-1 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink placeholder:text-ink-secondary disabled:opacity-50 " + focus} />
+              className="min-w-0 flex-1" />
             <button type="button" onClick={() => void saveKey(provider)} disabled={!search || Boolean(busy) || !values[provider].trim()}
               aria-label={t("searchSettings.saveKey", { provider: name })} className={"min-h-11 rounded-lg bg-control px-3 text-[12px] font-medium text-ink disabled:opacity-50 " + focus}>
               {t(busy === provider + "-save" ? "searchSettings.saving" : "searchSettings.save")}

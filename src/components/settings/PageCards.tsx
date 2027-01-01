@@ -1,48 +1,15 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//
-// How a page lists its cards (SETTINGS-SHELL-CONTRACT-1019.md): data in, the shell's Simple/Advanced rule applied once,
-// one "Set in Advanced" line when Simple left cards out. A page never filters for Simple itself.
-import { sw } from "@/lib/settings-words";
-import { setSettingsMode, type SettingsMode } from "@/lib/settings-mode";
+import { useContext, useEffect, useId, useState } from "react";
+import { cardLabel } from "@/lib/settings-card-registry";
+import type { SettingsMode } from "@/lib/settings-mode";
 import { visibleCards, type SettingsPageCard } from "@/lib/settings-page-contract";
+import type { VisibilityState } from "@/lib/settings-simple-cards";
+import { sw } from "@/lib/settings-words";
 import { Anchor } from "../SettingsAnchor";
+import { RevealedSetting } from "./AdvancedModeCard";
 
-/** The line that was pressed is gone once Advanced is on, so the key focus goes to what it opened: the next frame, then a
- *  few more tries while the page lays out. Never leaves focus on the body. */
-function focusSoon(find: () => HTMLElement | null | undefined): void {
-  let tries = 0;
-  const go = () => {
-    const element = find();
-    if (element && element.isConnected && (element.offsetParent !== null || element.getClientRects().length > 0)) { element.focus(); return; }
-    if (++tries < 10) setTimeout(go, 50);
-  };
-  setTimeout(go, 0);
-}
-
-/** Where focus goes after the sidebar's line: the footer that replaces it, or the page when the footer is not shown (a phone). */
-const sidebarTarget = () => document.querySelector<HTMLElement>("[data-settings-mode-footer]") ?? document.querySelector<HTMLElement>("[data-settings-page-body] [tabindex='-1']");
-
-/** The one line that takes a person from Simple to the rest: it flips Advanced mode on and stays on the page, with the
- *  keyboard focus on `focusTarget` (the first card it revealed on a page; the mode footer for the sidebar's line). */
-export function SetInAdvancedLine({ count, focusTarget = sidebarTarget }: { count: number; focusTarget?: () => HTMLElement | null | undefined }) {
-  return (
-    <p data-set-in-advanced={count} className="flex flex-wrap items-center gap-x-2 text-[12.5px] text-ink-secondary">
-      <span>{sw("settings.mode.moreHidden")}</span>
-      <button
-        type="button"
-        onClick={() => { setSettingsMode("advanced"); focusSoon(focusTarget); }}
-        className="min-h-8 rounded-md px-1.5 font-medium text-ink underline underline-offset-2 hover:bg-control/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:min-h-11"
-      >
-        {sw("settings.mode.setInAdvanced")}
-      </button>
-    </p>
-  );
-}
-
-export function PageCards({ cards, mode }: { cards: readonly SettingsPageCard[]; mode: SettingsMode }) {
-  const { shown, hidden } = visibleCards(cards, mode);
-  const firstHidden = cards.find((card) => !card.simple);
+function rows(shown: readonly SettingsPageCard[]) {
   const groups: SettingsPageCard[][] = [];
   for (const card of shown) {
     const previous = groups[groups.length - 1];
@@ -59,9 +26,33 @@ export function PageCards({ cards, mode }: { cards: readonly SettingsPageCard[];
           <div key={first.id} data-settings-card-group={first.group} className="divide-y divide-hairline rounded-xl bg-card [&>div]:p-4 [&>div>.bg-card]:rounded-none [&>div>.bg-card]:bg-transparent [&>div>.bg-card]:p-0">
             {content}
           </div>
-        ) : content;
+        ) : content[0];
       })}
-      {hidden > 0 && <SetInAdvancedLine count={hidden} focusTarget={() => (firstHidden ? document.getElementById(firstHidden.anchor) : null)} />}
     </>
   );
+}
+
+export function PageCards({ cards, mode, connections }: { cards: readonly SettingsPageCard[]; mode: SettingsMode; connections?: VisibilityState["connections"] }) {
+  const { id, state } = useContext(RevealedSetting);
+  // Keep the open group stable while a save changes a row's default status, or React remounts the focused control.
+  const [expanded, setExpanded] = useState<Set<string>>();
+  const open = !!expanded;
+  const region = useId();
+  useEffect(() => { setExpanded(undefined); }, [mode, cards[0]?.id, id]);
+  const shown = expanded ? cards.filter(card => !expanded.has(card.id)) : visibleCards(cards, mode, id, state && {
+    config: state.config, bots: state.bots, instances: state.instances, connections,
+  }).shown;
+  const more = cards.filter(card => !shown.includes(card));
+  const hidden = more.length;
+  return <>
+    {rows(shown)}
+    {hidden > 0 && <>
+      <button type="button" data-settings-more aria-expanded={open} aria-controls={region} onClick={() => setExpanded(open ? undefined : new Set(more.map(card => card.id)))}
+        className="min-h-11 shrink-0 self-start rounded-lg px-2 py-1.5 text-left text-[13px] font-medium text-ink hover:bg-control focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+        {open ? sw("settings.view.fewer") : sw(hidden === 1 ? "settings.view.one" : "settings.view.more", { count: hidden })}
+        {!open && <span className="mt-0.5 block text-xs font-normal text-ink-secondary">{more.slice(0, 2).map(cardLabel).join(", ")}</span>}
+      </button>
+      <div id={region} hidden={!open} className="space-y-4">{open && rows(more)}</div>
+    </>}
+  </>;
 }

@@ -40,21 +40,12 @@ const own = async (method: string, path: string, body?: unknown) => {
 const refused = (answer: Answer) => [403, 404].includes(answer.status) && /^no such route$|^Approving or answering happens in the Murage app/.test(String(answer.body?.error));
 
 beforeAll(async () => {
-  // the fixture engine asks for a permission instead of answering
-  const source = [
-    "const fs=await import('node:fs');const path=await import('node:path');const {registerHooks}=await import('node:module');",
-    "registerHooks({load(url,ctx,next){if(!url.endsWith('/fake-late-terminal-driver.ts'))return next(url,ctx);let source=fs.readFileSync(new URL(url),'utf8');",
-    "const old='emit({ type: \"item.completed\", itemType: \"assistant_text\", origin: \"engine\", text: \"Hello from late\", threadId: turn.threadId, turnId });';if(!source.includes(old))throw Error('fixture anchor changed');",
-    "source=source.split(old).join('emit({ type: \"request.opened\", requestType: \"permission\", tool: \"Read\", summary: \"Read fixture notes\", requestId: turnId + \"-approval\", threadId: turn.threadId, turnId }); return;');return{format:'module-typescript',shortCircuit:true,source};}});",
-    "const {BUILT_IN_DRIVERS}=await import(" + JSON.stringify(new URL("./drivers/builtIn.ts", import.meta.url).href) + ");",
-    "const {makeLateTerminalDriver}=await import(" + JSON.stringify(new URL("./testing/fake-late-terminal-driver.ts", import.meta.url).href) + ");BUILT_IN_DRIVERS.push(makeLateTerminalDriver());",
-    "const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));cfg.instances.alert={driver:'fakeLateTerminal'};fs.writeFileSync(file,JSON.stringify(cfg));",
-  ].join("\n");
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: source });
+  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_PERM_INPUT: JSON.stringify({ command: "echo hi" }) } });
   const prove = async () => { const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string }; desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret }; };
   await prove();
-  bot = (await own("POST", "/api/bots", { name: "Lead", modelSelection: { instanceId: "alert", model: "late-1" } })).bot;
-  await own("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, autoReview: "off", computer: "off" });
+  const model = (await own("GET", "/api/instances")).instances.find((row: any) => row.instanceId === "verification").models.options[0].id;
+  bot = (await own("POST", "/api/bots", { name: "Lead", modelSelection: { instanceId: "verification", model } })).bot;
+  await own("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false, autoReview: "off", computer: "off", browser: false, composio: false });
   room = (await own("POST", "/api/groups", { name: "Launch", memberIds: [bot.id], channelProject: { goal: "Ship" } })).group;
   // a routine, a run as 1.0.26 stored it, and a routine this build cannot read
   const day = 86_400_000, at = Date.now() - day, about = { botId: bot.id, target: "bot", runOn: "ember" };
@@ -122,21 +113,31 @@ describe("a phone or browser paired with the demo code is never the owner", () =
   }, 60_000);
 
   it("allowing a permission card: the owner's desktop, own phone and own browser may, a demo pairing may only decline", async () => {
-    const open = async () => {
-      await own("POST", `/api/bots/${bot.id}/messages`, { text: "Read the notes", threadId: bot.threadId });
+    const open = async (sender: Who = "desktop") => {
+      expect((await ask(sender, "POST", `/api/bots/${bot.id}/messages`, { text: "__fixture_permission_tool__", threadId: bot.threadId })).status).toBe(202);
       let card: any;
       await expect.poll(async () => { card = (await own("GET", `/api/threads/${bot.threadId}/messages`)).messages.findLast((row: any) => row.card?.requestHandle && !row.card.answered && !row.card.dismissed); return Boolean(card); }, { timeout: 20_000 }).toBe(true);
+      expect(card.card.lowRisk, card.card.summary).toBe(true);
       return card.card.requestHandle as string;
     };
     const answer = (who: Who, requestHandle: string, action: string) => ask(who, "POST", `/api/threads/${bot.threadId}/respond`, { requestHandle, action });
-    const asked = await open();
+    const hidden = await open();
+    for (const who of ["demo phone", "demo browser"] as const) {
+      for (const action of ["allow", "deny"]) {
+        expect(await answer(who, hidden, action)).toMatchObject({ status: 409, body: { error: "request_unavailable" } });
+      }
+    }
+    expect(await answer("desktop", hidden, "deny")).toMatchObject({ status: 200, body: { ok: true, outcome: "rejected" } });
+    await own("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    // The demo can decline a request on its own turn, but still cannot approve it.
+    const asked = await open("demo phone");
     expect([refused(await answer("demo phone", asked, "allow")), refused(await answer("demo browser", asked, "allow"))]).toEqual([true, true]);
     // it waits as before
     expect((await own("GET", `/api/threads/${bot.threadId}/messages`)).messages.find((row: any) => row.card?.requestHandle === asked).card.answered).toBeUndefined();
-    expect(refused(await answer("demo phone", asked, "deny"))).toBe(false);
+    expect(await answer("demo phone", asked, "deny")).toMatchObject({ status: 200, body: { ok: true, outcome: "rejected" } });
     for (const who of ["desktop", "own phone", "own browser"] as const) {
       await ask("desktop", "POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
-      expect({ who, refused: refused(await answer(who, await open(), "allow")) }).toEqual({ who, refused: false });
+      expect(await answer(who, await open(), "allow"), who).toMatchObject({ status: 200, body: { ok: true, outcome: "allowed-once" } });
     }
     await ask("desktop", "POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
   }, 120_000);

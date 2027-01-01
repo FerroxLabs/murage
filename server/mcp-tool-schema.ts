@@ -171,6 +171,32 @@ function isObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Missing required fields and nulls where the tool needs a value, including optional text that would overwrite a file. */
+export function missingFields(schema: unknown, value: unknown, path = "", required = false): string[] {
+  if (!isObject(schema)) return [];
+  if (value === null) {
+    if (schema.nullable === true || schema.default === null) return [];
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    return types.length && types.every(type => type === "string" || required && typeof type === "string" && type !== "null") ? [path] : [];
+  }
+  if (Array.isArray(value)) return value.flatMap((entry, index) => missingFields(schema.items, entry, `${path}[${index}]`));
+  if (!isObject(value)) return [];
+  const properties = isObject(schema.properties) ? schema.properties : {};
+  const at = (field: string) => path ? `${path}.${field}` : field;
+  const fields = new Set(Array.isArray(schema.required) ? schema.required.filter((field): field is string => typeof field === "string") : []);
+  return [
+    ...[...fields].filter((field) => !Object.hasOwn(value, field)).map(at),
+    ...Object.keys(properties).filter((field) => Object.hasOwn(value, field)).flatMap((field) => missingFields(properties[field], value[field], at(field), fields.has(field))),
+  ];
+}
+
+/** MCP allows omission for a tool needing no arguments. An explicit null is never an argument object. */
+export function toolArgumentProblem(args: unknown = {}, schema?: unknown): string | undefined {
+  if (!isObject(args)) return "Send the arguments as one JSON object.";
+  const missing = missingFields(schema, args);
+  if (missing.length) return `Send the missing tool arguments: ${missing.join(", ")}.`;
+}
+
 function branches(value: unknown): JsonObject[] {
   return Array.isArray(value) ? value.filter(isObject) : [];
 }

@@ -46,6 +46,7 @@ const QUESTIONS = [
 // so a click or a keystroke is checked against the answer that would actually
 // reach the engine — not against the DOM alone.
 const FIXTURE = `
+  import { JumpToQuestion } from '/src/components/QuestionNav.tsx';
   import React from 'react';
   import { createRoot } from 'react-dom/client';
   import { QuestionCardView } from '/src/components/QuestionCard.tsx';
@@ -64,8 +65,17 @@ const FIXTURE = `
   };
   window.sent = [];
   const h = React.createElement;
+  // ?next: a room's transcript with a long question, and the next one further down
+  function Room() {
+    const pane = React.useRef(null);
+    return h('div', { className: 'relative h-full' },
+      h('div', { ref: pane, 'data-testid': 'pane', style: { height: '100%', overflowY: 'auto' } }, h('div', { style: { paddingBottom: 76 } },
+        h('div', { 'data-mid': 'one' }, h(QuestionCardView, { card, botName: 'Sable', onSubmit() {}, onSkip() {}, onSendAsMessage() {} })),
+        h('div', { style: { height: 1600 } }), h('div', { 'data-mid': 'two', style: { height: 200 } }))),
+      h(JumpToQuestion, { messageId: 'two', next: true, messages: [{ id: 'one' }, { id: 'two' }], scrollRef: pane, bottom: 64, onJump: () => window.sent.push({ kind: 'jump' }) }));
+  }
   createRoot(document.getElementById('stage')).render(
-    h(QuestionCardView, {
+    params.has('next') ? h(Room) : h(QuestionCardView, {
       card, botName: 'Sable', busy: params.has('busy'),
       // the connected card passes the moment its own answer was confirmed
       settledAt: params.get('state') === 'answered' ? Date.now() : null,
@@ -109,7 +119,7 @@ test.beforeAll(async () => {
             res.end(
               '<meta name="viewport" content="width=device-width,initial-scale=1">' +
                 '<body style="margin:0;background:var(--color-app);color:var(--color-ink)">' +
-                '<main id="stage" style="height:100dvh;overflow-y:auto;padding:16px"></main>' +
+                '<main id="stage" data-testid="chat-scroll" style="height:100dvh;overflow-y:auto;padding:16px"></main>' +
                 '<script type="module" src="/__question.js"></script>',
             );
           });
@@ -262,14 +272,17 @@ test("skipping asks first, and Esc backs out of the asking", async ({ page }) =>
 
 test("an expired question still gets its answer to the bot, as a message", async ({ page }) => {
   await open(page, "?state=expired");
+  await page.getByRole("button", { name: /Question from Sable, timed out/ }).click();
+  await page.locator("summary").click();
   await expect(page.getByText("Expired")).toBeVisible();
   await expect(page.getByText("Sable stopped waiting for an answer")).toBeVisible();
   // nothing is waiting on it any more, so there is nothing to skip
   await expect(page.getByRole("button", { name: "Skip question" })).toHaveCount(0);
 
-  await page.getByRole("radio", { name: /Detailed/ }).click();
-  await page.getByRole("checkbox", { name: /Findings/ }).click();
-  await page.getByRole("button", { name: "Send as a message" }).click();
+  const editor = page.locator("details");
+  await editor.getByRole("radio", { name: /Detailed/ }).click();
+  await editor.getByRole("checkbox", { name: /Findings/ }).click();
+  await editor.getByRole("button", { name: "Send as a message" }).click();
   expect(await sent(page)).toEqual([
     {
       kind: "message",
@@ -284,7 +297,10 @@ test("an expired question still gets its answer to the bot, as a message", async
 
 test("an answered question is a read-only record of what was chosen", async ({ page }) => {
   await open(page, "?state=answered");
-  await expect(page.getByText("Answered")).toBeVisible();
+  const line = page.getByRole("button", { name: /Question from Sable, answered/ });
+  await expect(line.getByText("Answered")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("Answered");
+  await line.click();
   await expect(page.getByRole("radio", { name: /Detailed/ })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("checkbox", { name: /Outro/ })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("radio", { name: /Summary/ })).toBeDisabled();
@@ -330,10 +346,15 @@ test("looks like it belongs in the transcript, in every state, width and skin", 
         await open(page, query);
         const card = page.getByRole("region", { name: "Question from Sable" });
         await expect(card).toBeVisible();
+        if (state === "expired") {
+          await page.getByRole("button", { name: /Question from Sable, timed out/ }).click();
+          await page.locator("summary").click();
+        }
         if (state === "picked" || state === "expired") {
-          await page.getByRole("radio", { name: /Detailed/ }).click();
-          await page.getByRole("checkbox", { name: /Intro/ }).click();
-          await page.getByRole("checkbox", { name: /Outro/ }).click();
+          const editor = state === "expired" ? page.locator("details") : page;
+          await editor.getByRole("radio", { name: /Detailed/ }).click();
+          await editor.getByRole("checkbox", { name: /Intro/ }).click();
+          await editor.getByRole("checkbox", { name: /Outro/ }).click();
         }
         if (state === "other") {
           await page.getByLabel("Your own answer to: Which format should the report use?").fill("Whatever is shortest");
@@ -438,3 +459,82 @@ test("Other remains inert on settled or busy cards", async ({ page }) => {
     expect(await sent(page)).toEqual([]);
   }
 });
+
+test("the settled question folds in place and opens read only from the keyboard", async ({ page }) => {
+  await open(page, "?state=answered");
+  const section = page.getByRole("region", { name: "Question from Sable" });
+  await expect(section).toBeVisible();
+  expect((await section.boundingBox())!.height).toBe(44);
+  const line = section.getByRole("button", { name: /Question from Sable, answered\. Detailed/ });
+  await expect(line).toHaveAttribute("aria-expanded", "false");
+  await line.focus();
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  await expect(section.getByRole("radio", { name: /Detailed, your answer/i })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(line).toHaveAttribute("aria-expanded", "false");
+  await expect(line).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Tab");
+  expect(await section.evaluate(node => node.contains(document.activeElement))).toBe(false);
+  expect(await sent(page)).toEqual([]);
+});
+
+test("folding holds the bottom of the card in a scrolled transcript", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await open(page, "?state=answered");
+  const line = page.getByRole("button", { name: /Question from Sable, answered/ });
+  await line.click();
+  const card = page.getByRole("region", { name: "Question from Sable" });
+  const bottom = () => card.evaluate(node => node.getBoundingClientRect().bottom);
+  await card.evaluate(async node => {
+    await Promise.all(node.getAnimations().map(anim => anim.finished));
+    const stage = node.parentElement!;
+    stage.style.overflowAnchor = "none";
+    node.before(Object.assign(document.createElement("div"), { style: "height:1200px" }));
+    node.after(Object.assign(document.createElement("div"), { style: "height:1200px" }));
+    stage.scrollTop = 1100;
+  });
+  const before = await bottom();
+  await line.click();
+  await expect(line).toHaveAttribute("aria-expanded", "false");
+  await card.evaluate(async node => { await Promise.all(node.getAnimations().map(anim => anim.finished)); });
+  await expect.poll(async () => Math.abs(await bottom() - before)).toBeLessThan(2);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await line.click();
+  expect(await card.evaluate(node => node.getAnimations().length)).toBe(0);
+  expect(Math.abs(await bottom() - before)).toBeLessThan(2);
+});
+
+for (const state of ["open", "expired"]) {
+  test(`phone: the next-question button never lies on a choice or the answer field of a long ${state} question`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, `?next&state=${state}`);
+    if (state === "expired") { await page.locator(".question-line").click(); await page.locator(".question-details summary").click(); }
+    const pane = page.getByTestId("pane");
+    const button = page.getByTestId("jump-to-question");
+    await expect(button).toBeAttached();
+    const end = await pane.evaluate((node) => node.querySelector("[data-mid=one]")!.getBoundingClientRect().height);
+    expect(end, "setup: the card reaches past the button").toBeGreaterThan(844);
+    for (let top = 0; top < end; top += 20) {
+      const under = await pane.evaluate(async (node, to) => {
+        node.scrollTop = to;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 20))));
+        const own = document.querySelector<HTMLElement>("[data-testid=jump-to-question]")!;
+        if (getComputedStyle(own).visibility === "hidden") return [];
+        const box = own.getBoundingClientRect();
+        return [...node.querySelectorAll("[role=radio], [role=checkbox], input, button")].filter((one) => {
+          const other = one.getBoundingClientRect();
+          return other.height > 0 && other.top < box.bottom && other.bottom > box.top;
+        }).map((one) => one.textContent || one.tagName);
+      }, top);
+      expect(under, `scrolled to ${top}`).toEqual([]);
+    }
+    // past the card it is there and works
+    await pane.evaluate((node, to) => { node.scrollTop = to; }, end);
+    await expect(button).toBeVisible();
+    await button.click();
+    expect(await sent(page)).toEqual([{ kind: "jump" }]);
+  });
+}

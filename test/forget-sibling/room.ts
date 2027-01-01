@@ -9,6 +9,7 @@
 // Synthetic fixture text only; loopback server, no network or credentials.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { expect } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../../scripts/control-murage.ts';
@@ -102,8 +103,8 @@ export async function launchForgetSiblingRoom(environment: Record<string, string
       if (!source.includes(${JSON.stringify(ANCHOR)})) throw Error('fake engine fixture anchor changed');
       return {format:'module-typescript',shortCircuit:true,source:source.replaceAll(${JSON.stringify(ANCHOR)},${JSON.stringify(REPLACEMENT)})};
     }});
-    const {BUILT_IN_DRIVERS} = await import(${JSON.stringify(new URL('../../server/drivers/builtIn.ts', import.meta.url).href)});
-    const {makeLateTerminalDriver} = await import(${JSON.stringify(new URL('../../server/testing/fake-late-terminal-driver.ts', import.meta.url).href)});
+    const {BUILT_IN_DRIVERS} = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), 'server/drivers/builtIn.ts')).href)});
+    const {makeLateTerminalDriver} = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), 'server/testing/fake-late-terminal-driver.ts')).href)});
     BUILT_IN_DRIVERS.push(makeLateTerminalDriver());
     const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
     const cfg = JSON.parse(fs.readFileSync(file,'utf8'));

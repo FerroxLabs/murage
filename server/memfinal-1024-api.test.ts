@@ -15,7 +15,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
 
@@ -164,8 +164,18 @@ it.skipIf(process.platform !== 'linux')('W-SIB-INFLIGHT the same while another r
   // setup, the one fact this test puts in the store itself: the pending window of ANOTHER revoke, over a scope nothing here is in. It stands
   // for the unfinished revokes of a large store (the owner's real one holds thousands), which no route of a small fixture can keep open:
   // the fixture's own Forget finishes its walk at once. This Forget and the search below go through the shipped routes.
+  // Its job row stands with it, still collecting what it removes ('seeding'): Murage clears a pending window no job owns (clearOrphanPending).
   const other = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'));
-  try { other.exec('PRAGMA busy_timeout=10000'); other.prepare('INSERT INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES(?,?,?)').run('memfinal-another-revoke-scope', 1, 987654321); } finally { other.close(); }
+  try {
+    other.exec('PRAGMA busy_timeout=10000; BEGIN IMMEDIATE');
+    other.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,1,1,'flow','','seeding')").run(987654321, JSON.stringify({ kind: 'bulk', cause: 'memfinal-another-revoke' }));
+    other.prepare('INSERT INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES(?,?,?)').run('memfinal-another-revoke-scope', 1, 987654321);
+    other.exec('COMMIT');
+  } finally { other.close(); }
+  onTestFinished(() => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'));
+    try { db.exec('PRAGMA busy_timeout=10000; BEGIN IMMEDIATE; DELETE FROM memory_deny_pending_scope WHERE revoke_id=987654321; DELETE FROM memory_revoke_jobs WHERE revoke_id=987654321; COMMIT'); } finally { db.close(); }
+  });
   expect((await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: goneId })).status, 'setup: the Forget was accepted').toBe(200);
   plan({ query: 'Which gate marker did I give you for the garden gate?', limit: 10 });
   const found = await say('What do you remember about me?', await thread());

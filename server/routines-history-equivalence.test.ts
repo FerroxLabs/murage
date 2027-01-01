@@ -307,11 +307,8 @@ it("H1 first request and first routine turn after restart have history-independe
   for (const size of [10, 10000]) {
     const root = mkdtempSync(join(tmpdir(), "routine-history-first-turn-"));
     const f = directRoutineHistoryFixture(root, size), options = historyInside(f.manager).options;
-    const changed = [...historyInside(f.manager).runStore];
-    for (let n = 0; n < changed.length; n++) {
-      changed[n].threadId = `chat-b0-${n % 10}`; changed[n].botId = "history-bot-0";
-      changed[n].target = "bot"; changed[n].groupId = undefined;
-    }
+    // placed in one pass: 10,000 rows rewritten one by one would update every index four times per row before the work under test
+    historyInside(f.manager).replaceStore([...historyInside(f.manager).runStore].map((run, n) => ({ ...run, threadId: `chat-b0-${n % 10}`, botId: "history-bot-0", target: "bot", groupId: undefined })));
     historyInside(f.manager).saveFull(); f.manager.stop();
     const manager = new RoutineManager(options), inside = historyInside(manager);
     try {

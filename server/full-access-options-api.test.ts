@@ -239,6 +239,7 @@ describe("Full access default and its options", () => {
         },
         stdio: ["ignore", "pipe", "pipe", "ipc"],
       });
+      child.stdout!.resume(); // unread, a full pipe stops the server on Windows
       child.stderr!.on("data", (c) => (stderr += c));
       return child;
     }, { from: 18_799, span: 200, waitMs: 30_000 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;

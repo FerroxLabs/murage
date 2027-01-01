@@ -15,7 +15,7 @@ import { BotFollowModelRow, LimitBackupRow } from "./BotModelRows";
 import { ModelPart } from "./bot-pages/BotModelPage";
 
 const NOW = Date.UTC(2026, 11, 25, 12);
-const fixture = vi.hoisted(() => ({ state: {} as typeof initialState, dispatch: vi.fn(), calls: [] as string[], connections: [] as unknown[] | null, usage: [] as unknown[], refreshed: undefined as (() => void) | undefined, desktop: true }));
+const fixture = vi.hoisted(() => ({ state: {} as typeof initialState, dispatch: vi.fn(), calls: [] as string[], connections: [] as unknown[] | null, usage: [] as unknown[], refreshed: undefined as (() => void) | undefined, desktop: true, credit: undefined as (() => unknown) | undefined }));
 vi.mock("@/state/store", async original => ({
   ...await original<typeof import("../state/store")>(),
   useStoreIfAny: () => ({ state: fixture.state }),
@@ -23,6 +23,7 @@ vi.mock("@/state/store", async original => ({
   api: async (path: string, init?: { method?: string }) => {
     fixture.calls.push(`${init?.method ?? "GET"} ${path}`);
     if (path === "/api/plan-usage") return { accounts: fixture.usage, serverNow: NOW };
+    if (path === "/api/flux-credit") { if (!fixture.credit) throw new Error("Fixture credit unavailable"); return fixture.credit(); }
     if (path.endsWith("/refresh")) { fixture.refreshed?.(); return {}; }
     if (!fixture.connections) throw new Error("Fixture list unavailable");
     return { connections: fixture.connections };
@@ -37,7 +38,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear(); Object.assign(fixture, { calls: [], connections: [], usage: [], refreshed: undefined, desktop: true }); delete (window as { muragebox?: unknown }).muragebox; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear(); Object.assign(fixture, { calls: [], connections: [], usage: [], refreshed: undefined, desktop: true, credit: undefined }); delete (window as { muragebox?: unknown }).muragebox; });
 
 type Selection = { instanceId: string; model: string; connectionId?: string };
 const engine = (instanceId: string, driverKind: string, displayName: string, options: object[], billing?: string) => ({ instanceId, driverKind, displayName, enabled: true, cli: "fixture", capabilities: { effortLevels: ["low", "high"] },
@@ -87,6 +88,10 @@ it.each([
   cleanup();
   mount(h(BotFollowModelRow, { bot: botOn({ instanceId: "pi", model }, { tasks: [{ id: "x", followsBotModel: false }] }) }));
   expect($("[data-follow-model-row] button")!.textContent).toBe(`Switch them too · ${payer}`);
+});
+it("keeps the known Ollama cloud disclosure when its model is unlisted", async () => {
+  await open(botOn({ instanceId: "pi", model: "ollama::kimi-k3:cloud" }), [fuigo, { ...pi, models: { default: "", options: [] } }]);
+  expect($("[data-chip-payer]")?.textContent).toBe(" · runs on ollama.com");
 });
 it("one Ollama is up to three accounts: what runs here, what runs on ollama.com, and what nobody can say", async () => {
   await open(botOn({ instanceId: "pi", model: "ollama::qwen3" }));
@@ -187,10 +192,11 @@ it("on a paired phone the effort in a bot's settings is off and says where to ch
   fixture.desktop = false;
   const bot = botOn({ instanceId: "claude", model: "claude-opus-5-5" });
   page(bot, [claude]);
-  mount(h(ModelPart, { ctx: { bot, section: "model", desktop: false, dispatch: fixture.dispatch, patch: fixture.dispatch, engine: claude } as never }));
-  const card = $("#bot-setting-effort")!, levels = [...card.querySelectorAll("button")];
-  expect(levels.length).toBeGreaterThan(2);
-  expect(levels.every((level) => level.disabled)).toBe(true);
+  mount(h(ModelPart, { ctx: { bot, section: "model", desktop: false, state: fixture.state, dispatch: fixture.dispatch, patch: fixture.dispatch, engine: claude } as never }));
+  const card = $("#bot-setting-effort")!, levels = card.querySelector("select")!;
+  expect(levels.options.length).toBeGreaterThan(2);
+  expect(levels.disabled).toBe(true);
+  expect(card.querySelector("button:not(:disabled)")).toBeNull();
   expect(card.textContent).toContain("Change this in the Murage app on your computer.");
 });
 it("a search keeps the engine named in the result", async () => {
@@ -205,6 +211,13 @@ it("used up is said once with its time, and the button says it too", async () =>
   const app = await open(botOn({ instanceId: "claude", model: "claude-opus-5-5" }));
   expect(app.container.querySelector('[aria-haspopup="dialog"]')!.textContent).toMatch(/Used up until \w+ \d\d:\d\d/);
   expect(($("[data-model-picker-content]")!.textContent!.match(/Used up until/g) ?? [])).toHaveLength(1);
+});
+it.each([["another bot's, under this bot's name", "other", 0], ["this bot's, under its old name", undefined, 1]] as const)("used up is said for the bot the report is about: %s", async (_why, id, times) => {
+  const bot = botOn({ instanceId: "claude", model: "claude-opus-5-5" });
+  fixture.usage = [{ id: "x", engine: "Claude", instanceId: "claude", bot: id ? bot.name : "Old name", botId: id ?? bot.id, status: "current", checkedAt: NOW, freshUntil: NOW + 60_000, refreshing: false, windows: [{ label: "Claude", usedPercent: 100, resetsAt: Date.now() + 4 * 86_400_000, windowSeconds: 604_800, limitReached: true }] }];
+  const app = await open(bot);
+  expect(app.container.querySelector('[aria-haspopup="dialog"]')!.textContent!.match(/Used up until/g) ?? []).toHaveLength(times);
+  expect($("[data-model-picker-content]")!.textContent!.match(/Used up until/g) ?? []).toHaveLength(times);
 });
 it("nothing to refresh by hand: opening reads the lists past their time again, and managing accounts is under Add another", async () => {
   const model = (id: string, label: string) => ({ id, label, connectionId: "key-1", preset: "anthropic", enabled: true, chatEligible: true, capabilities: { chat: true }, outputModalities: ["text"] });
@@ -287,7 +300,7 @@ it("the Model card for an Ollama pick does not ask for a Fuigo login", async () 
   const local = { ...engine("fuigo", "fuigoAgent", "Fuigo", [served("small")]), snapshot: { state: "available", authenticated: false } };
   const bot = botOn({ instanceId: "fuigo", model: "ollama::small" });
   page(bot, [local]);
-  mount(h(ModelPart, { ctx: { bot, section: "model", desktop: false, dispatch: fixture.dispatch, engine: local } as never }));
+  mount(h(ModelPart, { ctx: { bot, section: "model", desktop: false, state: fixture.state, dispatch: fixture.dispatch, engine: local } as never }));
   await settle();
   const card = $("#bot-setting-model")!;
   expect(card.textContent).toContain("small");
@@ -322,4 +335,45 @@ it("marks the Flux payer separately from the engine in the list and search", asy
   await type("flux fast");
   const result = all("[data-row-pays]").find(row => row.textContent?.includes("Claude · with Flux Router"));
   expect(result?.querySelector(mark)).toBeTruthy();
+});
+
+const CREDIT = (fingerprint = "fp") => ({ fingerprint, credit: { usd: 12.4, checkedAt: Date.now() - 130_000 } });
+const creditAsks = () => fixture.calls.filter((call) => call === "GET /api/flux-credit").length;
+const fluxHead = () => account("flux")?.querySelector(".mp-section > span")?.textContent;
+it("the Flux credit left and its age stand next to Flux Router, asked for on opening and then once a minute, never while the picker is closed", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    fixture.credit = () => CREDIT();
+    const bot = botOn({ instanceId: "fuigo", model: "flux-auto" }), config = { modelConnections: NAMED, spend: { keyFingerprint: "fp" } };
+    page(bot, [fuigo, claude], config);
+    const app = mount(h(ModelPicker, { bot, threadId: "t" })), chip = app.container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]');
+    await settle();
+    expect(creditAsks()).toBe(0);
+    await press(chip);
+    expect(fluxHead()).toBe("Flux credit · $12.40 · Reported 2 minutes ago");
+    expect(creditAsks()).toBe(1);
+    await act(async () => { vi.advanceTimersByTime(59_999); });
+    expect(creditAsks()).toBe(1);
+    // a read that fails takes the amount away: what is not known is not shown
+    fixture.credit = undefined;
+    await act(async () => { vi.advanceTimersByTime(1); });
+    await settle();
+    expect(creditAsks()).toBe(2);
+    expect(fluxHead()).toBe("Flux credit");
+    await press(chip);
+    await act(async () => { vi.advanceTimersByTime(600_000); });
+    expect(creditAsks()).toBe(2);
+  } finally { vi.useRealTimers(); }
+});
+it.each([
+  ["Flux is not connected", { spend: { keyFingerprint: null } }, () => CREDIT(), 0],
+  ["this is not the owner's computer", {}, () => CREDIT(), 0],
+  ["Flux did not say", { spend: { keyFingerprint: "fp" } }, () => ({ fingerprint: "fp", credit: null }), 1],
+  ["it was read with another key", { spend: { keyFingerprint: "fp" } }, () => CREDIT("old"), 1],
+])("no amount at all, never a zero, when %s", async (_why, config, credit, asks) => {
+  fixture.credit = credit;
+  await open(botOn({ instanceId: "fuigo", model: "flux-auto" }), [fuigo, claude], {}, { modelConnections: NAMED, ...config });
+  expect(fluxHead()).toBe("Flux credit");
+  expect(said()).not.toContain("$0");
+  expect(creditAsks()).toBe(asks);
 });

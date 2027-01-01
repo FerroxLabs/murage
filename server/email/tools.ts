@@ -36,7 +36,7 @@ export const EMAIL_LINES = {
   /** 1.0.11: 402 premium_locked is the plan, not a hold. */
   notInPlan: "The owner's plan doesn't include email. Tell the owner if this cannot wait.",
   /** 1.0.11: 403 email_not_enabled on a send: the owner has not turned email on. */
-  emailOff: "Email is off for this account. The owner can turn it on in Settings > Bot email.",
+  emailOff: "Email is off for this account. The owner can turn it on in Settings > Connected apps > Bot email.",
   closing: "This email address is closing, so sending is off. Tell the owner; do not try another way to reach this person.",
   dailyCap: "You have sent today's emails. You can send more after midnight UTC.",
   accountCap: "Your bots have sent today's emails together. You can send more after midnight UTC.",

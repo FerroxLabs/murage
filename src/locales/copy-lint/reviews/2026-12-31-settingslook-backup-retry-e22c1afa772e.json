@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settings-1029-copyrev-de",
+    "account": "claude-fable-5-2, independent read-only copy seat"
+  },
+  "author": "cl-1029-setlooke",
+  "date": "2026-12-31",
+  "base": "dfbfdec7d1e803c547da84dc2023d8546a8bf9c0",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:settings.r5e.about.backupWhy": {
+      "text": "The update needs a new checked backup. The last backup didn’t finish.",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "en:settings.r5e.about.retryBackup": {
+      "text": "Try the backup again",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "de:settings.r5e.about.backupWhy": {
+      "text": "Für das Update fehlt eine neue, geprüfte Sicherung. Die letzte Sicherung wurde nicht abgeschlossen.",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "de:settings.r5e.about.retryBackup": {
+      "text": "Sicherung erneut versuchen",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "es:settings.r5e.about.backupWhy": {
+      "text": "Para actualizar hace falta una nueva copia de seguridad comprobada. La última copia no se completó.",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "es:settings.r5e.about.retryBackup": {
+      "text": "Volver a intentar la copia de seguridad",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "fr:settings.r5e.about.backupWhy": {
+      "text": "La mise à jour nécessite une nouvelle sauvegarde vérifiée. La dernière sauvegarde n’a pas abouti.",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "fr:settings.r5e.about.retryBackup": {
+      "text": "Réessayer la sauvegarde",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "hi:settings.r5e.about.backupWhy": {
+      "text": "अपडेट के लिए एक नया, जाँचा हुआ बैकअप चाहिए। पिछला बैकअप पूरा नहीं हुआ।",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "hi:settings.r5e.about.retryBackup": {
+      "text": "फिर से बैकअप लेने की कोशिश करें",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "ja:settings.r5e.about.backupWhy": {
+      "text": "更新に必要な新しい検証済みバックアップがありません。前回のバックアップは完了しませんでした。",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "ja:settings.r5e.about.retryBackup": {
+      "text": "バックアップを再試行",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "pt-br:settings.r5e.about.backupWhy": {
+      "text": "A atualização precisa de um novo backup verificado. O último backup não foi concluído.",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "pt-br:settings.r5e.about.retryBackup": {
+      "text": "Tentar o backup novamente",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "zh:settings.r5e.about.backupWhy": {
+      "text": "更新需要一份新的已验证备份。上次备份未完成。",
+      "en": "The update needs a new checked backup. The last backup didn’t finish.",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    },
+    "zh:settings.r5e.about.retryBackup": {
+      "text": "重试备份",
+      "en": "Try the backup again",
+      "verdict": "pass",
+      "note": "r2021 independent verdict"
+    }
+  },
+  "files": {}
+}

@@ -5,6 +5,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 import { setLocale } from "@/lib/i18n";
+// Settings loads its own words before it opens this panel.
+import "@/lib/settings-copy";
 import { api } from "@/state/store";
 import { McpServersPanel } from "./McpServersPanel";
 

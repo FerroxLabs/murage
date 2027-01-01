@@ -463,3 +463,11 @@ it("offers a typed OpenCode id through the ordinary picker rows and keeps its se
   const fuigo = { ...engine, driverKind: "fuigo" };
   expect(withTypedOpenCodeModels(fuigo, selection, "venice/new")).toBe(fuigo);
 });
+
+it.each([undefined, "failed", "partial", "pass"] as const)("a local default stays selectable with test %s", localTools => {
+  const id = "llamacpp::qwen4";
+  const [row] = pickerModels({ instanceId: "fuigo", driverKind: "fuigoAgent", displayName: "Fuigo",
+    snapshot: { state: "available" }, models: { default: id, options: [{ id, label: "Small", localServer: "llama.cpp", custom: true, localTools }] } }, []);
+  expect(row?.selection.model).toBe(id);
+  expect(Boolean(row?.recommended)).toBe(localTools === "pass" || localTools === "partial");
+});

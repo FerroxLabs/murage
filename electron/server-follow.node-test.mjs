@@ -79,7 +79,7 @@ function packagedMain({ held }) {
     memoryUpgradeBlocked: null, serverStartSlow: false, serverStartLowDisk: false,
     pendingSwap: null, replacingMainWindow: false, lastWindowReplaceAt: 0,
     pendingRevealWindows: new Set(), maximizeOnShow: new Set(),
-    backgroundLifecycle: null,
+    backgroundLifecycle: null, startupSplash: null,
     openChat: null,
     FOLLOW_RETRIES: 10, FOLLOW_RETRY_MS: 1000,
     SERVER_PORT: 8799,

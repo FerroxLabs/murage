@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { startHeadlessEngine } from "./headless-browser-proxy.ts";
@@ -7,7 +8,7 @@ import { startHeadlessEngine } from "./headless-browser-proxy.ts";
 
 describe("real isolated engine subprocess", () => {
   it("uses exact environment, joins fragmented frames and confirms child close", async () => {
-    const script = `let buf='';process.stdin.on('data',c=>{buf+=c;let n;while((n=buf.indexOf('\\n'))>=0){let m=JSON.parse(buf.slice(0,n));buf=buf.slice(n+1);let s=JSON.stringify({id:m.id,result:{session:process.env.AGENT_BROWSER_SESSION,keys:Object.keys(process.env).sort()}});process.stdout.write(s.slice(0,8));process.stdout.write(s.slice(8)+'\\n');}});`;
+    const script = `let buf='';process.stdin.on('data',c=>{buf+=c;let n;while((n=buf.indexOf('\\n'))>=0){let m=JSON.parse(buf.slice(0,n));buf=buf.slice(n+1);let s=JSON.stringify({id:m.id,result:{session:process.env.AGENT_BROWSER_SESSION,keys:Object.keys(process.env).sort(),options:process.env.NODE_OPTIONS}});process.stdout.write(s.slice(0,8));process.stdout.write(s.slice(8)+'\\n');}});`;
     const forbiddenParent = {
       AGENT_BROWSER_CDP: "http://parent-browser.invalid",
       AGENT_BROWSER_PROFILE: "parent-private-profile",
@@ -24,16 +25,21 @@ describe("real isolated engine subprocess", () => {
       const runtimeKeys = new Set(process.platform === "win32"
         ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "PATH", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"]
         : process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : []);
-      const { stdout } = await promisify(execFile)(process.execPath, ["-e", "process.stdout.write(JSON.stringify({keys:Object.keys(process.env).sort(),uv:process.versions.uv}))"], {
+      const hide = Reflect.has(process, Symbol.for("murage.windowsHide.installed"))
+        ? `--require=${JSON.stringify(fileURLToPath(new URL("../../shared/win-hide-child-process.cjs", import.meta.url)))}` : undefined;
+      if (hide) runtimeKeys.add("NODE_OPTIONS");
+      const { stdout } = await promisify(execFile)(process.execPath, ["-e", "process.stdout.write(JSON.stringify({keys:Object.keys(process.env).sort(),options:process.env.NODE_OPTIONS,uv:process.versions.uv}))"], {
         env: {}, windowsHide: true, encoding: "utf8", timeout: 5000,
       });
-      const control = JSON.parse(stdout) as { keys: string[]; uv: string };
+      const control = JSON.parse(stdout) as { keys: string[]; options?: string; uv: string };
+      expect(control.options).toBe(hide);
       expect(control.uv).toBe(process.versions.uv);
       expect(control.keys.filter(key => !runtimeKeys.has(key))).toEqual([]);
       const client = startHeadlessEngine({ command: process.execPath, args: ["-e", script], env: { AGENT_BROWSER_SESSION: "isolated-fixture" } });
       try {
-        const result = await client.request("tools/list") as { session: string; keys: string[] };
+        const result = await client.request("tools/list") as { session: string; keys: string[]; options?: string };
         expect(result.session).toBe("isolated-fixture");
+        expect(result.options).toBe(hide);
         expect(result.keys).toEqual([...control.keys, "AGENT_BROWSER_SESSION"].sort());
         for (const key of Object.keys(forbiddenParent)) expect(result.keys).not.toContain(key);
       } finally { await client.close(); }
@@ -65,6 +71,30 @@ describe("real isolated engine subprocess", () => {
       await expect(client.request("tools/call", { name: "slow" }, { signal: AbortSignal.abort() })).rejects.toThrow();
     } finally { await client.close(); }
   });
+  it("only a matching positive stop receipt completes a silent host action", async () => {
+    const script = `
+      const send = (id, result) => process.stdout.write(JSON.stringify({jsonrpc:"2.0", id, result})+"\\n");
+      let action, cancelled;
+      require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+        const {id, method, params} = JSON.parse(line);
+        if (method === "tools/call") action = id;
+        if (method === "notifications/cancelled") cancelled = params.requestId;
+        if (method !== "stop" || cancelled !== action) return;
+        send(id + 1, {stopped:true});
+        process.stdout.write(JSON.stringify({jsonrpc:"2.0", id:action, error:{code:-32800,message:"cancelled"}})+"\\n");
+        setTimeout(() => send(id, {stopped:true, at:Date.now()}), 100);
+      });`;
+    const client = startHeadlessEngine({ command: process.execPath, args: ["-e", script], env: {} });
+    try {
+      const stop = new AbortController();
+      const action = client.request("tools/call", { name: "drag" }, { signal: stop.signal, timeoutMs: null });
+      stop.abort();
+      const outcome = await Promise.race([action.catch(() => "lost"), new Promise(resolve => setTimeout(() => resolve("silent"), 2000))]);
+      expect(outcome).toMatchObject({ stopped: true, at: expect.any(Number) });
+      expect(Date.now() - (outcome as { at: number }).at).toBeGreaterThanOrEqual(145);
+    } finally { await client.close(); }
+  });
+
   it("a request with no clock (a host computer action) outlives the 60 s watchdog, and a Stop still ends it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     // the peer never answers an action

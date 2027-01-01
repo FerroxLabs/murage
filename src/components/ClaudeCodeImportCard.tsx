@@ -86,6 +86,7 @@ export function ClaudeCodeImportCard() {
           <div className="min-w-0 text-[14px] font-medium text-ink">{sw("settings.claudeCode.switch")}</div>
           <Switch checked={enabled} disabled={busy} aria-label={sw("settings.claudeCode.switch")} data-setting-control="claude-code-import-heading" onClick={() => void toggle()} />
         </div>
+        <p className="text-[12px] text-ink-secondary">{sw("settings.skills.copyNote")}</p>
         {enabled ? (
           <>
             <label className="flex flex-wrap items-center justify-between gap-2 text-[14px] text-ink">

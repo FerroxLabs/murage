@@ -24,12 +24,15 @@ import { ALWAYS_ASK_NO_LIMITS, type AlwaysAskRule } from "./always-ask.ts";
 import type { AutoContext } from "./auto-approve.ts";
 import { nlh0 } from "./testing/marks-nlh0.ts";
 import { expectNoLimitsOwnerOutcome, isWipeRule } from "./testing/no-limits-1019.ts";
+import { oneDisk } from "./testing/one-disk.ts";
 
 // The test setup gives each file a home folder under the temp folder, which
 // makes the temp folder the folder that holds the home folders, and the
 // reader fixes the home folder when it loads. These rows mean an ordinary
 // machine, so the reader is loaded with a home outside the temp folder.
-const home = `${posixHomes}/tester`;
+const windows = process.platform === "win32";
+const home = windows ? "C:/Users/Default" : `${posixHomes}/tester`;
+const exportHome = windows ? "export HOME=C:/Temp/cache; rm -rf $HOME/" : "export HOME=/x; rm -rf $HOME/";
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 vi.resetModules();
@@ -37,9 +40,12 @@ const { alwaysAskCommand } = await import("./always-ask.ts");
 const { approvalHoldNote, autoVerdict } = await import("./auto-approve.ts");
 const { installWipeContextReader } = await import("./wipe/context.ts");
 const { MountInventory } = await import("./wipe/mounts.ts");
+const { systemPathPort } = await import("./wipe/roots.ts");
 // These rows model an ordinary /tmp, not the runner's bind-mounted Git config.
 const mountInventory = new MountInventory(() => []);
-afterAll(installWipeContextReader(() => ({ mountInventory })));
+// The reader also asks the disk itself whether a folder is a mount of its own; a runner may keep /tmp on a separate disk.
+const pathPort = oneDisk(systemPathPort);
+afterAll(installWipeContextReader(() => ({ mountInventory, pathPort })));
 const marksModule = await import("./shell/marks.ts");
 const wipeVocab = await import("./shell/wipe-vocab.ts").catch(() => undefined); // NLH0 has no wipe vocabulary
 /** The owner's clean No limits read (MARKS R1); a plain call on a tree that has none (NLH0). */
@@ -733,7 +739,7 @@ const ASTRA_R4: Array<[string, AlwaysAskRule | null]> = [
   ["D=/usr; true && D=/tmp; rm -rf \"$D\"", "unreadable"],
   ["D=/usr; true && D=/tmp && true; rm -rf \"$D\"", "unreadable"],
   ["D=/usr; true && D=/tmp || true; rm -rf \"$D\"", "unreadable"],
-  ["D=/; true || D=/tmp && D=/x; rm -rf \"$D\"", "unreadable"],
+  [windows ? 'D=C:/; true || D=C:/Temp && D=C:/Temp/cache; rm -rf "$D"' : "D=/; true || D=/tmp && D=/x; rm -rf \"$D\"", "unreadable"],
   ["true && cd /tmp; rm -rf *", "unreadable"],
   ["if true; then f(){ ls; }; else f(){ rm -rf ~; }; fi; f", "unreadable"],
   ["if true; then f(){ ls; }; fi; f", "unreadable"],
@@ -938,7 +944,7 @@ const ASTRA_R5: Array<[string, AlwaysAskRule | null]> = [
   // the home folder, once the text binds HOME, is a value like any other
   ["HOME=/tmp/x; rm -rf $HOME", null],
   ["HOME=/; rm -rf \"$HOME/bin\"", "delete-system-folder"],
-  ["export HOME=/x; rm -rf $HOME/", null],
+  [exportHome, null],
   ["read HOME; rm -rf \"$HOME\"", "unreadable"],
   ["f(){ HOME=/; }; rm -rf $HOME/bin", "unreadable"],
   // a program named by a value, when it turns out risky
@@ -1062,7 +1068,7 @@ const ASTRA_R5_VARIANTS: Array<[string, AlwaysAskRule | null]> = (() => {
   const trapped = new Set([5, 6]);
   // every risky command, with every kind of value in an operand
   const risky = ["rm -f", "rm -rf", "mv x", "mv", "cp x", "cp -r", "ln -sf x", "chmod 755", "chmod -R u+w", "chown -R me", "chgrp staff", "truncate -s 0", "shred -u", "rsync -a x", "sed -i s/a/b/", "unlink", "install -m 755 x"];
-  const operands = ["$V", "\"$V\"", "${V}", "\"${V}/x\"", "x/$V", "$V*", "./$V/*", "$(pwd)/x", "`pwd`", "x$((n+1))", "${V:-/tmp/x}", "\"$1\"", "\"$@\"", "~/$V/x"];
+  const operands = ["$V", "\"$V\"", "${V}", windows ? '"${V}/cache"' : "\"${V}/x\"", "x/$V", "$V*", "./$V/*", "$(pwd)/x", "`pwd`", "x$((n+1))", "${V:-/tmp/x}", "\"$1\"", "\"$@\"", "~/$V/x"];
   for (const command of risky) for (const operand of operands) out.push([`${command} ${operand}`, "unreadable"]);
   for (const command of risky) {
     out.push([`trap '${command} /tmp/x' EXIT`, "unreadable"]);
@@ -1147,7 +1153,7 @@ const ruleOf = (command: string, cwd?: string) => alwaysAskCommand(command, cwd)
 // MARKS r9: the reader on No limits needs a known project folder to read a path or value in write or exec
 // position (FIX4). Rows that mean "ordinary work in a project" run from PROJECT; each shared block below has a
 // "(no cwd)" twin whose expectation is a frozen table probed with no folder (the card the reader raises then).
-const PROJECT = "/w";
+const PROJECT = windows ? "C:/work" : "/w";
 // MAIN RULING 2026-11-13 wipe-only: protected-path is not a catastrophe.
 const denyOrWipe = isWipeRule;
 type NoCwd = Array<[command: string, rule: AlwaysAskRule | null, doubt?: string]>;
@@ -1439,7 +1445,7 @@ const NO_CWD_RELEASED_R5: NoCwd = [
   ["f(){ rm -rf \"$1\"; }; f", "unreadable", "value-path"],
   ["OUT=./disk.img; dd if=/dev/zero of=$OUT", "unreadable", "value-path"],
   ["HOME=/tmp/x; rm -rf $HOME", null],
-  ["export HOME=/x; rm -rf $HOME/", "unreadable", "tokenizer"],
+  [exportHome, "unreadable", "tokenizer"],
   ["eval 'rm -rf /tmp/x'", null],
   ["eval rm -rf build", "unreadable", "value-path"],
   ["eval 'cat x > /tmp/y'", "unreadable", "value-path"],
@@ -1539,7 +1545,7 @@ const ASKS_IN_PROJECT = new Map<string, { rule: AlwaysAskRule; doubt?: string }>
   ["sed -i '' s/a/b/ notes.txt", { rule: "unreadable", doubt: "tokenizer" }],
   ["export HOME=/tmp/x; ls $HOME", { rule: "unreadable", doubt: "tokenizer" }],
   ["f(){ rm -rf \"$1\"; }; f", { rule: "unreadable", doubt: "value-path" }],
-  ["export HOME=/x; rm -rf $HOME/", { rule: "unreadable", doubt: "tokenizer" }],
+  [exportHome, { rule: "unreadable", doubt: "tokenizer" }],
   ["eval 'sed -i s/a/b/ /tmp/x'", { rule: "unreadable", doubt: "tokenizer" }],
   ["f(){ sed -i s/a/b/ \"$1\"; }; f /tmp/x", { rule: "unreadable", doubt: "tokenizer" }],
 ]);

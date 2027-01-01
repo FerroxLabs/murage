@@ -14,6 +14,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { refuseConsumingTurn, refuseEngineOwnTurn } from "../consuming-turn-response.ts";
 import { logSwallowedConsumingError } from "../consuming-error-log.ts";
+import { frameDigest } from "../consuming-turn-ingress.ts";
 import { terminalReasonWord } from "../proxy-turn-release.ts";
 import { TURN_RELEASE_WAIT_MS } from "../turn-release-wait.ts";
 import { isMemoryRefusal } from "./engine-input.ts";
@@ -22,13 +23,14 @@ import { PENDING_FENCE_WAIT_MS } from "../memory/fence-pending.ts";
 import type { RuntimeEvent, SendTurnInput } from "../contracts.ts";
 import { CLOUD_BROKER_DIR } from "../cloud-home/turn-process.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
-import { brokerSocketPath, spawnCli, engineJob, killCliTree, awaitCliTreeStopped, cliTreeStoppedSignal, pidAlive, CLI_CALLER_DEADLINE_MS, engineProcessPid } from "../procs.ts";
-import { processParents } from "./process-tree.ts";
+import { brokerSocketPath, spawnCli, nextTask, engineJob, killCliTree, awaitCliTreeStopped, cliTreeStoppedSignal, pidAlive, CLI_CALLER_DEADLINE_MS, engineProcessPid } from "../procs.ts";
+import { argvIsServer, processParents, processParentsAndArgs } from "./process-tree.ts";
 import { warmS2rOn } from "./warm-s2r-flag.ts";
 import { CRED_FILE_ENV, CRED_SERVER_ENV } from "../turn-credential.ts";
 import { unavailableLabels } from "./mcp-readiness.ts";
 import { isConnectedAppsServer } from "../../shared/connected-app-names.ts";
 import { admittedMcpMount, assertConsumingMountAdmission, type AdmittedMcpMount } from "./mcp-mounts.ts";
+import { ownMcpEntry } from "../../shared/mount-identity.ts";
 import { bindCredentialPath, type TurnCredentialStore, type TurnSecrets } from "./turn-credentials.ts";
 import { ChatMcpDescendants, chatMcpTeardown, chatMcpChildEnv } from "./chat-mcp-client.ts";
 /** The most bytes read from a connection before it has shown its ticket (the one small line the relay client writes first). It bounds a
@@ -434,11 +436,14 @@ function mountLaunch(entry: Record<string, unknown> | undefined): string { retur
 function heldMounts(turn: SendTurnInput): Array<{ name: string; launch: string }> {
   return [...quarantined.get(turn.warmIdentity?.botId ?? turn.threadId) ?? []].flatMap(relay => relay.unconfirmedMounts());
 }
+// Share the turn across relays so parallel conversations cannot all spawn in the same event-loop turn.
+let mountTurn = Promise.resolve();
+
 /** A server-owned child, never a Cloud engine launch. Bundled IPC proxies
  * run under the server uid; custom commands keep the existing power block. */
 const spawnMount = (command: string, args: string[], env: Record<string, string>, cwd: string, ownerTurn = false): ChildProcess =>
   spawnCli(command, args, { cwd, env, stdio: env.MURAGE_RELEASE_INSTANCE ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"] },
-    engineJob({ posixHostPower: !env.MURAGE_RELEASE_INSTANCE, ownerTurn }), { serverTool: "mcp" }); // OVERREACH #5: the owner's own turn mounts unwrapped
+    engineJob({ posixHostPower: !env.MURAGE_RELEASE_INSTANCE || args[0] === SPAWNED_PROXIES.wipeMcp, ownerTurn }), { serverTool: "mcp" }); // OVERREACH #5: the owner's own turn mounts unwrapped
 
 declare const preparedMountBrand: unique symbol;
 export interface PreparedCliMounts { readonly [preparedMountBrand]: true }
@@ -455,7 +460,7 @@ function allocateMounts(turn: SendTurnInput, servers: Record<string, unknown>, s
     if (!name || Buffer.byteLength(name) > 128) refuseEngineOwnTurn(turn.releaseBinding!);
     const spec = entry as Record<string, unknown>;
     if (spec?.env !== undefined && (!spec.env || typeof spec.env !== "object" || Array.isArray(spec.env) || Object.values(spec.env).some(value => typeof value !== "string"))) refuseEngineOwnTurn(turn.releaseBinding!);
-    entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...secrets[name] } }));
+    entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...ownMcpEntry(secrets, name) } }));
   }
   return entries;
 }
@@ -495,6 +500,14 @@ export class CliMountRelay {
   readonly #unavailable = new Map<string, string>();
   readonly #entries = new Map<string, Record<string, unknown>>();
   readonly #connections = new Map<string, Socket>();
+  /** Connections being checked before they may take a mount over, oldest first. */
+  readonly #candidates = new Map<string, Set<Socket>>();
+  /** The engine is still starting: it may close a mount's connection before the one that replaces it has reached us. */
+  #awaitMs: number | undefined;
+  #awaitTimer?: ReturnType<typeof setTimeout>;
+  readonly #reloaded = new Set<string>();
+  readonly #lostAt = new Map<string, number>();
+  readonly #requests = new Map<string, Map<string | number, { socket: Socket; digest: string; reply?: string; withdrawn?: boolean }>>();
   /** r3.5 R2: the pid each mount's shim reported in its authenticated hello (kept after the connection closes). */
   readonly #shimPids = new Map<string, number>();
   /** r3.5 R2: the wrapper processes between this generation's shims and the CLI (one listing per batch of hellos, flag ON only). */
@@ -698,7 +711,7 @@ export class CliMountRelay {
       const bootstrap = { MURAGE_RELAY_TICKET: relay.ticket, MURAGE_RELAY_SOCKET: relay.socketPath };
       const fileSecrets = { ...secrets };
       for (const [name, entry] of relay.#entries) {
-        fileSecrets[name] = { ...secrets[name], ...bootstrap };
+        fileSecrets[name] = { ...ownMcpEntry(secrets, name), ...bootstrap };
         relay.servers[name] = { command: process.execPath, args: [SPAWNED_PROXIES.cliMountShim, "--server", name],
           ...(entry.timeout !== undefined ? { timeout: entry.timeout } : {}),
           ...(entry.scope !== undefined ? { scope: entry.scope } : {}),
@@ -714,8 +727,14 @@ export class CliMountRelay {
       }
       const textOnly = turn.imageInput?.textOnly ?? (!turn.providerRoute && knownModelVision(turn.model) === false);
       for (const [name, entry] of relay.#entries) {
-        if (relay.#skipHeldMount(name)) continue;
+        mountTurn = mountTurn.then(nextTask);
+        await mountTurn;
+        if (previous && !previous.#generationAvailable(turn)) throw new Error("S2_GENERATION_NOT_AVAILABLE");
+        if (relay.#sealed) throw relay.#refusal ?? relay.#nativeFailure ?? new Error("MEMORY_CONTEXT_REVOKED");
+        assertConsumingMountAdmission(turn, "server", true);
         const admitted = admittedMcpMount(entry);
+        if (relay.#stopping || admitted.ingress.sealed || admitted.ingress.retired) throw new Error("MEMORY_CONTEXT_REVOKED");
+        if (relay.#skipHeldMount(name)) continue;
         let child: ChildProcess;
         try { child = launchMount(entry.command as string, entry.args as string[], chatMcpChildEnv(entry.env), turn.cwd ?? probeFolder(), turn.hostPowerOwnerTurn === true); }
         catch (error) {
@@ -727,10 +746,28 @@ export class CliMountRelay {
         const teardown = chatMcpTeardown(child, descendants);
         const transport = new RelayedMount(child, admitted, frame => {
           if (relay.#checkingKept) return;
-          const socket = relay.#connections.get(name);
+          const current = relay.#connections.get(name);
+          let socket = current;
+          let kept: { reply?: string } | undefined;
+          const pending = relay.#requests.get(name);
+          if (pending?.size) {
+            const rpc = JSON.parse(frame);
+            if (!rpc.method && pending.has(rpc.id)) {
+              const asked = pending.get(rpc.id)!;
+              // While the engine starts, the reply a closed connection asked for is kept for the next one that asks the same, so no call runs twice.
+              if (relay.#awaitMs !== undefined && (asked.socket.destroyed || asked.withdrawn) && asked.reply === undefined) kept = asked;
+              else {
+                socket = asked.socket;
+                pending.delete(rpc.id);
+                if (socket.destroyed && (socket !== current || relay.#candidates.has(name))) return;
+              }
+            }
+          }
+          // An answer can meet the closed connection before its close is heard here.
+          if (relay.#waitsForNext(name) && !kept) return;
           // MAIN-RULING cause22-no-transport-caps: a busy engine connection never seals a turn. The write is taken and the child waits (flow).
           // Nobody is listening on this mount: that ends the mount, and the reply only when it cannot run without it.
-          if (!socket || socket.destroyed) { relay.dropConnection(name, "socket"); throw new Error("MEMORY_CONTEXT_REVOKED"); }
+          if (!socket || socket.destroyed && !kept) { relay.dropConnection(name, "socket"); throw new Error("MEMORY_CONTEXT_REVOKED"); }
           // The verified reply enters the engine's own session here, including on a reused connection.
           if (textOnly) {
             const rpc = JSON.parse(frame);
@@ -740,6 +777,7 @@ export class CliMountRelay {
               queueMicrotask(() => turn.imageInput?.leftOut(count));
             }
           }
+          if (kept) { kept.reply = frame; return; }
           NotModelRequest("Local MCP relay delivers a capability-bound tool response.", socket.write(frame));
         }, (error, refusal) => {
           // Name the mount whose child, IPC or frame sealed the relay (name and cause kind only).
@@ -854,6 +892,32 @@ export class CliMountRelay {
   /** P15: the engine goes on to its owner's next turn under that turn's own relay. From here this relay's stop, seal and failure
    * never reach the engine; its own shims, sockets and mount children are still cut by its stop as before. */
   handOff(): void { this.#cli = undefined; this.#onFailure = undefined; }
+  /** A mount whose connection closes is not lost yet: the engine's next proven connection (connect) takes it over. One deadline for all,
+   * `ms` after the first one closed; no later connection moves it. Never on adopted shims, whose loss has its own way (#loseKeptConnection). */
+  awaitSuccessors(ms: number): void { clearTimeout(this.#awaitTimer); this.#awaitTimer = undefined; this.#reloaded.clear(); this.#awaitMs = ms; }
+  /** This mount's connection closed and its successor has not been admitted so far. */
+  reconnecting(name: string): boolean { return this.#lost(name) && !!this.#cli && this.#cli.exitCode === null && !this.#cli.signalCode; }
+  #lost(name: string): boolean { return this.#awaitMs !== undefined && !this.#adopted && !this.#stopping && !this.#sealed && this.mounts.has(name) && this.#connections.get(name)?.destroyed === true; }
+  /** The engine has connected this mount a second time while it starts. */
+  reloaded(name: string): boolean { return this.#reloaded.has(name); }
+  /** A mount still without a connection is lost now, as at any other time, also while its next connection is being checked. */
+  giveUpLost(): void {
+    for (const name of [...this.#connections.keys()].filter(name => this.#lost(name)))
+      if (!this.dropConnection(name, "socket")) { this.seal(transportClosed()); return; }
+  }
+  stopAwaiting(): void {
+    clearTimeout(this.#awaitTimer); this.#awaitTimer = undefined;
+    this.giveUpLost();
+    this.#awaitMs = undefined;
+    for (const pending of this.#requests.values()) for (const [id, entry] of pending) if (entry.reply !== undefined) pending.delete(id);
+  }
+  /** Whether this closed connection is waited for (the wait then runs). */
+  #waitsForNext(name: string): boolean {
+    if (!this.reconnecting(name)) return false;
+    if (!this.#lostAt.has(name)) this.#lostAt.set(name, Date.now());
+    if (!this.#awaitTimer) { this.#awaitTimer = setTimeout(() => this.stopAwaiting(), this.#awaitMs); this.#awaitTimer.unref(); }
+    return true;
+  }
   mountUnavailable(name: string): boolean { return this.#unavailable.has(name); }
   mountToolsAsked(name: string): RelayedMount["toolsAsked"] { return this.mounts.get(name)?.toolsAsked; }
   hasUnavailableMounts(): boolean { return this.#unavailable.size !== 0; }
@@ -972,6 +1036,18 @@ export class CliMountRelay {
     const link = { owner: this as CliMountRelay };
     socketOwners.set(socket, link);
     let name: string | undefined;
+    let challenge: { server: string; pid: number; nonce: string; cli: ChildProcess } | undefined;
+    let generation = 1;
+    const publish = (server: string, pid: number, ack: boolean) => {
+      name = server;
+      if (link.owner.#awaitMs !== undefined && link.owner.#connections.has(server)) link.owner.#reloaded.add(server);
+      link.owner.#connections.set(server, socket);
+      clearTimeout(timer);
+      if (ack) NotModelRequest("Local relay acknowledges the admitted shim.", socket.write("\n"));
+      const lostAt = link.owner.#lostAt.get(server);
+      if (lostAt !== undefined) { link.owner.#lostAt.delete(server); console.info(`[mount-relay] connected again after ${Date.now() - lostAt} ms mount=${JSON.stringify(server.slice(0, 64))}`); }
+      if (Number.isInteger(pid) && pid > 0) { link.owner.#shimPids.set(server, pid); link.owner.#noteShimLinks(pid); }
+    };
     // One engine line at a time: its parts as they arrive (never re-copied per chunk), and whether the rest of a cut line is being discarded.
     let parts: Buffer[] = [], held = 0;
     // Closed before its ticket was read: one line with the reason word only (never the bytes), then the close.
@@ -984,19 +1060,33 @@ export class CliMountRelay {
     // shim of a turn after one late loop turn). A wrong ticket still closes at once below.
     const timer = setTimeout(() => refuse("timeout"), TURN_RELEASE_WAIT_MS); timer.unref();
     socket.on("error", error => {
+      if (name && (link.owner.#connections.get(name) !== socket || link.owner.#candidates.has(name))) return;
       if (!link.owner.#sockets.has(socket) || name && link.owner.#loseKeptConnection()) return;
-      if (!name || link.owner.#stopping || link.owner.#sealed || link.owner.dropConnection(name, "socket")) return;
+      if (!name || link.owner.#stopping || link.owner.#sealed || link.owner.#waitsForNext(name) || link.owner.dropConnection(name, "socket")) return;
       console.warn(`[mount-relay] engine connection error seals the relay mount=${name.slice(0, 64)}`);
       link.owner.seal(error);
     });
     socket.on("close", () => {
       clearTimeout(timer);
-      if (!link.owner.#sockets.delete(socket) || name && link.owner.#loseKeptConnection()) return;
+      if (!link.owner.#sockets.delete(socket)) return;
+      if (challenge && link.owner.#candidates.get(challenge.server)?.delete(socket) && !link.owner.#candidates.get(challenge.server)!.size) {
+        link.owner.#candidates.delete(challenge.server);
+        if (link.owner.#connections.get(challenge.server)?.destroyed && !link.owner.#stopping && !link.owner.#sealed && !link.owner.#waitsForNext(challenge.server)
+          && !link.owner.dropConnection(challenge.server, "socket")) link.owner.seal(transportClosed());
+      }
+      if (name && (link.owner.#connections.get(name) !== socket || link.owner.#candidates.has(name))) {
+        if (link.owner.#connections.get(name) === socket) link.owner.#waitsForNext(name);
+        if (link.owner.#connections.has(name)) console.info(`[mount-relay] connection=${generation} closed superseded`);
+        return;
+      }
+      if (name && link.owner.#loseKeptConnection()) return;
+      if (name && link.owner.#waitsForNext(name)) { console.info(`[mount-relay] connection=${generation} closed, waiting for the next one mount=${JSON.stringify(name.slice(0, 64))}`); return; }
       if (!name || link.owner.#stopping || link.owner.#sealed || link.owner.dropConnection(name, "socket")) return;
       console.warn(`[mount-relay] engine connection closed seals the relay mount=${name.slice(0, 64)}`);
       link.owner.seal(transportClosed());
     });
     socket.on("data", (chunk: Buffer) => {
+      if (name && link.owner.#connections.get(name) !== socket) return;
       // C2: a parked engine that writes to a kept shim is acting with nobody watching: it is closed with its tree
       if (link.owner.#keptLine) { link.owner.#loseKeptConnection(); socket.destroy(); return; }
       if (link.owner.#stopping || link.owner.#sealed || link.owner.#adoptionLost || (name && link.owner.mountUnavailable(name))) { socket.destroy(); return; }
@@ -1013,9 +1103,41 @@ export class CliMountRelay {
         const line = (parts.length === 1 ? parts[0]! : Buffer.concat(parts, held)).toString("utf8"); parts = []; held = 0; start = end + 1;
         if (!name) {
           try {
+            if (challenge) {
+              const { server, pid, nonce, cli } = challenge;
+              const proof = Number(line);
+              if (!Number.isSafeInteger(proof) || proof <= 0 || start !== chunk.length) return refuse("frame");
+              socket.pause();
+              void processParentsAndArgs([pid, proof]).then(rows => {
+                const shim = rows?.get(pid), child = rows?.get(proof);
+                const owner = link.owner;
+                if (socket.destroyed || owner !== this || owner.#cli !== cli || cli.exitCode !== null || cli.signalCode
+                  || owner.#stopping || owner.#sealed || owner.#adopted || owner.#keptLine || owner.#adoptionLost
+                  || owner.#listenerOwner.#current !== owner || !owner.#candidates.get(server)?.has(socket) || !owner.mounts.has(server)
+                  || !shim || shim.ppid !== engineProcessPid(cli) || !argvIsServer(shim, [owner.servers[server] as { command: string; args: string[] }])
+                  || !child || child.ppid !== pid || !argvIsServer(child, [{ command: process.execPath, args: ["-e", "process.stdin.resume()", nonce] }])) return refuse("mount");
+                // The older ones are out; a newer one is still checked, and one that fails takes nothing from this one.
+                const checked = owner.#candidates.get(server)!;
+                for (const other of checked) { checked.delete(other); if (other === socket) break; }
+                if (!checked.size) owner.#candidates.delete(server);
+                challenge = undefined;
+                generation = 2;
+                publish(server, pid, true);
+                console.info("[mount-relay] connection=2 accepted");
+                socket.resume();
+              }).catch(() => refuse("mount"));
+              return;
+            }
             const auth = JSON.parse(line);
             const ticket = Buffer.from(typeof auth.ticket === "string" ? auth.ticket : "");
             const ticketOk = ticket.length === Buffer.byteLength(link.owner.ticket) && timingSafeEqual(ticket, Buffer.from(link.owner.ticket));
+            // A silent close invites a handshake retry. Retirement is final for this ticket.
+            if (ticketOk && auth.ack === true && typeof auth.server === "string" && link.owner.mountUnavailable(auth.server)) {
+              socket.pause();
+              NotModelRequest("Local relay refuses a retired mount before admission.", socket.write("unavailable\n"));
+              socket.destroySoon();
+              return;
+            }
             if (!ticketOk || typeof auth.server !== "string" || !link.owner.mounts.has(auth.server)) {
               // An expected mount with a stale/unknown ticket fails only the
               // S2 barrier. Authentication never acquires a consuming ingress.
@@ -1036,16 +1158,44 @@ export class CliMountRelay {
             }
             // Authentication precedes association: strangers cannot refuse a turn.
             if (link.owner.#connections.has(auth.server)) {
+              const cli = link.owner.#cli;
+              if (cli && auth.ack === true && !link.owner.#onTicketFailure && Number.isSafeInteger(auth.pid) && auth.pid > 0
+                && auth.pid !== link.owner.#shimPids.get(auth.server) && start === chunk.length) {
+                challenge = { server: auth.server, pid: auth.pid, nonce: randomBytes(16).toString("hex"), cli };
+                link.owner.#candidates.set(auth.server, (link.owner.#candidates.get(auth.server) ?? new Set<Socket>()).add(socket));
+                NotModelRequest("The local MCP relay challenges the replacement shim on its socket.", socket.write(challenge.nonce + "\n"));
+                return;
+              }
               if (link.owner.dropConnection(auth.server, "duplicate")) { socket.destroy(); return; }
               if (!link.owner.#stopping && !link.owner.#sealed) console.warn(`[mount-relay] second engine connection for one mount seals the relay mount=${auth.server.slice(0, 64)}`);
               link.owner.seal(); socket.destroy(); return;
             }
-            name = auth.server as string; link.owner.#connections.set(name, socket); clearTimeout(timer);
-            if (Number.isInteger(auth.pid) && auth.pid > 0) { link.owner.#shimPids.set(name, auth.pid); link.owner.#noteShimLinks(auth.pid); }
+            publish(auth.server, auth.pid, auth.ack === true);
           } catch { refuse("frame"); return; }
         } else {
           const target = link.owner.mounts.get(name);
           if (link.owner.#callScope && link.owner.#refuseOutOfScope(socket, line)) return;
+          // A replacement may repeat a still-pending RPC. Transfer the one checked reply, never re-enter the call.
+          try {
+            const rpc = JSON.parse(line);
+            if (rpc.method && (typeof rpc.id === "number" || typeof rpc.id === "string")) {
+              let pending = link.owner.#requests.get(name);
+              if (!pending) link.owner.#requests.set(name, pending = new Map());
+              const prior = pending.get(rpc.id);
+              if (prior && prior.socket !== socket && prior.digest === frameDigest(line)) {
+                prior.socket = socket; prior.withdrawn = false;
+                if (prior.reply !== undefined) { pending.delete(rpc.id); NotModelRequest("Local MCP relay delivers a capability-bound tool response.", socket.write(prior.reply)); }
+                continue;
+              }
+              if (!prior || prior.reply !== undefined) pending.set(rpc.id, { socket, digest: frameDigest(line) });
+            } else if (rpc.method === "notifications/cancelled") {
+              const asked = link.owner.#requests.get(name)?.get(rpc.params?.requestId);
+              // An engine that reloads its servers withdraws the old connection's request just before the next connection asks the same one under
+              // the same number. Passed on, that number is spent and the repeat would seal the turn: it stays open for the repeat.
+              if (link.owner.#awaitMs !== undefined && asked) { if (asked.socket === socket) asked.withdrawn = true; continue; }
+              link.owner.#requests.get(name)?.delete(rpc.params?.requestId);
+            }
+          } catch { /* ingress validates the frame */ }
           NotModelRequest("Local MCP relay dispatches to the mounted tool channel.", target?.request(line));
           // A child whose stdin is busy makes the engine connection wait, on every turn.
           const busy = target?.stdinBusy();

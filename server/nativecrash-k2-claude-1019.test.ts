@@ -6,9 +6,10 @@
 import { mkdtempSync, realpathSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createPermissionBroker } from "./drivers/claude.ts";
+import { brokerSocketPath } from "./procs.ts";
 import { refusalFor } from "./drivers/engine-input.ts";
 import { bindConsumingTurn } from "./consuming-turn-response.ts";
 import { consumingFixture } from "./testing/consuming-fixture.ts";
@@ -30,7 +31,7 @@ async function rig(leasePort = true) {
     onLedgerRefused: verdict => { if (leasePort) k2.lease.onLedgerRefused(verdict); } });
   const order: string[] = []; let sockClosed = false;
   const owner = { settleFenced: async () => { order.push("settle"); } };
-  const broker = await createPermissionBroker({ releaseBinding: binding, threadId: k2.identity.threadId, socketPaths: [join(dir, "b.sock")],
+  const broker = await createPermissionBroker({ releaseBinding: binding, threadId: k2.identity.threadId, socketPaths: [brokerSocketPath(dir, basename(dir))],
     onAsk: () => {}, onResolve: () => {}, isActive: () => true,
     refusalCtx: () => ({ owner, target: owner, close: () => async () => { order.push(`retire:conn-closed=${sockClosed}`); return { confirmed: true }; } }) });
   cleanups.push(() => broker.close());

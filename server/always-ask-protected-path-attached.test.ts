@@ -27,7 +27,8 @@ type Row = [cmd: string, rule: string | null, protectedWrite?: boolean | "catast
 const ATTACHED: Row[] = [
   // the review's example and every attached spelling of a mount
   // MAIN RULING 1114-WIPE-FOUND-R1 §4: this exact container home-bind disguise runs; lower-level protected-path cards stay.
-  [`docker run -v${home}:/h alpine sh -c 'rm -rf /h/*'`, "protected-path", true],
+  // The mount is not one letter: on Windows Git Bash reads /h as drive H, and deleting that whole drive keeps its card.
+  [`docker run -v${home}:/host alpine sh -c 'rm -rf /host/*'`, "protected-path", true],
   [`docker run -v=${home}:/h img`, "protected-path", true],
   [`docker run -itv${home}:/h img`, "protected-path", true],
   [`docker run -itv ${home}:/h img`, "protected-path", true],

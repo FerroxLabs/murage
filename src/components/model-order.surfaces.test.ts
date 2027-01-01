@@ -18,7 +18,7 @@ import { LimitBackupRow } from "./BotModelRows";
 import type { Bot, InstanceInfo } from "../state/store";
 
 const fixture = vi.hoisted(() => ({ state: { bots: [], instances: [] as unknown[], engineNote: "", localOnlyEngines: [] }, dispatch: vi.fn() }));
-vi.mock("@/state/store", async original => ({ ...await original<typeof import("../state/store")>(), useStore: () => fixture, api: vi.fn(async () => ({ engines: [], connections: [] })) }));
+vi.mock("@/state/store", async original => ({ ...await original<typeof import("../state/store")>(), useStore: () => fixture, useStoreActionsIfAny: () => fixture, api: vi.fn(async () => ({ engines: [], connections: [] })) }));
 beforeAll(async () => {
   Object.defineProperty(window, "muragebox", { configurable: true, value: { platform: "linux" } });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

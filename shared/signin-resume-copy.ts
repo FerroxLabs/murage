@@ -8,5 +8,5 @@ export const SIGN_IN_CHANGED_LINE = "You are signed in again. Murage didn't send
 export const SIGN_IN_KEY_LINE = "You are signed in again. This engine charges per use, so Murage didn't send your message again. Send it again if you still want it.";
 const LEGACY_KEY_LINE = "You are signed in again, with an API key this time, so Murage didn't send your message again. Send it again if you still want it.";
 export const isMeteredSignInLine = (name: string | undefined): boolean => name === SIGN_IN_KEY_LINE || name === LEGACY_KEY_LINE;
-/** These follow the stopped message's own card, whose Send again button stays. */
+/** These follow the stopped message's own card. Under a sign-in card they take its place and its Send again. */
 export const isSignInSkipLine = (name: string | undefined): boolean => name === NOT_SENT_AGAIN || name === SIGN_IN_CHANGED_LINE || isMeteredSignInLine(name);

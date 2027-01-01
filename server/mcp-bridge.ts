@@ -52,6 +52,7 @@ import {
   createControlClient,
 } from "./control-client.ts";
 import { augmentedPath, resolveCliSpawn } from "./env-path.ts";
+import { transportChildEnv } from "./turn-credential.ts";
 import { decodeProxyFrame, serverMayAsk } from "./mcp-frame.ts";
 import { textOnlyErrorResultLine } from "./mcp-error-result.ts";
 import { createToolListNormalizer } from "./mcp-tool-schema.ts";
@@ -77,7 +78,7 @@ export function runLivenessProbe(probe: BridgeLiveness, timeoutMs = PROBE_TIMEOU
   return new Promise((resolve) => {
     const child = spawn(probe.command, [...probe.args], withHideInherit({
       shell: false,
-      env: { ...process.env, PATH: augmentedPath() },
+      env: { ...transportChildEnv(), PATH: augmentedPath() },
       stdio: ["ignore", "ignore", "ignore"],
     }));
     const timer = setTimeout(() => {
@@ -376,8 +377,7 @@ export function runMcpBridge(options: BridgeOptions): void {
   // (OpenMausBot #2055, Apache-2.0). Identity on other systems.
   const resolved = resolveCliSpawn(options.command, options.args);
   // The owner's command gets the complete environment prepared by the wipe wrapper.
-  const childEnv: NodeJS.ProcessEnv = options.releaseRole === "wipeMcp" ? {} : { ...process.env, PATH: augmentedPath() };
-  for (const key of Object.keys(childEnv)) if (/^MURAGE_RELEASE_/i.test(key)) delete childEnv[key];
+  const childEnv: NodeJS.ProcessEnv = options.releaseRole === "wipeMcp" ? {} : { ...transportChildEnv(), PATH: augmentedPath() };
   const child = spawn(resolved.command, [...resolved.args], withHideInherit({
     shell: false,
     env: { ...childEnv, ...options.childEnv },
@@ -562,6 +562,11 @@ export function runMcpBridge(options: BridgeOptions): void {
     }
     // 4. The normalizer's pending set is keyed on bridge ids, which is what the child echoes.
     await req.published;
+    const error = req.callError;
+    if (error) {
+      if (request) await answer(JSON.stringify({ jsonrpc: "2.0", id: shapeOf(line).value.id, result: error }));
+      return;
+    }
     toolLists.observeRequest(line);
     if(options.observeTools){const frame=shapeOf(line).value;if(frame?.method==='tools/list'&&frame.id!==undefined)effectLists.set(frame.id,!frame.params?.cursor);}
     return intercept(line);

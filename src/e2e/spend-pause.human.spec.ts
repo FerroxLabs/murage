@@ -48,8 +48,10 @@ test('the owner reads the pause promise, raises the limit, and rechecks an unrea
  await expect(page.getByText('You reached your $100 monthly limit.',{exact:true}).first()).toBeVisible();
  await expect(page.locator('[data-spend-pause]')).toHaveCount(2);
  await expect(page.getByTestId('spend-month')).toHaveText('Account spend through Flux Router this month: $100');
- await page.getByText('How the limit works',{exact:true}).click();
+ const summary = page.getByText('How the limit works',{exact:true});
+ await summary.filter({visible:true}).click();
  await expect(page.getByText(/can take up to 5 minutes/)).toBeVisible();
+ await expect(summary).toHaveCount(1);
  await page.screenshot({path:join(dir,'01-limit-and-promise.png'),fullPage:true});writeFileSync(join(dir,'01-visible-copy.txt'),await page.locator('body').innerText());
  const input=page.getByRole('textbox',{name:'Monthly limit in dollars'});
  await page.getByRole('button',{name:'Raise limit',exact:true}).last().click();await expect(input).toBeFocused();

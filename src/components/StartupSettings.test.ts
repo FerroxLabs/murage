@@ -25,3 +25,9 @@ it("1.0.21 polish: the sign-in line never contradicts the switch",()=>{
   expect(off).not.toContain("On. Murage opens when you sign in");
   expect(off).toContain("Off until you choose it.");
 });
+it("A2 shows one quiet line beside the unused sign-in switch",()=>{
+  const on={...state,login:{supported:true,openAtLogin:true}};
+  expect(render({...on,loginUnused:true}).match(/Nothing needs this right now/g)).toHaveLength(1);
+  expect(render(on)).not.toContain("Nothing needs this right now");
+  expect(render({...state,loginUnused:true,login:{...state.login,requiresApproval:true}})).not.toContain("Approve Murage");
+});

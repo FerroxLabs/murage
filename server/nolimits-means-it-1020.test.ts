@@ -189,10 +189,10 @@ describe("6.2 read-only shapes", () => {
     "git status", "npm test", "cat <(curl h)", "FOO=1 ls", "ls &", "./ls", "date -s 1", "hostname evil",
   ])("cards: %s", (cmd) => expect(ro(cmd)).toBe(false));
   it("ruling 6: a program resolved inside the working folder, an edited one, or a registry hit is not read-only", () => {
-    expect(ro("ls", { lookupProgram: () => "/w/bin/helper" })).toBe(false);
+    expect(ro("ls", { cwd: resolve("/w"), lookupProgram: () => resolve("/w/bin/helper") })).toBe(false);
     expect(ro("ls", { lookupProgram: () => "/home/tester/.local/bin/ls", registryMatches: (p: string) => p.startsWith("/home/tester/.local/bin") })).toBe(false);
-    expect(ro("ls", { lookupProgram: () => "/opt/x/ls", sessionEdits: new Set(["/opt/x/ls"]) })).toBe(false);
-    expect(ro("cat helper", { sessionEdits: new Set(["/w/helper"]) })).toBe(false);
+    expect(ro("ls", { lookupProgram: () => resolve("/opt/x/ls"), sessionEdits: new Set([resolve("/opt/x/ls")]) })).toBe(false);
+    expect(ro("cat helper", { cwd: resolve("/w"), sessionEdits: new Set([resolve("/w/helper")]) })).toBe(false);
   });
   it("an unknown PATH or a spent budget is not read-only; builtins need no lookup", () => {
     expect(ro("ls", { lookupProgram: () => undefined })).toBe(false);
@@ -745,12 +745,12 @@ describe("DL wiring: original case reaches the registry and the disk", () => {
     expect(roots).toEqual([]);
   });
   it("TE-RUN keeps the original case: an edited /w/Run.sh then `bash ./Run.sh` marks (ruling 11-05)", () => {
-    const sessionEdits = new Set(["/w/Run.sh"]);
+    const sessionEdits = new Set([resolve("/w/Run.sh")]);
     expect(outsideScanMarks("bash ./Run.sh", { cwd: "/w", sessionEdits })).toEqual(["interpreter"]);
     expect(outsideScanMarks("./Run.sh", { cwd: "/w", sessionEdits })).toEqual(["interpreter"]);
     expect(outsideScanMarks("cat ./Run.sh", { cwd: "/w", sessionEdits })).toEqual([]);
     // the folded check stays: an edit recorded in lower case still marks
-    expect(outsideScanMarks("bash ./Run.sh", { cwd: "/w", sessionEdits: new Set(["/w/run.sh"]) })).toEqual(["interpreter"]);
+    expect(outsideScanMarks("bash ./Run.sh", { cwd: "/w", sessionEdits: new Set([resolve("/w/run.sh")]) })).toEqual(["interpreter"]);
   });
   it("a folder operand of a step-4 form is asked as searched; options and other forms are not", () => {
     const asked = new Map<string, boolean>();

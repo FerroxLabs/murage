@@ -22,10 +22,11 @@ afterAll(async () => { await lf.close(); });
 posixOnly("H125: a word at a line start in a 1.0.25 JSON answer is forgotten for the engine", () => {
   it.each([
     { route: "settings", word: "Tamarind", forget: (word: string) => lf.api("POST", "/api/memory/action", { action: "notes-forget", phrase: word, idempotencyKey: `${Date.now()}-h125-settings` }) },
+    { route: "pasted", word: "Riverbank", forget: (word: string) => lf.forgetWords([word], "owner") },
     { route: "wordtool", word: "Quillmoss", forget: (word: string) => lf.forgetWords([word], "owner") },
   ])("H125-$route: the owner's line stays as it was and the next engine input after a restart holds none of the word", async ({ route, word, forget }) => {
     const bot = await lf.newBot(`H125 ${route}`);
-    const answer = ANSWERS_JSON_PREFIX + JSON.stringify([["Which label?", `First line\n${word} at line start`]]);
+    const answer = route === "pasted" ? `Label: {"text":"First line\\n${word} at line start"}` : ANSWERS_JSON_PREFIX + JSON.stringify([["Which label?", `First line\n${word} at line start`]]);
     const first = lf.dump(bot.threadId).length;
     expect((await lf.say(bot, answer, `h125-${route}-answer`)).status).toBe(202);
     await lf.turnDone(bot, first);

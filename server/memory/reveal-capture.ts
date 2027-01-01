@@ -1,3 +1,4 @@
+import { withFluxThread } from "../flux-page.ts";
 import { wholeTurnText } from "./capture.ts";
 import { executionStore, threadPartition, isHomePartition } from "../execution-audience.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
@@ -299,9 +300,14 @@ export async function captureBotReveals(jobId:string,roster:()=>MemoryRoster,ext
   if(memcoreOn())return {status:"unchanged" as const};
   const db=database(),saved=receipt(db,jobId);
   if(saved.status==="complete")return {status:"unchanged" as const};
+  if(saved.reason==="learning-timeout"&&saved.retryAt>Date.now())return {status:"deferred" as const,reason:saved.reason};
   // A terminal verdict settles the receipt; a pending one whose row already holds the same reason is not written again, only its in-memory
   // retry time moves (C3: one row rewrite per retry per receipt, forever).
   const park=(scopeId:string,reason:string)=>{
+    if(reason==="learning-timeout"){
+      persist(db,jobId,scopeId,{...saved,status:"pending",reason,retryAt:Date.now()+3_600_000});
+      return {status:"deferred" as const,reason};
+    }
     if(TERMINAL_REVEAL_REASONS.has(reason)){deferLooks.delete(jobId);persist(db,jobId,scopeId,{...saved,status:"complete",retryAt:0,reason});return {status:"settled" as const,reason};}
     if(saved.status==="pending"&&saved.reason===reason){
       const attempts=Math.max(deferLooks.get(jobId)??0,saved.attempts??0)+1;
@@ -330,7 +336,7 @@ export async function captureBotReveals(jobId:string,roster:()=>MemoryRoster,ext
   if(!canon){persist(db,jobId,String(initial.source.scope_id),{...saved,status:"complete",retryAt:0});return {status:"complete" as const};}
   if(!initial.text.trim()||Buffer.byteLength(initial.text)>65536)return defer("reveal-source-budget");
   const exact=initial.text===canon.text;
-  const support=exact?{supported:true,reason:"exact-terminal-canon"}:await withBotLearningFolder(initial.botId,()=>groundMemoryClaim({purpose:"reveal",text:String(canon.text),quote:initial.text,claimType:"reveal-state",speaker:initial.botId,outcome:"visible-terminal-message"},extractor,signal,undefined,learningGate("grounding",fenceAt,{sources:[{id:String(initial.source.id),revision:Number(initial.source.revision),digest:sourceDigest(db,String(initial.source.id),Number(initial.source.revision))}],records:[{id:String(canon.id),version:Number(canon.version),digest:recordDigest(db,String(canon.id),Number(canon.version))}]})));
+  const support=exact?{supported:true,reason:"exact-terminal-canon"}:await withFluxThread(String(initial.source.thread_id),()=>withBotLearningFolder(initial.botId,()=>groundMemoryClaim({purpose:"reveal",text:String(canon.text),quote:initial.text,claimType:"reveal-state",speaker:initial.botId,outcome:"visible-terminal-message"},extractor,signal,undefined,learningGate("grounding",fenceAt,{sources:[{id:String(initial.source.id),revision:Number(initial.source.revision),digest:sourceDigest(db,String(initial.source.id),Number(initial.source.revision))}],records:[{id:String(canon.id),version:Number(canon.version),digest:recordDigest(db,String(canon.id),Number(canon.version))}]}))));
   if(!support.supported&&support.reason!=="unsupported-claim")return defer(support.reason);
   return transaction(()=>{
     const current=sourceFor(jobId,roster()),now=Date.now();

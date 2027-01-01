@@ -48,7 +48,7 @@ for (const kind of ["primary", "child", "reaper"]) test(`real archive restores s
   const lease = acquireDataDirLease(plan.dataDirectory);
   let restored;
   try {
-    restored = run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", preview.sha256], lease.utilityServerLeaseEnvironment());
+    restored = run(["restore", "--data-dir", plan.dataDirectory, "--target", "new", "--archive", archive, "--sha256", preview.sha256], lease.utilityServerLeaseEnvironment());
     assert.equal(restored.previousDataDir, null);
     publishInstallationSelection(plan, restored);
   } finally { lease.release(); }
@@ -97,7 +97,7 @@ test("recorder save after separate restore writes only the selected installation
   const plan = allocateSeparateInstallation(planSeparateInstallation(userData, original, original));
   const lease = acquireDataDirLease(plan.dataDirectory);
   try {
-    publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", preview.sha256], lease.utilityServerLeaseEnvironment()));
+    publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--target", "new", "--archive", archive, "--sha256", preview.sha256], lease.utilityServerLeaseEnvironment()));
   } finally { lease.release(); }
   const report = run(["review", "--data-dir", plan.dataDirectory]);
   run(["activate", "--data-dir", plan.dataDirectory, "--review-hash", report.reviewHash]);
@@ -159,7 +159,7 @@ test("changed archive hash cannot publish startup selection", () => {
   execFileSync(process.execPath, [cli, "backup", "--data-dir", original, "--output", archive], { windowsHide: true, env, stdio: "pipe", timeout: 30_000 });
   const plan = allocateSeparateInstallation(planSeparateInstallation(userData, original, original));
   let failure;
-  try { execFileSync(process.execPath, [cli, "restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", "0".repeat(64)], { windowsHide: true, env, stdio: "pipe", timeout: 30_000 }); } catch (error) { failure = error; }
+  try { execFileSync(process.execPath, [cli, "restore", "--data-dir", plan.dataDirectory, "--target", "new", "--archive", archive, "--sha256", "0".repeat(64)], { windowsHide: true, env, stdio: "pipe", timeout: 30_000 }); } catch (error) { failure = error; }
   assert.equal(JSON.parse(String(failure.stderr)).error, "ARCHIVE_HASH_CHANGED");
   assert.equal(existsSync(plan.selector), false);
   assert.equal(resolveInstallationSelection(userData, original).dataDirectory, dataDirLeasePaths(original).canonicalDataDir);
@@ -183,7 +183,7 @@ for (const via of ["undo", "startup"]) test(`undoing a separate restore hands st
   const saved = run(["backup", "--data-dir", original, "--output", archive]);
   const plan = allocateSeparateInstallation(planSeparateInstallation(userData, original, original));
   let lease = acquireDataDirLease(plan.dataDirectory);
-  try { publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", saved.sha256], lease.utilityServerLeaseEnvironment())); }
+  try { publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--target", "new", "--archive", archive, "--sha256", saved.sha256], lease.utilityServerLeaseEnvironment())); }
   finally { lease.release(); }
   const selected = resolveInstallationSelection(userData, original);
   assert.equal(selected.dataDirectory, plan.dataDirectory);
@@ -225,7 +225,7 @@ function selectedSeparate(prefix) {
   const saved = run(["backup", "--data-dir", original, "--output", archive]);
   const plan = allocateSeparateInstallation(planSeparateInstallation(userData, original, original));
   const lease = acquireDataDirLease(plan.dataDirectory);
-  try { publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", saved.sha256], lease.utilityServerLeaseEnvironment())); }
+  try { publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--target", "new", "--archive", archive, "--sha256", saved.sha256], lease.utilityServerLeaseEnvironment())); }
   finally { lease.release(); }
   assert.equal(resolveInstallationSelection(userData, original).dataDirectory, plan.dataDirectory);
   return { root, original, userData, archive, saved, plan, env, run };

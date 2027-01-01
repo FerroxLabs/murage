@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "desktop-words-writer",
+  "date": "2026-12-31",
+  "base": "afc26d0be7390604e4cb6ced60355559076c9984",
+  "scope": "usage-step-two",
+  "strings": {
+    "en:settings.usagePage.coveredBy": {
+      "text": "Included · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.anotherAccount": {
+      "text": "Use another account",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.directShort": {
+      "text": "{name} bills it",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router reports only the account total.",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.coveredBy": {
+      "text": "Enthalten · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.anotherAccount": {
+      "text": "Anderes Konto nutzen",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.directShort": {
+      "text": "{name} rechnet ab",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router meldet nur den Gesamtbetrag für dein Konto.",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.coveredBy": {
+      "text": "Incluido · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.anotherAccount": {
+      "text": "Usar otra cuenta",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.directShort": {
+      "text": "{name} lo factura",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router solo informa del total de tu cuenta.",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.coveredBy": {
+      "text": "Inclus · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.anotherAccount": {
+      "text": "Utiliser un autre compte",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.directShort": {
+      "text": "{name} facture cet usage",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router indique seulement le total de votre compte.",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.coveredBy": {
+      "text": "शामिल · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.anotherAccount": {
+      "text": "दूसरा खाता इस्तेमाल करें",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.directShort": {
+      "text": "{name} इसका शुल्क लेता है",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router सिर्फ़ आपके खाते की कुल रकम बताता है।",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.coveredBy": {
+      "text": "プランに含まれる · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.anotherAccount": {
+      "text": "別のアカウントを使う",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.directShort": {
+      "text": "{name} から請求されます",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router が報告するのはアカウント全体の合計金額のみです。",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.coveredBy": {
+      "text": "Incluído · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.anotherAccount": {
+      "text": "Usar outra conta",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.directShort": {
+      "text": "{name} faz a cobrança",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.fluxOnlyTotal": {
+      "text": "O Flux Router informa apenas o valor total da sua conta.",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.coveredBy": {
+      "text": "包含在订阅中 · {name}",
+      "en": "Included · {name}",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.anotherAccount": {
+      "text": "使用另一个账户",
+      "en": "Use another account",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.directShort": {
+      "text": "由 {name} 收费",
+      "en": "{name} bills it",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.fluxOnlyTotal": {
+      "text": "Flux Router 只报告账户总金额。",
+      "en": "Flux Router reports only the account total.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

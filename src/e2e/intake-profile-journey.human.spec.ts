@@ -6,9 +6,8 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { readFileSync, existsSync } from "node:fs";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
-import { welcomeShouldShow } from "../lib/first-run-welcome";
 // The mobile project has a touch screen, where Return is a newline (composer-enter.ts).
-import { dismissFirstRunWelcome, SEND_KEY } from "./fixtures.ts";
+import { openAfterFirstStart, SEND_KEY } from "./fixtures.ts";
 let fixture:VerificationServer,vite:ViteDevServer,origin:string,headers:Record<string,string>,chiefId:string;
 let seeded:{id:string;threadId:string;chiefOfStaff?:boolean};
 const root=fileURLToPath(new URL("../../",import.meta.url));
@@ -35,12 +34,12 @@ test("a fresh install opens on the welcome screen despite the seeded bot, and a 
   expect(seeded.chiefOfStaff).not.toBe(true);
   await page.addInitScript(()=>{localStorage.removeItem("murage-email-gate");localStorage.setItem("murage-flux-invite-dismissed","1");localStorage.setItem("help.seen.chat.level-chip","1");});
   await page.setViewportSize({width:1440,height:1000});await page.goto(origin);
-  // The only thing here is the untouched seeded bot, so this is a first run.
-  // The first load compiles the app in this spec's own Vite server.
-  // Since 0.1.58 (311387b1) the first run is the Chief's conversation, and it opens on his first question.
-  await expect(page.getByText(/Tell me what to call you and I will get the rest ready/i).first()).toBeVisible({timeout:60_000});
+  const welcome = page.getByRole("dialog", { name: "Hi, I'm Ember. What should I call you?", exact: true });
+  await expect(welcome).toBeVisible({timeout:60_000});
+  await expect(welcome.getByRole("textbox", { name: "Your name" })).toHaveValue("");
   const before=(await api("GET","/api/bots")).bots;await fixture.restart();headers={"x-murage-surface":"desktop","x-murage-surface-secret":(await api("GET","/api/desktop-secret")).secret};
-  await page.reload();await expect(page.getByText(/Tell me what to call you and I will get the rest ready/i).first()).toBeVisible({timeout:60_000});
+  await page.reload();await expect(welcome).toBeVisible({timeout:60_000});
+  await expect(welcome.getByRole("textbox", { name: "Your name" })).toHaveValue("");
   const after=(await api("GET","/api/bots")).bots;expect(after.map((bot:any)=>({id:bot.id,threadId:bot.threadId}))).toEqual(before.map((bot:any)=>({id:bot.id,threadId:bot.threadId})));expect(after[0]).toMatchObject({id:seeded.id,threadId:seeded.threadId});
   expect(existsSync(fixture.fixtureDumpPath)).toBe(false);await page.screenshot({path:info.outputPath("seeded-welcome-after-restart.png"),fullPage:true});
 });
@@ -57,11 +56,8 @@ test("companion surface renders profile guidance without desktop installation ac
 });
 
 test("Tango keeps its identity/history/Chief while conversationally adopting reviewed Cowork",async({page},info)=>{
-  const setup = await api("GET","/api/setup");
   await page.addInitScript(()=>{localStorage.setItem("murage-email-gate","skipped");localStorage.setItem("murage-flux-invite-dismissed","1");localStorage.setItem("help.seen.chat.level-chip","1");});
-  await page.setViewportSize({width:1440,height:1000});await page.goto(origin);
-  // The companion case can already have made this a returning workspace.
-  if (welcomeShouldShow(setup, false)) await dismissFirstRunWelcome(page);
+  await page.setViewportSize({width:1440,height:1000});await openAfterFirstStart(page, origin);
   await expect(page.getByRole("button",{name:"Open Fixture Chief's profile",exact:true}).first()).toBeVisible();
   const beforeRoster=(await api("GET","/api/bots")).bots;
   await page.getByRole("button",{name:"New or share",exact:true}).click();await page.getByRole("menuitem",{name:"New bot",exact:true}).click();

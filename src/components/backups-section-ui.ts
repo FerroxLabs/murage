@@ -2,11 +2,12 @@
 // existing bridges already return; nothing adds a call or relaxes a check.
 import type { BackupRemoteStatus } from "../../server/backup-remote-host";
 import { CLOSED_VOLUME_SENTENCES, closedVolumeSentence } from "../../shared/closed-volume-sentences.mjs";
-import { DEFAULT_BACKUP_TIME, enabledSchedule, scheduleDraft, scheduleError, scheduleNeedsReview, schedulePhase } from "./backup-schedule-ui";
+import { DEFAULT_BACKUP_TIME, enabledSchedule, scheduleDraft, scheduleError, scheduleNeedsReview, schedulePhase, type ScheduleDraft } from "./backup-schedule-ui";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupSizeWords, backupWaitSentence, captureFailureSentence, type BackupTranslate } from "../../shared/backup-capture-failure.mjs";
 import { localeCode, t } from "@/lib/i18n";
+import { formatClock } from "@/lib/clock-format";
 import type { backupWords } from "./backup-words";
-import { backupLeftOut, backupListRead, backupSkippedLines } from "../../shared/backup-skipped.mjs";
+import { incompleteBackup, backupLeftOut, backupListRead, backupSkippedLines } from "../../shared/backup-skipped.mjs";
 import { backupWaitingNames, backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
 
 /** Display-only size: decimal units, one decimal below ten ("1.2 GB"). */
@@ -60,7 +61,7 @@ export const CLOSED_JOB_REFUSED_REASON = "Your system didn't let Murage register
 export const CLOSED_JOB_SHARED_FOLDER_REASON = "Other accounts on this computer can change Murage's data folder, so backups run only while Murage is open.";
 export const CLOSED_JOB_WONT_RUN_REASON = "Murage set up its background job, but your system couldn't start it, so backups run only while Murage is open. Tick \"Also back up when Murage is closed\" again to retry.";
 export const CLOSED_JOB_MOVED_REASON = "You opened Murage from a different app file, and its background job couldn't be moved to it, so backups run only while Murage is open. Tick \"Also back up when Murage is closed\" again to set it up for this copy.";
-export const CLOSED_JOB_MOVED_REASON_SIMPLE = "You opened Murage from a different app file, so backups run only while Murage is open. Tick \"Also back up when Murage is closed\" again to set it up here.";
+export const CLOSED_JOB_MOVED_REASON_SIMPLE = "You opened Murage from a different app file, so backups run only while it is open. Tick \"Also back up when Murage is closed\" again.";
 export const CLOSED_APP_FILE_SHARED_REASON_SIMPLE = "Other accounts on this computer can change the Murage app file, so backups run only while Murage is open. The fix is in Advanced.";
 export const CLOSED_JOB_OUTDATED_REASON = "Murage's background job was set up by an earlier version and couldn't be updated, so backups run only while Murage is open. Tick \"Also back up when Murage is closed\" again to set it up for this version.";
 /** A single-quoted shell word, so the command can be pasted as shown. */
@@ -79,14 +80,14 @@ export function closedAppFileSharedReason(file: string | undefined, pageMode?: "
 /** Why "Also back up when Murage is closed" can't be ticked, said next to the
  * box. Null when nothing went wrong or another line already explains it: no
  * bridge, an unsupported app, or a status that could not be refreshed. */
-export function closedJobBlockedReason(input: { bridge: boolean; closed: BackupClosedStatus | null; stale: boolean; setupFailed: boolean; pageMode?: "simple" | "advanced" }): string | null {
+export function closedJobBlockedReason(input: { bridge: boolean; closed: BackupClosedStatus | null; stale: boolean; setupFailed: boolean; pageMode?: "simple" | "advanced" }, movedShort: string = CLOSED_JOB_MOVED_REASON_SIMPLE): string | null {
   const { bridge, closed, stale, setupFailed, pageMode } = input;
   if (!bridge || stale || !closed?.supported) return null;
   if (closed.state === "installed" || closed.state === "disabled-removal-pending") return null;
   if (closed.blocked === "data-folder-shared") return CLOSED_JOB_SHARED_FOLDER_REASON;
   if (closed.blocked === "app-file-shared") return closedAppFileSharedReason(closed.appFile, pageMode);
   if (closed.blocked === "job-wont-run") return CLOSED_JOB_WONT_RUN_REASON;
-  if (closed.blocked === "app-moved") return pageMode === "simple" ? CLOSED_JOB_MOVED_REASON_SIMPLE : CLOSED_JOB_MOVED_REASON;
+  if (closed.blocked === "app-moved") return pageMode === "simple" ? movedShort : CLOSED_JOB_MOVED_REASON;
   if (closed.blocked === "job-outdated") return CLOSED_JOB_OUTDATED_REASON;
   const volume = closedVolumeSentence(closed.blocked);
   if (volume) return volume;
@@ -150,6 +151,7 @@ export interface BackupSummary { last: string; schedule: string; offsite: string
  * the active language; every other line is unchanged. */
 export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number) => string = (ms) => new Date(ms).toLocaleString(), translate: BackupTranslate = t): BackupSummary {
   const { schedule: s, remote: r } = input;
+  const incomplete = incompleteBackup(s?.lastSkipped);
   const last = s?.lastVerified
     ? `${formatTime(s.lastVerified.verifiedAt)} · ${formatBackupSize(s.lastVerified.bytes)}`
     : !input.scheduleBridge ? "Not available in this window" : s ? "No verified backup on this computer yet" : "Checking…";
@@ -161,7 +163,7 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
       : "Off";
   let offsite = !input.remoteBridge ? "Not available in this window" : !r ? "Checking…" : !r.supported ? r.checking ? SCHEDULE_CHECKING : "Not available in this app" : offsiteLabels[r.state] ?? "Needs review";
   if (r?.supported && r.configured) {
-    if (r.lastUpload?.state === "verified") offsite += " · last copy verified";
+    if (r.lastUpload?.state === "verified") offsite += incomplete ? " · " + incomplete : " · last copy verified";
     if (r.automaticUpload?.enabled && r.automaticUpload.state === "enabled") offsite += " · automatic uploads on";
   }
   const attention: string[] = [];
@@ -193,7 +195,7 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
   // with no backup behind it is the state that makes someone think they are
   // protected when they are not, so it is named here as something to act on.
   if (s?.restoreDeferred) attention.push("Scheduled backups are paused while a restore finishes. They start again by themselves afterwards.");
-  if (s?.enabled && !s.lastVerified && !s.pending && !scheduleNeedsReview(s.phase)) attention.push("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
+  if (s?.enabled && !s.lastVerified && !s.pending && !scheduleNeedsReview(s.phase)) attention.push(input.words?.noCheckedShort ?? "No checked backup recorded. Use Back up now.");
   if (s?.schedule.preUpgrade && s.preUpgradeSupported !== true) attention.push("Pre-upgrade backups are unavailable in this app.");
   if (s?.lastAttempt === "closed" && s.lastClosedResult?.status === "needs-review") attention.push("The last backup taken while Murage was closed needs review.");
   // Linux runs the closed-app backup in your desktop session; with nobody
@@ -205,7 +207,7 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
   else if (s?.lastClosedResult?.status === "unavailable" && s.lastClosedResult.reason === "volume-unreadable") attention.push(CLOSED_VOLUME_SENTENCES.app);
   else if (s?.schedule.closedApp === true && input.closed?.blocked === "app-file-shared") attention.push(closedAppFileSharedReason(input.closed.appFile, input.pageMode));
   else if (s?.schedule.closedApp === true && input.closed?.blocked === "job-wont-run") attention.push(CLOSED_JOB_WONT_RUN_REASON);
-  else if (s?.schedule.closedApp === true && input.closed?.blocked === "app-moved") attention.push(input.pageMode === "simple" ? CLOSED_JOB_MOVED_REASON_SIMPLE : CLOSED_JOB_MOVED_REASON);
+  else if (s?.schedule.closedApp === true && input.closed?.blocked === "app-moved") attention.push(input.pageMode === "simple" ? input.words?.appMovedShort ?? CLOSED_JOB_MOVED_REASON_SIMPLE : CLOSED_JOB_MOVED_REASON);
   else if (s?.schedule.closedApp === true && input.closed?.blocked === "job-outdated") attention.push(CLOSED_JOB_OUTDATED_REASON);
   else if (s?.schedule.closedApp === true && input.closed?.state !== "installed") attention.push("Backing up while Murage is closed isn't set up yet.");
   if (input.remoteStale) attention.push("Off-site status needs a refresh.");
@@ -214,7 +216,8 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
   if (r?.supported && (r.state === "needs-review" || r.state === "initializing")) attention.push("The off-site copy needs review.");
   if (r?.serverCheck === "host-key-changed") attention.push("The off-site server's identity changed since you trusted it. Off-site copies are refused until you check it.");
   if (r?.serverCheck === "key-refused") attention.push("The off-site server did not accept Murage's key. Add the key to the server again.");
-  if (r?.lastUpload?.state === "needs-review") attention.push("The last off-site upload needs review.");
+  if (r?.automaticUpload?.state === "waiting") attention.push(input.words?.remoteWaiting ?? "Murage could not confirm the off-site copy. It will try again while open.");
+  else if (r?.lastUpload?.state === "needs-review") attention.push("The last off-site upload needs review.");
   if (r?.lastUpload?.lockRelease === "unconfirmed") attention.push("Your storage provider didn't confirm the off-site lock was released.");
   if (r?.automaticUpload?.state === "needs-review") attention.push(input.words?.autoPaused ?? "Automatic off-site uploads are paused for review.");
   if (r?.retention && r.retention.state !== "complete") attention.push("Cleaning up old off-site copies needs review.");
@@ -338,7 +341,7 @@ export interface BackupSetupSteps {
  *
  * Hard failures throw, so the page shows them where every other schedule
  * failure appears. */
-export async function completeBackupSetup(bridge: BackupScheduleBridge, options: { existingKey?: boolean } | { firstRun: true } | undefined, steps: BackupSetupSteps, pending?: { preUpgrade?: boolean }): Promise<BackupSetupOutcome> {
+export async function completeBackupSetup(bridge: BackupScheduleBridge, options: { existingKey?: boolean } | { firstRun: true } | undefined, steps: BackupSetupSteps, pending?: Partial<Pick<ScheduleDraft, "preUpgrade" | "time">>): Promise<BackupSetupOutcome> {
   if (!bridge.setUp) throw Error("BACKUP_UNAVAILABLE");
   const answer = await bridge.setUp(options);
   // The desktop app answers an expected refusal (a name already taken, a
@@ -370,7 +373,7 @@ export async function completeBackupSetup(bridge: BackupScheduleBridge, options:
   // D5: it was dropped). Where this app cannot take one, setup says so.
   const preUpgradeRefused = pending?.preUpgrade === true && next.preUpgradeSupported !== true;
   const preUpgrade = pending?.preUpgrade !== undefined && !preUpgradeRefused ? pending.preUpgrade : saved.preUpgrade || (next.revision === 0 && next.preUpgradeSupported === true);
-  const choice = enabledSchedule({ ...saved, preUpgrade, closedApp: false, time: saved.time.trim() || DEFAULT_BACKUP_TIME }, next, true);
+  const choice = enabledSchedule({ ...saved, preUpgrade, closedApp: false, time: pending?.time?.trim() || saved.time.trim() || DEFAULT_BACKUP_TIME }, next, true);
   if (!choice) { steps.notice?.("Backup folder and recovery key saved. Choose a time below, then turn on daily backups."); return { state: "needs-schedule" }; }
   const enabled = await bridge.configure(next.revision, { ...choice, allowIdleRestart: true });
   steps.applyStatus(enabled);
@@ -551,6 +554,15 @@ export function backupWhen(ms: number, now: number = Date.now()): string {
     : `on ${at.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`;
   return `${day} at ${time}`;
 }
+
+export function settingsCheckWhen(ms: number): string {
+  if (!Number.isFinite(ms)) return "";
+  const date = new Date(ms), now = new Date(), locale = localeCode();
+  const day = date.toDateString() === now.toDateString()
+    ? new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(0, "day")
+    : date.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+  return `${day}, ${formatClock(date)}`;
+}
 const things = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
 
 /** A checked backup older than this is not "all good" any more, whatever the schedule or the time to catch up says. */
@@ -617,10 +629,11 @@ export function backupHeadline(status: BackupScheduleStatus | null, now: number 
   const why = status.captureFailure?.code ?? status.error ?? "";
   const changed = () => say("need", "Backups stopped: the folder, the key or Murage's data is not what it was at set-up.", ["Murage can't tell which of these changed.", past],
     `${review ? "Choose Clear and try again, turn" : "Turn"} daily backups off, then choose Use a key I already have. Pick the same folder and key.`);
+  if (why.includes("BACKUP_WINDOWS_SIZE_LIMIT")) return say("need", scheduleError(why), [past]);
   if (why.includes("BACKUP_REFERENCE_CHANGED")) return changed();
-  if (status.captureFailure?.code === "DATABASE_INTEGRITY_FAILED") return say("need", "The last backup was not made: Murage's chat data failed its own check.", ["Murage does not copy data it can't trust into a backup.", past], "Save a diagnostics file in Settings, About & help, and send it to support.");
+  if (status.captureFailure?.code === "DATABASE_INTEGRITY_FAILED") return say("need", "The last backup was not made: Murage's chat data failed its own check.", ["Murage does not copy data it can't trust into a backup.", past], "Save a diagnostics file in Settings, About and updates, and send it to support.");
   if (review && status.retryAt !== undefined) return say("warning", t("settings.backups.unfinished"), [t("settings.backups.retryAt", { time: new Date(status.retryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }), past]);
-  if (review) return say("need", status.enabled ? "The last backup didn't finish, so daily backups are paused." : "The last backup didn't finish.", ["Clearing does not start a backup.", past]);
+  if (review) return say("need", status.enabled ? "The last backup didn't finish, so daily backups are paused." : "The last backup didn't finish.", [w?.notStart ?? "Clearing does not start a backup.", past]);
   if (!status.enabled) return !last && !status.refs
     ? say("need", "Murage is not backing up your work.", [`Murage doesn't know whether there is a backup from before${page.simple ? "" : ", for example from another computer"}.`])
     : say("need", "Daily backups are off. Nothing new is being backed up.", [past]);
@@ -697,6 +710,8 @@ export function backupLeftOutLine(status: BackupScheduleStatus | null | undefine
   if (!status?.lastVerified) return null;
   if (!backupListRead(status.lastSkipped)) return "Murage has no list of what the last checked backup left out.";
   const out = backupLeftOut(status.lastSkipped);
+  const warning = incompleteBackup(status.lastSkipped);
+  if (warning) return out?.messages ? `${warning} That includes ${things(out.messages, "message")}.` : warning;
   return out && `The last checked backup left out ${things(out.count, "thing")}${out.messages ? `, among them ${things(out.messages, "message")}` : ""}.`;
 }
 /** The folder and key a restore may name: only while the desktop app says that they are the ones of this backup. Otherwise
@@ -728,8 +743,8 @@ export function backupFacts({ status, closed, remote, keyCopy, canSaveKey }: { s
 
 const OTHER_KINDS: Record<string, string> = {
   "linked-folder": "shortcuts to folders outside Murage's data", special: "things that are not ordinary files", unrecognised: "files Murage doesn't recognise",
-  "file-limit": "things past the 100,000-item limit of one backup", "too-deep": "things too many folders deep", "path-too-long": "things whose path is too long for another computer",
-  "recovered-rows": "recovered database fragments",
+  "file-limit": "things past the item limit of one backup", "too-deep": "things too many folders deep", "path-too-long": "things whose path is too long for another computer",
+  "recovered-rows": "recovered database fragments", "vm-workspace": "Local VM folders",
 };
 export interface BackupLeftOutGroup { kind: "unreadable" | "other" | "rebuildable"; count: number; title: string; detail: string }
 /** What was left out, in three groups by what is known, and the line under them. */

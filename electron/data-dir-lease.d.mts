@@ -26,7 +26,7 @@ export declare class DataDirLeaseError extends Error {
 }
 /** Use canonicalDataDir consistently for subsequent I/O when accepting raw
  * aliases; do not lexically re-normalize a symlink/../ path afterward. */
-export declare function dataDirLeasePaths(dataDir: string): Readonly<{
+export declare function dataDirLeasePaths(dataDir: string, missingCode?: "RESTORE_DATA_FOLDER_MISSING"): Readonly<{
   canonicalDataDir: string;
   leasePath: string;
   childLeasePath: string;
@@ -37,6 +37,8 @@ export declare function acquireDataDirLeaseForProcess(
   environment?: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): OwnedDataDirLease | DelegatedDataDirLease;
 
+/** The lock record the recovery page names when it cannot be read. */
+export declare function unreadableLockFile(dataDir: string): string;
 export declare function dataDirIdentity(canonical: string, platform?: NodeJS.Platform): string;
 export declare function bootSession(): string | null;
 export declare function uptimeMs(): number | null;

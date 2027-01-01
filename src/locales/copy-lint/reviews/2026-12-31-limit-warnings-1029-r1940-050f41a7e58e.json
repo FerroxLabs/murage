@@ -1,0 +1,1455 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "MAIN",
+    "account": "MurageMain"
+  },
+  "author": "cl-1029-limitwarn",
+  "date": "2026-12-31",
+  "base": "df8c2c1e7ceab11529ad1fea0f80d1ad3a3284a9",
+  "scope": "Limit warning strings in eight languages",
+  "strings": {
+    "en:ux.l2c.warnings.title": {
+      "text": "Limit warnings",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.enabled": {
+      "text": "Warn me when a limit is close",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.help": {
+      "text": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "en:ux.l2c.warnings.warnAt": {
+      "text": "Warn at",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.warnAtHelp": {
+      "text": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "en:ux.l2c.warnings.standard": {
+      "text": "80% used, then 95% used",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.earlier": {
+      "text": "75% used, then 90% used",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.reached": {
+      "text": "Only when it is reached",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.fluxClose": {
+      "text": "Flux limit is close",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.fluxReached": {
+      "text": "Your Flux limit is reached",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.fluxUsed": {
+      "text": "You've used {spent} of your {limit} Flux limit.",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.stopped": {
+      "text": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "en:ux.l2c.warnings.almost": {
+      "text": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "en:ux.l2c.warnings.planClose": {
+      "text": "{plan} is close to its limit",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.planReached": {
+      "text": "{plan} is at its limit",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.planReset": {
+      "text": "It starts again {time}.",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.several": {
+      "text": "Limits to check",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.computerBody": {
+      "text": "Open Usage to see your limits.",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.usePlan": {
+      "text": "Choose a plan for {name}",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "en:ux.l2c.warnings.wait": {
+      "text": "Keep waiting",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.usage": {
+      "text": "See usage",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.choosePlan": {
+      "text": "Use this plan for {name}’s chat",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.chatStopped": {
+      "text": "“{chat}” with {name} has stopped.",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} chats have stopped",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.openChat": {
+      "text": "Open the chat",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.onlyChat": {
+      "text": "This changes only the chat “{chat}” with {name}.",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.account": {
+      "text": "Which account",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.noPlan": {
+      "text": "There is no other plan available. Open AI accounts to connect a plan.",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.noReading": {
+      "text": "Usage not reported",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "en:ux.l2c.warnings.legacy": {
+      "text": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.title": {
+      "text": "Limit-Warnungen",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.enabled": {
+      "text": "Warnen, wenn ein Limit nah ist",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.help": {
+      "text": "Jede Warnung erscheint als Hinweis in Murage. Wenn Benachrichtigungen erlaubt sind, zeigt dein Computer sie auch.",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.warnAt": {
+      "text": "Warnen bei",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.warnAtHelp": {
+      "text": "Die erste Warnung gilt für Flux und für Abos, die ihre Nutzung melden. Die zweite gilt nur für Flux. Wenn neue Flux-Arbeit stoppt, zeigt Murage das immer an.",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.standard": {
+      "text": "80% genutzt, dann 95% genutzt",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.earlier": {
+      "text": "75% genutzt, dann 90% genutzt",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.reached": {
+      "text": "Nur wenn es erreicht ist",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.fluxClose": {
+      "text": "Flux-Limit ist nah",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.fluxReached": {
+      "text": "Dein Flux-Limit ist erreicht",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.fluxUsed": {
+      "text": "Du hast {spent} von deinem Flux-Limit von {limit} genutzt.",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.stopped": {
+      "text": "Neue Flux-Arbeit pausiert, bis du das Limit erhöhst oder der nächste Abrechnungsmonat beginnt. Bots mit deinen eigenen Abos arbeiten weiter.",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.almost": {
+      "text": "Am Limit pausiert neue Flux-Arbeit, bis du es erhöhst oder der nächste Abrechnungsmonat beginnt. Bots in deinen eigenen Abos arbeiten weiter.",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.planClose": {
+      "text": "{plan} ist nah am Limit",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.planReached": {
+      "text": "{plan} ist am Limit",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.planReset": {
+      "text": "Es beginnt neu: {time}.",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.several": {
+      "text": "Limits prüfen",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.computerBody": {
+      "text": "Öffne Nutzung, um deine Limits zu sehen.",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.usePlan": {
+      "text": "Abo für {name} wählen",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.wait": {
+      "text": "Weiter warten",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.usage": {
+      "text": "Nutzung ansehen",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "de:ux.l2c.warnings.choosePlan": {
+      "text": "Dieses Abo für den Chat mit {name} nutzen",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.chatStopped": {
+      "text": "„{chat}“ mit {name} wurde gestoppt.",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} Chats wurden gestoppt",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.openChat": {
+      "text": "Chat öffnen",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.onlyChat": {
+      "text": "Das ändert nur den Chat „{chat}“ mit {name}.",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.account": {
+      "text": "Welches Konto",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.noPlan": {
+      "text": "Es ist kein anderes Abo verfügbar. Öffne KI-Konten, um ein Abo zu verbinden.",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.noReading": {
+      "text": "Kein Verbrauchswert gemeldet",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "de:ux.l2c.warnings.legacy": {
+      "text": "Monatslimit: {limit}. Deine Bots arbeiten darüber hinaus weiter, und Flux-Nutzung darüber wird weiter berechnet.",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "es:ux.l2c.warnings.title": {
+      "text": "Avisos de límites",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.enabled": {
+      "text": "Avisarme al acercarme a un límite",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.help": {
+      "text": "Cada aviso aparece como una nota en Murage. Si las notificaciones están permitidas, tu ordenador también lo muestra.",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "es:ux.l2c.warnings.warnAt": {
+      "text": "Avisar al llegar a",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.warnAtHelp": {
+      "text": "El primer aviso vale para Flux y para los planes que informan de su uso. El segundo vale solo para Flux. Murage siempre muestra cuándo se detiene el trabajo nuevo con Flux.",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "es:ux.l2c.warnings.standard": {
+      "text": "Al usar el 80 %, luego el 95 %",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.earlier": {
+      "text": "Al usar el 75 %, luego el 90 %",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.reached": {
+      "text": "Solo al alcanzar el límite",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.fluxClose": {
+      "text": "Te acercas al límite de Flux",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.fluxReached": {
+      "text": "Has alcanzado tu límite de Flux",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.fluxUsed": {
+      "text": "Has usado {spent} de tu límite de Flux de {limit}.",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.stopped": {
+      "text": "El trabajo nuevo con Flux queda en pausa hasta que subas el límite o empiece el próximo mes de facturación. Los bots con tus propios planes siguen trabajando.",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "es:ux.l2c.warnings.almost": {
+      "text": "Al llegar al límite, el trabajo nuevo con Flux queda en pausa hasta que lo subas o empiece el próximo mes de facturación. Los bots de tus propios planes siguen trabajando.",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "es:ux.l2c.warnings.planClose": {
+      "text": "{plan} se acerca a su límite",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.planReached": {
+      "text": "{plan} ha alcanzado su límite",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.planReset": {
+      "text": "Se restablece el {time}.",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.several": {
+      "text": "Límites que revisar",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.computerBody": {
+      "text": "Abre Uso para ver tus límites.",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.usePlan": {
+      "text": "Elige un plan para {name}",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "es:ux.l2c.warnings.wait": {
+      "text": "Seguir esperando",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.usage": {
+      "text": "Ver el uso",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.choosePlan": {
+      "text": "Usar este plan en el chat con {name}",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.chatStopped": {
+      "text": "“{chat}” con {name} se ha detenido.",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} chats se han detenido",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.openChat": {
+      "text": "Abrir el chat",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.onlyChat": {
+      "text": "Esto solo cambia el chat “{chat}” con {name}.",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.account": {
+      "text": "Qué cuenta",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.noPlan": {
+      "text": "No hay otro plan disponible. Abre Cuentas de IA para conectar un plan.",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.noReading": {
+      "text": "Uso sin informar",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "es:ux.l2c.warnings.legacy": {
+      "text": "Límite mensual: {limit}. Tus bots siguen trabajando al superarlo, y el uso de Flux por encima se sigue cobrando.",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.title": {
+      "text": "Alertes de limite",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.enabled": {
+      "text": "Me prévenir à l’approche d’une limite",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.help": {
+      "text": "Chaque alerte s’affiche sous forme de note dans Murage. Si les notifications sont autorisées, ton ordinateur l’affiche aussi.",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.warnAt": {
+      "text": "Prévenir à",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.warnAtHelp": {
+      "text": "La première alerte vaut pour Flux et pour les abonnements qui indiquent leur utilisation. La seconde vaut seulement pour Flux. Murage montre toujours quand le nouveau travail Flux s’arrête.",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.standard": {
+      "text": "À 80 % utilisés, puis à 95 %",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.earlier": {
+      "text": "À 75 % utilisés, puis à 90 %",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.reached": {
+      "text": "Seulement à la limite",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.fluxClose": {
+      "text": "Tu approches de ta limite Flux",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.fluxReached": {
+      "text": "Tu as atteint ta limite Flux",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.fluxUsed": {
+      "text": "Tu as utilisé {spent} sur ta limite Flux de {limit}.",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.stopped": {
+      "text": "Le nouveau travail Flux est en pause jusqu’à ce que tu relèves la limite ou que le prochain mois de facturation commence. Les bots sur tes propres abonnements continuent.",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.almost": {
+      "text": "Une fois la limite atteinte, le nouveau travail Flux est en pause jusqu’à ce que tu la relèves ou que le prochain mois de facturation commence. Les bots sur tes abonnements continuent.",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.planClose": {
+      "text": "{plan} approche de sa limite",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.planReached": {
+      "text": "{plan} a atteint sa limite",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.planReset": {
+      "text": "La limite se réinitialise le {time}.",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.several": {
+      "text": "Limites à vérifier",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.computerBody": {
+      "text": "Ouvre Utilisation pour voir tes limites.",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.usePlan": {
+      "text": "Choisis un abonnement pour {name}",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.wait": {
+      "text": "Continuer à attendre",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.usage": {
+      "text": "Voir l’utilisation",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.choosePlan": {
+      "text": "Utiliser cet abonnement dans le chat avec {name}",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.chatStopped": {
+      "text": "« {chat} » avec {name} s’est arrêté.",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} chats se sont arrêtés",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.openChat": {
+      "text": "Ouvrir le chat",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.onlyChat": {
+      "text": "Cela ne change que le chat « {chat} » avec {name}.",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.account": {
+      "text": "Quel compte",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.noPlan": {
+      "text": "Aucun autre abonnement n’est disponible. Ouvre Comptes IA pour en associer un.",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.noReading": {
+      "text": "Utilisation non communiquée",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "fr:ux.l2c.warnings.legacy": {
+      "text": "Limite mensuelle : {limit}. Tes bots continuent au-delà, et l’utilisation de Flux au-delà reste facturée.",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.title": {
+      "text": "सीमा की चेतावनियाँ",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.enabled": {
+      "text": "सीमा पास आने पर मुझे बताएँ",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.help": {
+      "text": "हर चेतावनी Murage में एक नोट के रूप में दिखती है। नोटिफ़िकेशन की अनुमति हो, तो आपका कंप्यूटर भी उसे दिखाता है।",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.warnAt": {
+      "text": "इस बिंदु पर चेतावनी दें",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.warnAtHelp": {
+      "text": "पहली चेतावनी Flux पर और उन प्लान पर लागू होती है जो अपना इस्तेमाल बताते हैं। दूसरी सिर्फ़ Flux पर लागू होती है। Flux का नया काम रुकने पर Murage हमेशा बताता है।",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.standard": {
+      "text": "80% उपयोग पर, फिर 95% पर",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.earlier": {
+      "text": "75% उपयोग पर, फिर 90% पर",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.reached": {
+      "text": "केवल सीमा पूरी होने पर",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.fluxClose": {
+      "text": "Flux की सीमा पास है",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.fluxReached": {
+      "text": "आपकी Flux सीमा पूरी हो गई है",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.fluxUsed": {
+      "text": "आपने अपनी {limit} की Flux सीमा में से {spent} इस्तेमाल किया है।",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.stopped": {
+      "text": "Flux का नया काम तब तक रुका रहेगा, जब तक आप सीमा नहीं बढ़ाते या अगला बिलिंग महीना शुरू नहीं होता। आपके अपने प्लान वाले बॉट काम करते रहेंगे।",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.almost": {
+      "text": "सीमा पर पहुँचने पर Flux का नया काम तब तक रुका रहेगा, जब तक आप सीमा नहीं बढ़ाते या अगला बिलिंग महीना शुरू नहीं होता। आपके अपने प्लान पर चल रहे बॉट काम करते रहेंगे।",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.planClose": {
+      "text": "{plan} अपनी सीमा के पास है",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.planReached": {
+      "text": "{plan} की सीमा पूरी हो गई है",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.planReset": {
+      "text": "यह {time} पर फिर शुरू होगा।",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.several": {
+      "text": "जाँचने के लिए सीमाएँ",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.computerBody": {
+      "text": "अपनी सीमाएँ देखने के लिए उपयोग खोलें।",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.usePlan": {
+      "text": "{name} के लिए प्लान चुनें",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.wait": {
+      "text": "इंतज़ार जारी रखें",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.usage": {
+      "text": "उपयोग देखें",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.choosePlan": {
+      "text": "{name} की चैट में यह प्लान इस्तेमाल करें",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.chatStopped": {
+      "text": "{name} के साथ “{chat}” चैट रुक गई है।",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} चैट रुक गई हैं",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.openChat": {
+      "text": "चैट खोलें",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.onlyChat": {
+      "text": "इससे सिर्फ़ {name} के साथ “{chat}” चैट बदलेगी।",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.account": {
+      "text": "कौन सा खाता",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.noPlan": {
+      "text": "कोई दूसरा प्लान उपलब्ध नहीं है। प्लान जोड़ने के लिए AI खाते खोलें।",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.noReading": {
+      "text": "उपयोग का आँकड़ा नहीं मिला",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "hi:ux.l2c.warnings.legacy": {
+      "text": "मासिक सीमा: {limit}। इसके बाद भी आपके बॉट काम करते रहते हैं, और सीमा से ऊपर Flux के इस्तेमाल का शुल्क लगता रहता है।",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.title": {
+      "text": "上限の通知",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.enabled": {
+      "text": "上限が近づいたら通知する",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.help": {
+      "text": "警告は Murage 内にお知らせとして表示されます。通知が許可されていれば、コンピューターの通知にも表示されます。",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.warnAt": {
+      "text": "通知するタイミング",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.warnAtHelp": {
+      "text": "1 回目の警告は、Flux と、使用量がわかるプランに適用されます。2 回目は Flux のみです。Flux の新しい作業が止まるときは、Murage が必ずお知らせします。",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.standard": {
+      "text": "80％使用時、次に95％使用時",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.earlier": {
+      "text": "75％使用時、次に90％使用時",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.reached": {
+      "text": "上限に達したときだけ",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.fluxClose": {
+      "text": "Flux の上限が近づいています",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.fluxReached": {
+      "text": "Flux の上限に達しました",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.fluxUsed": {
+      "text": "Flux の上限 {limit} のうち {spent} を使用しました。",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.stopped": {
+      "text": "上限を引き上げるか、次の請求月が始まるまで、Flux の新しい作業は一時停止します。ご自身のプランを使うボットはそのまま動きます。",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.almost": {
+      "text": "上限に達すると、上限を引き上げるか次の請求月が始まるまで、Flux の新しい作業は一時停止します。ご自身のプランを使うボットは作業を続けます。",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.planClose": {
+      "text": "{plan} の上限が近づいています",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.planReached": {
+      "text": "{plan} の上限に達しました",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.planReset": {
+      "text": "{time} にリセットされます。",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.several": {
+      "text": "確認が必要な上限",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.computerBody": {
+      "text": "使用状況を開くと上限を確認できます。",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.usePlan": {
+      "text": "{name} のプランを選ぶ",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.wait": {
+      "text": "待ち続ける",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.usage": {
+      "text": "使用状況を見る",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.choosePlan": {
+      "text": "{name} のチャットにこのプランを使う",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.chatStopped": {
+      "text": "{name} との「{chat}」が止まりました。",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} 件のチャットが止まりました",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.openChat": {
+      "text": "チャットを開く",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.onlyChat": {
+      "text": "変更されるのは {name} との「{chat}」だけです。",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.account": {
+      "text": "使うアカウント",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.noPlan": {
+      "text": "利用できる別のプランがありません。AIアカウントを開いてプランを接続してください。",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.noReading": {
+      "text": "使用状況の報告なし",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "ja:ux.l2c.warnings.legacy": {
+      "text": "月の上限: {limit}。上限を超えてもボットは動き続け、超えた分の Flux 利用にも料金がかかります。",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.title": {
+      "text": "Avisos de limite",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.enabled": {
+      "text": "Avise-me quando um limite estiver próximo",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.help": {
+      "text": "Cada aviso aparece como uma nota no Murage. Se as notificações estiverem permitidas, seu computador também mostra.",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.warnAt": {
+      "text": "Avisar ao atingir",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.warnAtHelp": {
+      "text": "O primeiro aviso vale para o Flux e para os planos que informam o uso. O segundo vale só para o Flux. O Murage sempre mostra quando novos trabalhos do Flux param.",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.standard": {
+      "text": "Aos 80% de uso, depois aos 95%",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.earlier": {
+      "text": "Aos 75% de uso, depois aos 90%",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.reached": {
+      "text": "Somente ao atingir o limite",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.fluxClose": {
+      "text": "O limite do Flux está próximo",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.fluxReached": {
+      "text": "Você atingiu seu limite do Flux",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.fluxUsed": {
+      "text": "Você usou {spent} do seu limite de {limit} no Flux.",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.stopped": {
+      "text": "Novos trabalhos do Flux ficam em pausa até você aumentar o limite ou começar o próximo mês de cobrança. Os bots nos seus próprios planos continuam.",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.almost": {
+      "text": "Ao chegar ao limite, novos trabalhos do Flux ficam em pausa até você aumentá-lo ou começar o próximo mês de cobrança. Os bots dos seus próprios planos continuam trabalhando.",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.planClose": {
+      "text": "{plan} está perto do limite",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.planReached": {
+      "text": "{plan} atingiu o limite",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.planReset": {
+      "text": "O limite é renovado em {time}.",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.several": {
+      "text": "Limites para verificar",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.computerBody": {
+      "text": "Abra Uso para ver seus limites.",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.usePlan": {
+      "text": "Escolha um plano para {name}",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.wait": {
+      "text": "Continuar esperando",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.usage": {
+      "text": "Ver uso",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.choosePlan": {
+      "text": "Usar este plano na conversa com {name}",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.chatStopped": {
+      "text": "“{chat}” com {name} parou.",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} conversas pararam",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.openChat": {
+      "text": "Abrir a conversa",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.onlyChat": {
+      "text": "Isto muda só a conversa “{chat}” com {name}.",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.account": {
+      "text": "Qual conta",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.noPlan": {
+      "text": "Não há outro plano disponível. Abra Contas de IA para conectar um plano.",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.noReading": {
+      "text": "Uso não informado",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "pt-br:ux.l2c.warnings.legacy": {
+      "text": "Limite mensal: {limit}. Seus bots continuam trabalhando acima dele, e o uso do Flux acima dele continua sendo cobrado.",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.title": {
+      "text": "限额提醒",
+      "en": "Limit warnings",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.enabled": {
+      "text": "接近限额时提醒我",
+      "en": "Warn me when a limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.help": {
+      "text": "每条提醒都会在 Murage 里显示。如果允许通知，你的电脑也会弹出通知。",
+      "en": "Each warning shows as a note in Murage. If notifications are allowed, your computer shows it too.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.warnAt": {
+      "text": "提醒阈值",
+      "en": "Warn at",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.warnAtHelp": {
+      "text": "第一次提醒适用于 Flux 和能显示用量的订阅。第二次只适用于 Flux。新的 Flux 任务停止时，Murage 一定会告诉你。",
+      "en": "The first warning applies to Flux and to plans that report their usage. The second applies to Flux only. Murage always shows when new Flux work stops.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.standard": {
+      "text": "用量达到 80%，然后达到 95%",
+      "en": "80% used, then 95% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.earlier": {
+      "text": "用量达到 75%，然后达到 90%",
+      "en": "75% used, then 90% used",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.reached": {
+      "text": "仅在达到限额时",
+      "en": "Only when it is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.fluxClose": {
+      "text": "即将达到 Flux 限额",
+      "en": "Flux limit is close",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.fluxReached": {
+      "text": "已达到你的 Flux 限额",
+      "en": "Your Flux limit is reached",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.fluxUsed": {
+      "text": "你的 Flux 限额为 {limit}，已使用 {spent}。",
+      "en": "You've used {spent} of your {limit} Flux limit.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.stopped": {
+      "text": "在你提高限额或下一个计费月开始之前，新的 Flux 任务会暂停。使用你自己订阅的机器人照常工作。",
+      "en": "New Flux work is paused until you raise the limit or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.almost": {
+      "text": "达到限额后，在你提高限额或下一个计费月开始之前，新的 Flux 任务会暂停。使用你自己订阅的机器人会继续工作。",
+      "en": "At the limit, new Flux work pauses until you raise it or the next billing month starts. Bots on your own plans carry on.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.planClose": {
+      "text": "{plan} 即将达到限额",
+      "en": "{plan} is close to its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.planReached": {
+      "text": "{plan} 已达到限额",
+      "en": "{plan} is at its limit",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.planReset": {
+      "text": "将于 {time} 重置。",
+      "en": "It starts again {time}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.several": {
+      "text": "有多个限额待查看",
+      "en": "Limits to check",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.computerBody": {
+      "text": "打开“用量”查看你的限额。",
+      "en": "Open Usage to see your limits.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.usePlan": {
+      "text": "为 {name} 选择订阅",
+      "en": "Choose a plan for {name}",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.wait": {
+      "text": "继续等待",
+      "en": "Keep waiting",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.usage": {
+      "text": "查看用量",
+      "en": "See usage",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.choosePlan": {
+      "text": "为与 {name} 的聊天使用此订阅",
+      "en": "Use this plan for {name}’s chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.chatStopped": {
+      "text": "与 {name} 的“{chat}”已停止。",
+      "en": "“{chat}” with {name} has stopped.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.chatsStopped": {
+      "text": "{count} 个聊天已停止",
+      "en": "{count} chats have stopped",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.openChat": {
+      "text": "打开聊天",
+      "en": "Open the chat",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.onlyChat": {
+      "text": "这只会更改与 {name} 的聊天“{chat}”。",
+      "en": "This changes only the chat “{chat}” with {name}.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.account": {
+      "text": "选择账户",
+      "en": "Which account",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.noPlan": {
+      "text": "没有其他可用订阅。打开“AI 账户”关联订阅。",
+      "en": "There is no other plan available. Open AI accounts to connect a plan.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.noReading": {
+      "text": "暂无用量数据",
+      "en": "Usage not reported",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copylim without a finding, unchanged since; accepted by MAIN r1940."
+    },
+    "zh:ux.l2c.warnings.legacy": {
+      "text": "每月限额：{limit}。超过后机器人会继续工作，超出部分的 Flux 用量仍会计费。",
+      "en": "Monthly limit: {limit}. Your bots keep working past it, and Flux use above it is still charged.",
+      "verdict": "pass",
+      "note": "Final text from MAIN r1940."
+    }
+  },
+  "files": {}
+}

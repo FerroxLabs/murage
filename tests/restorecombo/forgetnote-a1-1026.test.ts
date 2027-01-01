@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { raiseLevel } from "../../server/testing/raise-level.ts";
-import { LEDGER_REFUSAL_LINE } from "../../server/ledger-refusal-line.ts";
 
 type Bot = { id: string; threadId: string };
 let fixture: VerificationServer, headers: Record<string, string>;
@@ -112,7 +111,9 @@ describe.skipIf(process.platform === "win32")("restorecombo A1: a bot's own Forg
       // the bot edits its longer line after the backup, then the owner's turn has it forget the memory
       writeFileSync(notebookFile(first), readFileSync(notebookFile(first), "utf8").replace(older, edited));
       const tool = await answer(first, "Please forget the selected memory.", "/api/internal/memory/forget", { id: saved.result.candidateId, version: 1 });
-      expect({ status: tool.status, text: tool.result?.text }).toEqual({ status: 409, text: LEDGER_REFUSAL_LINE });
+      expect(tool.status).toBe(200);
+      expect(tool.result).toMatchObject({ record: { id: saved.result.candidateId, version: 1 }, stored: true, done: false, forgotten: false, pending: expect.arrayContaining(["engine-sessions"]) });
+      expect(JSON.stringify(tool.result)).not.toContain(sentence.slice(0, -1));
       expect(readFileSync(notebookFile(first), "utf8"), "setup: the live Forget took the edited line").not.toContain(sentence.slice(0, -1));
       await fixture.stop();
       await restoreInstallation(dir, backup.path, backup.sha256);

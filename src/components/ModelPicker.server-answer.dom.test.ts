@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path.endsWith("/api/config")) return Response.json({ surface: door.answer, composio: {}, sendActionContract: 1, profile: { name: "Fixture", email: "owner@example.invalid", subject: "owner" } });
-    if (path.endsWith("/api/instances")) { if (holdScan) await wait; return Response.json({ instances: [...instances, ...extraEngines] }); }
-    if (path.endsWith("/api/provider-connections")) return Response.json({ connections });
+    if (path.endsWith("/api/instances") || path.endsWith("/api/instances?fresh=1")) { if (holdScan) await wait; return Response.json({ instances: [...instances, ...extraEngines] }); }
+    if (path.endsWith("/api/provider-connections") || path.endsWith("/api/provider-connections?cached=1")) return Response.json({ connections });
     if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
     if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
     if (path.includes("/api/bots?")) return Response.json({ bots: [saved], groups: [], pendingSends: {} });
@@ -85,9 +85,9 @@ function Page({ thread }: { thread: boolean }) {
   const { state, dispatch } = useStore();
   const bot = state.bots.find((row) => row.id === saved.id);
   return h("div", null, h("output", null, state.error ?? ""), bot && state.instances.length ? thread ? h(ModelPicker, { bot, threadId: bot.threadId })
-    : h(ModelPart, { ctx: { bot, section: "model", desktop: true, dispatch, patch: (patch: object) => dispatch({ type: "updateBot", botId: bot.id, patch } as never), engine: state.instances[0] } as never }) : null);
+    : h(ModelPart, { ctx: { bot, section: "model", desktop: true, state, dispatch, patch: (patch: object) => dispatch({ type: "updateBot", botId: bot.id, patch } as never), engine: state.instances[0] } as never }) : null);
 }
-const opener = () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+const opener = () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]:not([data-model-card])')!;
 async function start(thread: boolean) {
   mount(h(StoreProvider, null, h(Page, { thread })));
   await settle();
@@ -103,6 +103,21 @@ async function start(thread: boolean) {
     look: () => ({ said: document.querySelector('[role="status"].sr-only')!.textContent, chip: opener().textContent!.split(" · ")[0], error: document.querySelector("output")!.textContent }),
   };
 }
+
+it("keeps focus on Check for new models during refresh and returns it on Escape", async () => {
+  const page = await start(true);
+  const check = document.querySelector<HTMLButtonElement>('button[title="Check for new models"]')!;
+  holdScan = true;
+  await act(async () => { check.focus(); check.click(); });
+  expect(check.getAttribute("aria-disabled")).toBe("true");
+  expect(check.disabled).toBe(false);
+  expect(document.activeElement).toBe(check);
+  await act(async () => { check.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(check.isConnected).toBe(false);
+  expect(document.activeElement).toBe(opener());
+  await page.answer();
+  expect(document.activeElement).toBe(opener());
+});
 
 const gpt = { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" };
 const codex = (billing: string, options: object[]) => ({
@@ -171,8 +186,14 @@ describe.each([["a chat", true], ["a bot's settings", false]] as const)("%s", (_
     await page.pick();
     const high = () => [...document.querySelectorAll<HTMLElement>("button, [role=radio]")].find((node) => node.textContent === "High" && !node.matches(":disabled"))!;
     if (thread && !document.querySelector(".mp-foot")) await act(async () => { opener().click(); });
-    await vi.waitFor(() => expect(high()).toBeDefined());
-    await act(async () => { high().click(); });
+    if (thread) {
+      await vi.waitFor(() => expect(high()).toBeDefined());
+      await act(async () => { high().click(); });
+    } else {
+      const list = () => document.querySelector<HTMLSelectElement>("#bot-setting-effort select:not(:disabled)")!;
+      await vi.waitFor(() => expect([...list().options].map((option) => option.textContent)).toContain("High"));
+      await act(async () => { list().value = "high"; list().dispatchEvent(new Event("change", { bubbles: true })); });
+    }
     await settle();
     await page.answer();
     expect(saved.modelSelection).toEqual({ instanceId: "claude", model: "claude-sonnet-5-5", effort: "high" });

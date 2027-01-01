@@ -10,10 +10,7 @@
 //  P2  the helper-memory gate read a removed field as zero and passed;
 //  P2  the comparison oracle compared a cached answer with itself (msearch-review.test.ts).
 //
-// ACCEPTED RESIDUAL (owner decision, 1.0.2): BM25 corpus statistics (inverse document frequency, average length) are computed
-// by the shared FTS index over every document in it, denied documents included, so denied documents can move the ORDER of
-// readable results that tie or nearly tie by words. Closing it needs a per-scope index (the retention lane). One test below
-// pins that behaviour as known, so a change to it is noticed rather than assumed.
+// The scoped postings rank is tested with records refused only by the full ancestry walk.
 import { openTestIndex, put } from "./testing/open-index.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -203,22 +200,56 @@ describe("P1: equal scores order by (score, record id, version), never by cache 
   });
 });
 
+it.each(["turn", "tool"] as const)("%s recall ranks Priya ahead of frequent phone and number matches", async caller => {
+  const scope = ensureScope("bot", "a");
+  const rows = Array.from({ length: 300 }, (_, n) => entry(`note-${n}`, scope, n < 100 ? "phone number" : "number"));
+  rows.push(entry("priya", scope, "Priya: 555-1234"));
+  for (const row of rows) add(row.id, scope, row.text, true);
+  const index = await world(rows);
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  try {
+    const answer = await searchMemory("What is Priya's phone number?", accessOf(), helper(index, null), {
+      allowance: LineageAllowance[caller](), caller, limit: 20,
+    });
+    expect(answer.hits[0]?.id).toBe("priya");
+    expect(answer.hits[1]?.id).toMatch(/^note-/);
+  } finally { vi.useRealTimers(); index.close(); }
+});
+
 describe("denied documents preserve readable ranking", () => {
+  it("counts readable matches before choosing the single best hit", async () => {
+    const scope = ensureScope("bot", "a");
+    const rows = [entry("A", scope, "alpha"), entry("B", scope, "alpha"), entry("Z", scope, "beta"),
+      entry("denied-1", scope, "beta"), entry("denied-2", scope, "beta")];
+    for (const row of rows) add(row.id, scope, row.text, !row.id.startsWith("denied"));
+    const index = await world(rows);
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const answer = await searchMemory("alpha beta", accessOf(), helper(index, null), { allowance: LineageAllowance.tool(), caller: "tool", limit: 1 });
+      expect(answer.hits.map(hit => hit.id)).toEqual(["Z"]);
+    } finally { vi.useRealTimers(); index.close(); }
+  });
+
   it("eight denied documents leave the order of readable documents unchanged", async () => {
     const scope = ensureScope("bot", "a");
     const fillers = Array.from({ length: 6 }, (_, n) => ({ id: `filler-${n}`, text: `lantern light number ${n} over the quay` }));
     const readable = [{ id: "A", text: "alpha notes about the quay" }, { id: "B", text: "beta notes about the quay" }, ...fillers];
     for (const row of readable) add(row.id, scope, row.text, true);
+    const at = Date.now();
+    const search = async (index: MemoryIndex) => {
+      vi.useFakeTimers({ now: at, toFake: ["Date", "performance"] });
+      try {
+        return await searchMemory("alpha beta", accessOf(), helper(index, null), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
+      } finally { vi.useRealTimers(); index.close(); }
+    };
     const without = await world(readable.map(row => entry(row.id, scope, row.text)));
-    const quiet = await searchMemory("alpha beta", accessOf(), helper(without, null), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
-    without.close();
+    const quiet = await search(without);
     const denied = Array.from({ length: 8 }, (_, n) => ({ id: `denied-${n}`, text: `alpha alpha alpha secret ${n}` }));
     for (const row of denied) add(row.id, scope, row.text, false);
     const withDenied = await world([...readable, ...denied].map(row => entry(row.id, scope, row.text)));
-    const noisy = await searchMemory("alpha beta", accessOf(), helper(withDenied, null), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
-    withDenied.close();
+    const noisy = await search(withDenied);
     expect(quiet.hits.map(hit => hit.id).slice(0, 2)).toEqual(["A", "B"]);
-    expect(noisy.hits.map(hit => hit.id).slice(0, 2)).toEqual(quiet.hits.map(hit => hit.id).slice(0, 2));
+    expect(noisy.hits).toEqual(quiet.hits);
     // and nothing else about the answer moved: no denied id, no coverage or paging change
     expect(noisy.coverageComplete).toBe(quiet.coverageComplete);
     expect(JSON.stringify(noisy)).not.toContain("denied-");

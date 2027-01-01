@@ -17,6 +17,16 @@ const FIXED: Record<string, string> = {
 const ROUTERS = ["fuigoAgent", "piAgent", "opencodeGo", "hermesAgent", "openclawAgent", "clineAgent", "ompAgent", "customAcp"];
 
 describe("aiProviderName", () => {
+  it("only Fuigo can use a confirmed Flux phone receiver", () => {
+    const report = { model: "flux-auto", nativeProvider: "flux" as const };
+    expect.soft(aiProviderName("fuigoAgent", report)).toEqual({ id: "flux",
+      name: "Flux Router, then the AI company behind the model. One yes covers all such companies and bots on Flux, now and later." });
+    expect(aiProviderName("fuigoAgent", { model: report.model }).id).toBe("unknown");
+    expect(aiProviderName("fuigoAgent", { ...report, localPick: true })).toEqual(local);
+    for (const kind of Object.keys(ENGINE_LABEL).filter(kind => kind !== "fuigoAgent")) {
+      expect.soft(aiProviderName(kind, report), kind).toEqual(aiProviderName(kind, { model: report.model }));
+    }
+  });
   it("covers every engine kind the app labels", () => {
     for (const kind of Object.keys(ENGINE_LABEL)) expect(kind in FIXED || ROUTERS.includes(kind), kind).toBe(true);
   });

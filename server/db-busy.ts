@@ -75,18 +75,23 @@ export function isDatabaseBusy(error: unknown): boolean {
 }
 /** A lock another writer holds (not low disk, not a read-only start): what waiting and trying again can cure. */
 export function isLockBusy(error: unknown): boolean { return isDatabaseBusy(error) && !isLowDisk(error) && !isBgDeferred(error); }
+/** The same write can finish when the lock clears or space returns. */
+export function isStorableLater(error: unknown): boolean { return isLockBusy(error) || isLowDisk(error); }
 /** The owner write line (1.0.25 S5, FRICTION P5): an owner write that meets a held lock waits here and tries again, oldest first, with the
  * event loop free between tries, until it commits or budgetMs passes (then the lock error goes out as before). While the line holds a write,
- * a new one joins behind it, so two messages never swap places. Only for writes that commit in one step or are idempotent (a send id). */
+ * a new one joins behind it, so two messages never swap places. Only for writes that commit in one step or are idempotent (a send id).
+ * No try is made during a rewrite of the whole file (holdWritersForRewrite), up to the same budget: it lets the lock go before its log is
+ * copied, and a commit that slipped in there waited for all of that on the serving thread (5 to 6 s on a slow disk). */
 let ownerLine: Promise<unknown> | null = null;
 export async function retryWhileBusy<T>(run: () => Promise<T> | T, budgetMs: number): Promise<T> {
-  if (!ownerLine) {
+  if (!ownerLine && !rewriting) {
     try { return await run(); }
     catch (error) { if (!isLockBusy(error)) throw error; }
   }
   const deadline = performance.now() + budgetMs;
   const tryUntilDone = async (): Promise<T> => {
     for (let delay = 50; ; delay = Math.min(delay * 2, 400)) {
+      if (rewriting) await writerGateWithin(deadline - performance.now());
       try { return await run(); }
       catch (error) { if (!isLockBusy(error) || performance.now() + delay > deadline) throw error; }
       await new Promise(resolve => setTimeout(resolve, delay));
@@ -112,6 +117,9 @@ export function holdWritersForIndexBuild(on: boolean) {
     const gate = writerGate; writerGate = null; gate.release();
   }
 }
+/** The same hold for a rewrite of the whole file (VACUUM), which the owner write line waits out without a try. */
+let rewriting = false;
+export function holdWritersForRewrite(on: boolean) { rewriting = on; holdWritersForIndexBuild(on); }
 /** True while a writer hold is in force. */
 export function writersHeldForIndexBuild(): boolean { return writerGate !== null; }
 /** Resolves when no writer hold is in force; at once when none is. */
@@ -123,15 +131,19 @@ export const FOREGROUND_GATE_MAX_MS = 3000;
  * a channel delivery, Stop/Cancel). Waits (bounded) while a writer hold is in force; with none it costs nothing. */
 export async function awaitWriterGateForeground(site?: string): Promise<void> {
   if (!writerGate) return;
-  const gate = writerGate.promise;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const ceiling = new Promise<void>(resolve => { timer = setTimeout(resolve, FOREGROUND_GATE_MAX_MS); timer.unref?.(); });
   if (site) namedGateWaits.set(site, (namedGateWaits.get(site) ?? 0) + 1);
-  try { await Promise.race([gate, ceiling]); }
+  try { await writerGateWithin(FOREGROUND_GATE_MAX_MS); }
   finally {
     if (site) { const left = (namedGateWaits.get(site) ?? 1) - 1; if (left > 0) namedGateWaits.set(site, left); else namedGateWaits.delete(site); }
-    if (timer) clearTimeout(timer);
   }
+}
+/** Until no writer hold is in force, `ms` at most; at once when none is. */
+async function writerGateWithin(ms: number): Promise<void> {
+  if (!writerGate || ms <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ceiling = new Promise<void>(resolve => { timer = setTimeout(resolve, ms); timer.unref?.(); });
+  try { await Promise.race([writerGate.promise, ceiling]); }
+  finally { if (timer) clearTimeout(timer); }
 }
 /** How many waits are in at each named gate: a count, so two overlapping waits at one site keep the mark until both end. */
 const namedGateWaits = new Map<string, number>();
@@ -149,6 +161,8 @@ export function isWriteRequest(method: string | undefined, path?: string): boole
 export function gateWriteRequest(method: string | undefined, path?: string): Promise<void> {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return Promise.resolve();
   if (method === "POST" && path !== undefined && READ_ONLY_POSTS.has(`POST ${path}`)) return Promise.resolve();
+  // The interrupt route gates ordinary writes after parsing the requested scope.
+  if (method === "POST" && path && /^\/api\/bots\/[\w-]+\/interrupt$/.test(path)) return Promise.resolve();
   return awaitWriterGateForeground();
 }
 /** Sets the lock wait of a handle (cached, so a repeat costs nothing). Callers that lower it restore DEFAULT_BUSY_MS in a finally. */

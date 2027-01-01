@@ -25,6 +25,11 @@ describe("Pi below the version Murage can run", () => {
   });
 });
 
+it("an unanswered version check is a check step even on a sign-in card", () => {
+  const unknown = instance({ state: "unavailable", authUnverified: true });
+  expect(setupStep(unknown, { authRequired: true })).toBe("check");
+});
+
 describe("bundled engine repair", () => {
   it("renders repair guidance without sending desktop customers to npm", () => {
     vi.stubGlobal("window", { muragebox: { platform: "linux" } });
@@ -99,6 +104,7 @@ describe("set-up steps", () => {
     expect(html).not.toContain("npm");
     expect(html).not.toContain("Node.js");
     expect(html).not.toContain("Open install in Terminal");
+    expect(html).not.toContain("Open setup window");
   });
   it("away from the desktop says where to go instead of a button that cannot work", () => {
     vi.stubGlobal("window", { muragebox: { platform: "linux" } });
@@ -119,7 +125,9 @@ describe("set-up steps", () => {
   it("leaves the npm-only and vendor-script rows as they are", () => {
     desktop();
     const grok = (platform: "linux" | "win32"): InstanceInfo => ({ ...instance({ state: "unavailable" }), driverKind: "grokAgent", displayName: "Grok", install: { command: { linux: "curl -fsSL https://x.ai/cli/install.sh | bash" }, platform } });
-    expect(renderToStaticMarkup(createElement(EngineSetup, { instance: grok("linux") }))).toContain("Open install in Terminal");
+    const html = renderToStaticMarkup(createElement(EngineSetup, { instance: grok("linux") }));
+    expect(html).toContain("Open setup window");
+    expect(html).not.toContain("Terminal");
     expect(renderToStaticMarkup(createElement(EngineSetup, { instance: grok("win32") }))).toContain("one-line installer");
   });
 });

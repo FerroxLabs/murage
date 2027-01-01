@@ -78,6 +78,7 @@ async function startServer() {
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
+  child.stdout!.resume(); // unread, a full pipe stops the server on Windows
   child.stderr!.on("data", (c) => (stderr += c));
   const deadline = Date.now() + 20_000;
   for (;;) {
@@ -133,11 +134,16 @@ describe("a backup held up by a card waiting on the owner", () => {
     const card = await poll(() => cardFor(threadId!), 20_000);
     expect(card, `no card. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
     await sleep(WAIT_MS);
+    // F29: a run waiting for the owner's answer does not keep the computer awake.
+    expect((await request("GET", "/api/automation-admission")).body.working).toBe(false);
+
+    const startedAt = (await request("GET", "/api/bots?messages=0")).body.bots.find((entry: any) => entry.id === bot.id).tasks.find((task: any) => task.threadId === threadId).turnStartedAt;
+    expect(startedAt).toBeGreaterThan(0);
 
     // Back up now: refused, naming who; nothing listed in the Inbox for it.
     const manual = await request("POST", "/api/backup-restart", { action: "prepare", token: randomUUID(), occasion: "manual" });
     expect(manual.status).toBe(409);
-    expect(manual.body).toEqual({ error: "BACKUP_WORK_ACTIVE", waitingOnYou: [{ botId: bot.id, name: "Ember", threadId, messageId: card.id }] });
+    expect(manual.body).toEqual({ error: "BACKUP_WORK_ACTIVE", waitingOnYou: [{ botId: bot.id, name: "Ember", threadId, messageId: card.id, turnStartedAt: startedAt }] });
     expect((await request("GET", "/api/inbox?view=decisions")).body.backupWaiting).toBeUndefined();
 
     // A due daily backup: refused the same way, and the Inbox says why,
@@ -145,7 +151,7 @@ describe("a backup held up by a card waiting on the owner", () => {
     const daily = await request("POST", "/api/backup-restart", { action: "prepare", token: randomUUID(), occasion: "daily" });
     expect(daily.status).toBe(409);
     const inbox = (await request("GET", "/api/inbox?view=decisions")).body;
-    expect(inbox.backupWaiting).toMatchObject({ bots: [{ botId: bot.id, name: "Ember", threadId, messageId: card.id }] });
+    expect(inbox.backupWaiting).toMatchObject({ bots: [{ botId: bot.id, name: "Ember", threadId, messageId: card.id, turnStartedAt: startedAt }] });
     expect(inbox.approvals).toBe(1);
     // A companion's Inbox never carries it.
     const plain = await fetch(`${base}/api/inbox?view=decisions`);
@@ -167,4 +173,20 @@ describe("a backup held up by a card waiting on the owner", () => {
     expect(admitted?.body).toEqual({ prepared: true, token });
     expect((await request("POST", "/api/backup-restart", { action: "cancel", token })).body).toEqual({ released: true });
   }, 90_000);
+
+  it("F29 a team job that waits for the owner's answer does not keep the computer awake", async () => {
+    const working = async () => (await request("GET", "/api/automation-admission")).body.working;
+    const bot = await makeBot("Flint");
+    expect((await request("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
+    const made = await request("POST", "/api/groups", { name: "Waiting room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const room = made.body.group;
+    expect((await request("POST", `/api/groups/${room.id}/messages`, { text: "Log the time" })).status).toBeLessThan(300);
+    const card = await poll(() => cardFor(room.threadId), 20_000);
+    expect(card, `no card. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
+    await expect.poll(working, { timeout: 10_000 }).toBe(false);
+    expect((await request("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id).activity).toBe("waiting-on-you");
+    expect((await request("POST", `/api/threads/${room.threadId}/respond`, { requestId: card.card.requestId, behavior: "allow" })).body).toMatchObject({ ok: true });
+    await expect.poll(working, { timeout: 20_000 }).toBe(false);
+  }, 60_000);
 });

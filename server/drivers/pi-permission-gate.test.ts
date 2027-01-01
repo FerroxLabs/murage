@@ -967,7 +967,7 @@ it.each([null, "bound"] as const)("a %s mode never accepts a legacy editor allow
 });
 
 // Test the real disconnected handler against the authority, independently of table verdicts.
-it('Pi offline differential: every visible case agrees with the approved checker', async () => {
+it.each([false,true])('Pi offline differential: every visible case agrees with the approved checker, missing secret=%s', async missing => {
  const differences: {missing:boolean;id:string;gate:boolean;approved:boolean}[]=[];
  const registry=new RootRegistry();
  registry.replace('bot:differential:cwd',[project]);
@@ -975,7 +975,7 @@ it('Pi offline differential: every visible case agrees with the approved checker
  const context={home:homedir(),project};
  writeInventory(inventory, context, registry.snapshot());
  let compared=0;
- for(const missing of [false,true]) {
+ {
   if(missing)delete process.env.MURAGE_PI_GATE;else process.env.MURAGE_PI_GATE=SECRET;
   process.env.MURAGE_PI_NO_LIMITS='1';
   process.env.MURAGE_PI_WIPE_CONTEXT_FILE=inventory;
@@ -990,7 +990,7 @@ it('Pi offline differential: every visible case agrees with the approved checker
    compared++;
   }
  }
- console.info(JSON.stringify({kind:'pi-offline-differential',cases:visibleWipeCases.length,compared,differences}));
+ console.info(JSON.stringify({kind:'pi-offline-differential',missing,cases:visibleWipeCases.length,compared,differences}));
  expect(differences).toEqual([]);
 });
 

@@ -72,7 +72,7 @@ export async function importInputFrom(list: Array<{ path: string; file: File }>,
 
 type State = { kind: "idle" } | { kind: "checking" } | { kind: "done"; skill: SkillDetail } | { kind: "exists"; input: ImportInput; message: string };
 
-export function SkillImportPanel({ onBack, onOpen }: { onBack(): void; onOpen(ref: string): void }) {
+export function SkillImportPanel({ onBack, onOpen, onImported }: { onBack(): void; onOpen(ref: string): void; onImported?(): void }) {
   const [state, setState] = useState<State>({ kind: "idle" });
   const [error, setError] = useState("");
   const [link, setLink] = useState("");
@@ -87,6 +87,7 @@ export function SkillImportPanel({ onBack, onOpen }: { onBack(): void; onOpen(re
     try {
       const { skill } = await importSkill(input);
       setState({ kind: "done", skill });
+      onImported?.();
     } catch (cause) {
       const refusal = refusalOf(cause);
       if (refusal.code === "exists") return setState({ kind: "exists", input, message: refusal.message });

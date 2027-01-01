@@ -6,9 +6,11 @@ import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // the per-turn MCP child teardown set. The loop itself lives in openai-chat.ts.
 import { completeObjectParameters, providerSafeInputSchema } from "../mcp-tool-schema.ts";
 import { redactSecretsInText } from "../redact.ts";
+import { scanMurageFences } from "../../shared/murage-fences.ts";
 import { combine, type ChildTeardown, type TeardownWait } from "./child-teardown.ts";
 import type { ProviderStopResult } from "../contracts.ts";
 import { object } from "./openai-chat-protocol.ts";
+import type { OpenAIChatMessage } from "./openai-chat.ts";
 import type { ChatMcpSession } from "./chat-mcp-client.ts";
 
 export const MAX_ANNOUNCEMENT_NUDGES = 3;
@@ -375,60 +377,192 @@ export class McpTurnTeardowns {
 }
 
 /** U11 G12: small local models often write a tool call as text instead of the structured field. Only a block naming a tool that is
- *  mounted this turn counts (anything else stays the answer), each is one JSON object, and the markup leaves the answer text. */
-const TEXT_CALL = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
+ *  mounted this turn counts, each is one JSON object, and the markup of a call that runs leaves the answer text. */
 export const MAX_TEXT_CALLS_PER_REPLY = 8;
-export function parseTextToolCalls(text: string, mounted: ReadonlyMap<string, unknown>): { calls: Array<{ name: string; arguments: string }>; text: string } | null {
-  if (!text.includes("<tool_call>")) return null;
-  const calls: Array<{ name: string; arguments: string }> = [];
-  let ok = true;
-  const rest = text.replace(TEXT_CALL, (_whole, body: string) => {
-    let value: unknown;
-    try { value = registerBusyloopPayloadSite("read", JSON.parse(body)); } catch { ok = false; return ""; }
-    const record = object(value);
-    const name = record && typeof record.name === "string" ? record.name : "";
-    const args = record ? (record.arguments ?? record.parameters ?? {}) : undefined;
-    if (!name || !mounted.has(name) || !object(args)) { ok = false; return ""; }
-    calls.push({ name, arguments: JSON.stringify(args) });
-    return "";
+/** More opening tags than this is a runaway reply: none of it runs. */
+const MAX_TEXT_CALL_TAGS = 64;
+const TEXT_CALL_OPEN = "<tool_call>", TEXT_CALL_CLOSE = "</tool_call>";
+interface WrittenCall { start: number; end: number; /** where its own text ends */ until: number; /** a delimited block or an unfinished JSON call */ block: boolean; /** its closing tag was found */ closed: boolean; raw: string; call: { name: string; arguments: string } | null }
+
+/** Every opening tag, with its call where one can be read. JSON strings are read whole, so a tag inside one neither opens nor closes a call. */
+function writtenCalls(text: string): WrittenCall[] {
+  const found: WrittenCall[] = [];
+  const boundary = /\\[\s\S]|"|<\/?tool_call>/g;
+  // A bare opening tag can be prose. A delimited body counts even if its JSON cannot be read.
+  const nextTag = /<\/?tool_call>/g;
+  const unfinished = /\s*(?:\{|\[)\s*\S/y;
+  for (let at = text.indexOf(TEXT_CALL_OPEN); at >= 0 && found.length <= MAX_TEXT_CALL_TAGS; at = text.indexOf(TEXT_CALL_OPEN, found.at(-1)!.end)) {
+    const body = at + TEXT_CALL_OPEN.length;
+    const entry: WrittenCall = { start: at, end: body, until: body, block: false, closed: false, raw: "", call: null };
+    found.push(entry);
+    unfinished.lastIndex = nextTag.lastIndex = boundary.lastIndex = body;
+    entry.block = unfinished.test(text) || nextTag.exec(text)?.[0] === TEXT_CALL_CLOSE;
+    let quoted = false, match: RegExpExecArray | null;
+    while ((match = boundary.exec(text)) && (quoted || match[0][0] !== "<")) if (match[0] === '"') quoted = !quoted;
+    entry.until = match?.index ?? text.length;
+    if (match?.[0] !== TEXT_CALL_CLOSE) continue;
+    entry.closed = true;
+    if (!entry.block) continue;
+    const raw = text.slice(body, match.index).trim();
+    try {
+      const record = object(registerBusyloopPayloadSite("read", JSON.parse(raw)));
+      const args = record && (Object.hasOwn(record, "arguments") ? record.arguments : record.parameters);
+      if (typeof record?.name === "string" && record.name && object(args)) Object.assign(entry, { raw, end: boundary.lastIndex, call: { name: record.name, arguments: JSON.stringify(args) } });
+    } catch { /* not a call that can be read */ }
+  }
+  return found;
+}
+
+const FILE_FIELD = /^(?:file|file_?name|target_?file|(?:(?:abs|absolute|target|file|notebook)_?)?path)$/i;
+/** The file a call's arguments name, or null when they name none or more than one. */
+function fileTarget(args: unknown): string | null {
+  const named = Object.entries(object(args) ?? {}).filter(([key, value]) => FILE_FIELD.test(key) && value != null).map(([, value]) => value);
+  return named.length === 1 && typeof named[0] === "string" && named[0].trim() ? named[0] : null;
+}
+
+/** The tool and file of each call in markup that did not run. Of broken or cut JSON only what stands whole before the break counts. */
+function requestedFiles(raw: string): Array<{ name: string | null; path: string | null }> {
+  const read = (value: unknown) => {
+    const call = object(value);
+    return { name: typeof call?.name === "string" ? call.name : null, path: fileTarget(call && (Object.hasOwn(call, "arguments") ? call.arguments : call.parameters)) };
+  };
+  try {
+    const whole: unknown = registerBusyloopPayloadSite("read", JSON.parse(raw));
+    return Array.isArray(whole) && whole.length ? whole.map(read) : [read(whole)];
+  } catch { /* read up to the break */ }
+  let quoted = false, open = "";
+  for (const { 0: mark, index } of raw.matchAll(/\\[\s\S]|["{}[\],]/g)) {
+    if (mark === '"') quoted = !quoted;
+    else if (quoted || mark[0] === "\\") continue;
+    else if (mark === "{" || mark === "[") open += mark;
+    else if (mark !== ",") open = open.slice(0, -1);
+    else if (open === "{{") {
+      try {
+        const call = read(registerBusyloopPayloadSite("read", JSON.parse(raw.slice(0, index) + "}}")));
+        if (call.path !== null) return [call];
+      } catch { break; }
+    }
+  }
+  return [{ name: null, path: null }];
+}
+
+/** Whether `at` stands in a Markdown quote block, code fence or inline code of `text`. */
+function inQuoteOrCode(text: string, at: number): boolean {
+  const line = text.slice(Math.max(text.lastIndexOf("\n", at - 1), text.lastIndexOf("\r", at - 1)) + 1, at);
+  if (/^(?:[ \t]*(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*[ \t]*>/.test(line)) return true;
+  // Outside a quote block its lines are only a break between paragraphs, and so is a list marker.
+  const plain = (part: string) => part.replace(/^(?:[ \t]*(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*[ \t]*(?:>.*)?/gm, (lead) => lead.trim() ? "\n" : "");
+  const before = plain(text.slice(0, at)), whole = before + plain(text.slice(at));
+  let from = 0, to = whole.length;
+  for (const fence of scanMurageFences(whole).codeRanges) {
+    if (fence.end <= before.length) from = fence.end;
+    else if (fence.start <= before.length) return true;
+    else { to = fence.start; break; }
+  }
+  let position = from;
+  for (const paragraph of whole.slice(from, to).split(/((?:\r\n|\r|\n)(?:\r\n|\r|\n)+)/)) {
+    const point = before.length - position;
+    position += paragraph.length;
+    if (position <= before.length) continue;
+    const runs = [...paragraph.matchAll(/`+/g)];
+    for (let open = 0; open < runs.length && runs[open]!.index < point; open++) {
+      const close = runs.findIndex((run, index) => index > open && run[0].length === runs[open]![0].length);
+      if (close < 0) continue;
+      if (runs[close]!.index > point) return true;
+      open = close;
+    }
+    return false;
+  }
+  return false;
+}
+
+/** `text` with every line end as LF, where it is escaped as JSON text `layer` times. The number of backslashes tells a line end between
+ *  the parts of a call from one inside its strings, which is escaped once more and stays as it is. */
+function levelLineEnds(text: string, layer: number): string {
+  if (layer === 0) return text.replace(/\r\n?/g, "\n");
+  const count = 2 ** (layer - 1), slashes = "\\".repeat(count);
+  if (!text.includes(`${slashes}r`)) return text;
+  return text.replace(new RegExp(`(?<!\\\\)\\\\{${count}}r(?:\\\\{${count}}n)?`, "g"), `${slashes}n`);
+}
+
+/** Whether the same call, name and arguments, stands exactly so in something the model was given to read. Only its line ends may differ.
+ *  A page may hold it as JSON text, and a tool result is JSON itself: then it stands there escaped once for each layer. */
+function sourceReader(messages: readonly OpenAIChatMessage[]): (call: WrittenCall) => boolean {
+  const sources = messages.flatMap(({ role, content }) => role === "assistant" || role === "system" || !content ? [] : [{ content, layers: [] as string[] }]);
+  return ({ raw, call }) => call !== null && sources.some(({ content, layers }) => {
+    // Each layer makes it longer, so this ends.
+    for (let wanted = levelLineEnds(raw, 0), layer = 0; wanted.length <= content.length; wanted = JSON.stringify(wanted).slice(1, -1), layer++) {
+      if ((layers[layer] ??= levelLineEnds(content, layer)).includes(wanted)) return true;
+    }
+    return false;
   });
-  if (!ok || !calls.length || calls.length > MAX_TEXT_CALLS_PER_REPLY) return null;
-  return { calls, text: rest.trim() };
 }
 
-/** The mounted tool a cut-off text answer had begun to call (its markup may be unclosed), and the words before it. */
-export function cutTextToolCall(text: string, mounted: ReadonlyMap<string, unknown>): { name: string; text: string } | null {
-  const at = text.indexOf("<tool_call>");
-  if (at < 0) return null;
+/** What a reply written as text asks for. A call runs unless it is shown in a quote or code, or copied from what the model read.
+ *  `left`: a shown call to a mounted tool stays in the text and does not run. `unrun`: what the calls of a cut or refused reply asked for.
+ *  `cut`: the tool an answer that was cut off had begun to call, and the words before it. With `early` the provider ended the answer: a call whose closing tag is missing was cut, wherever it stands. */
+export function parseTextToolCalls(text: string, mounted: ReadonlyMap<string, unknown>, messages: readonly OpenAIChatMessage[], early = false) {
+  const found = writtenCalls(text);
+  const standsInSource = sourceReader(messages);
+  const runaway = found.length > MAX_TEXT_CALL_TAGS;
+  // Marks inside a call's own JSON are not marks of the answer.
+  const outside = found.reduce((all, { start, end, call }) => call ? all.slice(0, start) + "x".repeat(end - start) + all.slice(end) : all, text);
+  const shown = found.map((entry) => !(early && (runaway || !entry.closed)) && (runaway || inQuoteOrCode(outside, entry.start) || standsInSource(entry)));
+  const tool = (entry: WrittenCall, until?: number) => entry.call ? (mounted.has(entry.call.name) ? entry.call.name : null) : mountedToolIn(text.slice(entry.start, until), mounted);
+  const live = found.filter((_entry, index) => !shown[index]);
+  let cut: { name: string; text: string } | null = null;
+  for (const entry of live) {
+    const name = tool(entry, entry.closed ? found.find((other, index) => shown[index] && other.start > entry.start)?.start : undefined)
+      ?? (early && !entry.closed ? begunToolIn(text.slice(entry.start), mounted) : null);
+    if (name) { cut = { name, text: text.slice(0, entry.start).trim() }; break; }
+  }
+  const blocks = live.filter((entry) => entry.block);
+  const invalid = blocks.find(({ call }) => !call || !mounted.has(call.name));
+  const runs = !invalid && blocks.length <= MAX_TEXT_CALLS_PER_REPLY ? blocks : [];
+  const running = new Set(runs.map(({ call }) => callSignature(call!.name, call!.arguments)));
+  // A tag that names no tool inside another call's text is part of that text.
+  const inText = (entry: WrittenCall) => live.some(({ block, start, until }) => block && start < entry.start && entry.start < until)
+    && tool(entry, found[found.indexOf(entry) + 1]?.start) === null;
+  const unrun = cut && (early || !runs.length) ? live.filter((entry) => (entry.block || early && !entry.closed) && !inText(entry))
+    .flatMap(({ start, until }) => requestedFiles(text.slice(start + TEXT_CALL_OPEN.length, until))) : [];
+  const left = found.some((entry, index) => shown[index] && entry.block && tool(entry, found[index + 1]?.start) !== null
+    && !(entry.call && running.has(callSignature(entry.call.name, entry.call.arguments))));
+  // Only the failing call goes to the normal tool or argument check to explain why nothing ran.
+  if (cut && invalid) {
+    return { calls: [invalid.call ?? { name: cut.name, arguments: "" }], text: cut.text, cut, left, unrun };
+  }
+  let rest = "", at = 0;
+  for (const { start, end } of runs) { rest += text.slice(at, start); at = end; }
+  return { calls: runs.map(({ call }) => call!), text: (rest + text.slice(at)).trim(), cut, left, unrun };
+}
+
+/** The mounted tool that unreadable or unfinished markup names. */
+function mountedToolIn(markup: string, mounted: ReadonlyMap<string, unknown>): string | null {
   // read as JSON reads it: any letter of the name may be written as an escape
-  const call = text.slice(at).replace(/\\u([0-9a-f]{4})/gi, (_whole, code: string) => String.fromCharCode(parseInt(code, 16)));
-  const name = [...mounted.keys()].find((tool) => call.includes(`"${tool}"`));
-  return name === undefined ? null : { name, text: text.slice(0, at).trim() };
+  const call = markup.replace(/\\u([0-9a-f]{4})/gi, (_whole, code: string) => String.fromCharCode(parseInt(code, 16)));
+  return [...mounted.keys()].find((tool) => call.includes(`"${tool}"`)) ?? null;
 }
 
-/** A field declared as text, and nothing else: null is no value of it. */
-const textOnly = (schema: unknown): boolean => {
-  const shape = object(schema), type = shape?.type;
-  if (shape?.nullable === true || shape?.default === null) return false; // the tool says itself that null is allowed
-  return type === "string" || Array.isArray(type) && type.length > 0 && type.every((kind) => kind === "string");
-};
+/** The mounted tool whose name the markup breaks off in. */
+function begunToolIn(markup: string, mounted: ReadonlyMap<string, unknown>): string | null {
+  const begun = /"name"\s*:\s*"([^"]*)$/.exec(markup)?.[1];
+  return begun === undefined ? null : [...mounted.keys()].find((tool) => tool.startsWith(begun)) ?? null;
+}
 
-/** The fields of a call that hold no value although the tool's own schema asks for one: a required field that is absent, and null where
- *  text is declared, also inside lists and objects. A file tool that trusts its input would write an empty file for either. */
-export function missingFields(schema: unknown, value: unknown, path = ""): string[] {
-  if (value === null) return textOnly(schema) ? [path] : [];
-  const shape = object(schema);
-  if (!shape) return [];
-  if (Array.isArray(value)) return value.flatMap((entry, index) => missingFields(shape.items, entry, `${path}[${index}]`));
-  const record = object(value);
-  if (!record) return [];
-  const properties = object(shape.properties) ?? {};
-  const at = (field: string) => path ? `${path}.${field}` : field;
-  const required = Array.isArray(shape.required) ? shape.required.filter((field): field is string => typeof field === "string") : [];
-  return [
-    ...required.filter((field) => !Object.hasOwn(record, field)).map(at),
-    ...Object.keys(properties).filter((field) => Object.hasOwn(record, field)).flatMap((field) => missingFields(properties[field], record[field], at(field))),
-  ];
+/** Reading leaves nothing half done. A tool that does not say it only reads may have changed something or queued work. */
+export function onlyReads(route: ChatToolRoute | undefined): boolean {
+  return route !== undefined && (["web_read", "browser_read", "agent_browser_read"].includes(route.tool) || route.session.tools.find((tool) => tool.name === route.tool)?.readOnly === true);
+}
+
+/** What closes an interrupted step: the same tool of the same server (its mounted name) with the same path, as written. Null when either is not known. */
+export function stepKey(name: string | null, path: string | null): string | null {
+  return name === null || path === null ? null : JSON.stringify([name, path]);
+}
+
+/** The step a successful call finished. A preview finishes none. */
+export function finishedStep(name: string, args: unknown): string | null {
+  const input = object(args);
+  return input?.command === "view" || input?.dryRun === true || input?.dry_run === true ? null : stepKey(name, fileTarget(input));
 }
 
 /** The identity of a call for the loop stop: the name and the arguments with object keys in order. */

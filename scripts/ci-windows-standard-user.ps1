@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # WIN-BACKUP-RT-1018, CI only (ci.yml, "Round trip as a standard Windows user"). Runs as the local standard user that
-# step creates, started with Start-Process -Credential, and runs ONE test file: the real Windows backup round trip,
-# whose helper refuses an elevated token. Its exit code is the test's exit code. It holds no secret: the settings file
+# step creates, started with Start-Process -Credential, and runs the real Windows backup round trip, whose helper refuses
+# an elevated token, then the hook file check. Its exit code is the first one that is not 0. It holds no secret: the settings file
 # names only folders, the node.exe to use and the test switches.
 param([Parameter(Mandatory = $true)][string]$Settings)
 $ErrorActionPreference = 'Stop'
@@ -22,4 +22,8 @@ Write-Output ('Standard-user round trip as ' + [Security.Principal.WindowsIdenti
 $env:MURAGE_TEST_STANDARD_USER_RT = '1'
 # The JSON report is read by ci.yml "List GATE files whose tests all skipped".
 & $values.NODE 'node_modules/vitest/vitest.mjs' run --reporter=default --reporter=github-actions --reporter=json "--outputFile.json=$($values.REPORT)" 'server/installation-windows-backup-roundtrip.test.ts'
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+# The rows of this file that need an ordinary user: the runner's own account reads past every access list.
+& $values.NODE 'node_modules/vitest/vitest.mjs' run --reporter=default --reporter=github-actions 'server/hook-canon-windows.test.ts'
+if ($code -eq 0) { $code = $LASTEXITCODE }
+exit $code

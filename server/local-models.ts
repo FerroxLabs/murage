@@ -37,6 +37,7 @@ import {
 import { hiddenRoute, type DelegatedRequest, type DelegatedResult } from "./route-delegation.ts";
 import {
   forgetLocalToolTests,
+  localAddressGeneration,
   localServerName,
   localServerStoreConfigured,
   newLocalServerId,
@@ -49,6 +50,7 @@ import {
 import {
   cachedHostContext,
   cachedLocalTestFor,
+  contextFence,
   decodeInjectId,
   encodeInjectId,
   hostApiKey,
@@ -84,7 +86,7 @@ export interface LocalModelsRouteOptions {
   probeTimeoutMs?: number;
   /** A server was added, its address changed or was asked for the first time, or it went: what a screen says of its models is out of date.
    *  `moved`: an address is another one now, so a name that is an address is out of date too. */
-  changed?: (moved?: boolean) => void;
+  changed?: (moved?: boolean) => void | Promise<void>;
 }
 
 function fail(code: LocalModelsErrorCode, error: string): DelegatedResult {
@@ -170,9 +172,9 @@ function decodeServerId(raw: string): string | null {
   return null;
 }
 
-/** An address already covered by automatic detection or another added server. */
-function duplicateOf(apiBase: string, servers: readonly StoredLocalServer[], except?: string): boolean {
-  if (LOCAL_HOSTS.some((host) => host.baseUrl === apiBase)) return true;
+/** A saved server may take over an automatic address when the owner supplies a key for it. */
+function duplicateOf(apiBase: string, servers: readonly StoredLocalServer[], allowDetected: boolean, except?: string): boolean {
+  if (!allowDetected && LOCAL_HOSTS.some((host) => host.baseUrl === apiBase)) return true;
   return servers.some((server) => server.apiBase === apiBase && server.id !== except);
 }
 
@@ -189,10 +191,11 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     const servers: LocalServerView[] = [];
     for (const page of pages) {
       const stored = page.host.source === "added" ? userLocalServer(page.host.id) : undefined;
-      // A built-in port that did not answer is listed under `looked`, not as a card.
-      if (!stored && !page.reachable) continue;
+      // Only ports that have never answered belong under `looked` alone.
+      if (!stored && !page.reachable && !page.previouslyDetected) continue;
       servers.push(serverView(page, stored, checkedAt));
     }
+    if (pages.some(page => page.changed)) await options.changed?.();
     return { servers, looked: LOCAL_DETECTION_TARGETS, checkedAt };
   }
 
@@ -201,8 +204,7 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     return serverView(page, stored, now());
   }
 
-  async function add(request: DelegatedRequest): Promise<DelegatedResult> {
-    const body = await readJsonBody(request);
+  async function add(body: Record<string, unknown> | null, status = 201): Promise<DelegatedResult> {
     if (!body) return fail("invalid-request", "Send the server address as JSON.");
     const address = normalizeLocalServerAddress(body.address);
     if (!address.ok) return fail(address.code, ADDRESS_ERRORS[address.code] ?? "That address is not valid.");
@@ -221,7 +223,7 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     const refused = () => {
       const servers = readLocalServers();
       if (servers.length >= LOCAL_SERVERS_MAX) return fail("server-limit", `You can add up to ${LOCAL_SERVERS_MAX} servers.`);
-      if (duplicateOf(address.apiBase, servers)) {
+      if (duplicateOf(address.apiBase, servers, Boolean(body.apiKey))) {
         return fail("duplicate-server", "Murage already checks this address. It is listed under Local models when it is running.");
       }
     };
@@ -251,8 +253,8 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     };
     writeLocalServers([...servers, stored]);
     const server = await viewOf(stored);
-    options.changed?.();
-    return { status: 201, body: { server } };
+    await options.changed?.();
+    return { status, body: { server } };
   }
 
   async function update(id: string, request: DelegatedRequest): Promise<DelegatedResult> {
@@ -263,6 +265,15 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
       const address = normalizeLocalServerAddress(body.address);
       if (!address.ok) return fail(address.code, ADDRESS_ERRORS[address.code] ?? "That address is not valid.");
       checked = address.apiBase;
+    }
+    const detected = LOCAL_HOSTS.find(host => host.id === id);
+    if (detected) {
+      if (checked !== detected.baseUrl || (body.expectedAddress ?? checked) !== detected.baseUrl) {
+        return { status: LOCAL_MODELS_ERROR_STATUS["address-changed"], body: { code: "address-changed", address: detected.baseUrl,
+          hasKey: false, error: "The server address changed. Check the address and enter the key again." } };
+      }
+      if (!isValidLocalServerKey(body.apiKey)) return fail("invalid-key", "That API key is not valid.");
+      return add({ address: checked, kind: detected.kind, apiKey: body.apiKey }, 200);
     }
     const reach = checked && await checkLocalServerUrl(checked);
     // Read after the last wait and written before the next one: another window's change in between is never undone.
@@ -284,7 +295,7 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
       next.kind = body.kind;
     }
     if (checked !== undefined) {
-      if (duplicateOf(checked, servers, id)) return fail("duplicate-server", "Murage already checks this address.");
+      if (duplicateOf(checked, servers, checked === current.apiBase, id)) return fail("duplicate-server", "Murage already checks this address.");
       next.apiBase = checked;
       // Nobody named it: it goes by its address, the new one now.
       if (next.name === new URL(current.apiBase).host) next.name = "";
@@ -305,21 +316,21 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     if (next.apiBase !== current.apiBase) forgetLocalToolTests(id);
     writeLocalServers(servers.map((server) => (server.id === id ? next : server)));
     // Told before the new address is asked, which can take a while, and again once it was.
-    options.changed?.(next.apiBase !== current.apiBase);
+    await options.changed?.(next.apiBase !== current.apiBase);
     const server = await viewOf(next);
-    options.changed?.();
+    await options.changed?.();
     return { status: 200, body: { server, cleanup } };
   }
 
-  function remove(id: string): DelegatedResult {
+  async function remove(id: string): Promise<DelegatedResult> {
     const servers = readLocalServers();
     const current = servers.find((server) => server.id === id);
     if (!current) return fail("server-not-found", "That server is not in your list.");
     writeLocalServers(servers.filter((server) => server.id !== id));
     forgetLocalToolTests(id);
-    options.changed?.();
     // Spec A3: removing a server removes the engine entries it produced.
     const cleanup = removeInjections(current);
+    await options.changed?.();
     const response: RemoveLocalServerResponse = { removed: id, cleanup };
     return { status: 200, body: response };
   }
@@ -349,6 +360,10 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
         now,
       });
       saveLocalToolTest(result);
+      // The tool test asked the model, not the list used by background engine reads.
+      const current = localHost(id);
+      if (current?.source === "added" && current.baseUrl === host.baseUrl) await probeLocalHost(current, env(), fetchImpl);
+      await options.changed?.();
       const response: LocalToolTestResponse = { test: result, engines: localEnginesFor(result) };
       return { status: 200, body: response };
     } finally {
@@ -412,7 +427,7 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     }
     if (rest === "/servers") {
       if (method !== "POST") return { status: 405, body: { error: "method not allowed" } };
-      return add(request);
+      return add(await readJsonBody(request));
     }
     const match = /^\/servers\/([^/]+)(?:\/(test|ollama-context-copy))?$/.exec(rest);
     const id = match ? decodeServerId(match[1]!) : null;
@@ -421,6 +436,15 @@ export function createLocalModelsRoute(options: LocalModelsRouteOptions = {}) {
     if (action === "test") return method === "POST" ? test(id, request) : { status: 405, body: { error: "method not allowed" } };
     if (action === "ollama-context-copy") {
       return method === "POST" ? ollamaCopy(id, request) : { status: 405, body: { error: "method not allowed" } };
+    }
+    if (method === "GET") {
+      const host = localHost(id);
+      if (!host) return { status: 200, body: { status: "removed" } };
+      const { owner, generation } = contextFence(host);
+      const page = await probeLocalHost(host, env(), fetchImpl);
+      if (localAddressGeneration(owner) !== generation) return { status: 200, body: {} };
+      if (page.changed) await options.changed?.(false);
+      return { status: 200, body: { status: page.reachable ? "running" : "not-answering", label: page.host.label } };
     }
     if (method === "PATCH") return update(id, request);
     if (method === "DELETE") return remove(id);

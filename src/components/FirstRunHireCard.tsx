@@ -10,7 +10,7 @@ import { EmberAvatar } from "./Avatar";
 import { api, useStore, type Bot } from "@/state/store";
 import { FIRST_RUN_COPY, hireButtonLabel, hireLead, joinNames } from "@/lib/first-run-copy";
 import { FirstRunWorking } from "./FirstRunWorking";
-import { FIRST_RUN_CHIP, FIRST_RUN_FOCUS, FIRST_RUN_PRIMARY, FIRST_RUN_QUIET, FirstRunBubble, FirstRunFailure, FirstRunLine, settleSetupCard } from "./FirstRunChrome";
+import { FIRST_RUN_CHIP, FIRST_RUN_FOCUS, FIRST_RUN_PRIMARY, FIRST_RUN_QUIET, FirstRunBubble, FirstRunFailure, FirstRunLine, FirstRunPayerFix, payerRefused, settleSetupCard } from "./FirstRunChrome";
 import { HIRE_FULL_CLAUSE, HIRE_LEGACY_CLAUSE } from "../../shared/setup-card";
 
 const copy = FIRST_RUN_COPY.hire;
@@ -32,6 +32,7 @@ export function FirstRunHireCard({ settled, bot, subtitle }: { settled: boolean;
   const [pick, setPick] = useState<ReadonlySet<string>>(() => new Set(FITS));
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [refused, setRefused] = useState(false);
 
   const ticked = HIRE_ROWS.map((row) => row.key as string).filter((key) => pick.has(key));
 
@@ -39,14 +40,17 @@ export function FirstRunHireCard({ settled, bot, subtitle }: { settled: boolean;
     if (busy || keys.length === 0) return;
     setBusy(true);
     setFailure("");
+    setRefused(false);
     try {
       const agents = HIRE_ROWS.filter((row) => keys.includes(row.key)).map((row) => ({ profileId: row.profileId, key: row.key }));
       const answer = await api("/api/setup/hire", { method: "POST", body: JSON.stringify({ agents }) });
       const hired: readonly { key: string }[] = Array.isArray(answer?.hired) ? answer.hired : [];
       if (!keys.every((key) => hired.some((entry) => entry.key === key))) throw new Error(copy.failure);
       await settleSetupCard("chat:hire");
-    } catch {
-      setFailure(copy.failure);
+    } catch (error) {
+      const payer = payerRefused(error);
+      setRefused(payer);
+      setFailure(payer && error instanceof Error ? error.message : copy.failure);
       setBusy(false);
     }
   };
@@ -125,6 +129,7 @@ export function FirstRunHireCard({ settled, bot, subtitle }: { settled: boolean;
         </div>
       )}
       <FirstRunFailure message={failure} />
+      {refused && <FirstRunPayerFix />}
     </FirstRunBubble>
   );
 }

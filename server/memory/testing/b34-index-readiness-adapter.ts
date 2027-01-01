@@ -284,8 +284,17 @@ async function runQ06(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q06"
   }, 10_000);
   ctx.check("health-supplied-reflects-delivery", supplied !== null, supplied ? `${supplied.suppliedTurns} turns; ${supplied.suppliedReferences} references` : "supplied counters do not reflect the delivery");
 
-  // 5. Abstention: nothing captured supports an approved replacement, so no recalled evidence line (anything but a checkpoint) is supplied.
+  // 5. A new task gets the recent-work brief independently of its question.
+  await ctx.until("last two owner sources published", () =>
+    readSource(ctx, notesThread, HELD_TEXT)?.record && readSource(ctx, suppliedThread, SUPPLIED_QUESTION)?.record ? true : undefined, READY_TIMEOUT_MS);
   const abstainThread = await createTask(ctx, recaller, "Open question");
+  const recent = frameLines(dumpContent(await ctx.send(recaller, "Good morning.", false, abstainThread)));
+  const expected = [...DISTRACTORS, HELD_TEXT, SUPPLIED_QUESTION];
+  ctx.check("first-turn-has-exact-recent-sources", recent.length === expected.length && expected.every(text =>
+    recent.some(line => line?.kind === "source" && line.attribution === "the owner said" && !line.pinned && line.text === text)),
+    `${recent.length} first-turn frame lines`);
+
+  // On that same task the unsupported question must receive only checkpoints, if anything.
   const abstainLines = frameLines(dumpContent(await ctx.send(recaller, ABSTAIN_QUESTION, false, abstainThread)));
   const recalled = abstainLines.filter(line => line === null || line.kind !== "checkpoint").length;
   ctx.check("abstain-question-gets-no-supporting-line", recalled === 0, `${recalled} recalled evidence lines; ${abstainLines.length - recalled} checkpoint lines`);

@@ -84,5 +84,6 @@ it("H2 RECEIPT: a booted owner turn with the browser parks on the host's real re
   expect(handed.length, JSON.stringify(handed)).toBe(2);
   for (const names of handed) expect(names, JSON.stringify(handed)).toContain("browser");
   // THE ROW: the receipt answered true, so the first engine was parked and the second owner turn took it (1 process started)
-  expect(spawns(), JSON.stringify(handed)).toBe(1);
+  // Windows keeps no engine that carried a browser (acp/core.ts windowsKeptMountsOnly, row P15s): each turn starts its own.
+  expect(spawns(), JSON.stringify(handed)).toBe(process.platform === "win32" ? 2 : 1);
 }, 120_000);

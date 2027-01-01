@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { FolderTrustStore } from './folder-trust.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 
@@ -51,16 +51,24 @@ const prepare = (store: FolderTrustStore, cwd: string, root: string) => () => {
 };
 
 describe('turn-preparation-does-not-enumerate-records', () => {
+  describe('with the saved stores loaded', () => {
+  let stores: (ReturnType<typeof storeWith> & { first: unknown })[] = [], kept: string[] = [];
+  // Writing and loading the stores is preparation and has its own limit.
+  beforeAll(() => {
+    stores = [10, 10_000, 100_000].map(count => { const made = storeWith(count, 'reject'); return { ...made, first: made.store.index() }; });
+    kept = roots.splice(0);
+  }, 180_000);
+  afterAll(() => { stores = []; for (const root of kept) removeTempDirSync(root); });
   it('equal visit, byte and measurement counts at 10, 10,000 and 100,000 saved declines', () => {
-    const results = [10, 10_000, 100_000].map(count => {
-      const { store, cwd, root } = storeWith(count, 'reject');
-      const first = store.index();
+    const results = stores.map(({ store, cwd, root, first }) => {
       const counts = measure(prepare(store, cwd, root));
       expect(store.index(), 'preparation reuses the published index').toBe(first);
       return counts;
     });
+    expect(results).toHaveLength(3);
     expect(results[1]).toEqual(results[0]);
     expect(results[2]).toEqual(results[0]);
+  });
   });
 
   it('control: the enumerating readers still scale with the store, so the measure can tell', () => {

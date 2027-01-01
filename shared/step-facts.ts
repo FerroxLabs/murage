@@ -14,4 +14,6 @@ export interface StepFacts {
   /** When the step ended, in ms. It began at the row's own `at`. Absent for a step with no recorded end. */
   endedAt?: number;
   ended?: StepEnd;
+  /** The call was rejected by argument validation before any work began. */
+  invalidArgs?: true;
 }

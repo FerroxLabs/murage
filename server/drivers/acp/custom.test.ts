@@ -139,6 +139,15 @@ describe("CustomAcpDriver turns (fake CLI)", () => {
     expect(started).toMatchObject({ title: "memory_search", summary: "quarterly plan" });
   });
 
+  it("only a resolved non-screen tool delivers a late-named picture to Files", async () => {
+    process.env.FAKE_ACP_MODE = "late-tool-image";
+    await create();
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "late-image", text: "hi" });
+    await recorder.until(e => e.type === "turn.completed");
+    const images = recorder.events.flatMap(e => e.type === "item.completed" && e.itemType === "assistant_image" ? [e.data] : []);
+    expect(images).toEqual(["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="]);
+  });
+
   // A completed tool call was reduced to a chip; an image in its output had
   // no route to the message or to Files at all.
   it("surfaces an MCP tool's image and withholds the computer surface's frame", async () => {

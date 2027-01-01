@@ -45,6 +45,7 @@ const ALLOW: Record<string, { text: string; why: string }> = {
   "fragments:ux.face-picker.provider": { text: "you pay the provider", why: "Identifies who charges for use." },
   "fragments:ux.face-picker.viaProvider": { text: "with your provider in {name}", why: "Names the account used for billing." },
   "fragments:ux.face-picker.grokApi": { text: "Grok API", why: "Distinguishes Grok API from Grok Agent." },
+  "fragments:ux.helpers.cm-usage.line": { text: "Replies and tokens this month, bot by bot.", why: "The reviewed Helpers Usage tip (MAIN r1747) names the metric shown on the page." },
 };
 
 interface Hit { surface: Surface; at: string; terms: string[]; text: string }

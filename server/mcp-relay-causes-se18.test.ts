@@ -12,7 +12,7 @@ import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, desktopApi, st
 import { startFakeRemoteMcp, type FakeRemoteMcp, type FakeRemoteMcpOptions } from "./testing/fake-remote-mcp.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 
-const PLACE = "Settings → Connected apps → Your connected tools";
+const PLACE = "Settings → MCP servers";
 let fake: FakeRemoteMcp | undefined;
 afterEach(async () => { await fake?.close(); fake = undefined; });
 

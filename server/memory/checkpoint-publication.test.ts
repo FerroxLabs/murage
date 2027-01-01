@@ -16,7 +16,8 @@ import { refreshMemoryCheckpoint } from './consolidate.ts';
 import { reconcileMemoryRoster } from './policy.ts';
 import { setMemoryMode } from './repository.ts';
 import { WritetimeFixture } from './testing/writetime-fixture.ts';
-import { threadCheckpointId } from './checkpoints.ts';
+import { threadCheckpointId, unsettledIntention } from './checkpoints.ts';
+import { recordMemorySettlement } from './settlement.ts';
 import { stopMemoryRevocation } from './memory-revocation.ts';
 
 beforeEach(() => {
@@ -301,4 +302,18 @@ it('K-CP-retry-authorization: a completed-publication retry cannot return an una
  expect(refreshMemoryCheckpoint(job)).toMatchObject({status:'deferred',reason:'published-evidence-unavailable'});
  expect(db.prepare('SELECT record_id FROM memory_checkpoint_heads').get()?.record_id).toBeNull();
  expect(db.prepare('SELECT state FROM memory_records WHERE id=?').get(a.id)?.state).toBe('active');
+});
+
+it('K-CP-settled: a reply counts as evidence only by its own turn\'s active outcome, under the usual id or another one',()=>{
+ const db=database(),reply=(turn:string,thread='thread')=>unsettledIntention(db,{thread_id:thread,turn_id:turn,speaker:'agent',outcome:'recorded'});
+ recordMemorySettlement('thread','t1','working'); expect(reply('t1')).toBe(true);
+ recordMemorySettlement('thread','t1','completed'); expect(reply('t1')).toBe(false);
+ recordMemorySettlement('thread','t2','failed'); expect([reply('t2'),reply('t1'),reply('t2','other'),reply('t3')]).toEqual([true,false,false,false]);
+ // a turn row under another id is still found by the turn it names
+ captureSource(db,{id:'older-outcome',threadId:'thread',turnId:'t4',kind:'turn',speaker:'harness',outcome:'cancelled',text:'Turn cancelled.'});
+ expect(reply('t4')).toBe(true);
+ // a retired outcome decides nothing, and an active one beside it does
+ db.prepare("UPDATE memory_sources SET state='retired' WHERE id='turn:thread:t2'").run(); expect(reply('t2')).toBe(false);
+ captureSource(db,{id:'later-outcome',threadId:'thread',turnId:'t2',kind:'turn',speaker:'harness',outcome:'interrupted',text:'Turn interrupted.'});
+ expect(reply('t2')).toBe(true);
 });

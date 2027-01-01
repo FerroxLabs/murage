@@ -222,7 +222,7 @@ export function filterFluxRows(
  * order a person needs them: what cannot happen, what is missing, and the one
  * place in this app to fix it. No internal names, no config file, no terminal
  * command — a first-run user has no terminal open and should never be sent to
- * one. "Settings → Models" is the same location the connected-apps copy
+ * one. "Settings" is the same location the connected-apps copy
  * already points at (locales/en.json, connectedApps.flux.tokenReconnect).
  */
 export function fluxSelectionRefusal(
@@ -232,20 +232,20 @@ export function fluxSelectionRefusal(
 ): string | null {
   if (!isFluxModel(model)) return null;
   if (fluxSurfaceFor(driverKind) === null) {
-    return "This bot's engine cannot use the model it is set to. Pick a different model for this bot in Settings → Models.";
+    return "This bot's engine cannot use the model it is set to. Pick a different model for this bot in Settings.";
   }
   if (!fluxConfigured(env)) {
-    return "This bot's model needs an AI provider connected first. Open Settings → Models to connect one, or pick a different model for this bot.";
+    return "This bot's model needs an AI provider connected first. Open Settings to connect one, or pick a different model for this bot.";
   }
   // A setup-class engine is routable in principle and unrouted in fact. The
   // distinction is worth its own sentence: "cannot use this model at all"
   // would be a lie the user acts on by changing engines, when the fix is one
   // deliberate setup step they can take on the Models screen.
   if (fluxMechanismFor(driverKind) === "configWrite" && !connectorRouted(driverKind, env)) {
-    return "This model is not finished setting up for this bot's engine. Open Settings → Models to finish it, or pick a different model for this bot.";
+    return "This model is not finished setting up for this bot's engine. Open Settings to finish it, or pick a different model for this bot.";
   }
   if (!fluxIdIsRoutable(model, driverKind)) {
-    return `This bot's engine cannot use "${model}". Pick a different model for this bot in Settings → Models.`;
+    return `This bot's engine cannot use "${model}". Pick a different model for this bot in Settings.`;
   }
   return null;
 }

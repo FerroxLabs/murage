@@ -43,6 +43,7 @@ async function withServer(run: (h: { start: () => Promise<void>; stop: () => Pro
       env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, TZ: "UTC", MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: SECRET },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     const deadline = Date.now() + 40_000;
     for (;;) {

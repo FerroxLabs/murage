@@ -1,10 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// One Settings window (SETTINGS-UX-1011 S7). A bot's settings are a page of the Settings window, under its Bots group;
-// this is the thin opener every "Bot settings" entry still mounts (App.tsx, lib/preload-bot-settings.ts). It shows the
-// window with this bot selected. The page itself (sections, drafts, the unsaved-edit guard, murage:open-memory) is
-// BotSettingsPane, and both load on first use.
+// The same lazy entry serves the app’s middle panel and an embedded Settings window.
+// SettingsModal hosts the shared unsaved-edit check, and BotSettingsPane owns the sections.
 import { lazy } from "react";
 import type { Bot } from "@/state/store";
 import { loadBotSettingsPane } from "@/lib/bot-settings-pane-load";

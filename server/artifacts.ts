@@ -27,8 +27,9 @@ export interface ArtifactScope { botId: string; botName: string; workspaceRoot: 
  * request body. `expectedSha256` names the exact bytes the caller verified
  * (a workspace revision's content digest): a source that hashes to anything
  * else is refused with `reason` "content-changed" before any copy or row is
- * written, so a refused registration leaves nothing in Files. */
-export interface ArtifactProvenance { producer?: OutputProducer; publicationId?: string; allowManagedOutput?: boolean; expectedSha256?: string }
+ * written, so a refused registration leaves nothing in Files. A named write
+ * can reuse a saved version once its source and saved bytes are verified. */
+export interface ArtifactProvenance { producer?: OutputProducer; publicationId?: string; allowManagedOutput?: boolean; expectedSha256?: string; reuseSavedVersion?: boolean }
 export interface ArtifactAccess { owner: boolean; scopes: readonly ArtifactScope[] }
 export class ArtifactError extends Error {
   readonly status: number;
@@ -301,6 +302,11 @@ export function registerArtifact(db: DatabaseSync, storageRoot: string, input: A
         linkSync(candidate, blob);
       } finally { if (fd !== undefined) closeSync(fd); if (created) unlinkSync(candidate); }
       if (hash(readVerified(blob, limit)) !== sha256) fail(409, "The saved copy failed verification.");
+    }
+    if (provenance.reuseSavedVersion) {
+      const prior = db.prepare("SELECT * FROM artifacts WHERE bot_id=? AND thread_id=? AND source_root=? AND relative_path=? AND sha256=? ORDER BY created_at DESC LIMIT 1")
+        .get(input.botId, input.threadId, root, input.relativePath, sha256) as Row | undefined;
+      if (prior) return publicRow(prior, { ...scope, workspaceRoot: root }, directoryPath);
     }
     const id = randomUUID(), name = clean(input.name?.trim() || basename(input.relativePath), 200), run = scope.runId ?? "";
     db.prepare("INSERT OR IGNORE INTO artifacts(id,name,kind,mime,bytes,sha256,extension,created_at,bot_id,thread_id,run_id,source_root,relative_path,source_fingerprint,producer,publication_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")

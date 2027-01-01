@@ -55,6 +55,7 @@ import lcopyd from "./lcopyd.json";
 import lfb from "./lfb.json";
 import lgate from "./lgate.json";
 import callscards from "./callscards.json";
+import helpers from "./helpers.json";
 import projsuggest from "./projsuggest.json";
 
 /** Each lane's fragment by lane id (the file name and the key prefix `ux.<lane>.`). */
@@ -75,7 +76,7 @@ export const enUxFragments = {
   "face-last2": faceLast2,
   "face-picker": facepicker,
   "face-shell": faceshell,
-  botpages, cloud, d24, l1, l2a, l2b, l2c, l3a, l3b, l4a, l4b, l4c, l5a, l5b, l6a, l6b, l6c, l7, l8, lcopya, lcopyb, lcopyc, lcopyd, lfb, lgate, callscards, projsuggest,
+  botpages, cloud, helpers, d24, l1, l2a, l2b, l2c, l3a, l3b, l4a, l4b, l4c, l5a, l5b, l6a, l6b, l6c, l7, l8, lcopya, lcopyb, lcopyc, lcopyd, lfb, lgate, callscards, projsuggest,
 } as const;
 
 type Fragments = typeof enUxFragments;

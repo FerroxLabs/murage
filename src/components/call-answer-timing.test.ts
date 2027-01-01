@@ -722,3 +722,252 @@ it("a room whose microphone fails after the prompt was read gets the button remi
   await flush();
   expect(h.said.slice(1)).toEqual([BUTTON]);
 });
+
+const serverQuestion = (id: string) => ({
+  ...question("q." + id), id, card: { ...question("q." + id).card, requestHandle: "q." + id, tool: "mcp_approval",
+    subtitle: id + " changed", options: ["Approve"], questions: [{ id: "q.0", question: id, options: [{ label: "Approve" }] }] },
+});
+function spokenAnswers() {
+  const dispatched = h.dispatch.mock.calls.map(([a]) => a).filter(a => a.behavior === "answer").map(a => a.displayAction ? { ...a.displayAction, spoken: a.spoken } : a);
+  const posted = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/respond")).map(([, init]) => JSON.parse(String(init?.body)));
+  return [...dispatched, ...posted];
+}
+
+const folderQuestion = (id: string) => ({
+  ...serverQuestion(id), card: { ...serverQuestion(id).card, tool: "folder_trust", subtitle: "Trust /srv/demo?", options: ["Trust", "Don't trust"],
+    folderTrust: { key: "/srv/demo", folder: "/srv/demo", sources: ["AGENTS.md"] },
+    questions: [{ id: "q.0", question: "Trust /srv/demo?", options: [{ label: "Trust" }, { label: "Don't trust" }] }] },
+});
+const ON_SCREEN = "You can answer it on screen.";
+
+// Cards as the page gets them: a display handle, and the questions behind it.
+const NOT_FROM_CALL = "I couldn't send that answer from the call. You can answer it on screen.";
+const dayQuestion = (id: string, more: Record<string, unknown> = {}, extra: unknown[] = []) => ({
+  ...question("q." + id), id, card: { ...question("q." + id).card, requestHandle: "q." + id, tool: "AskUserQuestion", subtitle: "Which day?",
+    options: ["Monday", "Tuesday"], questions: [{ id: "q.0", question: "Which day?", options: [{ label: "Monday" }, { label: "Tuesday" }], ...more }, ...extra] },
+});
+const picked = (id: string, option: number) => ({ spoken: true, requestHandle: "q." + id, action: "answer", answers: [{ questionHandle: "q.0", optionHandles: [`o.0.${option}`] }] });
+const TALK = "Everyone, please send the draft to Bo.";
+const chat = () => h.dispatch.mock.calls.map(([a]) => a).filter(a => a.type === "send" || a.type === "sendGroup");
+const heardPrompt = async () => { await pass(500); await finish(); await pass(500); };
+/** The voice fails part-way through what it says. */
+const cutOff = async () => { const done = h.playing!; h.playing = null; done(false); await flush(); await pass(500); };
+/** Whatever the call still has to say is said. */
+const quiet = async () => { for (let i = 0; i < 6 && h.playing; i++) { await finish(); await pass(500); } await pass(700); };
+
+// Every way into a call: the desktop with its voice host on and off, the phone's own audio, streamed words, a room, and a
+// microphone that cannot tell when speech began.
+const doors: [string, Screen, () => void][] = [
+  ["desktop", "bot", () => {}],
+  ["desktop, voice host on", "bot", () => { h.state.config = { tts: { routes: { host: true } } }; }],
+  ["phone", "bot", () => { h.native = true; }],
+  ["desktop, streamed words", "bot, streamed words", () => {}],
+  ["desktop, fallback microphone", "bot, streamed words", () => { refuse = true; }],
+  ["room", "group", () => {}],
+  ["room, fallback microphone", "group", () => { refuse = true; }],
+];
+describe.each(doors)("a card that grants something is answered by a press alone: %s", (_door, screen, prepare) => {
+  const speak = async (text: string) => { if (refuse) { await final(text); await flush(); } else await say(screen, text, 1500); };
+  it.each([["a changed server", serverQuestion("first"), "Approve", "first changed"], ["folder trust", folderQuestion("first"), "Trust", "Trust /srv/demo?"]])("%s", async (_kind, card, yes, words) => {
+    prepare();
+    await open(screen);
+    await show(card);
+    await pass(500);
+    await speak(yes); // over the line itself
+    await quiet();
+    expect(h.said.filter(text => text.includes(words))).toEqual([expect.stringContaining(ON_SCREEN)]);
+    await speak(yes);
+    await quiet();
+    await speak("1");
+    await quiet();
+    expect([decided(), spokenAnswers()]).toEqual([[], []]);
+    expect(h.said.filter(text => text.includes(words))).toHaveLength(1);
+  });
+
+  it.each([["a changed server", serverQuestion("first")], ["folder trust", folderQuestion("first")]])("%s is left to the screen while the engine waits: the next ordinary words are heard", async (_kind, card) => {
+    prepare();
+    await open(screen);
+    const bot = h.state.bots[0];
+    bot.busy = true;
+    if (screen === "group") Object.assign(h.state.groups[0], { busyBotId: "b", working: true });
+    await show(card);
+    await quiet();
+    const on = h.state.config?.tts?.routes?.host === true, name = screen === "group" ? "Ada, " : "";
+    const sent = () => h.dispatch.mock.calls.map(([a]) => a).filter(a => a.type === "send" || a.type === "sendGroup").map(a => a.text);
+    const count = () => on ? h.handed : sent().length;
+    const before = count();
+    await speak(name + "What is the weather tomorrow?");
+    await quiet();
+    // the engine goes on, with the card still open
+    for (const busy of [false, true]) {
+      bot.busy = busy;
+      if (screen === "group") Object.assign(h.state.groups[0], { busyBotId: busy ? "b" : undefined, working: busy });
+      await flush();
+      await pass(500);
+    }
+    await speak(name + "And the day after?");
+    await quiet();
+    expect([count() - before, spokenAnswers()]).toEqual([2, []]);
+  });
+
+  it("an ordinary question behind it is still asked and answered", async () => {
+    prepare();
+    await open(screen);
+    await show(serverQuestion("first"), dayQuestion("day"));
+    await quiet();
+    expect(h.said.filter(text => text.includes("Which day?"))).toHaveLength(1);
+    await speak("Tuesday");
+    expect(spokenAnswers()).toEqual([picked("day", 1)]);
+  });
+});
+
+it("a changed server that comes up while the call is on hold is told once the call is back", async () => {
+  h.native = true;
+  await open("bot");
+  h.callAudio({ type: "hold" });
+  await flush();
+  await show(serverQuestion("first"));
+  expect(h.said).toEqual([]);
+  h.callAudio({ type: "resume" });
+  await flush();
+  await quiet();
+  expect(h.said).toEqual([expect.stringContaining(`first changed. ${ON_SCREEN}`)]);
+});
+
+it.each(screens)("an app or share request is never allowed by voice and can be denied by it: %s", async screen => {
+  await open(screen);
+  await show({ ...web("r1"), card: { ...web("r1").card, tool: "request_bot_access" } });
+  expect(h.said[0]).toMatch(/use the button on its card/);
+  await heardPrompt();
+  await say(screen, "yes", 1500);
+  expect(decided()).toEqual([]);
+  await pass(500);
+  expect(h.said.at(-1)).toMatch(/button/);
+  await heardPrompt();
+  await say(screen, "no", 1500);
+  expect(decided()).toEqual(["r1 deny"]);
+});
+
+describe.each(screens)("one answer, one question, on a %s call", screen => {
+  it("a late yes to a permission settled on screen never answers the question heard before it, which is asked again", async () => {
+    await open(screen);
+    await show(dayQuestion("day", { options: [{ label: "Approve" }, { label: "Wait" }] }));
+    await heardPrompt();
+    await show(...target.messages, web("r1"));
+    await heardPrompt();
+    await say(screen, "Approve", 1500, () => answered("r1"));
+    expect([decided(), spokenAnswers()]).toEqual([[], []]);
+    await quiet();
+    await say(screen, "Approve", 1500);
+    expect(spokenAnswers()).toEqual([picked("day", 0)]);
+  });
+
+  it("words begun before an ordinary question was asked go on as speech and do not answer it", async () => {
+    await open(screen);
+    await say(screen, TALK, 1500, () => show(dayQuestion("day", { allowOther: true })));
+    await quiet();
+    expect([chat().length, spokenAnswers()]).toEqual([1, []]);
+    await say(screen, "Tuesday", 1500);
+    expect(spokenAnswers()).toEqual([picked("day", 1)]);
+  });
+
+  it("a question another request spoke over is asked again once that is settled", async () => {
+    await open(screen);
+    await show(dayQuestion("day"));
+    await heardPrompt();
+    await show(...target.messages, web("r1"));
+    await heardPrompt();
+    await answered("r1");
+    await quiet();
+    expect(h.said.filter(text => text.includes("Which day?"))).toHaveLength(2);
+  });
+
+  it("talk that is no answer goes on while the bot waits for one, and the answer is still heard", async () => {
+    await open(screen);
+    Object.assign(target, screen === "group" ? { working: true, busyBotId: "b" } : { busy: true });
+    await show(dayQuestion("day"));
+    await heardPrompt();
+    await say(screen, TALK, 1500);
+    await pass(1500);
+    expect([chat().length, spokenAnswers()]).toEqual([1, []]);
+    await say(screen, "Tuesday", 1500);
+    expect(spokenAnswers()).toEqual([picked("day", 1)]);
+  });
+
+  it("an answer after the prompt failed part-way counts", async () => {
+    await open(screen);
+    await show(dayQuestion("day"));
+    await pass(500);
+    await cutOff();
+    await say(screen, "Tuesday.", 1500);
+    expect(spokenAnswers()).toEqual([picked("day", 1)]);
+  });
+
+  it("a line that is no answer to a cut prompt gets it read once more, then goes on as speech, and the answer still counts", async () => {
+    await open(screen);
+    await show(dayQuestion("day"));
+    await pass(500);
+    await cutOff();
+    await say(screen, "What was that again?", 1500);
+    expect([chat(), spokenAnswers()]).toEqual([[], []]);
+    expect(h.said.filter(text => text.includes("Which day?"))).toHaveLength(2);
+    await cutOff();
+    await say(screen, TALK, 1500);
+    await quiet();
+    expect(chat()).toHaveLength(1);
+    expect(h.said.filter(text => text.includes("Which day?"))).toHaveLength(2);
+    await say(screen, "Tuesday", 1500);
+    expect(spokenAnswers()).toEqual([picked("day", 1)]);
+  });
+
+  it("a card with two questions is left to the screen, and the call carries on", async () => {
+    await open(screen);
+    await show(dayQuestion("day", {}, [{ id: "q.1", question: "Which hour?", options: [{ label: "Nine" }] }]));
+    await heardPrompt();
+    await say(screen, "Tuesday", 1500);
+    expect(h.said.at(-1)).toBe(NOT_FROM_CALL);
+    await quiet();
+    await say(screen, TALK, 1500);
+    await quiet();
+    expect(chat()).toHaveLength(1);
+    expect(spokenAnswers()).toEqual([]);
+    expect(h.said.filter(text => text === NOT_FROM_CALL)).toHaveLength(1);
+  });
+
+});
+
+it.each(["bot", "bot, streamed words"] as const)("an ordinary question is answered over its own prompt on a %s call", async screen => {
+  await open(screen);
+  await show(dayQuestion("day"));
+  await pass(1000);
+  expect(h.playing).not.toBeNull();
+  await say(screen, "Tuesday please", 1500);
+  expect(spokenAnswers()).toEqual([]);
+  await pass(1000);
+  await say(screen, "Tuesday", 1500);
+  expect(spokenAnswers()).toEqual([picked("day", 1)]);
+});
+
+describe.each(["bot, streamed words", "group"] as const)("questions on a microphone that cannot tell when speech began: %s", screen => {
+  it("a closed question does not swallow later speech, and an ordinary one can be answered", async () => {
+    refuse = true;
+    await open(screen);
+    await show(dayQuestion("free", { options: [], allowOther: true }));
+    await heardPrompt();
+    await show();
+    await final(TALK);
+    await quiet();
+    expect(chat()).toHaveLength(1);
+    await show(dayQuestion("day"));
+    await heardPrompt();
+    await final("Tuesday");
+    expect(spokenAnswers()).toEqual([picked("day", 1)]);
+  });
+});
+
+it("a call's ordinary line names no question", async () => {
+  await open("bot");
+  await say("bot", "Please send the draft to Bo.", 1500);
+  await quiet();
+  expect(chat().map(a => a.questionHandle)).toEqual(["chat"]);
+});

@@ -42,6 +42,7 @@ it("Run it now on a one-time moment that just passed starts on the next tick, no
   expect(started.slotAt).toBe(started.scheduledFor);
 }, 240_000);
 
+// Select deep slots in the former minute window, then verify the exact new slots.
 // Only the owner's Run now skips the spread. A once routine set a few minutes ahead, and one whose moment had already passed
 // when it was made switched off and is switched on later, keep their own place in the spread (q1026-c28start M1, M2).
 it("a one-time moment ahead, and one that passed before it was made and is switched on later, keep their place in the spread", async () => {
@@ -65,6 +66,9 @@ it("a one-time moment ahead, and one that passed before it was made and is switc
     return run;
   };
   const [aheadRun, lateRun] = await Promise.all([started(ahead.id), started(late.id)]);
-  expect(aheadRun.startedAt).toBeGreaterThanOrEqual(ahead.schedule.at + RoutineManager.staggerOffset(ahead.id, 60_000));
-  expect(lateRun.startedAt).toBeGreaterThanOrEqual(late.schedule.at + RoutineManager.staggerOffset(late.id, 60_000));
+  expect(aheadRun.startedAt - ahead.schedule.at).toBeLessThan(15_000);
+  expect(aheadRun.slotAt).toBe(ahead.schedule.at + RoutineManager.staggerOffset(ahead.id, 1_000));
+  expect(aheadRun.startedAt).toBeGreaterThanOrEqual(aheadRun.slotAt);
+  expect(lateRun.slotAt).toBe(late.schedule.at + RoutineManager.staggerOffset(late.id, 1_000));
+  expect(lateRun.startedAt).toBeGreaterThanOrEqual(lateRun.slotAt);
 }, 240_000);

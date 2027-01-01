@@ -237,6 +237,31 @@ const CODEX_SEP = "::";
  */
 export const FLUX_CODEX_ENV_KEY = "MURAGE_FLUX_API_KEY";
 
+/** The model ids the key's own Flux catalog lists, or null when no catalog for this key has been fetched. Flux's /v1/models lists
+ *  a key's allowlist, so a free key's catalog holds flux-fast and flux-auto and no flux-pinned-* id. Wired in index.ts. */
+type CatalogReader = (key: string) => readonly string[] | null;
+let readCatalog: CatalogReader = () => null;
+export function setFluxKeyCatalog(reader: CatalogReader | null): void { readCatalog = reader ?? (() => null); }
+export function fluxKeyCatalog(key: string): readonly string[] | null {
+  try { return readCatalog(key); } catch { return null; }
+}
+
+/** Smallest x-flux-model-window observed across Flux tiers. CLIs otherwise assume a larger window. */
+export const FLUX_CONTEXT_FLOOR = 129_024;
+
+export const FLUX_CLAUDE_DEFAULTS = [
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+] as const;
+
+/** Claude resolves aliases separately from --model. Only a fetched list can opt this key into a different background model. */
+export function fluxClaudeDefaults(env: NodeJS.ProcessEnv, key: string, model: string): Record<string, string> {
+  const defaults: Record<string, string> = {};
+  for (const name of FLUX_CLAUDE_DEFAULTS) defaults[name] = model;
+  if (fluxKeyCatalog(key)?.includes("flux-fast")) defaults.ANTHROPIC_DEFAULT_HAIKU_MODEL = "flux-fast";
+  if (isFluxPickerModel(model) && !env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) defaults.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(FLUX_CONTEXT_FLOOR);
+  return defaults;
+}
+
 /** The four selectable tiers, in picker order — Auto first (spec, plan §3). */
 export const FLUX_MODELS = [
   { id: "flux-auto", label: "Flux Auto" },
@@ -421,6 +446,7 @@ export function applyFluxSurface(
       ANTHROPIC_AUTH_TOKEN: bearer,
       ANTHROPIC_API_KEY: bearer,
       ANTHROPIC_MODEL: model,
+      ...fluxClaudeDefaults(env, bearer, model),
     };
     Object.assign(env, additions);
     return { surface, env: additions, stripped, args: [], model, applied: true };

@@ -1,7 +1,9 @@
+import { ReplyActions, replyHover } from "./ReplyActions";
 import { EarlierRunLine } from "./EarlierRunCard";
 import { cardAnswerLines } from "@/lib/card-answer-line";
 import { accountNotice, engineAccountLabel, privateAccountChat } from "../../shared/engine-account";
 import { EngineLimitRow } from "./EngineLimitRow";
+import { unavailableToolsNote } from "./UnavailableToolsNote";
 import { engineLimitNotice } from "../../shared/web-read-routing";
 import { failureRowText } from "../../shared/murage-start-failure";
 import { LazyOverlay } from "@/components/LazyOverlay";
@@ -12,14 +14,17 @@ import { ThreadLinkProvider } from "@/components/ThreadLinkMenu";
 import { DoneWhenLine } from "./DoneWhenLine";
 import { DelegationPackChip, type PreparedPackRow } from "./DelegationPack";
 import { hasDoneWhenLine } from "@/lib/done-when-line";
-import { APPEND_COMPOSER_EVENT } from "@/lib/composer-focus";
-import { DayWatchOfferCard } from "./DayWatchOfferCard";
+import { startConnect, useStartConnection } from "@/lib/start-connect";
+import { settingsCover } from "@/lib/settings-frame";
+import { APPEND_COMPOSER_EVENT, ChatComposer } from "@/lib/composer-focus";
+import type { PressedStart } from "@/state/send-delivery";
+import { DayWatchNotice, DayWatchOfferCard } from "./DayWatchOfferCard";
 import { ConciergeOfferCard } from "./ConciergeOfferCard";
-import { DAY_WATCH_OFFER_ID } from "../../shared/day-watch-offer";
+import { DAY_WATCH_NOTICE_ID, DAY_WATCH_OFFER_ID } from "../../shared/day-watch-offer";
 import { CONCIERGE_OFFER_ID } from "../../shared/concierge-offer";
 import {
   ArtifactCards, BotCallCard, BrowserSetupCard, BrowserUnavailableRow, ConnectorCard, EmailSendCard, EmailTrustOfferCard,
-  EngineChoice, FirstRunCard, McpEnableCard, McpSignInCard, OwnWriteCard, PublishCard, QuestionCard, SecretRequestCard, TriageCard, WidgetMessage,
+  EngineChoice, FileBatchLink, FirstRunCard, StartConnectCard, McpEnableCard, McpSignInCard, OwnWriteCard, PublishCard, QuestionCard, SecretRequestCard, TriageCard, WidgetMessage,
 } from "./LazyChatCards";
 import { bubbleWidth } from "@/lib/reply-width";
 import { loopNoticeLabel } from "@/lib/loop-notice";
@@ -29,7 +34,7 @@ import { ServedModelNote } from "@/components/ServedModelNote";
 import { isLimitOfferCard, LimitOfferCard } from "./ThreadFollowControls";
 import { readPublishCard } from "../../shared/publish-card";
 import { readBrowserSetupCard } from "../../shared/browser-setup-card";
-import { Component, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { Component, Suspense, createRef, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { DeletionNoteBanner } from "./DeletionNoteBanner";
 import { chatDeletionNote, dismissDeletionNote } from "@/lib/deletion-notes";
 import { createPortal } from "react-dom";
@@ -75,15 +80,17 @@ import {
   type Message,
 } from "@/state/store";
 import { newDeleteAttempt } from "@/state/page-intent";
-import { EngineSetup } from "./EngineSetup";
+import { EngineSetup, Management } from "./EngineSetup";
+import { openCodeEmptyTurnUpdate } from "../../shared/engine-install";
 import type { FuigoWall } from "./engine/SignInWall";
-import { LAZY_RETRY_TEXT, LazyBoundary, retryableLazy } from "./LazyBoundary";
+import { LAZY_RETRY_TEXT, LazyBoundary, Loaded, retryableLazy } from "./LazyBoundary";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { recallNoticeText } from "@/lib/recall-copy";
 import { isSignInSkipLine } from "../../shared/signin-resume-copy";
 import { hermesPinNoteProfile, hermesPinNoteText } from "../../shared/hermes-pin-note";
 import { FluxNotReadyCard, ProviderErrorCard } from "./ProviderErrorCard";
 import { RuntimeErrorCard } from "./RuntimeErrorCard";
+import { ErrorCard } from "./ui/ErrorCard";
 import { OPEN_MODEL_PICKER_EVENT } from "@/lib/local-models-view";
 import { GatewayBusyCard, GatewayBusyRetrying, gatewayBusyReason } from "./GatewayBusyCard";
 import { fluxTurnLine, isFluxPlanRefusal, NOT_ON_PLAN_LINE, PLAN_AFTER_STEPS, STEPS_ALREADY_RAN } from "../../shared/flux-refusal-copy.ts";
@@ -169,11 +176,12 @@ import { useFocusMessage } from "@/lib/focus-message";
 import { ExportPasteNote } from "./ExportPasteNote";
 import { FromPhoneLine } from "./FromPhoneLine";
 import { canEditLine } from "@/lib/compose-link";
-import { groupTranscript, itemKeyHolding, liveStepsId, transcriptItemKey } from "@/lib/activity-runs";
+import { groupTranscript, itemKeyHolding, liveStepsId, staleWrite, transcriptItemKey } from "@/lib/activity-runs";
 import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
 import { ApprovalWaitingRow, JumpToQuestion, LazyStepsLine } from "./LazyStepsLine";
+import { reloadForChunk } from "@/lib/chunk-reload";
 import { WEBHOOK_LOADING_TEXT, useWebhookDisplayText, useWebhookMessageView } from "@/lib/webhook-message-lazy";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
 import { BOTTOM_FOLLOW_THRESHOLD, followTarget, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
@@ -213,13 +221,13 @@ import { timelineEvents } from "@/lib/taskTimeline";
 import { engineDividers, engineHoverLabel, type RoutedHoverWords } from "../../shared/chat-engine-notes";
 import { HeldQueueRow } from "./EngineNotes";
 import { useReplyDraft } from "@/lib/drafts";
+import { runStart } from "@/lib/run-start";
 import { findTask, isTruncated } from "@/lib/task-window";
 import { holdChatError, raiseTransientError } from "@/state/chat-error";
 import { plainError } from "@/lib/plain-error";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { canScroll, describeKeyTarget, jumpScrollBehavior, jumpToLatestVisible, keyBreaksFollow, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
 import { t } from "@/lib/i18n";
-import { en } from "@/locales";
 import type { AppSettingsSection } from "@/lib/settings-sections";
 import { copyOrReport, useCopyFeedback } from "@/lib/copy-text";
 import { BotSignInOffer, ChatComposerGate, composerSignIn, useChatSignIn } from "@/components/cloud/BotSignInOffer";
@@ -231,6 +239,7 @@ import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { setComposerDraftText } from "@/lib/drafts";
+import { useChatLocalModel } from "@/lib/use-chat-local-model";
 import { shortcutIsFree } from "@/lib/escape-layer";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
@@ -460,15 +469,45 @@ const BotSidePanel = retryableLazy(() => import("./BotSidePanel").then((module) 
 // Find in this conversation loads when someone asks for it (Cmd+F).
 const ChatFindBar = retryableLazy(() => import("./ChatFindBar").then((module) => ({ default: module.ChatFindBar })));
 
-/** A saved Codex refusal can only offer setup for its own turn while that login is still rejected. */
+const isSignInCard = (row: Message) => row.tool?.ok === false && (row.tool.authRequired === true || row.tool.setup === true);
+/** A sign-in card gives way to the notice a proven sign-in wrote below it. */
+const replacedBySignInNotice = (transcript: readonly Message[], card: Message) => isSignInCard(card)
+  && isSignInSkipLine(transcript.slice(transcript.findIndex((row) => row.id === card.id) + 1).find((row) => row.role === "user" || isSignInSkipLine(row.tool?.name))?.tool?.name);
+/** The newest notice carries the button of the card it replaced, until the chat moves on. */
+const signInNoticeSends = (transcript: readonly Message[], notice: Message) => {
+  const at = transcript.findIndex((row) => row.id === notice.id);
+  const before = transcript.slice(0, at).findLast((row) => row.role === "user" || isSignInCard(row));
+  return !!before && isSignInCard(before)
+    && !transcript.slice(at + 1).some((row) => row.role === "user" || row.kind === "text" || isSignInCard(row) || isSignInSkipLine(row.tool?.name));
+};
+
+/** A saved recovery action belongs to the failing engine and turn. */
 export function showErrorSetup(message: Message, engine: InstanceInfo | undefined, latestTurnId?: string) {
+  if (message.tool?.errorKind === "opencode_update") {
+    return engine?.driverKind === "opencodeGo" && engine.instanceId === message.engine?.instanceId
+      && !!message.turnId && message.turnId === latestTurnId && openCodeEmptyTurnUpdate(engine.snapshot.version);
+  }
   if (!message.tool?.setup) return false;
   if (!message.tool.authRequired || message.engine?.driverKind !== "codex") return true;
   return engine?.driverKind === "codex" && engine.instanceId === message.engine.instanceId
     && engine.snapshot.authenticated === false && !!message.turnId && message.turnId === latestTurnId;
 }
 
-export function ErrorRow({ message, details, errorKind, localFailure, localFailureEngine, localFailureEngineKind, diagnostic, turnId, incident, onRetry, retryLabel, setupInstance, ownSignedIn, authRequired = false, claudeUpdateInstance, providerError, botName, onOpenProviderSettings, fuigoWall, engineName, signInAgain, onOpenAppSettings }: {
+export function StepTooLargeCard({ threadId, tool, messages }: { threadId: string; tool: NonNullable<Message["tool"]>; messages?: readonly Message[] }) {
+  const ids = new Set(tool.sourceMessageIds ?? (tool.sourceMessageId ? [tool.sourceMessageId] : []));
+  const sources = messages?.filter(row => ids.has(row.id)) ?? [];
+  const text = sources.length === ids.size && sources.every(row => row.role === "user" && row.kind === "text" &&
+    !row.automation && !row.routineRunPrompt && canEditLine(row) && row.text) && sources.map(row => row.text).join("\n");
+  return <div role="alert" className="w-full max-w-[42rem]">
+    <ErrorCard icon={Pencil} title={t("runtimeError.stepTooLarge")} text={null}
+      action={text && <button type="button" className="lk-btn" onClick={() =>
+        window.dispatchEvent(new CustomEvent(APPEND_COMPOSER_EVENT, { detail: { threadId, text } }))}>
+        {t("runtimeError.editMessage")}
+      </button>} />
+  </div>;
+}
+
+export function ErrorRow({ message, details, errorKind, localFailure, localFailureEngine, localFailureEngineKind, diagnostic, turnId, incident, onRetry, retryLabel, setupInstance, ownSignedIn, authRequired = false, claudeUpdateInstance, providerError, botName, onChooseModel, onOpenProviderSettings, fuigoWall, engineName, signInAgain, onOpenAppSettings }: {
   /** The engine this bot runs on, named in the Cloud sign-in line. */
   engineName?: string;
   /** Cloud: the bot and its engine kind, for the sign-in again button on a 401 or 403 from the customer's own engine. */
@@ -478,9 +517,10 @@ export function ErrorRow({ message, details, errorKind, localFailure, localFailu
   message: string; details?: string; errorKind?: string; localFailure?: string; localFailureEngine?: string; localFailureEngineKind?: string; onRetry?: () => void; retryLabel?: string; setupInstance?: InstanceInfo; botName?: string; claudeUpdateInstance?: InstanceInfo;
   /** On a Cloud home: whether THIS bot is signed in to its engine (its own line, not the home's). Undefined elsewhere. */
   ownSignedIn?: boolean;
-  authRequired?: boolean; providerError?: ProviderErrorInfo; diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection; onOpenProviderSettings: () => void;
+  authRequired?: boolean; providerError?: ProviderErrorInfo; diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection; onChooseModel?: () => void; onOpenProviderSettings: () => void;
   onOpenAppSettings?: (section: AppSettingsSection, anchor?: string) => void;
 }) {
+  const desktop = useDesktopSurface();
   const [authRecovered, setAuthRecovered] = useState(false);
   // A Cloud home's Flux refusal (the server words it: not ready, used-up month or service hold): that line alone, no settings button, no details.
   if (isCloudHome() && isCloudFluxLine(message)) return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} copy={message} />;
@@ -494,11 +534,15 @@ export function ErrorRow({ message, details, errorKind, localFailure, localFailu
   const forceSignIn = authRequired && !authRecovered;
   const signedIn = ownSignedIn ?? setupInstance?.snapshot.authenticated !== false;
   const needsSetup = setupInstance && (forceSignIn || !(setupInstance.snapshot.state === "available" && signedIn));
+  if (desktop && !isCloudHome() && errorKind === "opencode_update" && setupInstance) {
+    return <RuntimeErrorCard message={message} details={details} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident}
+      setup={<Loaded part={Management}><Management.Component instance={setupInstance} /></Loaded>} onOpenProviderSettings={onOpenProviderSettings} />;
+  }
   if (claudeUpdateInstance) {
-    return <RuntimeErrorCard message={message} details={details} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onOpenProviderSettings={onOpenProviderSettings}
+    return <RuntimeErrorCard message={t("modelPicker.updateClaude")} details={details} diagnostic={diagnostic} botName={botName} turnId={turnId} incident={incident} onOpenProviderSettings={onOpenProviderSettings}
       setup={<Suspense fallback={null}><ClaudeUpdatePrompt instance={claudeUpdateInstance} onRetry={onRetry} /></Suspense>} />;
   }
-  return <RuntimeErrorCard message={message} details={details} errorKind={errorKind} localFailure={localFailure} localFailureEngine={localFailureEngine} localFailureEngineKind={localFailureEngineKind} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} onOpenProviderSettings={needsSetup && fuigoWall ? undefined : onOpenProviderSettings} onOpenAppSettings={onOpenAppSettings}
+  return <RuntimeErrorCard message={message} details={details} errorKind={errorKind} onChooseModel={onChooseModel} localFailure={localFailure} localFailureEngine={localFailureEngine} localFailureEngineKind={localFailureEngineKind} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} onOpenProviderSettings={needsSetup && fuigoWall ? undefined : onOpenProviderSettings} onOpenAppSettings={onOpenAppSettings}
     setup={needsSetup ? <EngineSetup instance={setupInstance} authRequired={forceSignIn} choiceBot={fuigoWall?.bot} messageId={fuigoWall?.messageId} onReady={() => setAuthRecovered(true)} className="mt-3 text-ink-secondary" /> : undefined} />;
 }
 
@@ -607,7 +651,10 @@ function withheldNote(message: Pick<Message, "withheldFromBots" | "at">, now = D
     : "Bots will see this reply once earlier memory is checked.";
 }
 
+const StarterActions = lazy(() => import("./StarterActions"));
+
 function Bubble({
+  starter,
   bot,
   message,
   editing,
@@ -635,6 +682,7 @@ function Bubble({
   editSaving?: boolean;
   /** Why that edit did not go through (failed or timed out). */
   editError?: string;
+  starter?: string;
   isLastBotText: boolean;
   onStartEdit: () => void;
   onCancelEdit: () => void;
@@ -660,6 +708,14 @@ function Bubble({
   const [sheetOpen, setSheetOpen] = useState(false);
   const speech = useReadAloudSpeech();
   const text = message.text ?? "";
+  const [checklist, setChecklist] = useState<{ source: string; value: string }>();
+  const exportText = starter && checklist?.source === text ? checklist.value : text;
+  const toggleTask = useCallback((offset: number, checked: boolean) => {
+    setChecklist(previous => {
+      const value = previous?.source === text ? previous.value : text;
+      return { source: text, value: value.slice(0, offset) + (checked ? "x" : " ") + value.slice(offset + 1) };
+    });
+  }, [text]);
   // The webhook parser loads on first use (webhook-message-lazy.ts). Until it is
   // here, or if it cannot load, a message that may be a webhook run is held: it
   // shows WEBHOOK_LOADING_TEXT and never its stored text, which carries the
@@ -709,7 +765,7 @@ function Bubble({
         { id: "pin", label: pinned ? "Unpin message" : "Pin message", icon: pinned ? <PinOff size={18} /> : <Pin size={18} />, onSelect: togglePin },
       ]
     : [
-        { id: "copy", label: "Copy message", icon: <Copy size={18} />, onSelect: () => void copyOrReport(text, (message) => raiseTransientError(dispatch, message)) },
+        { id: "copy", label: "Copy message", icon: <Copy size={18} />, onSelect: () => void copyOrReport(exportText, (message) => raiseTransientError(dispatch, message)) },
         // Hidden with no voice endpoint, like the rail's button (SpeakButton).
         ...(message.kind === "text" && text.trim() && tts?.configured
           ? [{
@@ -750,7 +806,7 @@ function Bubble({
   };
 
   return (
-    <div className={cn("group flex w-full flex-col", user ? "animate-msg-in items-end" : "items-start")}>
+    <div {...replyHover} className={cn("group flex w-full flex-col", user ? "animate-msg-in items-end" : "items-start")}>
       <div className={cn("flex w-full items-center gap-1.5", user ? "justify-end" : "justify-start")}>
         {/* HOVER-ONLY RAIL. Every control in here is `opacity-0` until a
             pointer hovers the row, and a phone reports `hover: none` - so on
@@ -843,7 +899,7 @@ function Bubble({
           )}
           {user && webhookHeld ? (
             webhook.status === "failed" ? (
-              <button type="button" onClick={() => window.location.reload()} className="min-h-11 text-[13px] text-ink underline-offset-2 hover:underline">
+              <button type="button" onClick={() => void reloadForChunk()} className="min-h-11 text-[13px] text-ink underline-offset-2 hover:underline">
                 {LAZY_RETRY_TEXT}
               </button>
             ) : (
@@ -867,7 +923,7 @@ function Bubble({
             <>
               {telegramView && <div className="mb-1 text-[11px] font-medium text-ink-secondary">Telegram</div>}
               {attachments && attachments.images.length > 0 && (
-                <AttachedImageGallery paths={attachments.images} />
+                <AttachedImageGallery paths={attachments.images} names={attachments.imageNames} />
               )}
               {attachments && attachments.files.length > 0 && (
                 <AttachedFileChips
@@ -920,9 +976,14 @@ function Bubble({
                   className={text ? "justify-start" : "mb-0 justify-start"}
                 />
               ) : null}
-              {text ? <ChatMarkdown text={message.role === "bot" ? localizePaymentRefusal(text) : text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
-              {message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
-              {message.kind === "text" && <ServedModelNote served={message.servedModel} />}
+              {text && !message.artifactWorkspaceBatch ? <ChatMarkdown onTaskChange={starter ? toggleTask : undefined} text={message.role === "bot" ? localizePaymentRefusal(text) : text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
+              {starter && text && <Suspense fallback={null}>
+                <StarterActions request={starter} scope={{ botId: bot.id, threadId: bot.threadId }} text={exportText} refine={isLastBotText && !bot.busy} />
+              </Suspense>}
+              {message.artifactWorkspaceBatch
+                ? <FileBatchLink scope={{ botId: message.artifactWorkspaceBatch, threadId: bot.threadId }} summary={text} />
+                : message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
+              {message.kind === "text" && <ServedModelNote served={message.servedModel} omissions={message} />}
               {message.withheldFromBots && (
                 // the owner reads the words; this says what bots read of them (the same words as GroupView)
                 <div className="mt-1 text-[11px] text-ink-secondary/70">{withheldNote(message)}</div>
@@ -930,66 +991,19 @@ function Bubble({
             </MessageBoundary>
           )}
         </div>
-        {/* the bot side of the same hover-only rail - see the note above */}
-        <div className="max-md:hidden md:contents">
-        {!user && (
-          <>
-            <div className="flex flex-col gap-0.5 self-end pb-0.5">
-              {text && <CopyButton text={text} />}
-              {message.kind === "text" && text && (
-                <SpeakButton threadId={bot.threadId} text={text} botId={bot.id} messageId={message.id} voiceId={bot.voice} />
-              )}
-              <OutcomeRailButtons bot={bot} messageId={message.id} message={message} />
-              {isLastBotText && !bot.busy && onRegenerate && (
-                <button
-                  onClick={onRegenerate}
-                  aria-label="Regenerate response"
-                  title="Regenerate response"
-                  className="rounded-md p-1.5 text-ink-secondary opacity-0 transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                >
-                  <RefreshCw size={14} />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={onReply}
-              aria-label="Reply to message"
-              className="rounded-md p-1.5 text-ink-secondary opacity-0 transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-              title="Reply"
-            >
-              <MessageSquareReply size={14} />
-            </button>
-            <button
-              onClick={() =>
-                dispatch({
-                  type: "updateBot",
-                  botId: bot.id,
-                  patch: { pinnedMessageId: bot.pinnedMessageId === message.id ? "" : message.id },
-                })
-              }
-              aria-label={bot.pinnedMessageId === message.id ? "Unpin message" : "Pin message"}
-              className="rounded-md p-1.5 text-ink-secondary opacity-0 transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-              title={
-                bot.pinnedMessageId === message.id
-                  ? "Unpin this message"
-                  : "Pin this message to the top of the thread"
-              }
-            >
-              {bot.pinnedMessageId === message.id ? <PinOff size={14} /> : <Pin size={14} />}
-            </button>
-          </>
-        )}
-        </div>
-        <span
-          className={cn(
-            "self-end pb-1 text-[11px] tabular-nums text-ink-secondary/70 opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden",
-            user ? "order-first mr-2" : "ml-2",
-          )}
-        >
+        {user && <span className="order-first mr-2 self-end pb-1 text-[11px] tabular-nums text-ink-secondary/70 opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden">
           {formatTime(message.at)}
-        </span>
+        </span>}
       </div>
+      {!user && (
+        <ReplyActions at={message.at} text={exportText} latest={isLastBotText} reply={onReply} pinned={pinned} pin={togglePin}
+          retry={isLastBotText && !bot.busy ? onRegenerate : undefined}>
+          {message.kind === "text" && text && (
+            <SpeakButton threadId={bot.threadId} text={text} botId={bot.id} messageId={message.id} voiceId={bot.voice} />
+          )}
+          <OutcomeRailButtons bot={bot} messageId={message.id} message={message} />
+        </ReplyActions>
+      )}
       {user && message.sendId && <EarlierRunLine sendId={message.sendId} />}
       <MessageActionSheet
         open={sheetOpen}
@@ -1033,11 +1047,13 @@ function Bubble({
 const loadDelegationPack = (packId: string) => api(`/api/delegation-packs/${encodeURIComponent(packId)}`) as Promise<{ rows: PreparedPackRow[] }>;
 
 /** A tool run: spinner while live, check/cross once settled. */
-export function ActivityChip({ message, botName }: { message: Message; botName: string }) {
+export function ActivityChip({ message, botName, hideTool }: { message: Message; botName: string; hideTool?: boolean }) {
   const { dispatch } = useStoreActions();
   const { peer, groupVisible } = useStoreSelector(useMemo(() => activitySelector(message.comm), [message.comm?.withBotId, message.comm?.groupId]));
   const tool = message.tool;
   if (!tool) return null;
+  const stale = staleWrite(tool) ? "The file changed. The bot needs to read it again before writing." : undefined;
+  if (stale && hideTool) return <p className="text-[13px] text-ink-secondary">{stale}</p>;
   // bot⇄bot comm chip: opens the channel where the exchange lives
   const comm = message.comm;
   if (comm) {
@@ -1082,7 +1098,7 @@ export function ActivityChip({ message, botName }: { message: Message; botName: 
   // explanation; anything longer goes in Technical details, the same place
   // every other failure in the transcript keeps it.
   const detail = failed ? tool.errorDetails?.trim() || undefined : undefined;
-  const reason = detail ? toolFailureSummary(detail) : undefined;
+  const reason = stale ?? (detail ? toolFailureSummary(detail) : undefined);
   return (
     <div className="flex justify-start">
       <div className="flex min-w-0 max-w-[min(var(--chat-bubble-max),var(--chat-bubble-pct))] max-md:max-w-full flex-col items-start gap-1">
@@ -1218,6 +1234,27 @@ export const MessagesList = memo(function MessagesList({
   const { dispatch } = useStoreActions();
   const state = useStoreSelector(useMemo(() => messagesSelector(bot.threadId), [bot.threadId]));
   const readState = useStoreSnapshot();
+  const starterAnswers = useMemo(() => {
+    const answers = new Map<string, string>();
+    let waiting = "";
+    let list = "";
+    for (const row of transcript) {
+      if (row.role === "user") {
+        const request = row.text ?? "";
+        const starter = !row.routineRunPrompt && request.endsWith(". Draft only. Do not send or change anything.");
+        waiting = starter ? request : list;
+        list = "";
+        if (starter && request.includes("\nFirst ask once for the list.")) {
+          list = request;
+          waiting = "";
+        }
+      } else if (waiting && row.role === "bot" && row.kind === "text" && row.text) {
+        answers.set(row.id, waiting);
+        waiting = "";
+      }
+    }
+    return answers;
+  }, [transcript]);
   const showToolCalls = state.showToolCalls;
   // Below `md` the hover rail is `display: none`, so each bubble becomes its
   // own action trigger. Asked once here rather than in every Bubble: one
@@ -1289,11 +1326,13 @@ export const MessagesList = memo(function MessagesList({
         const divider = dividerText ? <div role="separator" data-testid="engine-divider" className="px-2 py-1 text-center text-[11.5px] text-ink-secondary">{dividerText}</div> : null;
         if (item.kind === "steps") {
           const live = item.id === liveSteps;
+          const review = live && !noComposer && item.turnId
+            ? transcript.find(message => message.turnId === item.turnId && heldAtComposer(message)) : undefined;
           return (
             <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
               {newDay && <DaySeparator at={first.at} />}
               {divider}
-              <LazyStepsLine item={item} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
+              <LazyStepsLine item={item} reviewId={review?.card?.requestId} reviewMessageId={review?.id} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -1306,6 +1345,7 @@ export const MessagesList = memo(function MessagesList({
           // drawn by the field. A tree that cannot draw falls back to the message's own words.
           // CHIEF-TRIAGE-1023: the Chief's proposal rides a text row; an older client shows only its `text` line.
           if (m.triage) return <MessageBoundary fallbackText={m.text || ""}><TriageCard message={m} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? ""} /></MessageBoundary>;
+          if (m.id === DAY_WATCH_NOTICE_ID && m.murage?.routineId) return <DayWatchNotice routineId={m.murage.routineId} />;
           if (m.id === DAY_WATCH_OFFER_ID && m.card) return <DayWatchOfferCard threadId={bot.threadId} card={m.card} />;
           if (m.id === CONCIERGE_OFFER_ID && m.card?.conciergeOffer) return <ConciergeOfferCard card={m.card} />;
           if (m.widget) return <MessageBoundary fallbackText={m.text || ""}><WidgetMessage threadId={bot.threadId} message={m} /></MessageBoundary>;
@@ -1341,7 +1381,7 @@ export const MessagesList = memo(function MessagesList({
               // options with descriptions, multi-select, Other, expiry) -
               // before the approval box, which only answers permissions
               if (isQuestionCard(m.card)) {
-                return <QuestionCard message={m} threadId={bot.threadId} botId={bot.id} botName={bot.name} answerText={answers.words.get(m.id)} />;
+                return <QuestionCard message={m} threadId={bot.threadId} botId={bot.id} botName={bot.name} answerAt={answers.times.get(m.id)} running={bot.busy} answerText={answers.words.get(m.id)} lost={answers.lost.has(m.id)} />;
               }
               // a live permission ask gets the approval box. The first-run
               // quiz drops out once they talk.
@@ -1351,6 +1391,7 @@ export const MessagesList = memo(function MessagesList({
               // the trust offer first: its card also carries an emailSend link to its approval record
               if (m.card?.emailTrustOffer) return <EmailTrustOfferCard threadId={bot.threadId} message={m} />;
               if (m.card?.emailSend) return <EmailSendCard threadId={bot.threadId} message={m} />;
+              if (m.card?.botReviewId) return <ApprovalCard bot={bot} message={m} />;
               if (m.card?.requestId && m.card.tool) {
                 // held by the one box at the composer: no row, not even an empty one
                 if (heldAtComposer(m)) return noComposer ? <ApprovalWaitingRow requestId={m.card.requestId} who={bot.name} /> : null;
@@ -1426,10 +1467,8 @@ export const MessagesList = memo(function MessagesList({
               // ran without (or gains next time), visible with Tool calls off
               // the one-time O12 note on a Hermes bot pinned to its profile:
               // a quiet sentence, visible with Tool calls off (audit, Kimi 1)
-              if (m.tool?.notice && m.tool.name === en["openclaw.guidance"]) return <p role="status" className="text-sm text-ink-secondary">{t("openclaw.guidance")}</p>;
-              if (m.tool?.notice && m.tool.name.startsWith("Murage couldn't use the ")) {
-                return <p role="status" className="text-sm text-ink-secondary">{m.tool.name.replace("use the messaging other bots", "message other bots")}</p>;
-              }
+              const toolNote = unavailableToolsNote(m.tool);
+              if (toolNote) return toolNote;
               const limit = engineLimitNotice(m.tool?.name);
               if (limit) return <EngineLimitRow text={limit.text} />;
               const pinnedProfile = hermesPinNoteProfile(m.tool?.name);
@@ -1449,12 +1488,22 @@ export const MessagesList = memo(function MessagesList({
               const leftOut = imagesNotSent(m.tool?.name);
               if (leftOut) return <ImagesNotSentRow counts={leftOut} />;
               if (m.tool && isBackupFailure(m.tool)) return <p role="status" className="text-sm text-ink-secondary">{m.tool.name}</p>;
-              if (isSignInSkipLine(m.tool?.name)) return <p role="status" className="text-sm text-ink-secondary">{recallNoticeText(m.tool!.name)}</p>;
+              // After a proven sign-in, this line and its Send again stand where the sign-in card was.
+              if (isSignInSkipLine(m.tool?.name)) {
+                return <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-ink-secondary">
+                  <span className="min-w-0">{recallNoticeText(m.tool!.name)}</span>
+                  {canRetryLast && onRegenerate && signInNoticeSends(transcript, m)
+                    && <button type="button" className="lk-btn" onClick={onRegenerate}>{t("sendNotice.sendAgain")}</button>}
+                </div>;
+              }
               if (isFluxPlanRefusal(m.tool)) return <p role="status" className="text-sm text-ink-secondary">{m.tool?.name.endsWith(STEPS_ALREADY_RAN) ? PLAN_AFTER_STEPS : NOT_ON_PLAN_LINE}</p>;
               // SE01: a reply Murage could not start is a failure row too, though its line has no "error:" prefix
               const missing = m.startFailure?.code === "working_folder_missing" ? m.startFailure : undefined;
               const failureText = missing ? m.tool?.name : failureRowText(m.tool);
               if (m.tool && failureText !== undefined) {
+                if (replacedBySignInNotice(transcript, m)) return null;
+                if (m.tool.stepTooLarge) return <StepTooLargeCard threadId={bot.threadId} tool={m.tool}
+                  messages={noComposer ? undefined : bot.messages} />;
                 // Send again belongs to the newest line; a line that says why it was not sent by itself comes after the card and leaves the button.
                 const retryHere = canRetryLast && m.id === transcript.findLast((row) => !isSignInSkipLine(row.tool?.name))?.id ? onRegenerate : undefined;
                 // 1.0.18: a Fuigo / Flux refusal that is not a limit is ONE card (GatewayBusyCard), never a problem card plus a limit card.
@@ -1462,7 +1511,7 @@ export const MessagesList = memo(function MessagesList({
                 if (m.tool.busy && busyReason) {
                   const card = <GatewayBusyCard engine={m.tool.busy.engine} reason={busyReason} resetsAt={m.tool.busy.resetsAt} waitSeconds={m.tool.busy.waitSeconds} shortReason={m.tool.busy.shortReason} line={failureText} stepsRan={failureText.endsWith(STEPS_ALREADY_RAN)} onChooseAI={() => window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT))} onGetHelp={() => { dispatch({ type: "toggleAppSettings", open: true, section: "about", anchor: "diagnostics-heading" }); void window.muragebox?.exportDiagnostics?.().catch(error => raiseTransientError(dispatch, error instanceof Error ? error.message : String(error))); }} onRetry={retryHere} />;
                   // Sean 12-12: Flux was busy and the server resends the message once: a calm line (Stop cancels it), not the card
-                  return m.tool.busy.retryAt === undefined ? card : <GatewayBusyRetrying retryAt={m.tool.busy.retryAt} card={card} onStop={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId })} />;
+                  return m.tool.busy.retryAt === undefined ? card : <GatewayBusyRetrying retryAt={m.tool.busy.retryAt} card={card} onStop={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId, queueIds: [], turnStartedAt: runStart({ bot }, bot.threadId) })} />;
                 }
                 const tool = m.tool;
                 const renderError = (retry?: () => void) => missing ? (
@@ -1475,7 +1524,6 @@ export const MessagesList = memo(function MessagesList({
                     engineName={engine && engineLabel(engine)}
                     signInAgain={engine?.driverKind ? { bot: { id: bot.id, name: bot.name }, engine: engine.driverKind } : undefined}
                     onRetry={retry}
-                    retryLabel={tool.authRequired && isSignInSkipLine(transcript.at(-1)?.tool?.name) ? t("sendNotice.sendAgain") : undefined}
                     setupInstance={engine && showErrorSetup(m, engine, transcript.at(-1)?.turnId) ? { ...engine, displayName: engineLabel(engine) } : undefined}
                     authRequired={tool.authRequired}
                     ownSignedIn={ownSignedIn}
@@ -1506,7 +1554,7 @@ export const MessagesList = memo(function MessagesList({
                   && run.startedAt !== undefined && run.startedAt <= prompt.at && run.finishedAt !== undefined && run.finishedAt >= prompt.at)?.id ?? "";
                 return <RoutineRunAgainRow key={m.id} renderError={renderError} onRunAgain={() => runRoutineAgain(dispatch, routineId, retryOf)} />;
               }
-              if (m.tool?.notRun) return <ActivityChip message={m} botName={bot.name} />;
+              if (m.tool?.notRun || staleWrite(m.tool)) return <ActivityChip hideTool={!showToolCalls} message={m} botName={bot.name} />;
               if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen) && !m.tool?.handoff && !m.tool?.continuation) return null;
               return <ActivityChip message={m} botName={bot.name} />;
             }
@@ -1521,6 +1569,7 @@ export const MessagesList = memo(function MessagesList({
                   editText={editDrafts[m.id]?.text}
                   editSaving={editDrafts[m.id]?.saving === true}
                   editError={editDrafts[m.id]?.error}
+                  starter={starterAnswers.get(m.id)}
                   isLastBotText={m.id === lastBotTextId}
                   onStartEdit={() => onStartEdit(m.id)}
                   onCancelEdit={() => onCancelEdit(m.id)}
@@ -1679,6 +1728,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // Keep the panel mounted when Find takes the keyboard in a narrow chat.
   const behindFind = sidePanel.over && findOpen === "front";
   useEffect(() => {
+    if (state.settingsOpen) return;
     const onFind = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f" && shortcutIsFree(event, document)) {
         event.preventDefault();
@@ -1690,13 +1740,14 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     };
     window.addEventListener("keydown", onFind);
     return () => window.removeEventListener("keydown", onFind);
-  }, []);
+  }, [state.settingsOpen]);
 
   // only the active branch is rendered; forks stay reachable via ‹ › nav
   // Open request cards older than the held page are rows too, whatever they ask
   // (an approval, a question, a publish): they ride beside the page, and a
   // card nobody renders cannot be answered.
   const messages = useMemo(() => olderOpenCards(bot, visibleMessages(bot)), [bot]);
+  const localModel = useChatLocalModel(bot, messages, teachDesktop);
 
   // Windowed transcript: only a tail of the thread mounts (screenshots make
   // full threads DOM-heavy). The boundary is anchored per bot+task; a
@@ -1932,7 +1983,10 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // A search result may be hundreds of rows before the mounted tail. Open a
   // bounded window around it first; useFocusMessage then scrolls and flashes
   // the row after React commits that window.
-  const noComposer = composerSignIn({ bot, ...chatSignIn, fuigoPending: fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine }) }) !== null;
+  const setup = readSetupCard(messages.at(-1)?.card);
+  const connection = useStartConnection(bot.id, bot.threadId, !settingsCover(state) && !state.workspacePane?.expanded);
+  const firstTask = !!connection || (setup?.variant === "do-it" && !setup.settled);
+  const noComposer = !firstTask && composerSignIn({ bot, ...chatSignIn, fuigoPending: fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine }) }) !== null;
   // A held approval has no row to open a window around: its box is always in view.
   const gatedEngine = noComposer && state.instances.find(i => i.driverKind === chatSignIn.inUseEngine);
   const heldFocus = noComposer ? undefined : heldRequestOf(messages, state.focusMessage?.messageId);
@@ -1962,7 +2016,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   }, [windowedMessages]);
 
   const newestId = messages.at(-1)?.id ?? null;
-  const newestIsSetupCard = Boolean(readSetupCard(messages.at(-1)?.card));
+  const newestIsSetupCard = Boolean(setup);
   // deps track the FULL messages.length, so expanding the window (which only
   // changes windowedMessages) can never re-trigger this bottom scrollTo.
   // `follow` is intentionally omitted: flipping it true used to yank the
@@ -2093,6 +2147,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // break follow like an upward wheel; the at-end onScroll check re-arms it.
   // ArrowUp only counts outside inputs - in the composer it edits, not scrolls.
   useEffect(() => {
+    if (state.settingsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       // Under the settings page the keys are the page's: the place in the chat is kept.
       if (scrollRef.current?.closest("[inert]")) return;
@@ -2103,7 +2158,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setBottomFollow]);
+  }, [setBottomFollow, state.settingsOpen]);
 
   // The end of a window that stops short of the newest row is not the end of
   // the conversation: follow re-arms only at the live tail, a window that
@@ -2115,11 +2170,11 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     return !el || el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
   };
   const jumpToLatest = () => {
-    heldRow.current = null;
+    heldRow.current = connection ? "start-connect-plans" : null;
     setBottomFollow(true);
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length), end: null });
     requestAnimationFrame(() => {
-      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: jumpScrollBehavior() });
+      scrollRef.current?.scrollTo({ top: followTarget(scrollRef.current, heldRow.current), behavior: jumpScrollBehavior() });
     });
   };
 
@@ -2132,7 +2187,29 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   const workspaceCompact = state.workspacePane.open && state.workspacePane.compact && (Boolean(state.workspacePane.covers) || state.workspacePane.expanded) && state.workspacePane.compactView === "workspace";
   // Only the note a Delete just made shows here; engine copies still owed are a quiet line in Settings > Engines, never a banner.
   const placeDeletionNote = chatDeletionNote(state.deletionNote);
+  const [waitingForNetwork, waitForNetwork] = useState(false);
+  const actions = useMemo(() => ({ waitForNetwork, send: createRef<(originalStamp?: string, pressed?: PressedStart, held?: () => void) => void>(), sent: createRef<() => void>() }), [bot.id, bot.threadId, state.config?.profile?.subject]);
+  const composer = (
+      <Composer
+        key={bot.threadId}
+        bot={bot}
+        replyTo={replyTo}
+        onClearReply={clearReply}
+        onConsumeReply={consumeReply}
+        onRestoreReply={restoreReply}
+        onEditLast={lastUserMessage && canEditLine(lastUserMessage) && !bot.busy ? () => setEditingId(lastUserMessage.id) : undefined}
+        teachOffer={teachOffer}
+        locked={waitingForNetwork || localModel.checking}
+        awaitingConnection={connection?.text ? () => {
+          if (connection.parked) startConnect(connection, connection.reason);
+          else jumpToLatest();
+        } : undefined}
+        sendAction={actions.send}
+        onSent={() => { actions.sent.current?.(); jumpToLatest(); }}
+      />
+  );
   return (
+    <ChatComposer.Provider value={actions}>
     <OutcomesProvider value={outcomes}>
     <ChipsProvider value={chips}><AccessLinkProvider open={() => dispatch({ type: "toggleSettings", open: true, intent: { section: "permissions" } })}>
     <ThreadLinkProvider botId={bot.id} threadId={bot.threadId} link={bot.tasks?.find((task) => task.threadId === bot.threadId)?.link}>
@@ -2161,6 +2238,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
         mascotMotion={mascotMotion}
         findOpen={!!findOpen}
         onToggleFind={() => setFindOpen(open => open ? false : "front")}
+        localModel={localModel}
         settingsPanelOpen={sidePanel.open && !behindFind}
         onToggleSettingsPanel={() => {
           if (findOpen) setFindOpen("behind");
@@ -2174,7 +2252,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
       <CallBarStrip ownId={bot.id} ownThreadId={bot.threadId} />
 
       <WorkThreadNotice bot={bot} />
-      <BotSignInOffer bot={bot} />
+      {!connection && <BotSignInOffer bot={bot} />}
       {findOpen && <LazyOverlay name="chat-find" kind="dialog" covers="while-loading" onRetry={ChatFindBar.retry} onDismiss={() => setFindOpen(false)}><ChatFindBar.Component threadId={bot.threadId} onFocus={() => setFindOpen("front")} onClose={() => setFindOpen(false)} /></LazyOverlay>}
 
       {/* Error banner */}
@@ -2308,7 +2386,8 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
             follow={follow}
             noComposer={noComposer}
           />
-          {!bot.busy && <ProposedOutcomeCard bot={bot} />}
+          {connection && <StartConnectCard key={connection.serial} bot={bot} job={connection} reveal={jumpToLatest} />}
+          {!connection && !bot.busy && <ProposedOutcomeCard bot={bot} />}
           {laterCount > 0 && (
             <div className="flex justify-center">
               <button
@@ -2411,18 +2490,9 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
         ref={composerDock.ref}
         className="dock-safe-bottom absolute inset-x-0 bottom-0 z-[2] flex max-h-full flex-col"
       >
-      {gatedEngine ? <><EngineChoice bot={bot} instance={gatedEngine} onDone={chatSignIn.refetch} /><StopTurn bot={bot} alone /></> :
+      {firstTask ? composer : gatedEngine ? <><EngineChoice bot={bot} instance={gatedEngine} onDone={chatSignIn.refetch} /><StopTurn bot={bot} alone /></> :
       <ChatComposerGate bot={bot} signIn={chatSignIn} fuigoPending={fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine })} stop={<StopTurn bot={bot} alone />}>
-      <Composer
-        key={bot.threadId}
-        bot={bot}
-        replyTo={replyTo}
-        onClearReply={clearReply}
-        onConsumeReply={consumeReply}
-        onRestoreReply={restoreReply}
-        onEditLast={lastUserMessage && canEditLine(lastUserMessage) && !bot.busy ? () => setEditingId(lastUserMessage.id) : undefined}
-        teachOffer={teachOffer}
-      />
+        {composer}
       </ChatComposerGate>}
       </div>
       </div>
@@ -2437,5 +2507,6 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     </ThreadLinkProvider>
     </AccessLinkProvider></ChipsProvider>
     </OutcomesProvider>
+    </ChatComposer.Provider>
   );
 }

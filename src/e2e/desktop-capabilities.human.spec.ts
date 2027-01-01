@@ -61,8 +61,8 @@ test.beforeAll(async () => {
           }
           window.fixtureStore = {state,dispatch,refreshInstances};
           const which = new URL(location.href).searchParams.get('component');
-          // CTA1: the connected-apps panel is locked until a key exists; the OAuth fixtures run on the person's own Composio key.
-          if (new URL(location.href).searchParams.get('composio') === 'own') state.config.composio = {mode:'self-hosted',configured:true};
+          // CTA1: the connected-apps panel is locked until a key exists; and apps connect through Flux Router only, so the OAuth fixtures run on a saved Flux key.
+          if (new URL(location.href).searchParams.get('composio') === 'own') { state.config.composio = {mode:'managed',configured:true}; state.config.flux = {configured:true}; }
           if (which === 'engines-api') state.instances[0].driverKind = 'openai-compat';
           let element;
           if (which === 'engines' || which === 'engines-api') {
@@ -181,7 +181,7 @@ async function mountPendingOAuth(page: Page, initial: ConnectorStatus) {
     if (url.pathname === "/api/desktop-secret") return route.fulfill({ json: { secret: "fixture-proof" } });
     if (url.pathname === "/api/config") return route.fulfill({ json: { surface: "desktop" } });
     if (url.pathname === "/api/connectors/catalog") return route.fulfill({ json: {
-      configured: true, mode: "self-hosted", source: "api",
+      configured: true, mode: "managed", broker: "flux", fluxConfigured: true, fluxBrokerEnabled: true, source: "api",
       cards: [{ slug: "gmail", label: "Gmail", blurb: "Fixture mail", logo: null, domain: null }],
     } });
     if (url.pathname === "/api/connectors/gmail/authorize") {
@@ -327,7 +327,7 @@ test("pending OAuth hides an open alias form and preserves accounts when status 
   const alias = page.getByRole("textbox", { name: "Label for another Gmail account" });
   await expect(alias).toBeVisible();
   fixture.service = pendingOAuthAccounts;
-  await page.getByRole("button", { name: "Refresh connections", exact: true }).click();
+  await page.getByRole("button", { name: "Check all now", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check status", exact: true })).toBeEnabled();
   await expect(alias).toHaveCount(0);
   fixture.unreadable = true;
@@ -336,7 +336,7 @@ test("pending OAuth hides an open alias form and preserves accounts when status 
   await expect(page.getByRole("button", { name: "Unavailable", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Disconnect work from Gmail" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disconnect personal from Gmail" })).toBeVisible();
-  await page.getByRole("button", { name: "Refresh connections", exact: true }).click();
+  await page.getByRole("button", { name: "Check all now", exact: true }).click();
   await expect(page.getByText("Showing the previous account inventory", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Unavailable", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Disconnect work from Gmail" })).toBeVisible();

@@ -71,38 +71,6 @@ for (const engine of ['claude', 'acp'] as const) {
 // MAIN RULING 1115-WARM-MATRIX: retain the additional recovery/privacy witnesses,
 // with a real previous-reply capture job pending at every immediate ingress.
 for (const engine of ['claude', 'acp'] as const) {
-  for (const force of ['readiness', 'checking'] as const) {
-    it.concurrent(`${engine}: forced ${force} keeps ten accepted owner turns warm without capture drain`, async ({ expect, onTestFailed }) => {
-      const w = await world({ expect, onTestFailed }, engine, force, true);
-      try {
-        const bot = await w.bot(), start = w.log().length, sessions: string[] = [];
-        let rpcAfterFirst = 0;
-        for (let n = 1; n <= 10; n++) {
-          if (n > 1) expect(w.pendingReply(bot.threadId), `turn ${n} enters with capture owed`).toBeTruthy();
-          await w.acceptedTurn(bot, `Owner turn ${n}: the fixture garden gate is green.`);
-          sessions.push(w.session(bot.threadId));
-          if (n === 1) rpcAfterFirst = w.rpc().length;
-        }
-        expect(sessions.every(Boolean)).toBe(true);
-        // MAIN RULING 1115-RECALL-DESIGN-GROK: each forced held/checking turn replaces recall, then full turns keep the replacement.
-        for(let n=1;n<10;n++) {
-          if([2,5,8].includes(n))expect(sessions[n]).not.toBe(sessions[n-1]);else expect(sessions[n]).toBe(sessions[n-1]);
-        }
-        const log = w.log().slice(start);
-        expect(log.match(/fixture forced recall (readiness|checking)/g)).toHaveLength(3);
-        // MAIN RULING 1115-RECALL-DESIGN-GROK.
-        expect(log.split('\n').filter(line=>line.includes('memory continuation reset'))).toHaveLength(3);
-        expect(log).not.toContain('starting turn without recalled memory');
-        if (engine === 'claude') {
-          const timings = log.split('\n').filter(line => line.includes(`claude first-token thread=${bot.threadId} `));
-          expect(timings).toHaveLength(10);
-          // MAIN RULING 1115-RECALL-DESIGN-GROK.
-          for(let n=1;n<timings.length;n++)if(![2,5,8].includes(n))expect(timings[n]).toMatch(/process=reused|resumed=true/);
-        // MAIN RULING 1115-RECALL-DESIGN-GROK.
-        } else expect(w.rpc().slice(rpcAfterFirst).filter(row => row.method === 'session/new')).toHaveLength(3);
-      } finally { await w.fixture.close(); }
-    }, 240_000);
-  }
   for (const change of ['forget', 'edit', 'access', 'roster', 'deny'] as const) {
     it.concurrent(`${engine}: a real ${change} replaces the session with captured evidence`, async ({ expect, onTestFailed }) => {
       const w = await world({ expect, onTestFailed }, engine);

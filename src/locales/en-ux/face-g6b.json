@@ -30,7 +30,7 @@
   "ux.face-g6b.pair.tailnet": "That device must be signed in to the same tailnet.",
   "ux.face-g6b.pair.check": "Check for Tailscale again",
   "ux.face-g6b.pair.again": "Retry closing the code",
-  "ux.face-g6b.pair.later": "You can resume anytime from Settings → Phone and other devices.",
+  "ux.face-g6b.pair.later": "You can resume anytime from Settings → Your phone.",
   "ux.face-g6b.pair.another": "Add another device",
   "ux.face-g6b.pair.show": "Show me the code",
   "ux.face-g6b.pair.attention": "Secure access needs attention",

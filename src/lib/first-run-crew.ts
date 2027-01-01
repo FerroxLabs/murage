@@ -12,11 +12,11 @@
 // the review hash and the archive hash have to come from a preview of the
 // same selection that is then imported.
 //
-// A REPEAT IS A SUCCESS, NOT A FAILURE. The route answers 409 for a package
-// that was already imported, and a person who pressed the job twice, or came
-// back to a workspace that already has the crew, must see their crew rather
-// than an error about hashes. The catalogue reading is true either way,
-// because it is read from the shipped package rather than from what happened.
+// A REPEAT IS A SUCCESS, AND A REFUSAL NEVER IS. The hire route ensures the
+// teammates exist and answers with each of them by name, whether it brought
+// them in now or found them there. Only that list means "installed": a
+// refusal is thrown on with its code, whatever its number, because a 409 also
+// says that the account for new bots has to be chosen again.
 
 import type { FirstRunCrewReading } from "./first-run-flow.ts";
 
@@ -67,12 +67,6 @@ function post(request: CrewRequest, body: Record<string, unknown>): Promise<any>
   return request("/api/starter-profiles", { method: "POST", body: JSON.stringify(body) });
 }
 
-/** Whether the refusal means "you already have this", which is the one
- *  refusal that is really a yes. */
-function alreadyInstalled(cause: unknown): boolean {
-  return (cause as { status?: number })?.status === 409;
-}
-
 export async function installFirstRunCrew(request: CrewRequest): Promise<FirstRunCrewReading> {
   const catalog = await post(request, { action: "catalog" });
   const rows = (catalog?.profiles ?? []) as StarterProfileRow[];
@@ -83,22 +77,25 @@ export async function installFirstRunCrew(request: CrewRequest): Promise<FirstRu
   // EVERY SOLO BUSINESS AGENT, THROUGH THE SAME ROUTE THE HIRE CARD USES (FIRSTRUN-1019 1.11). The server ENSURES the
   // agents exist: ones already hired are skipped, the routine travels with the agent that owns it, and a zero-agent
   // import never happens. A repeat is therefore a plain success and nothing is installed twice.
-  try {
-    await request("/api/setup/hire", {
-      method: "POST",
-      body: JSON.stringify({ agents: profile.agents.map((agent) => ({ profileId: FIRST_RUN_CREW_PROFILE, key: agent.key })) }),
-    });
-  } catch (cause) {
-    if (!alreadyInstalled(cause)) throw cause;
-  }
+  const answer = await request("/api/setup/hire", {
+    method: "POST",
+    body: JSON.stringify({ agents: profile.agents.map((agent) => ({ profileId: FIRST_RUN_CREW_PROFILE, key: agent.key })) }),
+  });
+  const hired: readonly { key: string }[] = Array.isArray(answer?.hired) ? answer.hired : [];
+  if (!profile.agents.every((agent) => hired.some((entry) => entry.key === agent.key))) throw new Error("");
   return reading;
 }
 
-/** One row of `GET /api/routines`, narrowed to the three fields this needs. */
+/** One row of `GET /api/routines`, narrowed to what the switch needs. */
 interface FirstRunRoutineRow {
   id: string;
-  name: string;
   enabled: boolean;
+}
+
+/** The routine that is the crew's review: the last one of that name. A repeat
+ *  install brings in nothing new, so the list is what tells. */
+export function firstRunReview<T extends { name: string }>(rows: readonly T[], name: string): T | undefined {
+  return rows.filter(row => row?.name === name.trim()).at(-1);
 }
 
 /**
@@ -114,30 +111,27 @@ interface FirstRunRoutineRow {
  * was the first claim in the flow that the person could go and check and find
  * wrong.
  *
- * WHY IT LOOKS THE ROUTINE UP BY NAME. The import answers with what it made,
- * but the repeat install answers 409 and `installFirstRunCrew` treats that as
- * the success it is, so there is a real path to this screen with no import
- * result at all. The routines list is true on both paths. The LAST match
- * wins: a workspace that somehow carries two rows of that name is looking at
- * the one that was just written.
+ * WHY IT TAKES THE ID. Names repeat and change. The card finds its review once
+ * (`firstRunReview`) and shows that one and who pays for it, so the switch is
+ * for that id alone, never for whatever carries the name by then.
+ *
+ * `shown` is who pays and when, as the card said it: the server switches on
+ * only that (server/index.ts routineAsShown).
  *
  * WHY IT VERIFIES THE ANSWER. `PATCH /api/routines/:id` is desktop-gated and
  * answers 404 to anything else, and `routines.update` returns null for an id
  * it does not hold. Reading `enabled` back off the answer is what separates
  * "the switch is on" from "a request was sent", which is the whole bug.
  */
-export async function enableFirstRunReview(request: CrewRequest, routineName: string): Promise<void> {
-  const wanted = routineName.trim();
-  if (!wanted) throw new Error("There is no review on this computer to switch on.");
+export async function enableFirstRunReview(request: CrewRequest, id: string, shown?: object): Promise<void> {
   const listed = await request("/api/routines");
   const rows = (listed?.routines ?? []) as readonly FirstRunRoutineRow[];
-  let found: FirstRunRoutineRow | undefined;
-  for (const row of rows) if (row?.name === wanted) found = row;
+  const found = rows.find((row) => row.id === id);
   if (!found) throw new Error("That review is not on this computer, so there was nothing to switch on.");
   if (found.enabled === true) return;
   const answer = await request(`/api/routines/${found.id}`, {
     method: "PATCH",
-    body: JSON.stringify({ enabled: true }),
+    body: JSON.stringify({ enabled: true, ...(shown ? { shown } : {}) }),
   });
   if (answer?.routine?.enabled !== true) throw new Error("That review did not switch on. Try it again whenever you are ready.");
 }

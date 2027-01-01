@@ -242,3 +242,26 @@ describe("switching No limits on", () => {
     expect(fullAccessChange({ noLimits: "yes" }, {}, true)).toMatchObject({ ok: false, status: 400 });
   });
 });
+
+describe("PowerShell profile reads", () => {
+  const clean = { turnActor: "owner", fullAccessOrigin: "owner", outsideRead: null, commandCwd: "C:\\Work" } as const;
+  const read = 'Get-Content -LiteralPath "C:\\Profile\\.zshrc"';
+  const ask = (command: string, context: Parameters<typeof autoVerdict>[3] = clean) =>
+    autoVerdict(full, "PowerShell", command, { ...context, commandText: command, call: { toolCall: { name: "PowerShell", input: { command } } } });
+
+  it("only lets the owner read a literal profile on a clean turn", () => {
+    expect(ask(read).source).toBe("full-access");
+    expect(ask(read, { ...clean, outsideRead: ["network command"] }).approve).toBeNull();
+    expect(ask(read, { ...clean, turnActor: "other", fullAccessOrigin: "other" }).approve).toBeNull();
+    expect(ask(read, { ...clean, inputTruncated: true }).approve).toBeNull();
+    expect(ask(read, { ...clean, localHold: "key" }).approve).toBeNull();
+  });
+  it.each([
+    `${read},'C:\\Profile\\Documents\\my notes.txt'`,
+    'Get-Content -LiteralPath "C:\\Profile\\.zshrc\\..\\notes.txt"',
+    "Get-Content ~/.zshrc,~/.ssh/id_rsa", "Get-Content ~/.zshrc,.env", "Get-Content ~/.zshrc,$target",
+    "Get-Content ~/.zshrc; Set-Content result ok", "Get-Content ~/.zshrc > result",
+    "Get-Content ~/.zshrc | Out-File result", "Get-Content ~/.zshrc -OutVariable copy",
+    "Get-Content ~/.zshrc,*.key",
+  ])("keeps the guard for %s", command => expect(ask(command).approve).toBeNull());
+});

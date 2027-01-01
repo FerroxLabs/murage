@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { act, createElement as h, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { createLocalEngineLogin } from "../../electron/engine-login-local.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { launchVerificationServer } from "../../scripts/control-murage.ts";
-import { openSse } from "../../server/testing/sse.ts";
+import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
+import { openSse, type SseRecorder } from "../../server/testing/sse.ts";
 import { installDOMHarness } from "../testing/dom-harness";
 import "@/lib/settings-copy";
 import type { Bot, InstanceInfo } from "@/state/store";
@@ -115,11 +115,12 @@ it.each(["picker", "wall", "Inbox"])("%s shows the same signed-out actions", asy
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   expect(buttons().map(b => b.textContent)).toEqual(expect.arrayContaining([instant, "Use my Claude subscription", key]));
 });
-it("a terminal install says so and keeps the command", async () => {
+it("a manual install explains the sign-in step and keeps the command", async () => {
   engine.snapshot = { state: "unavailable" };
   await render(h(NoEngines));
   expect(node.textContent).toContain(instant);
-  expect(node.textContent).toMatch(/terminal/i);
+  expect(node.textContent).toContain("Install the engine, then sign in.");
+  expect(node.textContent).not.toMatch(/terminal/i);
   expect(node.textContent).toContain("fixture install");
 });
 it("a guest cannot change the bot or open credentials", async () => {
@@ -127,6 +128,20 @@ it("a guest cannot change the bot or open credentials", async () => {
   await render(error());
   expect(buttons().filter(b => /Fuigo|Flux|subscription|Sign in|API key/.test(b.textContent ?? ""))).toHaveLength(0);
 });
+it("a failed home lookup keeps Retry and withholds unverified sign-in options", async () => {
+  homePage();
+  const retry = vi.fn();
+  env.api.mockRejectedValueOnce(new Error("Offline"));
+  await render(h(ErrorRow, { message: "Sign in", engineName: "Claude", onRetry: retry, retryLabel: "Retry",
+    signInAgain: { bot, engine: "claudeAgent" }, providerError: { httpStatus: 401, kind: "authentication" },
+    fuigoWall: { bot, instances: [engine, fuigo], messageId: "first" }, onOpenProviderSettings: vi.fn() }));
+  expect(env.api).toHaveBeenCalledWith("/api/cloud/engine-signins");
+  expect(button("Use my Claude subscription")).toBeUndefined();
+  expect(node.querySelector("[data-flux-not-ready] h3")?.textContent).toContain("Claude");
+  await act(async () => buttons().find(b => b.textContent?.trim() === "Retry")!.click());
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it("Cloud respects the plan switch and still offers Fuigo on Codex", async () => {
   const meta = document.createElement("meta");
   meta.name = "murage-home-id"; meta.content = "fixture"; document.head.append(meta);
@@ -347,7 +362,9 @@ it("an installed desktop Fuigo can connect before Flux lists its models", async 
   expect(button(instant)).toBeDefined();
 });
 
-it.each([
+// One server answers every event card: a boot takes 12 to 38 s on Windows, and a case's 30 s are for the card itself.
+// Each case has its own engine instance, sign-in file, bot and thread there.
+const eventCards = [
   ["Use my Claude subscription", "Cancel during card confirmation"],
   ["Use my Claude subscription", "Close during card confirmation"],
   ["Use my Claude subscription", "Unmount during card confirmation"],
@@ -357,11 +374,14 @@ it.each([
   [instant, "missing id"], ["Use my Claude subscription", "missing id"],
   [instant, "routine"], ["Use my Claude subscription", "routine"],
   [instant, "second failure"], ["Use my Claude subscription", "second failure"],
-] as const)("event card %s for %s", async (label, scenario) => {
-  const cancelling = scenario.endsWith("during card confirmation");
-  const live = scenario !== "missing id", waiting = scenario === "waiting";
+] as const;
+const engineOf = (at: number) => "agent-" + at;
+describe("event cards on a real server", () => {
+let fixture: VerificationServer;
+const earlierThreads = new Set<string>();
+beforeAll(async () => {
   const file = (name: string) => JSON.stringify(pathToFileURL(join(process.cwd(), "server", name)).href);
-  const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `globalThis[Symbol.for("murage.hostPower.testUnwrapped")] = true;
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `globalThis[Symbol.for("murage.hostPower.testUnwrapped")] = true;
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
     const dir = process.env.MURAGE_DATA_DIR, file = join(dir, 'config.json'), cfg = JSON.parse(readFileSync(file, 'utf8'));
@@ -373,17 +393,18 @@ it.each([
         if (!response.writableEnded) writeFileSync(join(dir, 'disconnected'), '');
       });
     });
+    const cases = ${JSON.stringify(Object.fromEntries(eventCards.map(([, scenario], at) => [engineOf(at), scenario])))};
     const driver = makeLateTerminalDriver();
     BUILT_IN_DRIVERS.push({...driver, async create(input) {
       const instance = await driver.create(input);
       return {...instance, checkReply: async () => "Ready", async snapshot() {
-        const gate = join(dir, 'confirm');
+        const gate = join(dir, 'confirm-' + input.instanceId);
         if (existsSync(gate)) {
           writeFileSync(gate + '.waiting', '');
           while (existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 10));
         }
         const snapshot = await instance.snapshot();
-        if (${scenario === "unverified"}) snapshot.authUnverified = true;
+        if (cases[input.instanceId] === "unverified") snapshot.authUnverified = true;
         return snapshot;
       }};
     }});
@@ -392,32 +413,53 @@ it.each([
       const original = EngineSignInOwed.prototype[method];
       EngineSignInOwed.prototype[method] = function(id, ...args) {
         original.call(this, id, ...args);
-        if (id === 'agent') writeFileSync(join(dir, 'owed'), String(this.owed(id)));
+        if (cases[id]) writeFileSync(join(dir, 'owed-' + id), String(this.owed(id)));
       };
     }
-    writeFileSync(join(dir, 'signed-out'), '');
-    cfg.instances.agent = {driver:'fakeLateTerminal', environment:{FAKE_LATE_SIGNED_OUT:join(dir,'signed-out'),
-      FAKE_LATE_BILLING:'${scenario === "metered" || scenario === "unknown" ? scenario : "subscription"}',
-      FAKE_LATE_ALWAYS_STOP:'${scenario === "second failure" ? "1" : "0"}'}};
+    for (const [id, scenario] of Object.entries(cases)) {
+      writeFileSync(join(dir, 'signed-out-' + id), '');
+      cfg.instances[id] = {driver:'fakeLateTerminal', environment:{FAKE_LATE_SIGNED_OUT:join(dir,'signed-out-' + id),
+        FAKE_LATE_BILLING:scenario === 'metered' || scenario === 'unknown' ? scenario : 'subscription',
+        FAKE_LATE_ALWAYS_STOP:scenario === 'second failure' ? '1' : '0'}};
+    }
     process.env.FLUX_API_KEY = ['sk','flux','f'.repeat(42)].join('-');
     for (const instance of Object.values(cfg.instances)) if (instance.driver === 'fuigoAgent') instance.enabled = false;
     cfg.instances.fuigo = {driver:'fuigoAgent', config:{cli:join(process.cwd(),'server/testing/fake-acp-cli.ts')},
-      environment:{FAKE_ACP_MODELS:'flux-auto,flux-fast', FAKE_ACP_MCP_READY:'1'}};
+      environment:{FAKE_ACP_MODELS:'flux-auto,flux-fast', FAKE_ACP_MCP_CONNECT:'1', FAKE_ACP_MCP_READY:'1', FAKE_ACP_MCP_READY_AFTER_LIST:'1'}};
     writeFileSync(file, JSON.stringify(cfg));
   ` });
-  const restore = installDOMHarness();
-  const { url, dataDir } = fixture.info;
-  const { secret } = await fetch(url + "/api/desktop-secret").then(r => r.json()) as { secret: string };
-  const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
-  const stream = await openSse(url + "/api/events", headers);
-  const strict = await openSse(url + "/api/events", { authorization: "Bearer " + readFileSync(join(dataDir, "mcp-access.token"), "utf8").trim() });
+}, 120_000); // the launcher's own allowance for a boot
+afterAll(async () => { await fixture?.close(); });
+
+it.each(eventCards.map(([label, scenario], at) => [label, scenario, engineOf(at)] as const))("event card %s for %s", async (label, scenario, agent) => {
+  const cancelling = scenario.endsWith("during card confirmation");
+  const live = scenario !== "missing id", waiting = scenario === "waiting";
+  const started = performance.now();
+  let phase = "desktop secret", over = false;
+  onTestFailed(() => { console.info(`Engine choice fixture at ${phase} after ${Math.round(performance.now() - started)} ms`); });
+  const streams: SseRecorder[] = [];
+  onTestFinished(() => { over = true; for (const stream of streams) stream.close(); });
+  onTestFinished(installDOMHarness());
   try {
+    const { url, dataDir } = fixture.info;
+    engine = { ...engine, instanceId: agent };
+    const signedOut = join(dataDir, "signed-out-" + agent), disconnected = join(dataDir, "disconnected");
+    if (existsSync(disconnected)) unlinkSync(disconnected);
+    const { secret } = await fetch(url + "/api/desktop-secret").then(r => r.json()) as { secret: string };
+    const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
+    phase = "desktop event stream";
+    const stream = await openSse(url + "/api/events", headers);
+    streams.push(stream);
+    phase = "scoped event stream";
+    const strict = await openSse(url + "/api/events", { authorization: "Bearer " + readFileSync(join(dataDir, "mcp-access.token"), "utf8").trim() });
+    streams.push(strict);
     const post = async <T = { bot: Bot }>(path: string, body: unknown, method = "POST") => {
       const r = await fetch(url + path, { method, headers, body: JSON.stringify(body) });
       expect(r.ok, path).toBe(true);
       return r.json() as Promise<T>;
     };
-    const { bot: chat } = await post("/api/bots", { name: "Scout", modelSelection: { instanceId: "agent", model: "late-1" } });
+    phase = "isolated bot and first turn";
+    const { bot: chat } = await post("/api/bots", { name: "Scout", modelSelection: { instanceId: agent, model: "late-1" } });
     const path = "/api/bots/" + chat.id;
     await post(path, { computer: "off", browser: false, composio: false }, "PATCH");
     if (scenario === "routine") {
@@ -427,32 +469,34 @@ it.each([
       });
       await post("/api/routines/" + routine.id + "/run", {});
     } else await post(path + "/messages", { threadId: chat.threadId, text: "One answer" });
-    const card = (f: any) => f.kind === "message" && f.message.tool?.authRequired;
+    const card = (f: any) => f.kind === "message" && f.message.tool?.authRequired && !earlierThreads.has(f.threadId);
+    phase = "first sign-in card";
     const first = await stream.until(card);
     const threadId = first.threadId;
+    onTestFinished(() => { earlierThreads.add(threadId); });
     if (scenario === "routine") expect(threadId).not.toBe(chat.threadId);
     else expect(threadId).toBe(chat.threadId);
     let ownerFrame = first;
     if (scenario === "second failure") {
-      unlinkSync(join(dataDir, "signed-out"));
-      await post("/api/engine-signin-probe", { instanceId: "agent", signedIn: true, botId: chat.id, threadId, messageId: first.message.tool.sourceMessageId });
+      unlinkSync(signedOut);
+      await post("/api/engine-signin-probe", { instanceId: agent, signedIn: true, botId: chat.id, threadId, messageId: first.message.tool.sourceMessageId });
       ownerFrame = await stream.until(f => card(f) && f.threadId === threadId && f.message.id !== first.message.id);
       expect(ownerFrame.message.tool.sourceMessageId).toBe(first.message.tool.sourceMessageId);
     }
     const plain = (await strict.until(f => card(f) && f.message.id === ownerFrame.message.id)).message;
     expect(plain.tool).not.toHaveProperty("sourceMessageId");
     const input = (await stream.until(f => f.threadId === threadId && f.message?.role === "user")).message;
-    const owed = () => readFileSync(join(dataDir, "owed"), "utf8");
+    const owed = () => readFileSync(join(dataDir, "owed-" + agent), "utf8");
     expect(owed()).toBe("true");
     const messages = [live ? ownerFrame.message : plain];
     const status = async () => {
       const result = await fetch(url + "/api/instances", { headers }).then(r => r.json()) as {instances: InstanceInfo[]};
-      return result.instances.find(row => row.instanceId === "agent")?.snapshot.authenticated;
+      return result.instances.find(row => row.instanceId === agent)?.snapshot.authenticated;
     };
     const stale = scenario === "stale login";
     const done = Promise.withResolvers<void>();
     if (stale) {
-      unlinkSync(join(dataDir, "signed-out"));
+      unlinkSync(signedOut);
       expect(await status()).toBe(false);
     }
     let closed!: (event: unknown) => void;
@@ -468,17 +512,17 @@ it.each([
               ? { kind: "headless", argv: ["fixture"], env: {} } : await post(endpoint, body) }),
           });
           const started = await runner.start({ ...request, sender: { send: (_: string, event: unknown) => { if ((event as { result?: string }).result) { closed(event); done.resolve(); } } } });
-          if (!stale) unlinkSync(join(dataDir, "signed-out"));
+          if (!stale) unlinkSync(signedOut);
           child.emit("close", 0);
           return started;
         }
-        if (scenario !== "second failure") unlinkSync(join(dataDir, "signed-out"));
+        if (scenario !== "second failure") unlinkSync(signedOut);
         closed({ id: "session", result: "signed-in", freshLogin: scenario !== "unproven" });
         return { ok: true, id: "session" };
       },
     } });
     const route = label === instant ? path + "/use-fuigo" : "/api/engine-signin-probe";
-    const gate = join(dataDir, "confirm");
+    const gate = join(dataDir, "confirm-" + agent);
     let response: Promise<{ status: number; result: unknown }> | undefined;
     env.api.mockImplementation(async (endpoint: string, init: RequestInit) => {
       if (endpoint !== route) return {};
@@ -492,6 +536,7 @@ it.each([
     const show = () => render(h(MessagesList, { bot: { ...chat, threadId }, messages: [...messages], transcript: [...messages], onRegenerate: retry, engine, editingId: null, editDrafts: {},
       lastBotTextId: undefined, canRetryLast: true, onStartEdit: vi.fn(), onSubmitEdit: vi.fn(), onCancelEdit: vi.fn(),
       onDraftEdit: vi.fn(), onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false }));
+    phase = "engine choice confirmation";
     await show();
     await click(label);
     if (label !== instant) {
@@ -510,7 +555,7 @@ it.each([
         // Keep the snapshot pending through the loopback disconnect, before releasing the driver.
         const signal = env.api.mock.calls.find(([endpoint]) => endpoint === route)![1].signal;
         expect.soft(signal?.aborted).toBe(true);
-        if (signal?.aborted) await expect.poll(() => existsSync(join(dataDir, "disconnected"))).toBe(true);
+        if (signal?.aborted) await expect.poll(() => existsSync(disconnected)).toBe(true);
       } finally { unlinkSync(gate); }
       await response!.catch(() => undefined);
       await expect.poll(owed).toBe("false");
@@ -534,7 +579,7 @@ it.each([
     const body = JSON.parse(presses[0][1].body);
     expect(body.threadId).toBe(threadId);
     if (label === instant) expect(presses[0][0]).toBe("/api/bots/" + chat.id + "/use-fuigo");
-    else expect(body).toMatchObject({ botId: chat.id, instanceId: "agent", signedIn: true });
+    else expect(body).toMatchObject({ botId: chat.id, instanceId: agent, signedIn: true });
     expect(body.messageId).toBe(live && !stale && scenario !== "unproven" ? input.id : undefined);
     const reply = await response!;
     expect(reply.status).toBe(200);
@@ -577,6 +622,7 @@ it.each([
       await act(async () => document.querySelector<HTMLDialogElement>("dialog[open]")!.close());
       await show();
       expect(node.textContent).toContain(scenario === "metered" ? "This engine charges per use" : "Your message was not sent again.");
+      expect(node.querySelector('[role="alert"]')).toBeNull();
       const send = buttons().filter(b => b.textContent?.trim() === "Send again");
       expect(send).toHaveLength(1);
       await act(async () => send[0]!.click());
@@ -585,8 +631,11 @@ it.each([
       expect((await stream.until(answer)).message.text).toContain("Hello from late");
       expect(stream.frames.filter(answer)).toHaveLength(1);
     }
-  } finally { stream.close(); strict.close(); await render(null); restore(); await fixture.close(); }
+  } finally {
+    if (!over) await render(null);
+  }
 }, 30000);
+});
 
 it("the Flux move reports an unsent message in the reader's language", async () => {
   const { setLocale } = await import("@/lib/i18n");
@@ -604,12 +653,12 @@ it("CA11 a bundled engine without an installer offers Flux setup without changin
   engine.snapshot = { state: "unavailable" };
   available = [{ ...fuigo, enabled: true, snapshot: { state: "unavailable" } }];
   await render(h(NoEngines));
-  await click("Open Flux Router in Models");
+  await click("Open Flux Router");
   expect(env.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "toggleAppSettings", open: true, section: "models" }));
   expect(env.start).not.toHaveBeenCalled();
   expect(node.textContent).toContain("fixture install");
 });
-it("the signed-in card forwards reply proof and points to the message box when unsent", async () => {
+it.each([false, true])("the signed-in card forwards reply proof and points to the message box when unsent (refresh fails %s)", async fails => {
   const { EngineChoice } = await import("./EngineChoice");
   const restore = installDOMHarness();
   try {
@@ -623,12 +672,14 @@ it("the signed-in card forwards reply proof and points to the message box when u
       },
     } });
     env.api.mockResolvedValue({ notice: "Your message was not sent again." });
+    if (fails) env.refresh.mockRejectedValueOnce(new Error("Offline"));
     await render(h(EngineChoice, { bot, instance: engine, messageId: "line" }));
     await click("Use my Claude subscription");
     await act(async () => { await import("./EngineSignInDialog"); });
     expect(document.querySelector("[data-engine-signin-open]")).toBeNull();
     const posts = env.api.mock.calls.filter(([url]) => url === "/api/engine-signin-probe");
     expect(posts).toHaveLength(1);
+    expect(env.refresh).toHaveBeenCalled();
     expect.soft(JSON.parse(posts[0][1].body)).toMatchObject({ messageId: "line", replyProof: "fixture" });
     expect(document.querySelector("[data-engine-signin-dialog]")?.textContent).toContain("message box");
   } finally { await render(null); restore(); }
@@ -673,7 +724,7 @@ it.each(["deepseekAgent", "minimax", "grok", "openai-compat"])("key setup in the
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   const section = node.querySelector('[data-section="engine:agent"]')!;
   expect(section.textContent).not.toMatch(/your .* plan/i);
-  if (kind === "deepseekAgent") expect(section.textContent).toContain("DEEPSEEK_API_KEY");
+  if (kind === "deepseekAgent") expect(section.textContent).toContain("save your DeepSeek API key");
   const check = [...section.querySelectorAll("button")].find(b => /check again/i.test(b.textContent ?? ""));
   expect(check).toBeDefined();
   env.api.mockResolvedValue({ instances: [{ ...engine, snapshot: { state: "available", authenticated: true } }] });
