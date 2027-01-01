@@ -26,7 +26,7 @@ beforeAll(async () => {
     const fs = await import('node:fs'), path = await import('node:path');
     const file = name => path.join(process.env.MURAGE_DATA_DIR, name);
     const cfg = JSON.parse(fs.readFileSync(file('config.json'), 'utf8'));
-    for (const id of ['one', 'two']) cfg.instances[id] = { driver: 'claudeAgent', displayName: id, config: { cli: ${JSON.stringify(join(SERVER_DIR, "testing", "fake-claude-cli.ts"))} }, environment: { FAKE_CLAUDE_MODE: 'hang' } };
+    for (const id of ['one', 'two']) cfg.instances[id] = { driver: 'claudeAgent', displayName: id, config: { cli: ${JSON.stringify(join(SERVER_DIR, "testing", "fake-claude-cli.ts"))} }, environment: { FAKE_CLAUDE_MODE: 'hang', ...(id === 'one' ? { FAKE_CLAUDE_DUMP_LOG: file('first-engine-prompt') } : {}) } };
     fs.writeFileSync(file('config.json'), JSON.stringify(cfg));
     const { ClaudeDriver } = await import(${JSON.stringify(driver)});
     const create = ClaudeDriver.create;
@@ -78,8 +78,10 @@ it.each(PRESSES)("%s while the thread gets ready is done at once: its engine is 
   const lanes = async () => (await api("GET", "/api/bots?messages=0")).body.groups.find((group: any) => group.id === room).workingThreads ?? {};
   const a = await lane("A"), b = await lane("B");
   try {
+    rmSync(file("first-engine-prompt"), { force: true });
     expect((await send(a, bots[0]!, "work")).status).toBe(202);
-    await expect.poll(async () => (await lanes())[a]?.botId, { timeout: 20_000 }).toBe(bots[0]);
+    // The slot appears during setup, before the engine has a turn it can confirm.
+    await expect.poll(async () => existsSync(file("first-engine-prompt")) && (await lanes())[a]?.botId, { timeout: 20_000 }).toBe(bots[0]);
     writeFileSync(file("hold-setup"), "");
     expect((await send(b, bots[1]!, "first")).status).toBe(202);
     await expect.poll(() => existsSync(file("in-setup")) && readFileSync(file("in-setup"), "utf8"), { timeout: 20_000 }).toBe(b);

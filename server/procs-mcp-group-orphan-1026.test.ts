@@ -70,7 +70,8 @@ describe.skipIf(process.platform !== "linux")("GH08: an engine's MCP server in i
     const late = `const { spawn } = require("node:child_process"); const { writeFileSync } = require("node:fs");
 process.on("SIGTERM", () => {
   const server = spawn(process.execPath, ["-e", ${JSON.stringify(server("honours"))}], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
-  server.stdout.once("data", () => { writeFileSync(${JSON.stringify(file)}, String(server.pid)); setTimeout(() => process.exit(143), 100); });
+  writeFileSync(${JSON.stringify(file)}, String(server.pid));
+  server.once("exit", () => process.exit(143));
 });
 process.stdout.write("up\\n");
 setInterval(() => {}, 1000);`;

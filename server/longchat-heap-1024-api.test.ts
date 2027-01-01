@@ -85,7 +85,7 @@ it('W-LONGCHAT-HEAP one 600-turn owner chat does not leak server heap per turn, 
     firstMs.push(first!);
     if (n === 25 || n % 50 === 0) {
       const prevN = n === 50 ? 25 : n - 50, prev = samples.get(prevN);
-      const h = n === 400 || n === 600 ? await settledHeap() : await heap(); samples.set(n, h);
+      const h = n <= 200 || n === 400 || n === 600 ? await settledHeap() : await heap(); samples.set(n, h);
       console.log(`[longchat] turn ${n} heapUsedMB=${(h.heapUsed / 1048576).toFixed(1)} firstMsMedian25=${median(firstMs.slice(-25))}`);
       // (1) at every sample, every module-level registry is back to its turn-25 size: none keeps an entry per turn. Soft, so the
       // heap row below is still checked on a build that fails this one.

@@ -15,6 +15,7 @@ import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import * as claudeGuards from "./claude-guards.ts";
 import * as procs from "../procs.ts";
+import { holdWindowsStop } from "../testing/hold-windows-stop.ts";
 import * as gates from "./stop-gate.ts";
 import * as processTree from "./process-tree.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
@@ -290,8 +291,11 @@ it("W12c: a launched turn confirms only after its child tree exits", async () =>
       FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_SIGTERM_DELAY_MS: "1", FAKE_CLAUDE_SIGTERM_GATE: exitGate } });
   const recorded = recordEvents(instance.adapter);
   const sent = await instance.adapter.sendTurn(fixtureMountTurn({ threadId: "launched-close", cwd: root, text: "fixture", draftOnly: true }));
+  const releaseStop = holdWindowsStop();
   try {
-    await expect.poll(() => { try { return JSON.parse(readFileSync(dump, "utf8")).pid; } catch { return undefined; } }).toBeTypeOf("number");
+    await recorded.until(e => e.type === "session.started" && e.turnId === sent.turnId);
+    const pid = JSON.parse(readFileSync(dump, "utf8")).pid;
+    expect(pid).toBeTypeOf("number");
     // interruptTurn now resolves with the exact teardown proof, which waits for the gated child exit: do not await it before the gate opens.
     const interrupted = instance.adapter.interruptTurn("launched-close");
     expect(entry).toMatchObject({ asked: true, live: true });
@@ -313,13 +317,14 @@ it("W12c: a launched turn confirms only after its child tree exits", async () =>
     await Promise.resolve(); await Promise.resolve();
     expect(confirmed).toBe(false);
     expect(closed).toBe(false);
-    expect(() => process.kill(JSON.parse(readFileSync(dump, "utf8")).pid, 0)).not.toThrow();
+    expect(() => process.kill(pid, 0)).not.toThrow();
     writeFileSync(exitGate, "");
+    releaseStop();
     expect(await proof).toMatchObject({ closeConfirmed: true });
     expect(await interrupted).toMatchObject({ closeConfirmed: true });
     await close;
     expect(closed).toBe(true);
-  } finally { writeFileSync(exitGate, ""); recorded.stop(); gateSpy.mockRestore(); }
+  } finally { releaseStop(); writeFileSync(exitGate, ""); recorded.stop(); gateSpy.mockRestore(); }
 });
 
 it("W12d: an unasked setup creates no unlaunched stop proof", async () => {

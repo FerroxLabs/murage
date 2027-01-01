@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { ensureForgetTable } from "./harness/event-log.ts";
@@ -32,6 +32,7 @@ import { launchVerificationServer } from "../scripts/control-murage.ts";
 import { initializeReplySchema } from "./tts/reply-schema.ts";
 import { initializeMailAccounts } from "./mailbox/accounts.ts";
 import { initializeEmailTables } from "./email/email-store.ts";
+import { initializeVenuePosts } from "./venue-post-held.ts";
 
 type Row = { type: string; name: string; tbl_name: string; sql: string | null };
 const fresh102 = (JSON.parse(readFileSync(join(import.meta.dirname, "testing", "schema-1.0.2-fresh.json"), "utf8")) as { objects: Row[] }).objects;
@@ -102,33 +103,51 @@ it("a 1.0.3 file differs from fresh 1.0.2 before the downgrade (the comparison s
   expect(extra).toEqual(expect.arrayContaining(["index:messages_thread_seq", "table:memory_record_keys"]));
 });
 
-it.each(["held", "posting", "pending", "sharing"].flatMap(state => [10, 12].map(target => ({ state, target: target as 10 | 12 }))))("applies the room policy to $state at target $target", async ({ state, target }) => {
+const roomTargets = [10, 12] as const;
+const pendingPosts = ["held", "posting"];
+
+function insertPendingPost(db: DatabaseSync, state: string) {
+  db.prepare(`INSERT INTO venue_posts (id,bot_id,thread_id,origin,request_message_id,request_hash,venue_id,target_thread_id,text,stable_id,lineage,state,created_at,updated_at)
+    VALUES ('post','bot','thread','owner','request','hash','room','target','words','stable','{}',?,1,1)`).run(state);
+}
+
+async function roomPolicyFixture(state: string) {
   const db = database();
-  if (state === "held" || state === "posting") {
-    db.prepare(`INSERT INTO venue_posts (id,bot_id,thread_id,origin,request_message_id,request_hash,venue_id,target_thread_id,text,stable_id,lineage,state,created_at,updated_at)
-      VALUES ('post','bot','thread','owner','request','hash','room','target','words','stable','{}',?,1,1)`).run(state);
+  if (pendingPosts.includes(state)) {
+    insertPendingPost(db, state);
   } else {
     db.prepare(`INSERT INTO room_shares (id,bot_id,room_id,room_thread_id,origin_thread_id,query,excerpts,excerpts_hash,nonce,status,stable_id,created_at,expires_at)
       VALUES ('share','bot','room','target','thread','query','[]','hash','nonce',?,'stable',1,2)`).run(state);
   }
   closeDatabase();
   await stopWalMaintenance();
+  await settleTestHandles(DATA_DIR);
+  return join(DATA_DIR, "messages.db");
+}
+
+const postTargets = [1, ...roomTargets] as const;
+it.each(pendingPosts.flatMap(state => postTargets.map(target => ({ state, target }))))("refuses a $state room post at target $target without changing the database", async ({ state, target }) => {
   const file = join(DATA_DIR, "messages.db");
+  const db = new DatabaseSync(file);
+  try {
+    initializeVenuePosts(db);
+    insertPendingPost(db, state);
+  } finally { db.close(); }
+  const before = readFileSync(file);
+  await expect(downgradeInstallationMemorySchema(DATA_DIR, target, target === 1 ? { testOnlyBefore102: true } : {})).rejects.toThrow(expect.objectContaining({
+    code: DOWNGRADE_WORK_PENDING, message: "You have 1 post from a bot still waiting for your answer. Post or decline it, then try again.",
+  }));
+  expect(readFileSync(file)).toEqual(before);
+});
+
+it.each([...pendingPosts, "pending", "sharing"].flatMap(state => roomTargets.map(target => ({ state, target }))))("applies the room policy to $state at target $target", async ({ state, target }) => {
+  const file = await roomPolicyFixture(state);
   const before = readFileSync(file);
   await expect(downgradeInstallationMemorySchema(DATA_DIR, 1)).rejects.toThrow(expect.objectContaining({
     code: MEMORY_DOWNGRADE_GO_THROUGH_102, message: MEMORY_DOWNGRADE_GO_THROUGH_102_LINE,
   }));
   expect(readFileSync(file)).toEqual(before);
-  if (state === "held" || state === "posting") {
-    for (const oldTarget of [false, true]) {
-      await expect(downgradeInstallationMemorySchema(DATA_DIR, oldTarget ? 1 : target, oldTarget ? { testOnlyBefore102: true } : {})).rejects.toThrow(expect.objectContaining({
-        code: DOWNGRADE_WORK_PENDING, message: "You have 1 post from a bot still waiting for your answer. Post or decline it, then try again.",
-      }));
-      expect(readFileSync(file)).toEqual(before);
-    }
-    expect(readFileSync(new URL("../electron/main.mjs", import.meta.url), "utf8")).toContain("DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason)");
-    const { downgradeWorkPendingMessage } = await import("../electron/prepare-work-pending.mjs");
-    expect(downgradeWorkPendingMessage("en")).toBe("Murage can't go back to the earlier version while messages or a restore are pending. Finish or cancel the pending restore first, then send or cancel any waiting messages and try again.");
+  if (pendingPosts.includes(state)) {
     const finished = new DatabaseSync(file);
     try { finished.exec("UPDATE venue_posts SET state='declined'"); } finally { finished.close(); }
   }
@@ -334,11 +353,15 @@ function venuePost(id: string, state: string) {
   } finally { db.close(); }
 }
 
-for (const state of ["held", "posting"]) {
-  it(`refuses, before any change, while a Post in… post is ${state}: the row is the only copy of the bot's full post`, async () => {
+describe.each(["held", "posting"])("a Post in… post that is %s", state => {
+  let before: string[] = [];
+  // Building the 1.0.3 file is preparation and has its own limit.
+  beforeEach(async () => {
     await file103("eager");
     venuePost("p1", state);
-    const before = schemaOf(join(DATA_DIR, "messages.db")).map(key).sort();
+    before = schemaOf(join(DATA_DIR, "messages.db")).map(key).sort();
+  }, 150_000);
+  it(`refuses, before any change, while a Post in… post is ${state}: the row is the only copy of the bot's full post`, async () => {
     let thrown: unknown;
     try { await downgradeInstallationMemorySchema(DATA_DIR, 10); } catch (error) { thrown = error; }
     expect(thrown).toMatchObject({ code: "DOWNGRADE_WORK_PENDING", message: "You have 1 post from a bot still waiting for your answer. Post or decline it, then try again." });
@@ -346,7 +369,7 @@ for (const state of ["held", "posting"]) {
     const check = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
     try { expect(check.prepare("SELECT state, text FROM venue_posts WHERE id='p1'").get()).toEqual({ state, text: "the whole post the owner has not answered" }); } finally { check.close(); }
   });
-}
+});
 
 it("a 'shared' room share goes with the table, and after a re-upgrade the room line and its sharedFrom label are still read, with the ask card left to show the closed line", async () => {
   await file103("eager");

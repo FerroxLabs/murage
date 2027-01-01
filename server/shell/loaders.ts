@@ -161,6 +161,8 @@ export interface LoaderMarks {
    * redirect or a copy to a value): it may be a startup file, read by a
    * shell, python or R run after it */
   unplacedWrite?: string;
+  /** a Mac: a script was run by a name this text links, where the file that was there before may still be */
+  uncertainLink?: true;
 }
 
 /** Programs that read startup files from the home folder or the folder they run in. */

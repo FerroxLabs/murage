@@ -34,13 +34,17 @@ beforeAll(async () => {
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   child.stderr!.on("data", c => (stderr += c));
-  child.stdout!.on("data", c => (stderr += c));
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up yet */ }
-    if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-    await new Promise(r => setTimeout(r, 150));
-  }
+  await new Promise<void>((ready, reject) => {
+    let output = "";
+    child.once("error", reject);
+    child.once("exit", (code, signal) => reject(new Error(`server exited before listening (${code ?? signal})\n${stderr}\n${output}`)));
+    child.stdout!.on("data", chunk => {
+      output += chunk;
+      if (output.includes(`murage server on ${base}`)) ready();
+    });
+  });
+  const health = await fetch(`${base}/api/health`).then(r => r.json());
+  expect(health).toMatchObject({ pid: child.pid });
   const proof = (await fetch(`${base}/api/desktop-secret`).then(r => r.json())) as { secret: string };
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 }, 40_000);

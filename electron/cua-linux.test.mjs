@@ -401,6 +401,18 @@ describe("Linux private primary group proof", () => {
 });
 
 describe.skipIf(process.platform === "win32")("Linux CUA diagnostics", () => {
+  it("does not execute a substituted X11 driver, even for its version", async () => {
+    const root = temporaryDirectory();
+    const binary = executable(path.join(root, "bin"));
+    const run = successfulRunner(binary);
+    const result = await inspectLinuxCuaDriver({
+      platform: "linux", arch: "x64", env: { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" },
+      bundledDriverPath: binary, x11Bundle: true, run,
+    });
+    expect(result.reasonCode).toBe("bundled-driver-invalid");
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("passes only the minimal desktop environment and returns a certified contract", async () => {
     const root = temporaryDirectory();
     const binary = executable(path.join(root, "bin"));

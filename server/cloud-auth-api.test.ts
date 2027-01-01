@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
@@ -8,6 +9,7 @@ import { pairDeviceDigest, stepPurpose } from "./cloud-request-auth.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { CloudScope } from "./cloud-sessions.ts";
 import { cloudHomeCopy } from "./cloud-home/copy.ts";
+import { TERMS_VERSION } from "../shared/terms.ts";
 import { SETUP_STEPS, emptySetupState } from "../shared/setup.ts";
 import { DAY_WATCH_OFFER_ID } from "../shared/day-watch-offer.ts";
 const origin="https://home.example.test",secret="fixture-bootstrap-secret-32-characters"; // secret-scan: fixture
@@ -220,7 +222,6 @@ it.each(["/api/chats", "/api/search?view=chats&q=preview"])("C2 audience at %s a
 });
 
 it("C2 Cloud audience matrix agrees across both routes, hello, live and replay", async () => {
-  const { join } = await import("node:path");
   const { openSse } = await import("./testing/sse.ts");
   const { bumpChatsGen, readChatsGen } = await import("./thread-summary.ts");
   const passkey = await enterBrowser("email");
@@ -365,4 +366,60 @@ it("C1 rejects mailbox changes from Cloud desktop and browser before decoding th
       expect([response.status, response.body.code], action).toEqual([403, "computer_only"]);
     }
   }
+});
+
+
+describe("first job on Cloud without an owner name", () => {
+  const path = "/api/setup/help";
+  const draft = { kind: "Check the workshop" };
+  beforeAll(async () => {
+    for (const step of ["flow", "chat"]) {
+      expect((await api("POST", "/api/setup/reopen", { step }, owner)).status).toBe(200);
+    }
+    expect((await api("POST", "/api/setup/answer", { step: "chat", answer: "notes" }, owner)).status).toBe(200);
+    expect((await api("POST", path, draft, browser)).status).toBe(409);
+    // Cloud requires a proof from the fixture control plane, even with desktop terms on disk.
+    const now = Date.now();
+    const payload = Buffer.from(JSON.stringify({
+      type: "murage-terms-v1", homeId: "fixture-home", generation: 1, account: "fixture-owner", homeTermsVersion: TERMS_VERSION,
+      documents: { cloudTerms: "cloud-terms-aaaaaaaaaaaa", termsOfService: "terms-of-service-bbbbbbbbbbbb", privacyPolicy: "privacy-policy-cccccccccccc" },
+      ageConfirmed: true, acceptedAt: now, source: "checkout", acceptanceId: "fixture", consentId: "fixture",
+      screenVersion: "s1", graceUntil: null, issuedAt: now,
+    })).toString("base64url");
+    const signature = sign("sha256", Buffer.from(payload), { key: cpKey.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+    writeFileSync(join(fixture.info.dataDir, "terms-acceptance.json"), JSON.stringify({ accepted: [
+      { version: TERMS_VERSION, acceptedAt: new Date(now).toISOString(), source: "checkout", proof: { payload, signature } },
+    ] }));
+    expect((await api("GET", "/api/terms", undefined, owner)).body.accepted).toBe(true);
+  });
+
+  it("on Cloud even the owner cannot scan the home server for desktop exports", async () => {
+    const setup = await api("GET", "/api/setup", undefined, owner);
+    expect(setup.status).toBe(200);
+    expect(setup.body.moveIn).toEqual({grok:0});
+    expect((await api("GET", "/api/move-in/found", undefined, owner)).status).toBe(403);
+    expect((await api("POST", "/api/move-in/grok", {}, owner)).status).toBe(403);
+    const move = "/api/move-in/grok";
+    const proof = await step(owner, "POST", move, {});
+    expect(await api("POST", move, {}, owner, { "x-murage-step-up": proof })).toMatchObject({
+      status: 403, body: { error: "Choose an export file to import." },
+    });
+  });
+  it("a remembered owner can keep a help preference on Cloud without a name", async () => {
+    const saved = await api("POST", path, draft, browser);
+    expect(saved.status).toBe(200);
+    expect(saved.body.kind).toBe(draft.kind);
+  });
+  it("a chat-only session cannot read the help preference", async () => {
+    expect((await api("GET", path, undefined, chatBrowser)).status).toBe(403);
+  });
+  it("a chat-only session cannot replace the help preference", async () => {
+    expect((await api("POST", path, draft, chatBrowser)).status).toBe(403);
+  });
+  it("the paired desktop can edit the preference but cannot run a job through setup", async () => {
+    expect((await api("GET", path, undefined, owner)).body.kind).toBe(draft.kind);
+    expect((await api("POST", path, { kind: "" }, owner)).status).toBe(200);
+    expect((await api("GET", path, undefined, owner)).body.kind).toBe("");
+    expect((await api("POST", path, { action: "run" }, owner)).status).toBe(400);
+  });
 });

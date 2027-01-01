@@ -4,6 +4,8 @@
 // `hand_down` event, and the call screen sends that request through the
 // ordinary send path, so the engine turn, the approvals and the transcript
 // are the same ones a typed message gets. This file just carries the events.
+import { classifyFluxRefusal, isFluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { desktopSurfaceHeaders } from "@/lib/live-events";
 import { botCallHeaders } from "@/lib/bot-call-session";
 
@@ -121,9 +123,13 @@ export async function hostTurn(
   }
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => ({}));
-    const code = body?.error?.code ?? body?.code ?? body?.error;
+    const refusal = classifyFluxRefusal(res.status, body, res.headers.get("x-flux-hold-reason"));
+    if (isFluxCheckReason(refusal)) {
+      onEvent({ type: "error", reason: refusal, message: fluxCheckLine(refusal) });
+      return;
+    }
     const message = typeof body?.error === "string" ? body.error : body?.error?.message ?? body?.message;
-    const reason = res.status === 402 ? (code === "premium_locked" ? "premium" : "budget") : "upstream";
+    const reason = res.status === 402 ? (refusal === "premium" ? "premium" : "budget") : "upstream";
     onEvent({ type: "error", reason, message: typeof message === "string" ? message : `the harness returned ${res.status}` });
     return;
   }
@@ -149,7 +155,7 @@ export async function hostTurn(
           continue;
         }
         // A terminal refusal must retire the reader even if the UI callback throws.
-        if (event?.type === "error" && event.reason === "budget") {
+        if (event?.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) {
           try { onEvent(event); } finally { return; }
         }
         onEvent(event);
@@ -159,7 +165,6 @@ export async function hostTurn(
     if (!signal?.aborted) onEvent({ type: "error", reason: "upstream", message: "The reply was cut off." });
   } finally {
     await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
   }
 }
 

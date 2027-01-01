@@ -79,6 +79,22 @@ const sent = async (tab: Tab, text: string, id = D) => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
 
 describe("U36 draft and send state", () => {
+  it("restores only the last unsubmitted model choice to an empty box", async () => {
+    const tab = await openTab(sharedStorage(), sharedLocks());
+    const first = await sent(tab, "first");
+    await tab.mod.settleDraftSend(D, first.sendId, undefined, "acked");
+    const second = await sent(tab, "second");
+    await tab.mod.settleDraftSend(D, second.sendId, undefined, "acked");
+    const restore = (id: string, text: string) => tab.mod.restoreComposerDraftIfEmpty(D, () => ({ text, attachments: [] }), id);
+    await restore(first.sendId, "first");
+    expect(tab.mod.readComposerDraft(D).text).toBe("");
+    await restore(second.sendId, "second");
+    expect(tab.mod.readComposerDraft(D).text).toBe("second");
+    tab.mod.setComposerDraftText(D, "new words");
+    await restore(second.sendId, "second");
+    expect(tab.mod.readComposerDraft(D).text).toBe("new words");
+  });
+
   it("F1 two tabs, one draft: the second tab is held and adopts the words; the first ack clears, the second finds nothing", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     const a = await openTab(storage, locks);
@@ -467,6 +483,37 @@ describe("U36 draft and send state", () => {
     // a late ack of that old id (a live frame, another tab) clears nothing either
     await a.mod.settleDraftSend(undefined, "s-legacy", undefined, "acked");
     expect(record(storage).text).toBe("edited words");
+  });
+
+  it.each(["before locking", "during lookup"])("an edited draft needs another Send when the waiting receipt arrives %s", async when => {
+    const storage = sharedStorage();
+    const tab = await openTab(storage, sharedLocks());
+    tab.mod.setComposerDraftText(D, "first request");
+    const first = await tab.mod.beginDraftSend(D, tab.mod.readComposerDraft(D), (id, content) => ({
+      ...build(id, content), pressed: { way: "fixture", account: "account" },
+    }));
+    if (!first.ok) throw new Error(`first press refused: ${first.reason}`);
+    await tab.mod.settleDraftSend(D, first.sendId, first.attemptId, "failed");
+    expect(tab.mod.setComposerDraftText(D, "edited request")).toBe(true);
+    await flush();
+    const checking = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<"ack">();
+    tab.mod.setDraftSendLookup(() => { checking.resolve(); return answer.promise; });
+
+    const ack = () => tab.mod.settleDraftSend(D, first.sendId, undefined, "acked");
+    const before = when === "before locking" ? ack() : undefined;
+    const sending = press(tab);
+    if (before) expect(await before).toBe(true);
+    else {
+      await checking.promise;
+      expect(await ack()).toBe(true);
+      answer.resolve("ack");
+    }
+
+    expect(await sending).toEqual({ ok: false, reason: "earlierArrived" });
+    expect(record(storage)).toMatchObject({ text: "edited request", last: { s: first.sendId, o: "acked" } });
+    expect(record(storage).out).toBeUndefined();
+    expect(await press(tab)).toMatchObject({ ok: true, content: { text: "edited request" } });
   });
 
   it("F22 Send again while the first POST is still out: the superseded attempt settles only itself; the new one runs after", async () => {
@@ -1275,4 +1322,19 @@ describe("composer uploads when storage refuses the write (keepInTab)", () => {
     expect(JSON.parse(storage.getItem("murage-drafts")!)).toEqual({ [D]: "legacy words" });
     expect(storage.getItem(`murage-dr2:owner:${D}`)).toBeNull();
   });
+});
+
+it("keeps the calendar route on reload only until the question is edited", async () => {
+  const storage = sharedStorage(), locks = sharedLocks();
+  const first = await openTab(storage, locks);
+  first.mod.setComposerDraftText(D, "Show me my real day", true);
+  expect(await first.mod.persistDraft(D)).toBe(true);
+  const reopened = await openTab(storage, locks);
+  expect(reopened.mod.readComposerDraft(D)).toMatchObject({ text: "Show me my real day", calendarStarter: true });
+  reopened.mod.setComposerDraftText(D, "Draft a letter");
+  expect(reopened.mod.readComposerDraft(D).calendarStarter).toBeUndefined();
+  expect(await reopened.mod.persistDraft(D)).toBe(true);
+  const edited = await openTab(storage, locks);
+  expect(edited.mod.readComposerDraft(D).text).toBe("Draft a letter");
+  expect(edited.mod.readComposerDraft(D).calendarStarter).toBeUndefined();
 });

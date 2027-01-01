@@ -128,7 +128,7 @@ it("the environment cannot lengthen the 5 s cap: a value of 12 s still waits 5 s
 
 it("an engine build that says nothing twice is waited for briefly, until it is heard once", async () => {
   vi.stubEnv("MURAGE_ACP_MCP_LISTED_MS", "1500");
-  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const first = await run(GeminiAgentDriver, "quiet-1", {});
   const second = await run(GeminiAgentDriver, "quiet-2", {});
   // MAIN RULING INT-CONFLICT-DEFAULT eb01447e7d: keep the readiness wait and refuse an unready consuming mount.
@@ -140,7 +140,7 @@ it("an engine build that says nothing twice is waited for briefly, until it is h
   expect(second.prompt).toBeUndefined();
   // MAIN RULING INT-CONFLICT-DEFAULT eb01447e7d: silent-build heuristics retain their short wait but still refuse consuming mounts without readiness.
   const third = await run(GeminiAgentDriver, "quiet-3", {});
-  expect(third.elapsed).toBeLessThan(1_200);
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/thread=quiet-3: .* after the 500 ms cap/));
   expect(third.done).toMatchObject({ ok: false, stopReason: "memory-refused" });
   expect(third.prompt).toBeUndefined();
   // a build that announces its servers is heard on the next cold turn (markers inside the short wait), and the cap is back

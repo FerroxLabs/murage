@@ -19,6 +19,10 @@ import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-t
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 let child: ChildProcess | undefined, home: string | undefined;
+const idleLoad = "data:text/javascript," + encodeURIComponent(`
+  import { systemLoad } from ${JSON.stringify(new URL("./system-load.ts", import.meta.url).href)};
+  systemLoad.overloaded = () => false;
+`);
 afterEach(async () => {
   if (child) await waitForExit(child, { signal: "SIGTERM" });
   if (home) await removeTempDir(home);
@@ -26,7 +30,7 @@ afterEach(async () => {
 });
 
 async function boot(port: number, log: { text: string }): Promise<void> {
-  child = spawn(process.execPath, [...fakeEngineImportArgs(), join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", idleLoad, join(SERVER_DIR, "index.ts")], {
     windowsHide: true, cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"],
     env: { ...powerBlockTestEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home!, USERPROFILE: home!,
       MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
@@ -52,7 +56,7 @@ describe.skipIf(process.platform === "win32")("M300 E booted", () => {
     await waitForExit(child!, { signal: "SIGTERM" }); child = undefined;
     const db = new DatabaseSync(join(home, ".murage", "messages.db"));
     try {
-      db.prepare("UPDATE memory_revocation_index_build SET ready=0,cursor=NULL,finished_at=NULL WHERE id=1").run();
+      expect(db.prepare("UPDATE memory_revocation_index_build SET ready=0,cursor=NULL,finished_at=NULL WHERE id=1").run().changes).toBe(1);
       createRevocationJob(db, { v: 2, id: "fixture-boot-job", phases: [], c: null } as unknown as RevocationJob);
     } finally { db.close(); }
     const log = { text: "" };

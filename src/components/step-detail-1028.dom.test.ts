@@ -27,7 +27,7 @@ const step = (n: number, name: string, tool: Record<string, unknown> = {}): Mess
 const ask: Message = { id: 'u', at: T0, role: 'user', kind: 'text', text: 'Please do it' };
 const done: Message = { id: 'z', at: T0 + 99_000, role: 'bot', kind: 'text', turnId: 'T', text: 'All done.', turnTerminal: true } as Message;
 const OUT = Array.from({ length: 9 }, (_, i) => `line ${i + 1}`).join('\n');
-const DETAIL = { kind: 'command', tool: 'Bash', request: [{ label: 'command', value: { text: 'ls notes' } }], result: { text: OUT, left: 40, tail: 'the end' } };
+const DETAIL = { kind: 'command', tool: 'Bash', request: [{ label: 'command', commandString: true, value: { text: 'ls notes' } }], result: { text: OUT, left: 40, tail: 'the end' } };
 
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });
@@ -176,4 +176,145 @@ it('1B6 retries just the failed read and Forget still wins over its late answer'
   expect(detail()?.textContent).toContain('no longer kept');
   expect(button('Retry')).toBeUndefined();
   expect(detail()?.textContent).not.toContain('ls notes');
+});
+
+import { StepsLine } from './StepsLine';
+import { setLocale } from '@/lib/i18n';
+
+const claim = 'look at <a href="/">orders</a> [here](https://example.org)';
+const names = (data: Record<string, unknown>, body = { ...DETAIL, purpose: claim }) =>
+  api.mockImplementation(async (path: string) => path.includes('/step-labels?') ? data : body);
+const keptStep = (n: number, ended = 'done') => step(n, 'Bash', {
+  kept: true, ok: ended === 'done', step: { ended, endedAt: T0 + (n + 6) * 1000 },
+});
+const running = (n: number) => step(n, 'Bash', { ok: undefined });
+async function card(messages: Message[], live = false, waiting = false) {
+  mount(h(StepsLine, { item: { kind: 'steps', id: 'group', at: T0, messages, complete: true },
+    botName: 'Nova', threadId: 'thread', live, waiting, toolCalls: true, reviewId: 'held', reviewMessageId: 'ask' } as any));
+  await settle();
+}
+
+it('keeps the bot claim literal and apart from the result, with attribution, command copy and no tick', async () => {
+  names({ s1: { action: 'purpose', text: claim } });
+  await card([keptStep(1, 'failed'), step(2, 'Read')]);
+  expect.soft(row('s1').textContent).toContain(claim);
+  expect.soft(row('s1').textContent).toContain('Did not work');
+  await press(row('s1').querySelector('button')!);
+  expect.soft(detail()!.textContent).toContain("The bot's own words");
+  expect.soft(detail()!.textContent).toContain('Stopped with an error after 6s');
+  expect.soft(detail()!.textContent).toContain('What came back');
+  expect(detail()!.querySelector('a, .lucide-check')).toBeNull();
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const copy = button('Copy');
+  if (copy) await press(copy);
+  expect(writeText).toHaveBeenCalledWith('ls notes');
+});
+
+it('names files, folders and program fallbacks, distinguishes Murage from the engine', async () => {
+  names({ s1: { action: 'read', text: 'form.js', folder: 'shop/pages' }, s2: { action: 'install' },
+    s3: { action: 'pipeline', text: 'sort', n: 2 } }, { ...DETAIL, purpose: '' });
+  await card([step(1, 'Read', { kept: true }), keptStep(2, 'failed'), step(4, 'Edit'), keptStep(3)]);
+  expect.soft(row('s1').textContent).toContain('Read form.js');
+  expect.soft(row('s1').textContent).toContain('in shop/pages');
+  expect.soft(row('s2').textContent).toContain('Tried to install packages');
+  expect.soft(row('s3').textContent).toContain('Ran sort and 2 more programs');
+  await press(row('s2').querySelector('button')!);
+  expect.soft(detail()!.textContent).toContain("Murage's reading of the command. This engine sent no purpose.");
+  expect(detail()!.textContent).toContain('Install packages');
+});
+
+it.each([
+  ['finished', false, false, 'Last command'], ['running', true, false, 'Installing packages'],
+  ['failed', true, false, '1 did not work: Check orders'], ['waiting', true, true, '1 waiting for you: Wants to install packages'],
+] as const)('a %s group tells the most important step only while closed', async (state, live, waiting, expected) => {
+  names({ s1: { action: 'program', text: 'sort' }, s2: { action: 'purpose', text: 'Check orders' },
+    s3: { action: 'program', text: 'wc' }, s4: live ? { action: 'install' } : { action: 'purpose', text: 'Last command' } });
+  await card([keptStep(1), keptStep(2, ['failed', 'waiting'].includes(state) ? 'failed' : 'done'), keptStep(3), live ? running(4) : keptStep(4)], live, waiting);
+  const fold = document.querySelector<HTMLButtonElement>('[data-testid="step-fold"] button')!;
+  expect.soft(fold?.textContent).toContain(expected);
+  if (live && !waiting) expect.soft(line().getAttribute('aria-label')).toContain('Installing packages');
+  if (!fold) return;
+  await press(fold);
+  expect(fold.textContent).not.toContain(expected);
+  expect(row('s4')).toBeTruthy();
+  if (waiting) {
+    const panel = document.createElement('section');
+    panel.dataset.approvalPanel = ''; panel.dataset.approvalRequest = 'held'; panel.tabIndex = -1;
+    document.body.append(panel);
+    const review = row('s4').querySelector('button')!;
+    expect(review?.textContent).toContain('Review');
+    await press(review);
+    expect(document.activeElement).toBe(panel);
+  }
+});
+
+it('Forget keeps a denied command in the denied tense on the single line', async () => {
+  names({ s1: { action: 'cleared' } });
+  await card([keptStep(1, 'denied')]);
+  expect(line().getAttribute('aria-label')).toContain('Wanted to run a command');
+  expect(line().textContent).toContain('Cleared by Forget');
+});
+
+it('Forget keeps a waiting row in the waiting tense with Review', async () => {
+  names({ s1: { action: 'cleared' } });
+  await card([running(1), step(2, 'Read')], true, true);
+  expect(row('s1').textContent).toContain('Wants to run a command');
+  expect(row('s1').textContent).toContain('Review');
+});
+
+it('Forget explains an open running step without offering Copy', async () => {
+  names({ s1: { action: 'cleared' } });
+  await card([running(1), step(2, 'Read')], true);
+  await press(row('s1').querySelector('button')!);
+  expect(detail()?.textContent).toContain('cleared when you used Forget');
+  expect(button('Copy')).toBeUndefined();
+});
+
+it('Forget drops a closed label and ignores a late answer, restart never claims Forget', async () => {
+  names({ s1: { action: 'purpose', text: claim } });
+  await card([keptStep(1)]);
+  expect.soft(line().getAttribute('aria-label')).toContain(claim);
+  let late: (body: unknown) => void = () => {};
+  api.mockImplementation(() => new Promise(resolve => { late = resolve; }));
+  act(() => learnForgetStamp('step-change')); await settle();
+  expect(document.body.innerHTML).not.toContain(claim);
+  names({ s1: { action: 'cleared' } });
+  act(() => learnForgetStamp('step-changed-again')); await settle();
+  await act(async () => late({ s1: { action: 'purpose', text: claim } }));
+  expect(document.body.innerHTML).not.toContain(claim);
+  expect.soft(line().textContent).toContain('Cleared by Forget');
+  names({});
+  act(() => stamps.learnServerRun('new-run')); await settle();
+  expect(line().textContent).not.toContain('Cleared by Forget');
+});
+
+it.each([
+  ['en', 'Installing packages'], ['de', 'Pakete werden installiert'], ['es', 'Instalando paquetes'],
+  ['fr', 'Installation des paquets'], ['pt-br', 'Instalando pacotes'], ['hi', 'पैकेज इंस्टॉल हो रहे हैं'],
+  ['ja', 'パッケージをインストール中'], ['zh', '正在安装软件包'],
+])('%s names the live action in the screen reader label', async (locale, words) => {
+  await setLocale(locale);
+  try {
+    names({ s1: { action: 'install' } });
+    await card([running(1), step(2, 'Read')], true);
+    await expect.poll(async () => { await settle(); return line().getAttribute('aria-label'); }).toContain(words);
+  } finally { cleanup(); await setLocale('en'); }
+});
+
+it('a parallel approval keeps the other command live and Review on the waiting step only', async () => {
+  names({ s1: { action: 'program', text: 'rsync', reviewMessageId: 'ask' }, s2: { action: 'install' } });
+  await card([running(1), running(2)], true, true);
+  expect(row('s1').textContent).toContain('Wants to run rsync');
+  expect(row('s1').textContent).toContain('Review');
+  expect(row('s2').textContent).not.toContain('Review');
+  expect(line().getAttribute('aria-label')).toContain('Installing packages');
+});
+
+it('a short group of unnamed commands still shows its last known purpose', async () => {
+  names({ s3: { action: 'purpose', text: 'Restore order settings' } });
+  await card([step(1, 'Bash'), step(2, 'Bash'), keptStep(3)]);
+  const fold = document.querySelector('[data-testid="step-fold"]')!;
+  expect(fold.textContent).toContain('Ran 3 commands');
+  expect(fold.textContent).toContain('Restore order settings');
 });

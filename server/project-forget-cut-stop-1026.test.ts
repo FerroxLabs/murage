@@ -18,7 +18,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { resetDataRootsForTest } from "./data-roots.ts";
@@ -100,7 +100,7 @@ function folderBytes(dir: string, into: Record<string, string> = {}, prefix = ""
 
 /** The update, stopped for real between creating the clock table and writing the saved cut into it. */
 function updateStoppedAtClockWrite(): void {
-  const run = spawnSync(process.execPath, ["--experimental-strip-types", "--import", STOP_AT_CLOCK_WRITE, "--input-type=module", "-e",
+  const run = spawnSync(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(STOP_AT_CLOCK_WRITE).href, "--input-type=module", "-e",
     `const { database } = await import(${JSON.stringify(new URL("./database.ts", import.meta.url).href)}); database();`],
   { cwd: TREE, encoding: "utf8", env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR, NODE_ENV: "test" }, timeout: 240_000 });
   expect(run.stdout, run.stderr).toContain("clock write reached");

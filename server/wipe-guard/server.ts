@@ -264,10 +264,11 @@ function inspect(r: GuardOperation, ctx: WipeContext, probes: GuardProbes) {
 /** Exact operation + target objects, single use. A retargeted link or replaced
  * root cannot spend an approval minted for the old object. No history access. */
 function fingerprint(r: GuardOperation, ctx: WipeContext, probes: GuardProbes): string {
+  // Compared after the spelling is settled: `D:\x` and `D:/x` are one target, so a yes to the text covers the call it starts.
   const objects = [...new Set([...r.targets, ...inspect(r, ctx, probes).effects.flatMap(e => {
     const v = 'target' in e ? e.target : e.k === 'move-away' ? e.source : undefined;
     return v?.k === 'known' ? [pathOf(v.s, r.cwd, ctx.platform)] : [];
-  })])].map(path => pathOf(path, r.cwd, ctx.platform)).sort();
+  })].map(path => pathOf(path, r.cwd, ctx.platform)))].sort();
   if (probes.failed) throw Error('wipe-guard-probe-failed');
   const identities = probes.identities(objects);
   return createHash('sha256').update(JSON.stringify([r.tool, r.argv, pathOf(r.cwd, r.cwd, ctx.platform), identities])).digest('hex');
@@ -286,7 +287,7 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
   const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\murage-wipe-' + randomBytes(24).toString('hex') : join(directory, 's.sock');
   const file = join(directory, 'guard.json');
   const abort = new AbortController(), sockets = new Set<Socket>(), seen = new Set<string>(), approvals = new Map<string, number>();
-  let ended = false, kept: KeptGuard | undefined, admissions = 0, active = 0, endPromise: Promise<void> | undefined, removeFile: WrittenGuard | undefined;
+  let ended = false, kept: KeptGuard | undefined, processes = 0, admissions = 0, active = 0, endPromise: Promise<void> | undefined, removeFile: WrittenGuard | undefined;
   const probes = new GuardProbes();
   const pruneApprovals = () => { for (const [key, until] of approvals) if (until <= Date.now()) approvals.delete(key); };
   const roots = new Set(options.roots.map(p => canonicalPath(p)));
@@ -380,7 +381,8 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
         pruneApprovals();
         if (stamp && approvals.delete(stamp)) return finish(r.id, live() ? 'allow' : 'deny');
         if (verdict.k === 'run') return finish(r.id, live() ? 'allow' : 'deny');
-        if (verdict.rule === 'wipe-check-fault') return finish(r.id);
+        // Only a check that broke off is refused here; an unread project list has its target, so the owner is asked.
+        if (verdict.rule === 'wipe-check-fault' && verdict.root !== 'unknown') return finish(r.id);
         const { v, kind, id, threadId, tool, cwd } = r;
         const effect = verdict.effect;
         const target = effect?.k === 'delete' ? effect.target : undefined;
@@ -416,7 +418,7 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
         clearTimeout(forced);
         try {
           // A kept folder that still holds its file is not empty and stays.
-          if (kept) kept.sweep();
+          if (kept) { if (processes) kept.sweep(); else kept.drop(); }
           else { removeFile?.(); rmdirSync(directory); }
           resolveEnd();
         } catch (error) { rejectEnd(error); }
@@ -443,7 +445,13 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
       roots: [...options.roots], client: options.client, realTools: options.realTools, off: false });
     options.signal?.addEventListener('abort', onAbort, { once: true });
     if (!live()) await end();
-    return Object.freeze({ file, written, end, keep: () => kept ??= keepGuardFolder(written, made), approveOnce(r: GuardOperation) {
+    // A turn can start more than one process, and each reads the same file: it goes when the turn and the last of them have ended.
+    const keep = (): KeptGuard => {
+      const { arm, sweep, drop } = kept ??= keepGuardFolder(written, made);
+      let running = true; processes++;
+      return Object.freeze({ arm, sweep, drop() { if (!running) return; running = false; if (!--processes && ended) drop(); } });
+    };
+    return Object.freeze({ file, written, end, keep, approveOnce(r: GuardOperation) {
       pruneApprovals();
       if (!live() || !enabled() || approvals.size >= GUARD_LIMITS.approvals || !operation(r)) return false;
       try { probes.begin(); approvals.set(fingerprint(r, context(), probes), Date.now() + GUARD_LIMITS.approvalMs); return true; } catch { return false; }

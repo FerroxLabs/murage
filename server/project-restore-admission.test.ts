@@ -72,7 +72,11 @@ async function startFixture(signal: AbortSignal, options: { env?: Record<string,
   const preload = join(bin, "git-gate.mjs");
   writeFileSync(preload, `import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
 const original=cp.execFile;
-cp.execFile=function(file,args,...rest){return file==='git'?original.call(this,process.execPath,[${JSON.stringify(gate)},...args],...rest):original.call(this,file,args,...rest)};
+cp.execFile=function(file,args,...rest){
+  if(file!=='git')return original.call(this,file,args,...rest);
+  if(args[0]==='restore')return original.call(this,process.execPath,[${JSON.stringify(gate)},...args],...rest);
+  return original.call(this,${JSON.stringify(realGit)},args,...rest);
+};
 syncBuiltinESMExports();
 ${options.singleUse ? `
 const { writeFileSync } = await import('node:fs');
@@ -98,7 +102,7 @@ ClaudeDriver.create = async function (input) {
   // fault "reply": the Stop steps' first durable write (the reply state) fails, as a full or read-only disk would; the engine still stops.
   // fault "watchdog": the stalled-turn watchdog's stop runs and the engine closes, then the stop's bookkeeping throws an unexpected error.
   const faults = {
-    reply: ["  try { replyState.invalidate(threadId); }", '  try { throw new Error("fixture: the reply state write failed"); }'],
+    reply: ["  callSpeech.invalidate(threadId);\n  try { replyState.invalidate(threadId); }\n  catch (error) {\n    try { botCalls", '  callSpeech.invalidate(threadId);\n  try { throw new Error("fixture: the reply state write failed"); }\n  catch (error) {\n    try { botCalls'],
     watchdog: ["      void interruptDirectThread(turn.botId, turn.threadId, stalledRun.generation).then(closed => {", '      void interruptDirectThread(turn.botId, turn.threadId, stalledRun.generation).then(()=>{throw new Error("fixture: the stop bookkeeping failed");}).then(closed => {'],
   } as const;
   const replyFault = join(bin, "stop-fault.mjs");
@@ -446,7 +450,7 @@ it("SR11 S-e: a typed stop whose Stop steps fail shows the stuck-chat sentence",
     const bot = await fixture.create();
     const { threadId } = await fixture.holdTurn(bot.id, "a turn the owner stops by typing");
     const typed = await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "stop" });
-    expect(typed.body, JSON.stringify(typed)).toMatchObject({ stopped: true, threadId });
+    expect(typed).toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed", error: W1 } });
     await expect.poll(() => errorLines(api, threadId), { timeout: 15_000 }).toContain(W1_LINE);
     expect((await errorLines(api, threadId)).filter(line => line === W1_LINE)).toHaveLength(1);
   } finally { await stopFixture(fixture, []); }

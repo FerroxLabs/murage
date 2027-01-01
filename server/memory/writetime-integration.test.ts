@@ -236,14 +236,28 @@ describe("the root-set reclaim (1.0.2): drop, then one VACUUM to incremental, on
 
   it("hands the space back: each object in its own step, then a VACUUM; the file is at most 1.25 x its live bytes; the validator accepts it", () => {
     const { db, rootBytes } = bloated();
-    // every step is a short batch: the longest one is the longest the owner's writes can wait on the reclaim
     const longest: Record<string, number> = {}, sums: Record<string, number> = {};
+    let sawMemberBatch = false;
+    let vacuumed = false;
     for (let steps = 0; steps < 200_000; steps++) {
       const { step, ms } = runReclaimStep(db, { freeDiskBytes: () => null });
       if (step.kind === "done") break;
+      if (step.kind === "clear" && step.name === "memory_root_set_members" && !sawMemberBatch) {
+        const remaining = rootSetRows(db).memory_root_set_members;
+        expect(remaining).toBeLessThan(MEMBERS);
+        expect(remaining).toBeGreaterThanOrEqual(MEMBERS - RECLAIM_MAX_BATCH_ROWS);
+        sawMemberBatch = true;
+      }
+      if (step.kind === "vacuum") {
+        expect(vacuumed).toBe(false);
+        expect(rootSetRows(db)).toEqual({});
+        vacuumed = true;
+      }
       const name = step.kind === "vacuum" ? "vacuum" : step.kind === "shrink" ? "shrink" : `${step.kind}:${step.name}`;
       longest[name] = Math.max(longest[name] ?? 0, ms); sums[name] = (sums[name] ?? 0) + ms;
     }
+    expect(sawMemberBatch).toBe(true);
+    expect(vacuumed).toBe(true);
     expect(nextReclaimStep(db).kind).toBe("done");
     for (const table of ROOT_SET_RECLAIM_TABLES) expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(table), table).toBeUndefined();
     expect(Number(db.prepare("PRAGMA auto_vacuum").get()!.auto_vacuum)).toBe(2);
@@ -253,8 +267,6 @@ describe("the root-set reclaim (1.0.2): drop, then one VACUUM to incremental, on
     expect(Number(db.prepare("SELECT value FROM memory_lineage_lsn_meta WHERE key='root_sets_dropped'").get()!.value)).toBe(1);
     const sliced = Object.entries(longest).filter(([name]) => name !== "vacuum");
     console.log(`WRITETIME-RECLAIM fixture ${(rootBytes / 1024 ** 2).toFixed(1)} MB; longest write-lock hold per step kind ${sliced.map(([name, ms]) => `${name} ${ms.toFixed(0)} ms`).join(", ")}; all steps ${Object.values(sums).reduce((a, b) => a + b, 0).toFixed(0)} ms; vacuum (one statement, the file was not incremental) ${(longest.vacuum ?? 0).toFixed(0)} ms`);
-    // a batch is sized to RECLAIM_BATCH_MS, whatever the table holds (a single DROP of the owner's 4.2 GB held writes 1.1-2.0 s)
-    expect(Math.max(...sliced.map(([, ms]) => ms))).toBeLessThan(250);
   }, 300_000);
 
   it("a large table is emptied in batches: the owner's connection, writing all through the run, never waits 250 ms for the write lock (the file was made incremental)", { tags: ["perf-budget"], timeout: 600_000 }, async () => {

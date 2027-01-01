@@ -10,12 +10,14 @@ const DELEGATION_CONTEXT = /\n*<<page-content id=(\S+) origin=\S+ kind=delegatio
 // Ignore only that fixed harness metadata, never search older request lines.
 const RECOVERY_CLOCK = /\n+\s*It is now [^\n]* in the owner's time zone, [^\n]*\. Coming days: [^\n]+\.\s*$/;
 
-export const fixtureRequested = (text: string, marker: string): boolean => {
+export const fixtureRequestLine = (text: string): string => {
   let body = text.trimEnd();
   body = body.replace(RECOVERY_CLOCK, "").trimEnd();
   for (let stripped = body.replace(DELEGATION_CONTEXT, "").trimEnd(); stripped !== body; stripped = body.replace(DELEGATION_CONTEXT, "").trimEnd()) body = stripped;
   const lines = body.split("\n");
   if (lines.length > 1 && ROOM_REPLY_TRAILER.test(lines.at(-1) ?? "")) { lines.pop(); while (lines.length > 1 && !lines.at(-1)?.trim()) lines.pop(); }
-  // Test-only: a plain substring match, so ordinary text that merely quotes a marker also fires. That is the old behaviour and is kept.
-  return (lines.pop() ?? "").includes(marker);
+  return lines.pop() ?? "";
 };
+
+// Test-only: a plain substring match, so ordinary text that merely quotes a marker also fires.
+export const fixtureRequested = (text: string, marker: string): boolean => fixtureRequestLine(text).includes(marker);

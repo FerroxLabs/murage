@@ -186,18 +186,28 @@ export async function ownerMemoryList(input:OwnerListInput,roster:MemoryRoster):
 /** Test seam (LAM-R5-6): runs after the last await of a list, just before the forgotten check. */
 export const ownerListHooks:{beforeForgetCheck?:()=>void}={};
 
-/** Learn about me R5.1 C4: a row whose record is forgotten (a RECORD tombstone for the whole record or that version) is dropped. It runs
- * synchronously after the list's last await, so a Forget that committed while the list was reading is reflected, and it covers versions
- * past the newest 64 that keep their words until the expand phase. One statement per page, by the tombstones' unique index. */
 function withoutForgotten(db:DatabaseSync,result:OwnerListResult):OwnerListResult{
   if(!result.rows.length)return result;
-  const pairs=JSON.stringify(result.rows.map(row=>[String(row.id),Number(row.version)]));
-  const gone=db.prepare(`SELECT json_extract(p.value,'$[0]') AS id,json_extract(p.value,'$[1]') AS version FROM json_each(?) p
-    WHERE EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=json_extract(p.value,'$[0]')
-    AND (t.revision IS NULL OR t.revision=json_extract(p.value,'$[1]')))`).all(pairs) as Array<{id:string;version:number}>;
-  if(!gone.length)return result;
-  const drop=new Set(gone.map(row=>`${row.id}:${row.version}`));
-  return {...result,rows:result.rows.filter(row=>!drop.has(keyOf(row)))};
+  const drop=ownerForgottenRecords(db,result.rows.map(row=>[String(row.id),Number(row.version)]));
+  return drop.size?{...result,rows:result.rows.filter(row=>!drop.has(keyOf(row)))}:result;
+}
+
+/** Recheck after the last await so a committed Forget takes effect even while its cleanup job is pending. */
+export function ownerForgottenRecords(db:DatabaseSync,pairs:ReadonlyArray<readonly [string,number]>):Set<string>{
+  const gone=db.prepare(`WITH wanted(id,version) AS (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))
+    SELECT w.id,w.version FROM wanted w
+    WHERE EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=w.id AND (t.revision IS NULL OR t.revision=w.version))
+      OR EXISTS(
+        WITH RECURSIVE edits(v) AS (
+          SELECT w.version UNION SELECT d.parent_version FROM edits
+          CROSS JOIN memory_derivations d INDEXED BY memory_derivations_child
+            ON d.child_id=w.id AND d.child_version=edits.v AND d.parent_id=w.id
+        )
+        SELECT 1 FROM edits CROSS JOIN memory_evidence e ON e.record_id=w.id AND e.record_version=edits.v
+        CROSS JOIN memory_tombstones t ON t.target_type='source' AND t.target_id=e.source_id
+          AND t.reason='owner-forget' AND (t.revision IS NULL OR t.revision=e.source_revision)
+      )`).all(JSON.stringify(pairs));
+  return new Set(gone.map(row=>`${row.id}:${row.version}`));
 }
 
 async function ownerMemoryListRead(input:OwnerListInput,roster:MemoryRoster):Promise<OwnerListResult>{

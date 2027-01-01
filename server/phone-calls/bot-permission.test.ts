@@ -35,7 +35,7 @@ it("P4 checks the bot's setting at mount and again inside a running turn", async
   allowed.add(claim.botId);
   const mount = (botId: string) => phoneMount({ agentsMcp: true, ownerAudience: true, botAllowed: deps.botMayPhone(botId) });
   expect(mount(claim.botId)).toEqual({ mounted: true });
-  expect(mount("fixture-b")).toEqual({ mounted: false, line: "This bot isn't allowed to phone businesses. Change it in Settings > Connected apps > Phone calls." });
+  expect(mount("fixture-b")).toEqual({ mounted: false, line: "This bot isn't allowed to phone businesses. Change it in Settings > Voice and calls > Phone calls." });
   recordPhoneTurn(claim.generation, claim);
   expect(await servePhoneTool(() => service, "phone_call_place", claim, args, deps)).toMatchObject({ call: expect.any(String) });
 

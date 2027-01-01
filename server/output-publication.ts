@@ -21,7 +21,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { rootsFor, WorkspaceTreeError } from "./data-roots.ts";
-import { basename, extname, join } from "node:path";
+import { toolFilePaths } from "./own-workspace-approval.ts";
+import { acpStepCall } from "./step-detail-fields.ts";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { notRestoreHeldSql, sqlRowRestoreHeld } from "./restore-fence.ts";
 import {
@@ -76,6 +78,7 @@ export interface OutputPublisher {
    * direct-run lease release. Failures are recorded as receipts; the
    * returned promise does not reject. */
   publishTerminalOutputs(event: TerminalTurnEvent): Promise<void>;
+  fileTool(event: RuntimeEvent, runId: string, cwd?: string): void;
   /** Startup reconciliation of pending assistant images and already registered
    * successful shell outputs. Shell recovery only repairs their missing cards. */
   resumePending(options?: ResumePendingOptions): Promise<void>;
@@ -242,11 +245,25 @@ function privateOutputPath(relativePath: string) {
     || parts.some(part => part.length > 255 || /[\\\u0000-\u001f:]/.test(part)) || relativePath.length > 2048;
 }
 
+const ignoredOutputName = (name: string) => name.startsWith(".")
+  || /^(?:node_modules|__pycache__|cache|caches|tmp|temp)$/i.test(name)
+  || /(?:\.(?:tmp|temp|swp|part|crdownload)|~)$/i.test(name);
+
+const inOutputs = (path: string) => path.startsWith(OUTPUT_NAMESPACE + "/");
+
+function allowedShellReceiptPath(receipt: LocalOutputReceipt): boolean {
+  return receipt.producer === "shell-output" && !privateOutputPath(receipt.pathToken) && (inOutputs(receipt.pathToken) ||
+    (receipt.stage === "registered" && Boolean(receipt.artifactId) && !receipt.pathToken.split("/").some(ignoredOutputName)));
+}
+
 // ---------------------------------------------------------------------------
 // R3-T3: outputs/ snapshot and terminal sweep
 
 interface OutputListing { directory: { dev: number; ino: number }; entries: Map<string, Stats>; incomplete: boolean }
-interface OutputSnapshot { botId: string; threadId: string; runId: string; root: string; directory: { dev: number; ino: number }; entries: Map<string, string>; incomplete: boolean }
+interface OutputSnapshot {
+  writes: Map<string, { path: string; hash: string; done: boolean }>;
+  botId: string; threadId: string; runId: string; root: string; directory: { dev: number; ino: number }; entries: Map<string, string>; incomplete: boolean;
+}
 
 const entryKey = (stat: Stats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
 const MAX_SNAPSHOTS = 500;
@@ -265,7 +282,7 @@ function listOutputs(root: string): OutputListing | undefined {
     try { names = readdirSync(directory).sort(); } catch { incomplete = true; return; }
     for (const name of names) {
       if (incomplete && visited >= WORKSPACE_SEARCH_MAX_ENTRIES) return;
-      if (name.startsWith(".")) continue;
+      if (ignoredOutputName(name)) continue;
       if (++visited > WORKSPACE_SEARCH_MAX_ENTRIES) { incomplete = true; return; }
       const path = join(directory, name), relativePath = `${prefix}/${name}`;
       let entry: Stats;
@@ -302,7 +319,7 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
     }
     const listing = listOutputs(root);
     if (!listing || listing.incomplete) return undefined;
-    return { botId, threadId, runId, root, directory: listing.directory,
+    return { botId, threadId, runId, root, writes: new Map(), directory: listing.directory,
       entries: new Map([...listing.entries].map(([path, stat]) => [path, entryKey(stat)])), incomplete: listing.incomplete };
   };
 
@@ -312,20 +329,23 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
     if (!after || after.directory.dev !== snapshot.directory.dev || after.directory.ino !== snapshot.directory.ino) { log("output folder was replaced during the turn; nothing was published automatically"); return; }
     if (snapshot.incomplete) { log("output folder exceeded the sweep budget before the turn; nothing was published automatically"); return; }
     const changed = [...after.entries].filter(([path, stat]) => snapshot.entries.get(path) !== entryKey(stat)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    if (!changed.length) return;
+    if (!changed.length && !snapshot.writes.size) return;
     let notSaved = 0; const eligible: Array<[string, Stats]> = [];
     for (const [path, stat] of changed) {
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > OUTPUT_PUBLICATION_LIMITS.maxFileBytes || privateOutputPath(path)) notSaved++;
       else eligible.push([path, stat]);
     }
-    const selected = eligible.slice(0, OUTPUT_PUBLICATION_LIMITS.maxFilesPerTurn); notSaved += eligible.length - selected.length;
+    const limit = OUTPUT_PUBLICATION_LIMITS.maxFilesPerTurn;
+    const selected = eligible.slice(0, limit);
+    let batch = eligible.length > limit;
+    notSaved += eligible.length - selected.length;
     const db = deps.database();
     // the producing turn, from the terminal event or the capability while it lives; persisted on each receipt so a later recovery names it
     const turnId = event.turnId ?? deps.turnOfRun?.(snapshot.threadId, snapshot.runId);
     const scope = deps.artifactScopes().find(scope => scope.botId === snapshot.botId && scope.threadId === snapshot.threadId && scope.threadAvailable !== false && scope.managedOutput !== true);
     let scopeMatches = false;
     try { scopeMatches = Boolean(scope) && artifactWorkspaceIdentity(scope!.workspaceRoot) === snapshot.root; } catch { scopeMatches = false; }
-    const registered: Array<{ receipt: LocalOutputReceipt; artifact: Artifact }> = [];
+    const registered: Array<{ receipt?: LocalOutputReceipt; artifact: Artifact }> = [];
     for (const [path, stat] of selected) {
       await nextTick();
       let bytes: Buffer;
@@ -355,19 +375,58 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
       }
     }
     if (!succeeded) return;
-    // One host-authored card per turn. An artifact the bot already registered
-    // with register_artifact in this run already has its own card.
-    let referenced: Set<string>;
-    // the thread's file rows, by index: never its chat
-    try { referenced = new Set(deps.store.artifactRows(snapshot.threadId).flatMap(message => message.artifactIds ?? [])); } catch { return; }
-    const fresh = registered.filter((item, index) => !referenced.has(item.artifact.id) && registered.findIndex(other => other.artifact.id === item.artifact.id) === index);
-    if (!fresh.length && !notSaved) return;
+    // A named write outside outputs/ must match the bytes the tool supplied. Never sweep the rest of the desk.
+    const reused: typeof registered = [];
+    if (scope && scopeMatches && snapshot.writes.size) {
+      const completed = new Map([...snapshot.writes.values()].filter(write => write.done).map(write => [write.path, write.hash]));
+      let candidates = eligible.length, examined = 0;
+      const head = deps.store.activeLeaf(snapshot.threadId);
+      for (const [path, hash] of completed) {
+        if (examined++ > 0 && examined % limit === 0) {
+          await nextTick();
+          if (head && deps.store.activeLeaf(snapshot.threadId) !== head &&
+              deps.store.branchMembershipKnown(snapshot.threadId)(head) !== true) return;
+        }
+        try {
+          const source = verifiedArtifactSource(snapshot.root, path);
+          if (source.stat.size > OUTPUT_PUBLICATION_LIMITS.maxFileBytes) continue;
+          if (++candidates > limit) batch = true;
+          if (registered.length >= limit) { batch = true; break; }
+          const artifact = registerArtifact(db, join(deps.dataDir, "artifact-files"), { botId: snapshot.botId, threadId: snapshot.threadId, relativePath: path },
+            { owner: true, scopes: [{ ...scope, runId: snapshot.runId }] }, { expectedSha256: hash, reuseSavedVersion: true });
+          if (artifact.runId === snapshot.runId) {
+            registered.push({ artifact });
+            continue;
+          }
+          // The version keeps its original run, while the review reads this run's receipt.
+          const receipt = recordOutputReceipt(db, { producer: "shell-output", botId: snapshot.botId, threadId: snapshot.threadId, runId: snapshot.runId,
+            pathToken: path, sha256: artifact.sha256, mime: artifact.mime, bytes: artifact.bytes, turnId });
+          reused.push({ receipt: updateOutputReceipt(db, receipt.id, { stage: "registered", artifactId: artifact.id, errorCategory: null }), artifact });
+        } catch { /* Missing, private or changed files are not the tool's verified output. */ }
+      }
+    }
+    // One host-authored card per turn. Only file rows visible on this branch can stand in for it.
+    let referenced: Map<string, string>;
     try {
-      const message = deps.store.appendMessage(snapshot.threadId, murageLine({ role: "bot", kind: "text", text: outputCardText(fresh.map(item => item.artifact.name), notSaved), turnId,
-        ...(fresh.length ? { artifactIds: fresh.map(item => item.artifact.id) } : {}) }));
-      for (const item of fresh) { try { updateOutputReceipt(db, item.receipt.id, { messageId: message.id }); } catch {} }
+      referenced = new Map(deps.store.artifactRows(snapshot.threadId, true).flatMap(message =>
+        (message.artifactIds ?? []).map(id => [id, message.id] as const)));
+    } catch { return; }
+    const pending = [...registered, ...reused].filter(item => {
+      const messageId = referenced.get(item.artifact.id);
+      if (!messageId) return true;
+      if (item.receipt) { try { updateOutputReceipt(db, item.receipt.id, { messageId }); } catch {} }
+      return false;
+    });
+    const fresh = new Map(pending.map(({ artifact }) => [artifact.id, artifact.name]));
+    if (fresh.size > limit) batch = true;
+    const listed = [...fresh].slice(0, limit);
+    if (!listed.length && !notSaved && !batch) return;
+    try {
+      const message = deps.store.appendMessage(snapshot.threadId, murageLine({ role: "bot", kind: "text", text: outputCardText(listed.map(([, name]) => name), notSaved), turnId,
+        ...(listed.length ? { artifactIds: listed.map(([id]) => id) } : {}), ...(batch ? { artifactWorkspaceBatch: snapshot.botId } : {}) }));
+      for (const item of pending) if (item.receipt) { try { updateOutputReceipt(db, item.receipt.id, { messageId: message.id }); } catch {} }
     } catch {
-      for (const item of fresh) { try { updateOutputReceipt(db, item.receipt.id, { errorCategory: "transcript" }); } catch {} }
+      for (const item of pending) if (item.receipt) { try { updateOutputReceipt(db, item.receipt.id, { errorCategory: "transcript" }); } catch {} }
       log("saved outputs could not be announced in the conversation; they remain in Files");
     }
   };
@@ -394,6 +453,30 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
       if (snapshots.size >= MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value!);
       snapshots.set(context.threadId, [...records, { botId: context.botId, runId: context.runId, roots }]);
       return true;
+    },
+    fileTool(event, runId, cwd) {
+      if (!event.itemId || (event.type !== "item.started" && event.type !== "item.completed") || event.itemType !== "tool") return;
+      const own = snapshots.get(event.threadId)?.find(record => record.runId === runId)?.roots[0];
+      if (!own) return;
+      if (event.type === "item.completed") {
+        const write = own.writes.get(event.itemId);
+        if (write && event.ok) write.done = true;
+        if (!event.ok) own.writes.delete(event.itemId);
+        return;
+      }
+      // Rewrites may reuse saved copies, so candidate tracking uses the workspace sweep bound.
+      if (!cwd || event.origin !== "engine" || own.writes.size >= WORKSPACE_SEARCH_MAX_ENTRIES) return;
+      const identity = event.toolIdentity;
+      const call = identity && (event.provider !== "piAgent" || identity.namespace !== undefined)
+        ? acpStepCall({ version: 1, ...identity }, event.input, event.toolKind)
+        : { tool: identity ? identity.name : event.title, input: event.input };
+      if (!call?.tool || !/^(?:write|write_?file|create_?file|write_text_file)$/i.test(call.tool)) return;
+      const paths = toolFilePaths(call.input);
+      const content = (call.input as { content?: unknown } | undefined)?.content;
+      if (paths?.length !== 1 || typeof content !== "string" || Buffer.byteLength(content) > OUTPUT_PUBLICATION_LIMITS.maxFileBytes) return;
+      const path = relative(own.root, resolve(cwd, paths[0]!)).split(sep).join("/");
+      if (inOutputs(path) || path.split("/").some(ignoredOutputName) || privateOutputPath(path)) return;
+      own.writes.set(event.itemId, { path, hash: sha256(Buffer.from(content)), done: false });
     },
     async publishTerminalOutputs(event) {
       // Taken synchronously so a following dispatch starts a fresh snapshot.
@@ -424,7 +507,7 @@ async function completeReleasedReceipt(deps: OutputPublicationDeps, receiptId: s
   const scope = deps.artifactScopes().find(item => item.botId === receipt.botId && item.threadId === receipt.threadId && item.threadAvailable !== false && item.managedOutput !== true);
   const owner = deps.store.botByThread(receipt.threadId)?.id === receipt.botId || Boolean(deps.store.groupByThread(receipt.threadId)?.memberIds.includes(receipt.botId));
   if (!scope || !owner) throw new OutputPublicationError("scope", "The conversation this output belongs to is unavailable.", 404);
-  if (!receipt.pathToken.startsWith(`${OUTPUT_NAMESPACE}/`) || privateOutputPath(receipt.pathToken)) throw new OutputPublicationError("verification", "The saved output identity changed.");
+  if (!allowedShellReceiptPath(receipt)) throw new OutputPublicationError("verification", "The saved output identity changed.");
   let current = receipt;
   const filesDir = join(deps.dataDir, "artifact-files");
   try {
@@ -495,9 +578,10 @@ function resumeRegisteredShellCards(deps: OutputPublicationDeps): void {
       const root = artifactWorkspaceIdentity(scope.workspaceRoot);
       const verified = receipts.map(receipt => {
         const { artifact } = readArtifact(db, join(deps.dataDir, "artifact-files"), receipt.artifactId!, { owner: true, scopes: [scope] });
-        if (!receipt.pathToken.startsWith(`${OUTPUT_NAMESPACE}/`) || privateOutputPath(receipt.pathToken)
+        if (!allowedShellReceiptPath(receipt)
           || artifact.botId !== receipt.botId || artifact.threadId !== receipt.threadId || artifact.relativePath !== receipt.pathToken
-          || artifact.sha256 !== receipt.sha256 || artifact.bytes !== receipt.bytes || artifact.sourceState !== "current") {
+          || artifact.sha256 !== receipt.sha256 || artifact.bytes !== receipt.bytes
+          || (inOutputs(receipt.pathToken) && artifact.sourceState !== "current")) {
           throw new OutputPublicationError("verification", "The saved output identity changed.");
         }
         const source = verifiedArtifactSource(root, receipt.pathToken);

@@ -75,6 +75,7 @@ const ownerCodexRunning = () => {
   engineHistoryTestHooks.createWorker = () => new InlineWorker() as unknown as Worker;
   fake = useFakeExclusion("posix");
   fake.processes.push({ ...proc("/usr/local/bin/codex", ["codex"], 9000 + (++counter % 900)) });
+  return fake;
 };
 
 /** A deletion service over `data`; `held()` names the homes the fixture keeps in use (a test launcher holding them) this attempt.
@@ -112,13 +113,13 @@ describe("SW20: Try again now says Removed only on its own proof", () => {
     expect(deletions.pending(), "told in the answer, the record ends").toEqual([]);
   });
 
-  it("row 3: two records owe Codex; one scope is clean and private, the other has a generation: Codex is not named, the pair is told, the clean one's rows are gone", async () => {
+  it.each(["released", "still open"] as const)("row 3: discloses a retained scope beside a %s private scope", async (state) => {
     const w = world();
     const folderB = join(w.data, "workspaces", OTHER_BOT, "threads", THREAD_B), otherB = join(w.data, "workspaces", OTHER_BOT, "threads", OTHER_THREAD);
     mkdirSync(folderB, { recursive: true });
     mkdirSync(otherB, { recursive: true });
     const scopeB = buildScope(w.native, "codex", OTHER_BOT, w.owner, folderB, otherB);
-    ownerCodexRunning();
+    const exclusion = ownerCodexRunning();
     let holding = true;
     const deletions = service(w.data, () => (holding ? [w.scope.home, scopeB.home] : []));
     await runConversationDeletion(deletions, { threadIds: [THREAD] }, () => true);
@@ -127,13 +128,77 @@ describe("SW20: Try again now says Removed only on its own proof", () => {
     holding = false;
     mkdirSync(join(scopeB.home, "login-g1"));
     const beforeB = snapshot(scopeB.gone);
+    const [privateRecord] = deletions.pending();
+    const beforeA = snapshot(w.scope.gone);
+    if (state === "still open") exclusion.processes.push(proc("/usr/local/bin/codex", ["codex", "-C", w.scope.home]));
     const result = await deletions.retryNow();
     expect(result.finished).not.toContain("codex");
     expect(result.line).not.toContain("Removed from");
     expect(result.leftovers).toContainEqual(PAIR);
-    for (const file of w.scope.gone) expect(() => readFileSync(file), `${file} is still there`).toThrow();
-    expect(threadIds(join(w.scope.home, "state_1.sqlite"))).toEqual([OID]);
+    if (state === "still open") {
+      expect(deletions.pending().map(entry => entry.id)).toEqual([privateRecord!.id]);
+      expect(snapshot(w.scope.gone)).toEqual(beforeA);
+    } else {
+      for (const file of w.scope.gone) expect(() => readFileSync(file), `${file} is still there`).toThrow();
+      expect(threadIds(join(w.scope.home, "state_1.sqlite"))).toEqual([OID]);
+    }
     expect(snapshot(scopeB.gone)).toEqual(beforeB);
+  });
+
+  it.each(["still open", "released"] as const)("a retained scope on a record whose other engine is %s keeps its disclosure beside another chat's clean Codex", async (state) => {
+    const w = world();
+    const folderB = join(w.data, "workspaces", OTHER_BOT, "threads", THREAD_B), otherB = join(w.data, "workspaces", OTHER_BOT, "threads", OTHER_THREAD);
+    mkdirSync(folderB, { recursive: true });
+    mkdirSync(otherB, { recursive: true });
+    const scopeB = buildScope(w.native, "codex", OTHER_BOT, w.owner, folderB, otherB);
+    const fuigo = join(w.root, "home", ".fuigo");
+    mkdirSync(fuigo, { recursive: true });
+    const exclusion = ownerCodexRunning();
+    const closeFuigo = exclusion.openEngine("fuigo");
+    // chat A's private scope has a login generation from the start: its copy stays and is told, and only Fuigo is owed
+    mkdirSync(join(w.scope.home, "login-g1"));
+    const beforeA = snapshot(w.scope.gone);
+    let holding = true;
+    const deletions = service(w.data, () => (holding ? [scopeB.home] : []));
+    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "fuigo", home: fuigo }] }, () => true);
+    await runConversationDeletion(deletions, { threadIds: [THREAD_B] }, () => true);
+    expect(deletions.pending(), "both records must be owed first").toHaveLength(2);
+    const [chatA] = deletions.pending();
+    expect(chatA!.owed!.items.map((item) => item.engine)).toEqual(["fuigo"]);
+    holding = false;
+    if (state === "released") closeFuigo();
+    const result = await deletions.retryNow();
+    for (const file of scopeB.gone) expect(() => readFileSync(file), `${file} is still there`).toThrow();
+    expect(result.finished).not.toContain("codex");
+    expect(result.line).not.toContain("Codex");
+    expect(result.leftovers).toContainEqual(PAIR);
+    expect(deletions.pending().map((entry) => entry.id)).toEqual(state === "still open" ? [chatA!.id] : []);
+    expect(snapshot(w.scope.gone)).toEqual(beforeA);
+  });
+
+  it("remembers a disclosed copy while another home of the engine still needs cleanup", async () => {
+    const w = world();
+    ownerCodexRunning().processes = [];
+    let blocked = true;
+    const deletions = service(w.data, () => blocked ? [w.scope.home, w.owner] : []);
+    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "codex", home: w.owner }] }, () => true);
+    expect(deletions.pending()).toHaveLength(1);
+    mkdirSync(join(w.scope.home, "login-g1"));
+    const before = snapshot(w.scope.gone);
+    const first = await deletions.retryNow();
+    expect(first.leftovers).toContainEqual(PAIR);
+    expect(first.finished).not.toContain("codex");
+    expect(deletions.pending()).toHaveLength(1);
+
+    // The marker is unreadable after the first press, but the retained copy still exists.
+    writeFileSync(join(w.scope.home, ".murage-scope.json"), "{");
+    blocked = false;
+    const second = await deletions.retryNow();
+    expect(second.line).not.toContain("Removed from Codex.");
+    expect(second.finished).not.toContain("codex");
+    expect(second.leftovers).toContainEqual(PAIR);
+    expect(deletions.pending()).toEqual([]);
+    expect(snapshot(w.scope.gone)).toEqual(before);
   });
 
   it("row 6 (guard): one private scope, first attempt held, released, press: Removed from Codex., rows gone, no leftovers", async () => {
@@ -239,6 +304,90 @@ describe("SW20: the synced sentence waits for every home of the engine", () => {
     await deletions.retryNow();
     expect(deletions.pending()).toEqual([]);
     expect(deletions.notices().map((notice) => notice.text).filter((text) => text === syncedHomeText("Kimi"))).toHaveLength(1);
+  });
+
+  it("a synced home cleaned while the chat's other records are still owed: no synced line; next press: once", async () => {
+    const synced = buildFixture("kimi", scratch);
+    mkdirSync(join(dirname(synced.homes[0]!.home), ".tmp.driveupload"), { recursive: true });
+    const data = join(synced.root, "data");
+    const db = new DatabaseSync(join(data, "messages.db"));
+    openDatabases.push(db);
+    let refuse = true;
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0, forgetThreads: () => { if (refuse) throw new Error("records not dropped"); } });
+    services.push(deletions);
+    fake = useFakeExclusion();
+    const lines = () => deletions.notices().filter((notice) => notice.text === syncedHomeText("Kimi"));
+    await runConversationDeletion(deletions, { threadIds: [KIMI_THREAD], engineHomes: synced.homes }, () => true);
+    expect(deletions.pending(), "the other records must be owed").toHaveLength(1);
+    expect(lines()).toEqual([]);
+    refuse = false;
+    await deletions.retryNow();
+    expect(deletions.pending()).toEqual([]);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it.each(["free", "in use"] as const)("a synced home whose old index came back while the other home was held is checked again: %s", async (state) => {
+    const synced = buildFixture("kimi", scratch);
+    const home = synced.homes[0]!.home;
+    mkdirSync(join(dirname(home), ".tmp.driveupload"), { recursive: true });
+    const other = join(fresh("kimi-other"), ".kimi");
+    mkdirSync(other, { recursive: true });
+    const index = join(home, "session_index.jsonl");
+    const old = readFileSync(index, "utf8");
+    let held = [other];
+    const deletions = service(join(synced.root, "data"), () => held);
+    fake = useFakeExclusion();
+    // Run each plan against the same controlled engine list as its hold and retry.
+    engineHistoryTestHooks.createWorker = () => new InlineWorker() as unknown as Worker;
+    const { report } = await runConversationDeletion(deletions, { threadIds: [KIMI_THREAD], engineHomes: [...synced.homes, { engine: "kimi", home: other }] }, () => true);
+    expect(report.failed).toEqual([other]);
+    expect(deletions.pending(), "the other home must be owed").toHaveLength(1);
+    expect(readFileSync(index, "utf8"), "the first attempt cleaned the synced home").not.toBe(old);
+
+    // The sync client puts its older copy back before the second home is free.
+    writeFileSync(index, old);
+    held = state === "in use" ? [home] : [];
+    const result = await deletions.retryNow();
+    const lines = () => deletions.notices().filter((notice) => notice.text === syncedHomeText("Kimi"));
+    if (state === "in use") {
+      expect(result.finished).toEqual([]);
+      expect(result.line).not.toContain("Removed from");
+      expect(lines()).toEqual([]);
+      expect(deletions.pending(), "the copy is back, so the record stays owed").toHaveLength(1);
+      held = [];
+      expect((await deletions.retryNow()).finished).toEqual(["kimi"]);
+    } else expect(result.finished).toEqual(["kimi"]);
+    for (const canary of synced.canaries) expect(readFileSync(index, "utf8")).not.toContain(canary);
+    expect(synced.checkBystanders()).toEqual([]);
+    expect(deletions.pending()).toEqual([]);
+    expect(lines()).toHaveLength(1);
+  });
+});
+
+describe("SW20: the record ends only on this press's own proof", () => {
+  it("an engine that opens while its empty home is being checked: still owed, no Removed; closed, next press: Removed", async () => {
+    const root = fresh("w"), data = join(root, "data"), home = join(root, "home", ".kimi");
+    mkdirSync(join(data, "workspaces", BOT, "threads", THREAD), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    let held = [home];
+    const deletions = service(data, () => held);
+    engineHistoryTestHooks.createWorker = () => new InlineWorker() as unknown as Worker;
+    const exclusion = fake = useFakeExclusion();
+    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [{ engine: "kimi", home }] }, () => true);
+    expect(deletions.pending(), "the home must be owed first").toHaveLength(1);
+    held = [];
+    // closed for the press's two first looks and before the plan, open after it
+    const start = exclusion.processCalls;
+    exclusion.onProcesses = () => { if (exclusion.processCalls - start === 4) exclusion.openEngine("kimi"); };
+    const result = await deletions.retryNow();
+    expect(exclusion.processCalls - start, "the fourth look is the one after the plan").toBeGreaterThanOrEqual(4);
+    expect(deletions.pending(), "nothing proved the home clean").toHaveLength(1);
+    expect(result.finished).toEqual([]);
+    expect(result.line).not.toContain("Removed from");
+    exclusion.onProcesses = undefined;
+    exclusion.processes = [];
+    expect((await deletions.retryNow()).finished).toEqual(["kimi"]);
+    expect(deletions.pending()).toEqual([]);
   });
 });
 

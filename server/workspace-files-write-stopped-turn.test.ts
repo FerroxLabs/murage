@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
@@ -94,17 +94,23 @@ async function startFixture(signal: AbortSignal, env: Record<string, string>, ga
   const closeGate = gateClose ? engineCloseGate(root) : undefined;
   const child = spawn(process.execPath, [...execution.args, ...(closeGate?.args ?? []), fileURLToPath(new URL("./index.ts", import.meta.url))], { windowsHide: true, cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...fixturePlatformEnv(),
     HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? "/usr/bin:/bin", MURAGE_DATA_DIR: data,
+    NODE_COMPILE_CACHE: join(tmpdir(), "workspace-stop-compile"),
     MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_DEV_DESKTOP_SECRET: secret, FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: dump,
     FAKE_CLAUDE_HOLD_MARKER: TURN_HOLD, FAKE_CLAUDE_HOLD_GATE: turnRelease,
 
     FAKE_CLAUDE_FINISH_GATE_DIR: finishGates, ...env,
   }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
   let stderr = ""; child.stderr!.on("data", chunk => { stderr += chunk; });
+  let phase = "starting the fixture";
+  signal.addEventListener("abort", () => {
+    console.error(`Workspace Stop fixture last waiting for ${phase}. Server exit: ${child.exitCode ?? child.signalCode ?? "pending"}`);
+  }, { once: true });
   const api: Api = async (method, path, body) => {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, signal, headers: { ...desktop, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: response.status, body: await response.json() };
   };
   const until = async <T>(what: string, check: () => T | Promise<T>): Promise<NonNullable<T>> => {
+    phase = what;
     for (;;) {
       if (signal.aborted) throw new Error(`test aborted while waiting for ${what}`);
       const value = await check();
@@ -220,31 +226,39 @@ delayedSigterm("Stop then an immediate editor Save waits for the stopped turn's 
   expect(fixture!.child.exitCode, fixture!.stderr()).toBe(0);
 }, 30000);
 
-it("an editor Save while a live (not stopped) turn holds the folder is still refused at once with bot-writing", async ({ signal }) => {
+describe("Editor Save during a live turn", () => {
+  const boot = new AbortController();
   let fixture: Fixture | undefined;
-  try {
-    fixture = await startFixture(signal, { FAKE_CLAUDE_SIGTERM_DELAY_MS: "2000" });
-    const { api, until, note } = fixture;
-    const bot = await fixture.create();
-    const { threadId, pid } = await fixture.holdTurn(bot.id, "keep working on the notes");
-    const opened = await fixture.openNote(bot.id, threadId);
+  beforeAll(async () => {
+    fixture = await startFixture(boot.signal, { FAKE_CLAUDE_SIGTERM_DELAY_MS: "2000" });
+  }, 30_000);
+  afterAll(async () => {
+    if (!fixture) { boot.abort(); return; }
+    await stopFixture(fixture, []);
+    expect(fixture.child.exitCode, fixture.stderr()).toBe(0);
+  });
+
+  it("an editor Save while a live (not stopped) turn holds the folder is still refused at once with bot-writing", async ({ signal }) => {
+    signal.addEventListener("abort", () => boot.abort(), { once: true });
+    const app = fixture!;
+    const { api, until, note } = app;
+    const bot = await app.create();
+    const { threadId, pid } = await app.holdTurn(bot.id, "keep working on the notes");
+    const opened = await app.openNote(bot.id, threadId);
     const started = Date.now();
-    const refused = await fixture.saveNote(bot.id, threadId, opened.revision, EDIT);
+    const refused = await app.saveNote(bot.id, threadId, opened.revision, EDIT);
     expect(refused).toMatchObject({ status: 423, body: { code: "bot-writing" } });
     expect(refused.body.error).toMatch(/A bot is working in this workspace/);
     // Refused immediately, not after the close budget: the live turn is
     // untouched and nothing was written.
     expect(Date.now() - started).toBeLessThan(4_000);
     expect(processAlive(pid)).toBe(true);
-    expect(fixture.terminalFrame(threadId)).toBeUndefined();
+    expect(app.terminalFrame(threadId)).toBeUndefined();
     expect(readFileSync(note, "utf8")).toBe(NOTE);
     await api("POST", `/api/bots/${bot.id}/interrupt`);
-    await until("the interrupted turn to reach its terminal event", () => fixture!.terminalFrame(threadId));
-  } finally {
-    await stopFixture(fixture, []);
-  }
-  expect(fixture!.child.exitCode, fixture!.stderr()).toBe(0);
-}, 30000);
+    await until("the interrupted turn to reach its terminal event", () => app.terminalFrame(threadId));
+  }, 30_000);
+});
 
 delayedSigterm("a stopped turn that does not close within the engine's budget refuses the Save as workspace_stopped_turn_closing, and a retry after the close writes", async ({ signal }) => {
   let fixture: Fixture | undefined;
@@ -609,13 +623,16 @@ it("a Stop during the turn's setup, before it has any engine process, is confirm
   let fixture: Fixture | undefined;
   let stop: Promise<Answer> | undefined;
   try {
-    fixture = await startFixture(signal, {}, false, false, { holdProbe: true });
+    fixture = await startFixture(signal, {}, false, false, { holdProbe: true }, true);
     const { api, until, note, dump } = fixture;
     const bot = await fixture.create();
     writeFileSync(fixture.probe.hold, "hold");
     const turn = await api("POST", `/api/bots/${bot.id}/messages`, { text: "work on the notes" });
     expect(turn.status).toBe(202);
     const threadId: string = turn.body.threadId;
+    // The model list may ask the same probe first, and the turn joins it: the Stop below is for a turn its engine has already taken up.
+    await until("the engine to take up the turn", () => existsSync(fixture!.setupCalled));
+    writeFileSync(fixture.setupRelease, "continue");
     await until("the turn's setup to wait on the engine's version probe", () => existsSync(fixture!.probe.held));
     const opened = await fixture.openNote(bot.id, threadId);
     // The turn is in setup: it owns the folder and has spawned no engine.

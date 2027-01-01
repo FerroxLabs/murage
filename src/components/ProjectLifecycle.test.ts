@@ -26,6 +26,12 @@ it("explains End and only sends it from the confirmation",async()=>{
   await tree.find(n=>n.type==="button"&&n.props.children==="End project")!.props.onClick();
   expect(projectClient.end).toHaveBeenCalledWith("g");
 });
+it.each([false, true])("only mentions a read-only board when the project has one (%s)", hasBoard => {
+  const tree = nodes(EndProjectDialog({ groupId: "g", hasBoard, onClose: vi.fn() }));
+  const copy = tree.filter(node => node.type === "p").map(node => node.props.children).join(" ");
+  expect(copy.includes("board made read-only")).toBe(hasBoard);
+  expect(copy).toContain("History stays readable.");
+});
 it("keeps all three dialogs behind retryable lazy boundaries",()=>{
   const sidebar=readFileSync(new URL("./Sidebar.tsx",import.meta.url),"utf8");
   const group=readFileSync(new URL("./GroupView.tsx",import.meta.url),"utf8");

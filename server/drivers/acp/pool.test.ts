@@ -261,6 +261,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
     process.env.FAKE_ACP_MCP_READY = "1";
     // per-turn is the default for 1.0; this file exercises the opt-in pool. Cross-thread spares are off.
     process.env.MURAGE_ACP_POOL = "1";
+    process.env.MURAGE_WARM_POOL_MIN_FREE_MB = "0"; // the free memory of the machine running this is not under test
     infoLines = [];
     infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => { infoLines.push(args.map(String).join(" ")); });
   });
@@ -268,7 +269,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
   afterEach(async () => {
     resetAcpMcpReadinessForTests();
     for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_RPC_LOG", "FAKE_ACP_MCP_READY", "FAKE_ACP_MODE",
-      "FAKE_ACP_REJECT_LIVE_LOAD", "MURAGE_ACP_POOL_IDLE_MS", "MURAGE_ACP_POOL", "MURAGE_ACP_POOL_MAX", "MURAGE_WARM_ACTIVITY_WINDOW_MS", "MURAGE_PREWARM_WAIT_MS", "MURAGE_ACP_MCP_READY_MS", "MURAGE_WARM_POOL_BUDGET_MB", "FAKE_ACP_GATE_FILE", "FAKE_ACP_UNIQUE_SESSIONS", "FAKE_ACP_LATE_FRAMES_MS", "FAKE_ACP_LATE_REPLY_LOG", "FAKE_ACP_LATE_SHAPE", "FAKE_ACP_CHILD_PID_FILE", "FAKE_ACP_MCP_CHILD_LOG", "MURAGE_ACP_CROSS_THREAD_SPARE", "FAKE_ACP_NAMED_UPDATES", "FAKE_ACP_INIT_DELAY_MS", "FAKE_ACP_CHILD_DELAY_MS", "MURAGE_WARM_MAX_AGE_MS", "FAKE_ACP_LOAD_NULL", "FAKE_ACP_MCP_READY_NEW_ONLY"]) delete process.env[name];
+      "FAKE_ACP_REJECT_LIVE_LOAD", "MURAGE_ACP_POOL_IDLE_MS", "MURAGE_ACP_POOL", "MURAGE_ACP_POOL_MAX", "MURAGE_WARM_ACTIVITY_WINDOW_MS", "MURAGE_PREWARM_WAIT_MS", "MURAGE_ACP_MCP_READY_MS", "MURAGE_WARM_POOL_BUDGET_MB", "MURAGE_WARM_POOL_MIN_FREE_MB", "FAKE_ACP_GATE_FILE", "FAKE_ACP_UNIQUE_SESSIONS", "FAKE_ACP_LATE_FRAMES_MS", "FAKE_ACP_LATE_FRAMES_FILE", "FAKE_ACP_LATE_REPLY_LOG", "FAKE_ACP_LATE_SHAPE", "FAKE_ACP_CHILD_PID_FILE", "FAKE_ACP_MCP_CHILD_LOG", "MURAGE_ACP_CROSS_THREAD_SPARE", "FAKE_ACP_NAMED_UPDATES", "FAKE_ACP_INIT_DELAY_MS", "FAKE_ACP_CHILD_DELAY_MS", "MURAGE_WARM_MAX_AGE_MS", "FAKE_ACP_LOAD_NULL", "FAKE_ACP_MCP_READY_NEW_ONLY"]) delete process.env[name];
     infoSpy?.mockRestore();
     recorder?.stop();
     const pids = spawns();
@@ -669,7 +670,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
     for (const pid of spawns()) expect(alive(pid)).toBe(false);
   });
 
-  it("cross-thread spares off (the default): thread B never adopts A's process, and A's spare goes at the one-spare limit", async () => {
+  it("cross-thread spares off (the default): thread B never adopts A's process, and A's waits for A's next message", async () => {
     expect(process.env.MURAGE_ACP_CROSS_THREAD_SPARE).toBeUndefined();
     await create();
     await turn({ text: "one", threadId: "t-pool-a" });
@@ -678,8 +679,9 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
     expect(spawns()).toHaveLength(2);
     expect(spawns()[1]).not.toBe(a);
     expect(rpc().filter((entry) => entry.pid === a && entry.method === "session/load")).toHaveLength(0);
-    await until(() => !alive(a!), "A's spare to close at the one-spare limit");
-    expect(warmPool.idleCount()).toBe(1);
+    await turn({ text: "two", threadId: "t-pool-a", resumeCursor: SESSION });
+    expect(spawns()).toHaveLength(2); // A's next message ran on A's process
+    expect(warmPool.idleCount()).toBe(2);
   });
 
   it("cross-thread spares off: A's late output and late permission request never reach B's handlers", async () => {
@@ -952,7 +954,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
 
   it("MURAGE_ACP_POOL=1: one spare while active, and back to zero after the activity window", async () => {
     expect(process.env.MURAGE_ACP_POOL).toBe("1");
-    process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = windowMs(300);
+    process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = windowMs(3_000);
     await create();
     await turn({ text: "one" });
     await turn({ text: "two", resumeCursor: SESSION });
@@ -960,7 +962,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
     const [pid] = spawns();
     await until(() => warmPool.idleCount() === 1, "the spare to park");
     expect(alive(pid!)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, Number(windowMs(300)) + 150));
+    await new Promise((resolve) => setTimeout(resolve, Number(windowMs(3_000)) + 150));
     await warmPool.tick();
     await until(() => !alive(pid!), "the spare to be released after the window");
     expect(warmPool.idleCount()).toBe(0);
@@ -1160,7 +1162,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
 
     it("prewarm then send reuses the engine: no second spawn, the turn is prompted on the held session", async () => {
       await goCold();
-      process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = windowMs(250);
+      process.env.MURAGE_WARM_ACTIVITY_WINDOW_MS = "60000"; // the send comes inside the prewarm's time, however slow the machine
       expect(await instance!.adapter.prewarm!("t-pool")).toBe(true);
       const { done } = await turn({ text: "two", resumeCursor: SESSION });
       expect(done).toMatchObject({ ok: true });
@@ -1228,7 +1230,8 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       ["a late helper of the earlier owner", "helper"],
     ] as const)("after a transfer, %s is refused under the new owner", async (_name, shape) => {
       process.env.FAKE_ACP_UNIQUE_SESSIONS = "1";
-      process.env.FAKE_ACP_LATE_FRAMES_MS = "500";
+      process.env.FAKE_ACP_LATE_FRAMES_MS = "1";
+      const speak = process.env.FAKE_ACP_LATE_FRAMES_FILE = join(scratch, "speak");
       process.env.FAKE_ACP_LATE_SHAPE = shape;
       const lateLog = join(scratch, "late.log");
       process.env.FAKE_ACP_LATE_REPLY_LOG = lateLog;
@@ -1242,6 +1245,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-b", text: "two", resumeCursor: "t-b-own-session" });
       await until(() => calls("session/prompt").length === 2, "t-b's prompt on the moved process");
       expect(spawns()).toHaveLength(1);
+      appendFileSync(speak, "now");
       await until(() => existsSync(lateLog) && readFileSync(lateLog, "utf8").endsWith("\n"), "the late request to be answered");
       const reply = JSON.parse(readFileSync(lateLog, "utf8").trim()) as { result?: unknown; error?: { message?: string } };
       expect(reply.result).toBeUndefined();
@@ -1279,7 +1283,8 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
 
     it("the earlier owner's frames never reach the thread that took its process: output dropped, its request refused", async () => {
       process.env.FAKE_ACP_UNIQUE_SESSIONS = "1";
-      process.env.FAKE_ACP_LATE_FRAMES_MS = "500";
+      process.env.FAKE_ACP_LATE_FRAMES_MS = "1";
+      const speak = process.env.FAKE_ACP_LATE_FRAMES_FILE = join(scratch, "speak");
       const lateLog = join(scratch, "late.log");
       process.env.FAKE_ACP_LATE_REPLY_LOG = lateLog;
       const gate = join(scratch, "gate");
@@ -1292,6 +1297,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-b", text: "two", resumeCursor: "t-b-own-session" });
       await until(() => calls("session/prompt").length === 2, "t-b's prompt on the moved process");
       expect(spawns()).toHaveLength(1);
+      appendFileSync(speak, "now");
       await until(() => existsSync(lateLog) && readFileSync(lateLog, "utf8").endsWith("\n"), "the earlier session's late request to be answered");
       const reply = JSON.parse(readFileSync(lateLog, "utf8").trim()) as { result?: unknown; error?: { message?: string } };
       expect(reply.result).toBeUndefined();
@@ -1309,7 +1315,8 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       ["a late update and request naming no session", "sessionless"],
     ] as const)("while parked, %s retires the process (before the ownership filter)", async (_name, shape) => {
       process.env.FAKE_ACP_UNIQUE_SESSIONS = "1";
-      process.env.FAKE_ACP_LATE_FRAMES_MS = "1200";
+      process.env.FAKE_ACP_LATE_FRAMES_MS = "1";
+      const speak = process.env.FAKE_ACP_LATE_FRAMES_FILE = join(scratch, "speak");
       if (shape) process.env.FAKE_ACP_LATE_SHAPE = shape;
       const lateLog = join(scratch, "late.log");
       process.env.FAKE_ACP_LATE_REPLY_LOG = lateLog;
@@ -1321,6 +1328,7 @@ describe.skipIf(process.platform === "win32")("ACP process pool (fake CLI)", () 
       const [pid] = spawns();
       // t-b's turn is over and the moved process is parked; t-a's session now speaks
       await until(() => warmPool.idleCount() === 1, "the moved process to park under t-b");
+      appendFileSync(speak, "now");
       await until(() => !alive(pid!), "the parked process, which saw foreign activity, to be retired", 6_000);
       expect(logged("acp close thread=t-b reason=post-turn-activity frame=")).toBe(true);
       expect(warmPool.idleCount()).toBe(0);

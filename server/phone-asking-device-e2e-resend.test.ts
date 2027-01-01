@@ -10,11 +10,11 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFailed } from "vitest";
 
-import { registerPhoneFixture, PHONE_A, PHONE_B, fixture, desktop, askDir, api, phoneDoor, jobsOn, idle, arm, turns, messages, createBot, noLimits, holdTurn, finish, askTwoHeld, restartClean, restartAndRead, refusedSplitAnswer, nothingSent, copyTurn, resendableReceipt, pressReceipt, unnamedDoor, callLandsOn, answerDoor, typedParts, nextSendNumber, setDesktopSecret } from "./testing/phone-asking-device-fixture.ts";
+import { registerAskingDeviceFixture, PHONE_A, PHONE_B, fixture, desktop, askDir, api, phoneDoor, jobsOn, idle, arm, turns, messages, createBot, noLimits, holdTurn, finish, askTwoHeld, restartClean, restartAndRead, refusedSplitAnswer, nothingSent, copyTurn, resendableReceipt, pressReceipt, unnamedDoor, callLandsOn, answerDoor, typedParts, nextSendNumber, setDesktopSecret } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", () => {
-  registerPhoneFixture();
+  registerAskingDeviceFixture();
   /** Send again on the line's resend note (POST messages resendNote), pressed with `headers`. */
   const pressNote = (bot: { id: string; threadId: string }, note: any, headers: Record<string, string> = desktop) =>
     api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, sendId: `askphone-again-${Date.now()}-${nextSendNumber()}-padding`, resendNote: note.id }, headers);

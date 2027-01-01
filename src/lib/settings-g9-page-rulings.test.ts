@@ -106,7 +106,9 @@ describe("Connected apps: the same surfaces in light and in dark", () => {
   });
   it("draws the panel's button, tile, account row, search box and tab strip from those surfaces", () => {
     const panel = read("../components/PluginsPanel.tsx");
-    for (const name of ["button", "tile", "accountRow", "search", "tabs"]) expect(panel, name).toContain("${ON_CARD." + name + "}");
+    for (const name of ["button", "tile", "accountRow", "tabs"]) expect(panel, name).toContain("${ON_CARD." + name + "}");
+    // The compact row's search box sits on the card's own tone, so there its ink border is what shows it.
+    expect(panel).toContain('border border-ink-secondary ${compact ? "bg-card" : ON_CARD.search}');
     expect(panel).not.toMatch(/bg-raised(?!-hover)/);
   });
   // Fix review M9: in light, control (#d4d4d4) hovered to raised-hover (#e5e5e5), so Add account got lighter on hover.

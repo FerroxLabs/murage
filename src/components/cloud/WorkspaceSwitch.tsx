@@ -8,7 +8,7 @@
 // computer that was disconnected, or a Connect/Disconnect just done on the panel. A link by itself proves nothing: it only makes the switch read main again.
 // BUYCONNECT G2 (MC63 2026-12-02) replaces that gate: whenever Cloud is offered (main's live gate is on) the strip shows a
 // "Murage Cloud" entry, so the welcome mail's "press Murage Cloud" is never a dead end. Not connected: it shows Connect my Cloud and
-// Get Murage Cloud. Connected: it opens the Cloud. G12: with a connected Cloud the strip also has Manage plan (the site's billing page).
+// the waiting list. Connected: it opens the Cloud. G12: with a connected Cloud the strip also has Manage plan (the site's billing page).
 // "This computer" is the app as it is. "Cloud home" opens the Cloud window for your one paired home, or
 // shows the Cloud home view (the Connect panel) IN PLACE of the app, never stacked above it. E1 (PARITYFIX): with one paired
 // home the panel is skipped, so once that home opens and says an engine it has is signed out, the Cloud home view opens too.
@@ -86,7 +86,7 @@ export function WorkspaceSwitchView({ view, onComputer, onCloud, macInset = fals
  * `onViewChange(true)` while the Cloud home view stands in for the app. `cloudSlot` is where that view goes: App's layer over
  * its main area, under its dialogs, rings and toasts. `beforeCloud` runs `go` once the page in front may be left. Without a slot the view follows the strip (order-last: where the main area sits).
  */
-export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, onViewChange, beforeCloud, cloudSlot = null, homeSlot = null, onManagePlan }: { bridge?: CloudHomeBridge; macInset?: boolean; /** The sidebar's top row, while it shows: the switch and the window buttons' room go there (1.0.28). */ homeSlot?: HTMLElement | null; /** Told how to open the plan's page while the switch sits in the sidebar. */ onManagePlan?(open: (() => void) | null): void; onViewChange?(cloud: boolean): void; beforeCloud?(go: () => void): void; cloudSlot?: HTMLElement | null }) {
+export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, onViewChange, beforeCloud, cloudSlot = null, homeSlot = null, coverSlot = null, onManagePlan }: { bridge?: CloudHomeBridge; macInset?: boolean; /** The sidebar's top row, while it shows: the switch and the window buttons' room go there (1.0.28). */ homeSlot?: HTMLElement | null; /** The top of App Settings while they cover the sidebar: the switch goes there, or it could not be pressed. */ coverSlot?: HTMLElement | null; /** Told how to open the plan's page while the switch sits in the sidebar. */ onManagePlan?(open: (() => void) | null): void; onViewChange?(cloud: boolean): void; beforeCloud?(go: () => void): void; cloudSlot?: HTMLElement | null }) {
   const [workspace, setWorkspace] = useState<CloudWorkspace>({ enabled: false });
   const [view, setView] = useState<WorkspaceView>("computer");
   // What the last read of main said: the control plane answered 410 use_connect (this app is too old to connect).
@@ -190,8 +190,12 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   // Moving between the sidebar and the strip draws the switch anew: the pressed half gets the focus it had.
   const switchFocused = useRef(false);
   const strip = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (switchFocused.current) strip.current?.querySelector<HTMLElement>('[aria-pressed="true"], [aria-haspopup=menu]')?.focus(); }, [homeSlot]);
-  const place = (row: ReactNode) => (homeSlot ? createPortal(row, homeSlot) : row);
+  useLayoutEffect(() => { if (switchFocused.current) strip.current?.querySelector<HTMLElement>('[aria-pressed="true"], [aria-haspopup=menu]')?.focus(); }, [homeSlot, coverSlot]);
+  // A narrow window keeps the switch in its drawer, so nothing of it stands beside Settings there.
+  const cover = homeSlot?.hasAttribute("data-drawer") ? null : coverSlot;
+  const slot = cover ?? homeSlot;
+  const inSidebar = Boolean(homeSlot) && !cover;
+  const place = (row: ReactNode) => (slot ? createPortal(row, slot) : row);
   const drawer = macInset && homeSlot?.hasAttribute("data-drawer") && (
     <WindowTopInset macInset>
       <span data-drawer-opener className="contents" ref={drawerOpener.ref} />
@@ -211,11 +215,11 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
   const issue = error || (updateNeeded ? cloudCopy.updateToReconnect : "");
   const status = openingHome ? t("ux.face-shell.reconnect") : issue;
   const retry = error === cloudCopy.billingNotOpened ? openPlan : error ? chooseCloud : reload;
-  const rail = homeSlot?.hasAttribute("data-rail");
+  const rail = inSidebar && homeSlot?.hasAttribute("data-rail");
   const cloudHomeView = cloudView ? (
     <section aria-label={t("ux.face-shell.cloud")} data-cloud-home-view="" className="order-last flex min-h-0 flex-1 justify-center overflow-auto p-6">
       {/* my-auto: centred on the page when there is room, top-aligned and scrollable when there is not. */}
-      <div className="my-auto w-full max-w-md">
+      <div className="my-auto w-full min-w-0 max-w-[880px]">
         <Suspense fallback={null}><ConnectHome bridge={bridge} paired={workspace.paired} onChanged={panelChanged} onCancelled={reload} signInRequest={signInRequest} onSignInRequestHandled={() => setSignInRequest(null)} /></Suspense>
       </div>
     </section>
@@ -229,7 +233,7 @@ export function WorkspaceSwitch({ bridge = cloudHomeBridge(), macInset = false, 
             onComputer={() => setView("computer")} onCloud={chooseCloud} retry={retry} /></Suspense>
         ) : <>
           <WorkspaceSwitchView view={cloudView ? "cloud" : "computer"} onComputer={() => setView("computer")} onCloud={chooseCloud}
-            macInset={macInset} inSidebar={Boolean(homeSlot)} pair={pair} onManagePlan={plan && !homeSlot ? openPlan : undefined} />
+            macInset={macInset} inSidebar={inSidebar} pair={pair} onManagePlan={plan && !inSidebar ? openPlan : undefined} />
           {status && <div className="sb-connection">
             {openingHome ? <Loader2 className="animate-spin" size={14} /> : <CircleAlert size={14} />}
             <span role={openingHome ? "status" : "alert"}>{status}</span>

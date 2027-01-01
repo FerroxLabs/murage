@@ -81,7 +81,7 @@ const dataDir = fs.realpathSync(process.env.MURAGE_DATA_DIR);
 
 // --- computer: a host CUA descriptor pointing at the blocking fake driver ---
 // (macOS's legacy descriptor, or Linux's supervised one; see the helper)
-${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: {
+${fakeHostDescriptorSource({ driverSource: fakeHostSource, previousWindows: true, driverEnv: {
   FIXTURE_HOST_SECRET: "'synthetic-host-only'",
   FIXTURE_HOLD_GATE: "path.join(dataDir, 'hold-gate')",
 } })}

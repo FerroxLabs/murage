@@ -1,7 +1,7 @@
 // X3 1.0.19 rulings H1-H4 (MurageMain, on Astra r1 of dev/1019-x3): positive knowledge only. Anything not proven keeps
 // `unknown`, and unknown means a card. Each row below is red on 900ecc22f and green with the rulings.
 import { posix } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as approve from "./auto-approve.ts";
 import { autoVerdict, prepareShellJudgement, type CredentialGlobFs } from "./auto-approve.ts";
 import { ShellSessionRegistry, type ShellSessionRecord } from "./shell-session-state.ts";
@@ -130,13 +130,19 @@ describe("H2: publishes carry a per-record sequence; a stale one is dropped and 
 });
 
 describe("H3: a deadline never silently skips a candidate place", () => {
+  let now: number;
+  beforeEach(() => {
+    now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => vi.restoreAllMocks());
   const places = (): ShellCwdState => ({ targets: new Map([["/w", "a"], ["/a/k", "b"]]) });
   it("control: with time, `cat README*` over two harmless places is quiet", async () => {
     const prepared = await prepareShellJudgement("cat README*", places(), { fs: treeFs(TREE) });
     expect(prepared.rule).toBeNull();
   });
   it("forced deadline: the place not yet judged cards", async () => {
-    const slow = treeFs(TREE, path => { if (path === "/w") { const end = performance.now() + 80; while (performance.now() < end) { /* the first listing uses the whole deadline */ } } });
+    const slow = treeFs(TREE, path => { if (path === "/w") now += 80; });
     const prepared = await prepareShellJudgement("cat README*", places(), { fs: slow });
     expect(prepared.rule).not.toBeNull();
     expect(verdictOf("cat README*", prepared.rule).approve).toBeNull();

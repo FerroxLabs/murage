@@ -42,7 +42,7 @@ let first: Thread, second: Thread, history: Thread, live: Thread, routineHost: T
 let examples: Thread, discussion: Thread;
 let guide: Artifact, plain: Artifact, fence: Artifact, opening: Artifact;
 const guideLines = ["# Title", "## 0. Read this first", "Build a **generator**", "- ![Chart](chart.png) [Listen](/clip.wav)", "- " + "x".repeat(150)];
-const reply = Array.from({ length: 85 }, (_, i) => `Step ${i + 1}. Review the figures for this section before moving on to the next part of the report.`).join("\n\n");
+const reply = Array.from({ length: 85 }, (_, i) => `Step ${i + 1}. Review the figures for this section before moving on to the next part of the report.`).join("\n\n") + " Want me to review the plan?";
 let long: Artifact, short: Artifact, html: Artifact, huge: Artifact, otherMaker: Artifact;
 let changed: Artifact, missing: Artifact, image: Artifact, retry: Artifact, routineReport: Artifact, batch: Artifact[];
 
@@ -214,14 +214,16 @@ async function openBotDefaults(page: Page, enableAdvanced = false) {
   const settings = page.getByRole("region", { name: "Settings", exact: true });
   await expect(settings).toBeVisible();
   if (enableAdvanced) {
-    const advanced = settings.getByRole("switch", { name: "Advanced mode", exact: true });
+    const advanced = settings.getByRole("switch", { name: "Advanced settings", exact: true });
     if (await advanced.getAttribute("aria-checked") === "false") await advanced.click();
   }
   const pages = settings.getByRole("combobox", { name: "Settings page", exact: true });
   if (await pages.isVisible()) await pages.selectOption("rules");
-  else await settings.getByRole("button", { name: "How every bot behaves", exact: true }).click();
+  else await settings.locator('button[data-settings-section="rules"]').click();
   return settings;
 }
+const fileDisplaySelect = (settings: ReturnType<Page["getByRole"]>) =>
+  settings.getByRole("combobox", { name: "How files appear in chat", exact: true });
 const card = (page: Page, artifact: Artifact) => page.locator(`[data-artifact-id="${artifact.id}"]`);
 const direct = (page: Page, artifact: Artifact) => card(page, artifact).first();
 const summary = (card: ReturnType<typeof direct>) => card.locator('[data-artifact-inline="summary"]');
@@ -654,7 +656,7 @@ test("W21: changing all bots from Full to Summary persists across restart", asyn
   await expect(markdown(direct(page, long))).toContainText("Filing 1");
   await page.evaluate(() => { delete document.documentElement.dataset.configFrame; });
   const settings = await chooseSummaryInSettings(page);
-  await settings.getByRole("button", { name: /^Back to .*chat with Filing fixture$/ }).click();
+  await settings.getByRole("button", { name: /^Back to chat · .+ · Filing fixture$/ }).click();
   await paint(page);
   const changed = await settled(page, long);
   assert.equal(await summary(changed).locator("h1").count(), 5);
@@ -671,11 +673,10 @@ for (const writer of ["file display", "tool calls"] as const) {
     await boot(page); await open(page, first);
     await settled(page, long);
     const settings = await openBotDefaults(page, writer === "tool calls");
-    const cardChoice = settings.getByRole("radio", { name: "Card: file details", exact: true });
-    const save = writer === "file display"
-      ? settings.getByRole("radio", { name: "Full: show the file", exact: true })
-      : settings.getByRole("switch", { name: "Show tool calls in chat", exact: true });
-    const wasChecked = await save.isChecked();
+    const fileChoice = fileDisplaySelect(settings);
+    const toolCalls = settings.getByRole("switch", { name: "Show tool calls in the conversation", exact: true });
+    await expect(fileChoice).toHaveValue(writer === "file display" ? "card" : "full");
+    const wasChecked = writer === "tool calls" ? await toolCalls.isChecked() : false;
     const sent = Promise.withResolvers<string>();
     const release = Promise.withResolvers<void>();
     await page.route("**/api/config", async route => {
@@ -687,16 +688,18 @@ for (const writer of ["file display", "tool calls"] as const) {
     });
     let before: number;
     try {
-      await save.click();
+      if (writer === "file display") await fileChoice.selectOption("full");
+      else await toolCalls.click();
       expect(await sent.promise).toBe("full");
-      await expect(save).toBeChecked({ checked: !wasChecked });
+      await expect(fileChoice).toHaveValue("full");
+      if (writer === "tool calls") await expect(toolCalls).toBeChecked({ checked: !wasChecked });
       await all("card");
-      await expect(cardChoice).toBeChecked();
+      await expect(fileChoice).toHaveValue("card");
       before = seen.full.filter(path => path === escapedPreview(long)).length;
     } finally { release.resolve(); }
-    await expect(save).toBeEnabled();
-    if (writer === "tool calls") await expect(save).toBeChecked({ checked: !wasChecked });
-    const stillCard = await cardChoice.isChecked();
+    await expect(writer === "file display" ? fileChoice : toolCalls).toBeEnabled();
+    if (writer === "tool calls") await expect(toolCalls).toBeChecked({ checked: !wasChecked });
+    const stillCard = await fileChoice.inputValue() === "card";
     await page.keyboard.press("Escape");
     const row = await settled(page, long);
     await paint(page);
@@ -719,11 +722,11 @@ test("W23: a saved Card choice applies while the event stream is unavailable", a
   await expect(markdown(direct(page, long))).toContainText("Filing 1");
   expect(blockedFrames).toBeGreaterThan(0);
   const settings = await openBotDefaults(page);
-  const cardChoice = settings.getByRole("radio", { name: "Card: file details", exact: true });
-  await cardChoice.click();
+  const cardChoice = fileDisplaySelect(settings);
+  await cardChoice.selectOption("card");
   await expect(cardChoice).toBeEnabled();
   expect((await call("/api/config")).features.fileDisplay).toBe("card");
-  const stillCard = await cardChoice.isChecked();
+  const stillCard = await cardChoice.inputValue() === "card";
   await page.keyboard.press("Escape");
   const row = await settled(page, long);
   assert.deepEqual({ card: stillCard, body: await markdown(row).count() }, { card: true, body: 0 });
@@ -767,7 +770,7 @@ for (const order of ["read starts first", "save starts first"] as const) {
       request.method() === method && new URL(request.url()).pathname === "/api/config" });
     const chooseCard = async () => {
       const settings = await openBotDefaults(page);
-      await settings.getByRole("radio", { name: "Card: file details", exact: true }).click();
+      await fileDisplaySelect(settings).selectOption("card");
     };
     // The server already removed the room, so its 404 makes the app read everything again.
     const recover = async () => {
@@ -801,10 +804,10 @@ for (const order of ["read starts first", "save starts first"] as const) {
     if (order === "save starts first") {
       await openBotDefaults(page);
     }
-    const cardChoice = page.getByRole("region", { name: "Settings", exact: true }).getByRole("radio", { name: "Card: file details", exact: true });
+    const cardChoice = fileDisplaySelect(page.getByRole("region", { name: "Settings", exact: true }));
     await expect(cardChoice).toBeEnabled();
     expect((await call("/api/config")).features.fileDisplay).toBe("card");
-    const stillCard = await cardChoice.isChecked();
+    const stillCard = await cardChoice.inputValue() === "card";
     await page.keyboard.press("Escape");
     await open(page, first);
     const row = await settled(page, long);
@@ -816,10 +819,10 @@ test("D4: both Settings controls write the displayed choices", async ({ page }) 
   await all("summary"); await choose(first, "follow");
   await boot(page); await open(page, first);
   const settings = await openBotDefaults(page);
-  const sharedChoice = settings.getByRole("group", { name: "Files bots make", exact: true });
-  const card = sharedChoice.getByRole("radio", { name: "Card: file details", exact: true });
-  await expect(card).toHaveAccessibleDescription("One row: name, type, size, Open.");
-  await card.click();
+  const sharedChoice = fileDisplaySelect(settings);
+  await expect(sharedChoice).toHaveAccessibleDescription("Shows up to 5 lines of text. If there’s more, choose “Show more”.");
+  await sharedChoice.selectOption("card");
+  await expect(sharedChoice).toHaveAccessibleDescription("One row: name, type, size, Open.");
   await expect.poll(async () => (await call("/api/config")).features.fileDisplay).toBe("card");
   await page.keyboard.press("Escape");
   const profile = page.getByRole("button", { name: `Open ${first.name}'s profile`, exact: true }).first();
@@ -828,11 +831,12 @@ test("D4: both Settings controls write the displayed choices", async ({ page }) 
     await page.getByRole("button", { name: "More actions", exact: true }).click();
     await page.getByRole("menuitem", { name: /^Bot settings/ }).click();
   }
-  const botSettings = page.getByRole("region", { name: "Settings", exact: true });
+  const botSettings = page.getByRole("region", { name: `${first.name}'s settings`, exact: true });
   await expect(botSettings.getByRole("tab", { name: first.name, selected: true })).toBeVisible();
+  await page.keyboard.press("Control+f");
   const botSearch = botSettings.getByPlaceholder(`Search ${first.name}'s settings`, { exact: true });
   await expect(botSearch).toHaveRole("searchbox");
-  await expect(botSearch).toHaveAccessibleName("Search settings");
+  await expect(botSearch).toHaveAccessibleName(`Search ${first.name}'s settings`);
   await botSearch.fill("files bots make");
   const ownChoice = botSettings.getByRole("group", { name: "Files bots make", exact: true });
   await expect(ownChoice.getByRole("radio", { name: "Same as all bots", exact: true })).toBeChecked();
@@ -888,11 +892,10 @@ async function assertUnknownMakerSummary(row: ReturnType<Page["getByRole"]>) {
 async function chooseSummaryInSettings(page: Page) {
   const settings = await openBotDefaults(page);
   await expect(settings.locator("#house-rules-heading")).toBeAttached();
-  const choice = settings.getByRole("radio", { name: "Summary: the first few lines", exact: true });
-  // The base has no radio. Keep Full so the same display assertion detects it.
-  if (await choice.count()) {
-    await choice.click();
-    await expect(page.locator("html")).toHaveAttribute("data-config-frame", "received");
-  }
+  const choice = fileDisplaySelect(settings);
+  await expect(choice).toHaveValue("full");
+  await choice.selectOption("summary");
+  await expect(page.locator("html")).toHaveAttribute("data-config-frame", "received");
+  await expect(choice).toHaveValue("summary");
   return settings;
 }

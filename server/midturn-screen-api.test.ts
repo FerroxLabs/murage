@@ -17,10 +17,11 @@ import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
-/** "This computer" mounts only on macOS and Linux; elsewhere there is no mid-turn move to witness. */
+/** Exercise platforms that support a mounted "This computer" driver. */
 const LOCAL_MOUNTS = shouldMountLocalComputer({ requested: "local", hostPlatform: process.platform, providerSupportsLocal: true });
 
 const fakeHostSource = `import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
 const rl = createInterface({ input: process.stdin });
 for await (const line of rl) {
   const rpc = JSON.parse(line);
@@ -28,6 +29,10 @@ for await (const line of rl) {
   let result;
   if (rpc.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'midturn-fake-host', version: '1' } };
   else if (rpc.method === 'tools/list') result = { tools: [{ name: 'health_report', description: 'No computer action', inputSchema: { type: 'object', properties: {} } }] };
+  else if (rpc.method === 'tools/call' && rpc.params.name === 'list_windows') {
+    writeFileSync(process.env.WINDOW_READ, 'listed');
+    result = { structuredContent: { windows: [] }, content: [] };
+  }
   else if (rpc.method === 'tools/call') result = { content: [{ type: 'text', text: 'midturn-pong' }] };
   else result = { isError: true, content: [{ type: 'text', text: 'unsupported fixture request' }] };
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }) + String.fromCharCode(10));
@@ -40,7 +45,7 @@ const { registerHooks } = await import('node:module');
 process.env.MURAGE_USER_DATA = process.env.MURAGE_DATA_DIR;
 const dataDir = fs.realpathSync(process.env.MURAGE_DATA_DIR);
 
-${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
+${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { WINDOW_READ: "path.join(dataDir, 'window-read')", CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
 
 const mode = path.join(dataDir, 'engine-mode');
 fs.writeFileSync(mode, 'ok\\n');
@@ -84,7 +89,20 @@ const setEngine = (mode: "hang" | "ok") => {
   writeFileSync(join(fixture.info.dataDir, "engine-mode"), `${mode}\n`);
   appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), fakeBrowserEngineMark(`${mode} ${Date.now()}`));
 };
-const dump = () => { try { return withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))); } catch { return null; } };
+const turnMounts = async (label: string) => {
+  let servers: Record<string, any> | undefined;
+  await expect.poll(() => {
+    try {
+      const line = readFileSync(fixture.fixtureDumpLogPath, "utf8").split("\n").findLast(row => row.includes(label));
+      if (line) {
+        const dump = withTurnSecrets(JSON.parse(line));
+        if (JSON.stringify(dump.prompt ?? "").includes(label)) servers = dump.mcpConfig?.mcpServers;
+      }
+    } catch { /* the fixture may still be writing this prompt */ }
+    return servers !== undefined;
+  }, { timeout: 20_000, message: `setup: the engine received ${label}` }).toBe(true);
+  return servers!;
+};
 const taskOf = async (bot: any) =>
   (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === bot.threadId);
 const routeLineOf = async (bot: any) => (await taskOf(bot))?.routeLine;
@@ -100,10 +118,8 @@ const createBot = async (name: string, patch: Record<string, unknown>) => {
 };
 /** Start a held turn; return the servers the engine was handed. */
 const startTurn = async (bot: any, label: string) => {
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `__fixture_hold_authority__ ${label}` })).status).toBe(202);
-  await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain(label);
-  return dump()?.mcpConfig?.mcpServers ?? {};
+  return turnMounts(label);
 };
 const stopTurn = async (bot: any) => {
   await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
@@ -126,7 +142,7 @@ const mountedTurn = async (bot: any, label: string) => {
 
 beforeAll(async () => {
   if (!LOCAL_MOUNTS) return;
-  fixture = await launchVerificationServer({}, undefined, { instrumentationSource: instrumentation, portRange: { from: 18_499, span: 100 } });
+  fixture = await launchVerificationServer({}, undefined, { dumpLog: true, instrumentationSource: instrumentation, portRange: { from: 18_499, span: 100 } });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((engine: any) => engine.instanceId === "verification").models.options[0].id;
 }, 90_000);
@@ -171,13 +187,16 @@ it.runIf(LOCAL_MOUNTS)("MT3 a refused computer call writes no line", async () =>
 }, 60_000);
 
 // MT9 (B11a R-BIND, server/index.ts): a window call is judged on the server's own list_windows read before the line is written.
-// This fake driver answers that read with text no window list can be read from, so the call is refused after the read: no line.
+// An unreadable reply stops at the stale-view check. A valid list missing the target reaches the unknown-window rule.
 it.runIf(LOCAL_MOUNTS)("MT9 a window call refused after the server's own window read writes no line", async () => {
   setEngine("ok");
   const bot = await createBot("Midturn rbind refused", { computer: "local" });
   try {
     const servers = await mountedTurn(bot, "midturn-mt9");
+    const marker = join(fixture.info.dataDir, "window-read");
+    rmSync(marker, { force: true });
     const answer = await hostRpc(servers, "tools/call", { name: "click", arguments: { pid: 4242, window_id: 7, x: 5, y: 5 } });
+    expect(readFileSync(marker, "utf8")).toBe("listed");
     expect(await routeLineOf(bot), "MT9 a call refused after the window read wrote a line").toBeUndefined();
     expect({ refused: answer.body?.isError, text: JSON.stringify(answer.body).includes("could not be identified") }, "MT9 the call was refused by the rule").toEqual({ refused: true, text: true });
   } finally { await stopTurn(bot); }
@@ -232,12 +251,10 @@ it.runIf(LOCAL_MOUNTS)("MT1-AUTO a browser-mounted Auto turn's engine calls this
   const bot = await createBot("Midturn auto engine", { computer: null });
   expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { noLimits: true, acknowledgeNoLimits: true, acknowledgeLocalAuto: true })).status).toBe(200);
   expect((await api("PATCH", `/api/bots/${bot.id}`, { hostComputerConsent: "allowed" })).status).toBe(200);
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_permission_tool__ midturn-auto" })).status).toBe(202);
   const said = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages as any[]).map((m) => String(m.text ?? "")).join("\n");
   try {
-    await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000, message: "setup: the turn started" }).toContain("midturn-auto");
-    const servers = dump()?.mcpConfig?.mcpServers ?? {};
+    const servers = await turnMounts("midturn-auto");
     expect({ computer: servers.computer !== undefined, browser: servers.browser !== undefined }, "setup: Auto mounted this computer and the browser").toEqual({ computer: true, browser: true });
     await expect.poll(async () => (await said()).match(/permission: [a-z ]+/)?.[0], { timeout: 20_000, message: "setup: the engine's computer call ran" }).toBe("permission: allowed");
     expect(await routeLineOf(bot), "MT1-AUTO no mid-turn screen line").toBeUndefined();
@@ -266,10 +283,8 @@ const listLog = () => join(fixture.info.dataDir, "mcp-list.log");
 const computerListed = () => { try { return readFileSync(listLog(), "utf8").split("\n").filter((line) => line.includes('"name":"computer"')).length; } catch { return 0; } };
 /** Start a turn whose engine asks about one computer call and runs it through its proxy; return the servers it was handed. */
 const engineTurn = async (bot: any, label: string) => {
-  rmSync(fixture.fixtureDumpPath, { force: true });
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `__fixture_permission_tool__ ${label}` })).status).toBe(202);
-  await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000, message: "setup: the turn started" }).toContain(label);
-  return dump()?.mcpConfig?.mcpServers ?? {};
+  return turnMounts(label);
 };
 const engineVerdict = async (bot: any) => {
   await expect.poll(async () => (await said(bot)).match(/permission: [a-z ]+/)?.[0], { timeout: 20_000, message: "setup: the engine's computer call ran" }).toBe("permission: allowed");

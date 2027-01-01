@@ -58,6 +58,15 @@ describe("phone-jobs proxy", () => {
     expect(unknown.result.tools.map((t: any) => t.name)).toEqual(["phone_calendar_read"]);
   });
 
+  it("refuses a calendar request without the required time range before contacting the phone", async () => {
+    const seen: any[] = [];
+    const base = await route(200, { ok: true, text: "events" }, seen);
+    const [reply] = await exchange(base, "phone_calendar_read", [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_calendar_read" } }]);
+    expect(seen).toHaveLength(0);
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.content[0].text).toMatch(/start/);
+  });
+
   it("forwards a listed call with the device token and returns the harness text", async () => {
     const seen: Array<{ auth: string | undefined; path: string | undefined; body: any }> = [];
     const base = await route(200, { ok: true, text: "{\"phone\":\"P\",\"result\":{}}" }, seen);
@@ -72,7 +81,7 @@ describe("phone-jobs proxy", () => {
     const base = await route(200, { ok: false, code: "refused", text: "That phone tool is not available in this conversation." }, seen);
     const [outside, refused] = await exchange(base, "phone_calendar_read", [
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_call_dial", arguments: { number: "5551234" } } },
-      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "phone_calendar_read", arguments: {} } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "phone_calendar_read", arguments: { start: "2026-10-01T09:00:00Z", end: "2026-10-02T09:00:00Z" } } },
     ]);
     expect(outside.result.isError).toBe(true);
     expect(seen).toHaveLength(1);
@@ -82,7 +91,7 @@ describe("phone-jobs proxy", () => {
 
   it("answers a harness failure with a plain error and no detail", async () => {
     const base = await route(401, { error: "secret detail" });
-    const [call] = await exchange(base, "phone_calendar_read", [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_calendar_read", arguments: {} } }]);
+    const [call] = await exchange(base, "phone_calendar_read", [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "phone_calendar_read", arguments: { start: "2026-10-01T09:00:00Z", end: "2026-10-02T09:00:00Z" } } }]);
     expect(call.result.isError).toBe(true);
     expect(JSON.stringify(call)).not.toContain("secret detail");
   });
@@ -112,13 +121,20 @@ it("c11-cancel phoneJobs: a cancelled tools/list gets no answer and its chain le
   });
   let output = ""; child.stdout.on("data", (chunk) => { output += chunk; });
   const lines = () => output.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  // the request and its withdrawal arrive together, before the proxy has started on it
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } })}\n`);
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
-  for (let waited = 0; lines().length < 1 && waited < 10000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  child.stdin.end(); await new Promise((resolve) => child.once("close", resolve));
-  expect(lines().map((frame) => frame.id)).toEqual([2]);
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  // An engine can cancel and restart discovery in the same pipe write.
+  child.stdin.write([
+    { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    { jsonrpc: "2.0", id: 3, method: "ping" },
+  ].map(frame => JSON.stringify(frame)).join("\n") + "\n");
+  try {
+    await expect.poll(() => lines().some(frame => frame.id === 3), { timeout: 10_000 }).toBe(true);
+  } finally {
+    child.stdin.end();
+    await closed;
+  }
+  expect(lines().map((frame) => frame.id)).toEqual([2, 3]);
   expect(readMcpCatalog(marker)).toMatchObject({ complete: true, tools: ["phone_calendar_read"] });
 });

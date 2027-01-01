@@ -38,7 +38,7 @@ export function CommandLine({ command, name }: { command: string; name: string }
 
 export type SignInReceipt = { resumed: boolean; notice?: string };
 
-export function EngineSignInButton({ instanceId, name, label, onSignedIn, command, className, onDone, quiet = false, secondary = false, bridge = currentLocalEngineLogin() }: {
+export function EngineSignInButton({ instanceId, name, label, onSignedIn, command, className, onOpen, onDone, quiet = false, secondary = false, bridge = currentLocalEngineLogin() }: {
   instanceId: string;
   label?: string;
   onSignedIn?: (signal: AbortSignal, freshLogin?: boolean, replyProof?: string) => Promise<SignInReceipt | undefined>;
@@ -48,6 +48,8 @@ export function EngineSignInButton({ instanceId, name, label, onSignedIn, comman
   /** The driver's command: shown only where Murage cannot start the sign-in itself. */
   command?: string;
   className?: string;
+  /** The dialog was opened. */
+  onOpen?(): void;
   /** The dialog closed, however it ended: the surface re-reads what it shows. */
   onDone?(): void;
   /** Drawn as the second action, where "Use Fuigo instead" is the main one (Fuigo front and center, 1.0.14). */
@@ -64,7 +66,7 @@ export function EngineSignInButton({ instanceId, name, label, onSignedIn, comman
   if (surface === "elsewhere" || !bridge) return <p role="status" className={`text-[12.5px] text-ink-secondary ${className ?? ""}`}>{t("engineSignIn.elsewhere")}</p>;
   return (
     <div className={className}>
-      <button type="button" data-engine-signin-button className={secondary || quiet ? secondaryButton : primary} onClick={() => setOpen(true)}><LogIn size={14} aria-hidden />{label ?? t("engineSignIn.button", { name })}</button>
+      <button type="button" data-engine-signin-button className={secondary || quiet ? secondaryButton : primary} onClick={() => { onOpen?.(); setOpen(true); }}><LogIn size={14} aria-hidden />{label ?? t("engineSignIn.button", { name })}</button>
       {open ? <LazyOverlay name="engine-sign-in-load" kind="dialog" covers="while-loading" onRetry={Dialog.retry} onDismiss={close}>{loadedLayer => (<EngineSignInDialog layerLifecycle={loadedLayer} autoStart command={command} onSignedIn={onSignedIn} bridge={bridge} instanceId={instanceId} name={name} onClose={loadedLayer.dismiss} />)}</LazyOverlay> : null}
     </div>
   );

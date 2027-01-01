@@ -29,21 +29,20 @@ workerData.port.on('message',({method,path,signal})=>{
  const done=new Int32Array(signal);Atomics.store(done,0,1);Atomics.notify(done,0);
 });`;
 // The regression's synchronous allocation happens off the test runner's thread.
-export async function boundedFacadeCheck(command:string):Promise<{rule:string|null;elapsed:number;error?:string}> {
+export async function boundedFacadeCheck(command:string):Promise<{rule:string|null;error?:string}> {
  const moduleUrl=new URL('../../wipe-breaker.ts',import.meta.url).href;
  const worker=new Worker(`const {parentPort,workerData}=require('node:worker_threads');
  import(workerData.moduleUrl).then(({wipeBreaker})=>{
- const start=performance.now();
  const hit=wipeBreaker(workerData.command,{...workerData.context,pathPort:{realpath:p=>p,isBlockDevice:()=>false},registry:{contains:()=>false},mountInventory:{contains:()=>false}});
- parentPort.postMessage({rule:hit?.rule??null,elapsed:performance.now()-start});
- }).catch(()=>parentPort.postMessage({rule:null,elapsed:Infinity,error:'fixture-import'}));`,withHideInherit({
+ parentPort.postMessage({rule:hit?.rule??null});
+ }).catch(()=>parentPort.postMessage({rule:null,error:'fixture-import'}));`,withHideInherit({
   eval:true,workerData:{moduleUrl,command,context:{...linuxContext(),pathPort:undefined,registry:undefined,mountInventory:undefined}},
   execArgv:['--experimental-strip-types'],resourceLimits:{maxOldGenerationSizeMb:96},
  }));
  try{return await new Promise(resolve=>{
-  const timer=setTimeout(()=>resolve({rule:null,elapsed:Infinity,error:'deadline'}),2000);
+  const timer=setTimeout(()=>resolve({rule:null,error:'deadline'}),2000);
   worker.once('message',result=>{clearTimeout(timer);resolve(result);});
-  worker.once('error',()=>{clearTimeout(timer);resolve({rule:null,elapsed:Infinity,error:'worker-memory-or-runtime'});});
+  worker.once('error',()=>{clearTimeout(timer);resolve({rule:null,error:'worker-memory-or-runtime'});});
  });}finally{await worker.terminate();}
 }
 export const nested=(command:string)=>'('.repeat(17)+command+')'.repeat(17);

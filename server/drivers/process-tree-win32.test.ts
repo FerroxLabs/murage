@@ -706,6 +706,36 @@ describe("S04 R2 process witness on mocked win32 (proven parent links only)", ()
     exec.nativeReads = [native(read(first)), native(read(second))];
     expect(await claudeS2ProcessWitness(CLI, ["memory"], report())).toBe(reuse);
   });
+
+  it.each([
+    { name: "same tick, increasing kernel order", reuse: true },
+    { name: "unknown job", reuse: false },
+    { name: "wrapper outside job", reuse: false },
+    { name: "shim outside job", reuse: false },
+    { name: "wrapper PID reused", reuse: false },
+    { name: "later wrapper", reuse: false },
+    { name: "parent changed", reuse: false },
+    { name: "missing sequence", reuse: false },
+  ])("contained shell: $name", async ({ name, reuse }) => {
+    const read = (first: boolean) => native([...base,
+      [WRAPPER, CLI, INIT, name === "later wrapper" ? SHIM_SEQ + 1 : SHIM_SEQ - (first && name === "wrapper PID reused" ? 2 : 1)],
+      [SHIM, first && name === "parent changed" ? 300 : WRAPPER, INIT, name === "missing sequence" ? null : SHIM_SEQ],
+    ]);
+    exec.nativeReads = [read(true), read(false)];
+    const members = name === "unknown job" ? null : name === "wrapper outside job" ? [SHIM] : name === "shim outside job" ? [WRAPPER] : [SHIM, WRAPPER];
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, () => members)).toBe(reuse);
+  });
+
+  it.each([
+    { name: "nothing else runs", rest: [], reuse: true },
+    { name: "another program runs", rest: [777], reuse: false },
+    { name: "the job cannot be read", rest: null, reuse: false },
+  ])("engine job at release: $name -> reuse $reuse", async ({ rest, reuse }) => {
+    exec.native = native([...base, [WRAPPER, CLI, INIT, SHIM_SEQ - 1], [SHIM, WRAPPER, INIT, SHIM_SEQ]]);
+    let explained: ReadonlySet<number> | undefined;
+    expect(await claudeS2ProcessWitness(CLI, ["memory"], report(), undefined, () => [SHIM, WRAPPER], async chains => { explained = chains; return rest; })).toBe(reuse);
+    expect(explained).toEqual(new Set([SHIM, WRAPPER]));
+  });
 });
 
 // D55 class, the listing's own parent rule (win-process-table.ts rowsFromNative, owner q1026-d55win): Windows keeps a dead

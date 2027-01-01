@@ -47,21 +47,23 @@ export class Harness {
   git(['init']);git(['add','README.md']);git(['-c','user.name=ci','-c','user.email=fixture@example.test','commit','-m','Synthetic clone source']);
   this.clone=join(this.home,'clone');git(['clone',seed,this.clone]);
   // Wrapper is the fake CLI. Do not chmod or edit the shared engine fixtures.
-  const wrapper=join(this.home,'claude');writeFileSync(wrapper,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/testing/fake-claude-cli.ts')}' "$@"\n`,{mode:0o755});
-  const acp=join(this.home,'acp');writeFileSync(acp,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/memory/field-replay/engine.mjs')}' "$@"\n`,{mode:0o755});
+  // Windows runs no shell script: there the engine's own fixture file is the program.
+  const win=process.platform==='win32';
+  const wrapper=win?join(root,'server/testing/fake-claude-cli.ts'):join(this.home,'claude');if(!win)writeFileSync(wrapper,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/testing/fake-claude-cli.ts')}' "$@"\n`,{mode:0o755});
+  const acp=win?join(root,'server/memory/field-replay/engine.mjs'):join(this.home,'acp');if(!win)writeFileSync(acp,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/memory/field-replay/engine.mjs')}' "$@"\n`,{mode:0o755});
   // The fake implements the subscription protocol, including an isolated
   // cached login. The real driver still checks its scoped login before spawn.
   // MAIN RULING INT-CONFLICT-DEFAULT: pin only this fixed disposable login write; learning and release gates remain unchanged.
   mkdirSync(join(this.home,'.grok'));writeFileSync(join(this.home,'.grok','auth.json'),JSON.stringify({fixture:true}));
-  mkdirSync(join(this.home,'tool-mailbox'));
+  mkdirSync(join(this.home,'tool-mailbox'));mkdirSync(join(this.home,'mounts'));
   const env={FIELD_REPLAY_MAILBOX:join(this.home,'tool-mailbox'),FAKE_CLAUDE_DUMP:join(this.home,'latest.json'),FAKE_CLAUDE_DUMP_EACH_TURN:'1',FAKE_CLAUDE_DUMP_HISTORY:this.dump,FAKE_CLAUDE_HOLD_MARKER:'FIELD_REPLAY_HOLD',FAKE_CLAUDE_HOLD_GATE:this.gate,FAKE_CLAUDE_REPLIES:JSON.stringify(['Synthetic done.'])};
-  writeFileSync(join(this.data,'config.json'),JSON.stringify({instances:{source:{driver:'claudeAgent',config:{cli:wrapper},environment:{...env,FAKE_CLAUDE_HOLD_GATE:join(this.home,'sourceRelease')}},clone:{driver:'claudeAgent',config:{cli:wrapper},environment:{...env,FAKE_CLAUDE_PERM_TOOL:'Bash',FAKE_CLAUDE_PERM_INPUT:JSON.stringify({command:`git clone '${seed}' '${this.clone}'`})}},field:{driver:'claudeAgent',config:{cli:wrapper},environment:env},web:{driver:'grokAgent',config:{cli:acp,fullAuto:false},environment:{FIELD_REPLAY_MAILBOX:join(this.home,'tool-mailbox'),FIELD_REPLAY_DUMP:this.dump,FIELD_REPLAY_GATE:this.gate}}}}));
+  writeFileSync(join(this.data,'config.json'),JSON.stringify({instances:{source:{driver:'claudeAgent',config:{cli:wrapper},environment:{...env,FAKE_CLAUDE_HOLD_GATE:join(this.home,'sourceRelease')}},clone:{driver:'claudeAgent',config:{cli:wrapper},environment:{...env,FAKE_CLAUDE_PERM_TOOL:'Bash',FAKE_CLAUDE_PERM_INPUT:JSON.stringify({command:`git clone '${seed}' '${this.clone}'`})}},field:{driver:'claudeAgent',config:{cli:wrapper},environment:env},web:{driver:'grokAgent',config:{cli:acp,fullAuto:false},environment:{FIELD_REPLAY_MAILBOX:join(this.home,'tool-mailbox'),FIELD_REPLAY_DUMP:this.dump,FIELD_REPLAY_GATE:this.gate,FIXTURE_MOUNTS_DIR:join(this.home,'mounts')}}}}));
   const port=await freePortBlock([0,1],19001,200);this.base=`http://127.0.0.1:${port}`;
   // This isolated server needs the same real native BG enforcement as its
   // parent fixture. Its explicit environment otherwise drops that build.
   const meter=ioMeterNativePath();
   // MAIN RULING INT-CONFLICT-DEFAULT cf750a3803 / 70cd2e7457: use the existing fixture observer; the native engine keeps its shim wire mount.
-  this.child=spawn(process.execPath,['--experimental-strip-types','--import',pathToFileURL(join(root,'server/testing/mount-evidence-preload.mjs')).href,'--import',pathToFileURL(join(root,'server/testing/fake-engine-unwrapped-preload.mjs')).href,join(root,'server/index.ts')],withHideInherit({cwd:root,env:{PATH:process.env.PATH,HOME:this.home,USERPROFILE:this.home,MURAGE_DATA_DIR:this.data,MURAGE_PORT:String(port),MURAGE_WEBHOOK_PORT:String(port+1),MURAGE_ALLOW_DEV_DESKTOP_SECRET:'1',NODE_ENV:'test',...(meter?{MURAGE_ENGINE_EXCLUSION_PATH:meter}:{}),...(process.env.FIELD_REPLAY_RESOURCES?{MURAGE_RESOURCES_PATH:process.env.FIELD_REPLAY_RESOURCES}:{})},stdio:['ignore','pipe','pipe']}));
+  this.child=spawn(process.execPath,['--experimental-strip-types','--import',pathToFileURL(join(root,'server/testing/mount-evidence-preload.mjs')).href,'--import',pathToFileURL(join(root,'server/testing/fake-engine-unwrapped-preload.mjs')).href,join(root,'server/index.ts')],withHideInherit({cwd:root,env:{PATH:process.env.PATH,HOME:this.home,USERPROFILE:this.home,MURAGE_DATA_DIR:this.data,FIXTURE_MOUNTS_DIR:join(this.home,'mounts'),MURAGE_PORT:String(port),MURAGE_WEBHOOK_PORT:String(port+1),MURAGE_ALLOW_DEV_DESKTOP_SECRET:'1',NODE_ENV:'test',...(meter?{MURAGE_ENGINE_EXCLUSION_PATH:meter}:{}),...(process.env.FIELD_REPLAY_RESOURCES?{MURAGE_RESOURCES_PATH:process.env.FIELD_REPLAY_RESOURCES}:{})},stdio:['ignore','pipe','pipe']}));
   const save=(chunk:Buffer)=>{this.log+=chunk.toString();appendFileSync(join(evidence,'server.log'),chunk);};
   this.child.stdout!.on('data',save);this.child.stderr!.on('data',save);
   await poll(async()=>{
@@ -79,7 +81,7 @@ export class Harness {
   const bootstrap=await this.bot('Clone registration','clone');
   const bootstrapCwd=join(this.home,'bootstrap');mkdirSync(bootstrapCwd);await this.cwd(bootstrap,bootstrapCwd);
   await this.call('POST',`/api/bots/${bootstrap.id}/messages`,{text:'__fixture_permission_tool__ Register the synthetic local clone.'});
-  await poll(()=>journal(join(this.data,'outside-state.jsonl')).some(r=>r.k==='reg'&&r.add.some((e:any)=>e.path===this.clone.toLowerCase()))?true:undefined,'server-observed clone registration');
+  await poll(()=>journal(join(this.data,'outside-state.jsonl')).some(r=>r.k==='reg'&&r.add.some((e:any)=>String(e.path).replaceAll('\\','/')===this.clone.replaceAll('\\','/').toLowerCase()))?true:undefined,'server-observed clone registration');
   await this.call('POST',`/api/bots/${bootstrap.id}/interrupt`,{threadId:bootstrap.threadId});
  }
  call=async(method:string,path:string,body?:unknown,owner=true):Promise<{status:number;body:any}>=>{
@@ -165,7 +167,7 @@ export class Harness {
   if(mount==='permission'){
    const argv=turn.dump.argv??[];const prompt=argv[argv.indexOf('--permission-prompt-tool')+1];const match=/^mcp__(.+?)__(.+)$/.exec(prompt??'');
    if(match){serverName=match[1];name=match[2];}
-  }else serverName=Object.entries(servers).find(([key,value]:[string,any])=>key===mount||key.includes(`murage-${mount}-`)||value.args?.some((a:string)=>a.endsWith(`/${mount}-proxy.ts`)))?.[0];
+  }else serverName=Object.entries(servers).find(([key,value]:[string,any])=>key===mount||key.includes(`murage-${mount}-`)||value.args?.some((a:string)=>a.split(/[\\/]/).at(-1)===`${mount}-proxy.ts`))?.[0];
   // Hydrated entries identify mounts for assertions. Invoke the engine's
   // actual wire shim so the admitted relay owns and releases the proxy.
   const entry=serverName?turn.dump.wireMcpConfig?.mcpServers?.[serverName]:undefined;

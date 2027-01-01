@@ -34,7 +34,9 @@ createInterface({input:process.stdin}).on('line',async line=>{
   // ACP mounts use the relay bootstrap directly; the fixture observer writes
   // their admitted mounts beside that socket instead of a credential file.
   let content={},fixtureMounts;try{if(cred)content=JSON.parse(readFileSync(cred,'utf8'));}catch{}
-  try{fixtureMounts=JSON.parse(readFileSync((cred??socket)+'.fixture-mounts.json','utf8'));}catch{}
+  // A Windows relay address is a pipe name: its evidence lies in the harness's own folder.
+  const beside=cred??(process.platform==='win32'&&socket?process.env.FIXTURE_MOUNTS_DIR+'/'+socket.split(/[\\/]/).at(-1):socket);
+  try{fixtureMounts=JSON.parse(readFileSync(beside+'.fixture-mounts.json','utf8'));}catch{}
   appendFileSync(process.env.FIELD_REPLAY_DUMP,JSON.stringify({pid:process.pid,prompt:m.params.prompt,mcpConfig:{mcpServers},fixtureMounts,credFile:{path:cred,content},cwd:process.cwd()})+'\n');
   const update=u=>out({method:'session/update',params:{sessionId,update:u,_meta:{backend:true,streamStartMs:Date.now()}}});
   update({sessionUpdate:'tool_call',toolCallId:'field-fetch',title:'web_fetch',kind:'fetch',status:'in_progress'});

@@ -49,6 +49,7 @@ describe.skipIf(process.platform === "win32")("VPS Cua MCP bridge", () => {
     const wireFile = join(bin, "wire.json"), argsFile = join(bin, "args.json");
     await writeFile(fakeDocker, `#!/usr/bin/env node
 const fs = require('node:fs');
+fs.writeFileSync(process.env.FIXTURE_ENV_FILE, JSON.stringify(Object.keys(process.env).filter(name => /^MURAGE_(CONTROL_TOKEN|CRED_FILE|CRED_SERVER|RELEASE_TOKEN)$/i.test(name))));
 fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   fs.writeFileSync(${JSON.stringify(wireFile)}, line + '\\n');
@@ -63,7 +64,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     // supervisor for the reviewed consuming transport, retaining the isolated child-id proof.
     const entry = fileURLToPath(new URL("./vps-container-mcp.ts", import.meta.url));
     const child = await spawnBoundProxy("vpsContainerMcp", process.execPath, [entry, "production-vps", vpsContainerName("bridge-test")],
-      { env: { ...process.env, MURAGE_EXTRA_PATH: bin, NODE_NO_WARNINGS: "1" } });
+      { env: { ...process.env, MURAGE_CONTROL_TOKEN: "fixture", MURAGE_CRED_FILE: "fixture", MURAGE_CRED_SERVER: "computer",
+        FIXTURE_ENV_FILE: join(bin, "names.json"), MURAGE_EXTRA_PATH: bin, NODE_NO_WARNINGS: "1" } });
     const exited = new Promise<{ code: number | null; signal: string | null }>(resolve =>
       child.once("exit", (code, signal) => resolve({ code, signal })));
     const result = await new Promise<string[]>((resolve, reject) => {
@@ -88,6 +90,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(exit).toEqual({ code: 1, signal: null });
     expect(boundProxyTerminal(child)).toMatchObject({ error: { code: -32099, data: { terminal: true, code: "MEMORY_CONTEXT_REVOKED" } } });
     const upstream = await readFile(wireFile, "utf8");
+    expect(JSON.parse(await readFile(join(bin, "names.json"), "utf8"))).toEqual([]);
     // C11 6.1 I1: the child sees a bridge id; every other byte remains the caller's.
     const wireId = JSON.parse(upstream).id;
     expect(wireId).toMatch(/^mb\.[0-9a-f]{12}\.1$/);

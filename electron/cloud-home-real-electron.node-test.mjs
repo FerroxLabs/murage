@@ -33,7 +33,7 @@ describe("E5/E6 Cloud window on real Electron", { skip }, () => {
   before(() => {
     work = mkdtempSync(path.join(os.tmpdir(), "cloud-real-electron-"));
     const electron = [binary, "--no-sandbox", path.join(here, "cloud-home-real-electron.harness.mjs"), work];
-    const argv = !process.env.DBUS_SESSION_BUS_ADDRESS && has("dbus-run-session") ? ["dbus-run-session", "--", ...electron] : electron;
+    const argv = has("dbus-run-session") ? ["dbus-run-session", "--", ...electron] : electron;
     const child = process.env.DISPLAY ? spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 240_000 })
       : spawnSync("xvfb-run", ["-a", ...argv], { encoding: "utf8", timeout: 240_000 });
     const line = String(child.stdout ?? "").split("\n").find((l) => l.startsWith("RESULT "));
@@ -45,6 +45,7 @@ describe("E5/E6 Cloud window on real Electron", { skip }, () => {
 
   // E5 display (ASTRA fcf336e0d0): the notification Electron shows reaches the desktop's notification server on the bus.
   it("a notification the Cloud page creates is displayed: it fires show and reaches the desktop notification server", () => {
+    assert.equal(run.notifySupported, true, "Electron requires a desktop notification presenter (libnotify on Linux)");
     assert.deepEqual({ server: run.notifyServer, page: run.showNotification, desktop: run.desktopOwned }, { server: "ready", page: "show", desktop: 1 });
   });
 

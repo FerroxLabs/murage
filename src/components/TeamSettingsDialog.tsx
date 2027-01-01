@@ -480,7 +480,7 @@ export function TeamSettingsDialog({ layerLifecycle,
           onClose={onClose}
           onOpenShared={(botId) => leaveSettingsPage(() => {
             dispatch({ type: "select", id: botId });
-            dispatch({ type: "toggleSettings", open: true, intent: { section: "teams" } });
+            dispatch({ type: "toggleSettings", open: true, botId, intent: { section: "teams" } });
             onClose();
           })}
         />

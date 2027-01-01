@@ -6,7 +6,7 @@
 // process death (testing/turn-index-child.ts). Full scans here are the test's own oracle. message-tables and message-db are namespace imports so that
 // on a base without the index T-SCALE-1 and T-PLAN-1 are red on what they measure, not on a missing import.
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, createWriteStream, mkdirSync } from "node:fs";
+import { copyFileSync, createWriteStream, mkdirSync, mkdtempSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -20,6 +20,7 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, setUpgradeReporterForTest } from "./database.ts";
 import { DEV_TURN_SPAN, downgradeTurnIndexTo117, removeDevTurnSpan } from "./installation-app-schema-downgrade.ts";
 import * as encryption from "./installation-backup-encryption.ts";
+import * as windowsTransport from "./installation-windows-backup-transport.ts";
 import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
@@ -51,14 +52,16 @@ function raw(): DatabaseSync {
   return db;
 }
 const message = (id: string, turnId: string | undefined, over: Partial<Message> = {}) => ({ id, at: 1, role: "bot", kind: "text", text: `line ${id}`, ...(turnId ? { turnId } : {}), ...over });
-function put(db: DatabaseSync, threadId: string, id: string, turnId: string | undefined, over: Partial<Message> = {}): void {
+// An older build's file does not have seq.
+const INSERT_MESSAGE = "INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)";
+function put(db: DatabaseSync, threadId: string, id: string, turnId: string | undefined, over: Partial<Message> = {}, insert = db.prepare(INSERT_MESSAGE)): void {
   const m = message(id, turnId, over);
-  // no seq column named: a file an older build wrote does not have it
-  db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)").run(threadId, id, m.at, m.role, m.kind, m.text ?? null, JSON.stringify(m));
+  insert.run(threadId, id, m.at, m.role, m.kind, m.text ?? null, JSON.stringify(m));
 }
 function history(db: DatabaseSync, threadId: string, rows: number, turnOf: (i: number) => string | undefined = i => `later-${i}`): void {
+  const insert = db.prepare(INSERT_MESSAGE);
   db.exec("BEGIN IMMEDIATE");
-  for (let i = 0; i < rows; i++) put(db, threadId, `h${++written}`, turnOf(i));
+  for (let i = 0; i < rows; i++) put(db, threadId, `h${++written}`, turnOf(i), undefined, insert);
   db.exec("COMMIT");
 }
 const ids = (rows: Array<{ id: string }>) => rows.map(row => row.id);
@@ -701,6 +704,16 @@ describe("backup and restore", () => {
   // text to the real restore as an archive file and is refused by the index's name.
   it("T-BACKUP-1 own backup (age passed through): the older expression backs up, the archive holds this build's index text, restore refuses the older text", { timeout: 180_000 }, async () => {
     const f = backupFixture();
+    const executable = "/nonexistent/age";
+    const proof = vi.spyOn(encryption, "resolveWindowsBackupRuntime").mockResolvedValue({ ageExecutable: executable, verifyHelper: async () => ({ executable }) });
+    const helper = vi.spyOn(windowsTransport, "runWindowsBackupTransport").mockImplementation(async request => {
+      const directory = mkdtempSync(join(request.parentDirectory, ".murage-backup-"));
+      const plaintext = request.operation === "decrypt" ? join(directory, "authenticated.zip") : undefined;
+      if (plaintext) copyFileSync(request.ciphertext!, plaintext);
+      const identity = { volumeSerial: "0", fileId: "0" };
+      const { value } = await request.validate({ directory, plaintext, signal: new AbortController().signal, sourceIdentity: identity, stageIdentity: identity, sourceBytes: 0 });
+      return { value, directory, plaintext } as never;
+    });
     const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
     const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
     const indexSql = (db: DatabaseSync) => (db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(INDEX) as { sql: string } | undefined)?.sql;
@@ -727,7 +740,7 @@ describe("backup and restore", () => {
       expect(restored.status).toBe("restored-review-required");
       const copy = new DatabaseSync(join(target, "messages.db"), { readOnly: true });
       try { expect(indexSql(copy)).toBe(ours); } finally { copy.close(); }
-    } finally { encrypt.mockRestore(); decrypt.mockRestore(); try { f.db.close(); } catch { /* closed above */ } removeTempDirSync(f.parent); }
+    } finally { proof.mockRestore(); helper.mockRestore(); encrypt.mockRestore(); decrypt.mockRestore(); try { f.db.close(); } catch { /* closed above */ } removeTempDirSync(f.parent); }
   });
 
   for (const withIndex of [true, false]) {

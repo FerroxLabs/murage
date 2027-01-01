@@ -213,7 +213,13 @@ it("the fixed window can be minimized without allowing close or adding a bridge"
 
 // Execute the desktop return and the next launch's routing with Electron at the edge.
 const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-const between = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)));
+const between = (from, to) => {
+  const start = main.indexOf(from);
+  expect(start, from).toBeGreaterThanOrEqual(0);
+  const end = main.indexOf(to, start + from.length);
+  expect(end, to).toBeGreaterThan(start);
+  return main.slice(start, end);
+};
 function launch(args, phase, duringInit, mode = "first") {
   const opened = [], events = [];
   const { promise: finished, resolve, reject } = Promise.withResolvers();
@@ -244,7 +250,7 @@ function launch(args, phase, duringInit, mode = "first") {
     start: () => vm.runInContext(between("const desktopStartup = app.whenReady()", "const upgrade=backupScheduleHost?.pendingUpgrade();") + "}); desktopStartup", scope),
     workspace() {
       Object.assign(scope, { win: new BrowserWindow({}), quiet: false, restored: {}, pendingRevealWindows: new Set(), noteVersionStarted() {} });
-      vm.runInContext(between("mainWindow = win;", 'win.on("close",event=>backgroundLifecycle'), scope);
+      vm.runInContext(between("mainWindow = win;", "win.deferSettingsClose ="), scope);
       expect(scope.mainWindow).toBe(scope.win);
       return scope.win;
     } };

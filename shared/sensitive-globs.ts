@@ -159,6 +159,7 @@ export function placedGlobs(text: string, cwd: string, platform: NodeJS.Platform
  * bytes each (`pending`), and the flags `unknown`, `capped` (an overflow
  * episode), `kShown` (that episode's one K card was shown) and `dotglob`. */
 export interface ShellCwdState { targets: Map<string, string>; unknown?: string; pending?: string[]; capped?: boolean; kShown?: boolean; dotglob?: boolean;
+  cwdMayHaveChanged?: boolean;
   /** On a P1 replacement only: its last cd was absolute (or `~/` with the handed HOME), so committing it installs an exact cwd (S-b). */
   install?: boolean }
 export const SHELL_MAX_PLACES = 32;
@@ -201,6 +202,7 @@ export function unionShellState(record: ShellCwdState, add: ShellCwdState): Shel
   for (const path of add.pending ?? []) admitShellPending(next, path, `shell folder ${path.slice(0, 256)} cannot be proven`);
   if (add.unknown) next.unknown ??= add.unknown;
   if (add.dotglob) next.dotglob = true;
+  if (add.cwdMayHaveChanged) next.cwdMayHaveChanged = true;
   return next;
 }
 /** A detached copy: no caller ever shares a record's live containers. */
@@ -212,6 +214,7 @@ export function copyShellCwdState(state: ShellCwdState): ShellCwdState {
     ...(state.capped ? { capped: true } : {}),
     ...(state.kShown ? { kShown: true } : {}),
     ...(state.dotglob ? { dotglob: true } : {}),
+    ...(state.cwdMayHaveChanged ? { cwdMayHaveChanged: true } : {}),
     ...(state.install ? { install: true } : {}),
   };
 }

@@ -1,9 +1,11 @@
+import { OWNER_STREAM, ownerReader } from "./installation-owner-files.ts";
+import { MAX_RESTORABLE_PATH_BYTES } from "../shared/backup-limits.ts";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, writeSync } from "./counted-fs.ts";
-import { closeSync, constants, createReadStream, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { closeSync, constants, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync, rmSync } from "node:fs";
+import { basename, dirname, join, sep, toNamespacedPath } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import * as yauzl from "yauzl";
@@ -14,6 +16,8 @@ import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { InstallationSnapshotError, mkdtempLongSync, withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { claimCopyScratch, sweepStaleCopyScratch } from "./settle-copy.ts";
 import { BACKUP_SKIP_REASONS, MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_BACKUP_MANIFEST_BYTES, MAX_LISTED_SKIPS } from "../shared/backup-limits.ts";
+import { isNoSpaceError } from "./disk-space.ts";
+import { createBackupWork, removeBackupWork } from "./backup-local-work.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { botNames } from "./backup-skipped-summary.ts";
 import { classifyDataDirEntry } from "./data-dir-inventory.ts";
@@ -40,6 +44,8 @@ const manifestSchema = z.object({
   copies: z.array(z.object({ path: archivedPath, from: archivedPath }).strict()).max(MAX_BACKUP_FILES).optional(),
   names: z.array(z.object({ path: archivedPath, name: z.string().min(1).max(1024).refine(value => value !== "." && value !== ".." && !/[\/\\\0]/.test(value)) }).strict()).max(MAX_BACKUP_FILES).optional(),
   skipped: z.array(z.object({ path: z.string().min(1).max(4096), reason: z.enum(BACKUP_SKIP_REASONS) }).strict()).max(MAX_LISTED_SKIPS).optional(),
+  packedFiles: z.number().int().positive().max(MAX_BACKUP_FILES).optional(),
+  ownerSkipped: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   skippedCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 }).strict();
 export type InstallationArchiveManifest = z.infer<typeof manifestSchema>;
@@ -49,8 +55,8 @@ export interface ArchiveLimits { maxBytes?: number; maxFiles?: number; signal?: 
   durable?: boolean;
   /** Write each entry out. A readback check only needs every entry's hash,
    * and writing a workspace of small files out again on a USB stick is slow
-   * and needs room there. */
-  extract?: boolean }
+   * and needs room there. "roster" writes only the list of bots, whose names a preview shows. */
+  extract?: boolean | "roster" }
 function fail(code: string, path?: string): never { throw new InstallationSnapshotError(code, path ? { path } : undefined); }
 
 export function portableArchivePath(path: string): boolean {
@@ -72,6 +78,8 @@ export function validateInstallationArchiveManifest(value: unknown, options: Arc
   const parsed = manifestSchema.safeParse(value);
   if (!parsed.success) fail("INVALID_ARCHIVE_MANIFEST");
   const manifest = parsed.data;
+  if (!!manifest.packedFiles !== manifest.files.some(file => file.path === OWNER_STREAM)) fail("INVALID_ARCHIVE_MANIFEST");
+  if (manifest.packedFiles && manifest.files.length - 1 + manifest.packedFiles + (manifest.links?.length ?? 0) + (manifest.copies?.length ?? 0) > limits(options).maxFiles) fail("ARCHIVE_LIMIT_EXCEEDED");
   validateArchiveFileList(manifest, options);
   return manifest;
 }
@@ -124,9 +132,9 @@ export function validateArchiveFileList(manifest: Pick<InstallationArchiveManife
   } else if (database) fail("INVALID_DATABASE_MANIFEST");
 }
 
-async function fileHash(path: string): Promise<string> {
+async function fileHash(path: string, progress?: (bytes: number) => void): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of createReadStream(path)) { hash.update(chunk); progress?.(chunk.length); }
   return hash.digest("hex");
 }
 
@@ -150,7 +158,7 @@ export async function inspectInstallationArchive(archive: string, outputParent: 
 }
 
 /** A distinct format supplies its own strict manifest parser, never a v1 bypass. */
-export async function inspectArchiveEntries<T extends Pick<InstallationArchiveManifest, "files">>(archive: string, outputParent: string, parseManifest: (value: unknown) => T, options: ArchiveLimits & { maxEntries?: number } = {}) {
+export async function inspectArchiveEntries<T extends Pick<InstallationArchiveManifest, "files">>(archive: string, outputParent: string, parseManifest: (value: unknown) => T, options: ArchiveLimits & { maxEntries?: number; recoveryOnly?: boolean; onRead?: (bytes: number) => void } = {}) {
   const budget = limits(options);
   const maxEntries = options.maxEntries ?? budget.maxFiles;
   if (options.signal?.aborted) fail("SNAPSHOT_CANCELLED");
@@ -166,6 +174,8 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
   const seen = new Set<string>();
   let expanded = 0;
   const extracted: string[] = [];
+  let recovery: InstallationArchiveManifest | undefined, fidelity = false;
+  const flush = () => { flushExtracted(directory, extracted); extracted.length = 0; };
   try {
     zip = await new Promise<yauzl.ZipFile>((resolve, reject) => yauzl.open(archive, { lazyEntries: true, autoClose: false, validateEntrySizes: true, strictFileNames: true }, (error, value) => error ? reject(error) : resolve(value!)));
     if (zip.entryCount > maxEntries + 1) fail("ARCHIVE_LIMIT_EXCEEDED");
@@ -198,10 +208,29 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
           const hash = createHash("sha256");
           const chunks: Buffer[] = [];
           let fd: number | undefined;
+          let packed: ReturnType<typeof ownerReader> | undefined;
           try {
-            const target = join(directory, ...name.split("/"));
+            // The fidelity list authenticates both trees. Only the recovery tree can become a candidate.
+            const path = options.recoveryOnly
+              ? (expected?.path.startsWith("recovery/") ? expected.path.slice("recovery/".length) : undefined)
+              : expected?.path;
+            const target = join(directory, "state", ...(path?.split("/") ?? []));
             // A crash before restore preparation finishes must not leave the old shell cache on disk.
-            if (expected && options.extract !== false && expected.path.split("/", 1)[0].toLowerCase() !== "env") {
+            if (recovery?.packedFiles && expected?.path === (fidelity ? "recovery/" + OWNER_STREAM : OWNER_STREAM)) {
+              const root = options.recoveryOnly || !fidelity ? join(directory,"state") : join(directory,"state","recovery");
+              const siblings = [...recovery.files, ...recovery.links ?? [], ...recovery.copies ?? []].map(entry => entry.path);
+              packed = ownerReader(directory, recovery.packedFiles, siblings, name =>
+                name.includes("/") && portableArchivePath(name) && Buffer.byteLength(name) <= MAX_RESTORABLE_PATH_BYTES &&
+                classifyDataDirEntry(name.split("/",1)[0])?.backup === "owner-folder", options.extract === false || options.extract === "roster" ? undefined : name => {
+                  const output = join(root, name);
+                  mkdirSync(dirname(output),{recursive:true, mode:0o700});
+                  if (options.durable !== false) {
+                    if (extracted.length >= 16384) flush();
+                    extracted.push(output);
+                  }
+                  return openSync(output, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW), 0o600);
+                });
+            } else if (path && options.extract !== false && (options.extract !== "roster" || recovery?.skippedCount && /^(?:recovery\/)?bots\.json$/.test(path)) && path.split("/", 1)[0].toLowerCase() !== "env") {
               mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
               fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW), 0o600);
             }
@@ -209,11 +238,13 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
               if (options.signal?.aborted) fail("SNAPSHOT_CANCELLED");
               const buffer = Buffer.from(chunk);
               bytes += buffer.length;
+              options.onRead?.(buffer.length);
               if (bytes > sizeLimit) fail("ARCHIVE_SIZE_MISMATCH");
               if (expected) {
                 expanded += buffer.length;
                 if (expanded > budget.maxBytes) fail("ARCHIVE_LIMIT_EXCEEDED");
                 hash.update(buffer);
+                packed?.consume(buffer);
                 // Disk writes are bounded to one decompressed stream chunk.
                 let offset = 0;
                 if (fd !== undefined) while (offset < buffer.length) offset += writeSync(fd, buffer, offset, buffer.length - offset);
@@ -221,16 +252,20 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
             }
             if (bytes !== entry.uncompressedSize) fail("ARCHIVE_SIZE_MISMATCH");
             if (expected) {
+              packed?.finish();
               if (hash.digest("hex") !== expected.sha256) fail("ARCHIVE_HASH_MISMATCH");
               if (fd !== undefined && options.durable !== false) { if (process.platform === "win32") fsyncSync(fd); else extracted.push(target); }
             } else {
               let value: unknown;
               try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { fail("INVALID_ARCHIVE_MANIFEST"); }
               manifest = parseManifest(value);
+              fidelity = "recovery" in manifest;
+              recovery = ("recovery" in manifest ? manifest.recovery : manifest) as InstallationArchiveManifest;
               declared = new Map(manifest.files.map(file => [`state/${file.path}`, file]));
               if (source.entryCount !== manifest.files.length + 1) fail("ARCHIVE_ENTRY_COUNT_MISMATCH");
             }
-          } finally { stream.destroy(); if (fd !== undefined) closeSync(fd); }
+          } finally { stream.destroy(); packed?.close(); if (fd !== undefined) closeSync(fd); }
+          if (!bytes) options.onRead?.(1);
           source.readEntry();
         })().catch(error => { source.close(); finish(error); });
       });
@@ -238,7 +273,7 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
     });
     if (!manifest || manifest.files.some(file => !seen.has(`state/${file.path}`.toLowerCase()))) fail("MISSING_ARCHIVE_ENTRY");
     flushExtracted(directory, extracted);
-    const sha256 = await fileHash(archive);
+    const sha256 = await fileHash(archive, options.onRead);
     const after = lstatSync(archive);
     if (after.ino !== before.ino || after.dev !== before.dev || after.size !== before.size || after.mtimeMs !== before.mtimeMs) fail("ARCHIVE_CHANGED");
     success = true;
@@ -256,39 +291,65 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
  * by a no-replace hard link. Stored entries avoid surprising compression-ratio
  * failures for repetitive logs; archive compression can be added separately. */
 export async function writeInstallationArchive(dataDir: string, destination: string, options: ArchiveLimits = {}) {
-  if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
+  if (process.platform === "win32" && (toNamespacedPath(destination).length >= 32767 || destination.split(/[\\/]/).some(part => part.length > 255))) fail("BACKUP_PATH_TOO_LONG");
   try { lstatSync(destination); fail("DESTINATION_EXISTS"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENAMETOOLONG") fail("BACKUP_PATH_TOO_LONG");
+    if (code !== "ENOENT") throw error;
+  }
+  if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
+  const parent = dataDirLeasePaths(dirname(destination)).canonicalDataDir;
   // Staged, archived and checked in one offline epoch: owner files are read
   // in place, so the installation must stay closed until the archive is done.
   return withOfflineInstallation(dataDir, async installation => {
     // 1.0.6: no .zip refusal for an unknown top-level name. Every backup, this plaintext .zip included,
     // leaves such a name out and lists it (data-dir-inventory.ts), so it can never carry a stray key file
     // out in the clear, and one leftover file never stops the whole .zip (backup-zip-classification).
-    const stage = await stageInstallationStateWhileOwned(installation, dirname(destination), options);
-    // Whose folders the left-out items were in, read from the staged roster.
-    const bots = stage.manifest.skippedCount ? botNames(join(stage.directory, "state", "bots.json")) : {};
-    try { return { ...await writeInstallationStageArchive(stage, destination, { ...options, beforePublish: stage.assertSourceUnchanged }), bots }; }
-    finally { rmSync(stage.directory, { recursive: true, force: true }); }
+    if (parent === installation.dataDir || parent.startsWith(installation.dataDir + sep)) fail("DESTINATION_INSIDE_INSTALLATION");
+    const capture = async (work: string) => {
+      sweepStaleCopyScratch(work);
+      const stage = await stageInstallationStateWhileOwned(installation, work, options);
+      const bots = stage.manifest.skippedCount ? botNames(join(stage.directory, "state", "bots.json")) : {};
+      return { ...await writeInstallationStageArchive(stage, join(parent, basename(destination)), { ...options, beforePublish: stage.assertSourceUnchanged }), bots };
+    };
+    const local = dirname(installation.dataDir);
+    try { return await capture(parent); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // SQLite can run out of path space before the filesystem does (up to 128 bytes of scratch names).
+      const cause = error instanceof InstallationSnapshotError ? error.cause as NodeJS.ErrnoException | undefined : undefined;
+      const long = code === "BACKUP_PATH_TOO_LONG" || code === "ENAMETOOLONG" || cause?.code === "ENAMETOOLONG" ||
+        code === "DATABASE_SNAPSHOT_FAILED" && Buffer.byteLength(parent) + 128 >= (process.platform === "win32" ? 260 : 512);
+      if (!long) {
+        if (code !== "BACKUP_DISK_FULL" && !isNoSpaceError(error)) throw error;
+        if (lstatSync(parent).dev === lstatSync(local).dev) throw error;
+      }
+    }
+    const work = process.platform === "win32" ? createBackupWork(installation.dataDir) : local;
+    try { return await capture(work); }
+    finally { if (process.platform === "win32") removeBackupWork(work); }
   });
 }
 
 /** Serialise an already-owned recovery stage; fidelity callers avoid recapture. */
 export async function writeInstallationStageArchive(stage: { directory: string; manifest: StateSnapshotManifest; openFile?: (stored: string) => Readable }, destination: string, options: ArchiveLimits & { beforePublish?: () => void } = {}) {
-  if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
-  const parent = dataDirLeasePaths(dirname(destination)).canonicalDataDir;
-  const target = join(parent, basename(destination));
-  try { lstatSync(target); fail("DESTINATION_EXISTS"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   let scratch: string | undefined;
   let writer: ZipWriter | undefined;
   let output: ReturnType<typeof createWriteStream> | undefined;
   let completed: Promise<void> | undefined;
   const inputs = new Set<Readable>();
   try {
+    if (!portableArchivePath(basename(destination))) fail("INVALID_DESTINATION");
+    const parent = dataDirLeasePaths(dirname(destination)).canonicalDataDir;
+    const target = join(parent, basename(destination));
+    try { lstatSync(target); fail("DESTINATION_EXISTS"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     // a killed earlier run can leave raw, unsettled copies in this parent (SMOOTH-FTS-MERGE R6 section 3, stale scratch)
     sweepStaleCopyScratch(parent);
-    scratch = mkdtempSync(join(parent, ".murage-archive-write-"));
+    // Publication needs the destination volume even when the owner chose another drive.
+    const local = lstatSync(stage.directory).dev === lstatSync(parent).dev;
+    scratch = mkdtempLongSync(join(local ? stage.directory : parent, ".murage-archive-write-"));
     claimCopyScratch(scratch);
     const manifest = validateInstallationArchiveManifest({ ...stage.manifest, format: "murage.installation", files: stage.manifest.files.map(file => ({ ...file, path: file.path.replaceAll("\\", "/").normalize("NFC") })) }, options);
     const file = join(scratch, "backup.zip");
@@ -330,6 +391,8 @@ export async function writeInstallationStageArchive(stage: { directory: string; 
     publishNoReplace(file, target);
     return { path: target, sha256: inspection.sha256, manifest };
   } catch (error) {
+    if (isNoSpaceError(error)) fail("BACKUP_DISK_FULL");
+    if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") fail("BACKUP_PATH_TOO_LONG");
     throw error instanceof InstallationSnapshotError ? error : new InstallationSnapshotError((error as NodeJS.ErrnoException).code === "EEXIST" ? "DESTINATION_EXISTS" : "ARCHIVE_WRITE_FAILED");
   } finally {
     for (const stream of inputs) stream.destroy();

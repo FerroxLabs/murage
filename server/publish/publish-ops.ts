@@ -23,6 +23,7 @@ import { PublishError } from "./errors.ts";
 import { createSite, deleteDeploy, deleteSite, deployZip, findSiteByAddress, getDeploy, getSite, isPublicHttpsUrl, liveCheck, siteIsGone, withNothingLeft } from "./netlify.ts";
 import { listSite, resolveSiteFolder } from "./site-files.ts";
 import { zipStore } from "./zip.ts";
+import { turnSources } from "../memory/lineage-write.ts";
 import { murageLine } from "../murage-line.ts";
 
 const ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -349,7 +350,8 @@ export class PublishOperations {
     const sender = row(began)?.senderSubject;
     let last = row(store.activeLeaf(threadId));
     while (last && last.senderSubject !== sender) last = row(last.parentId);
-    store.insertMessageAfter(threadId, last?.id ?? began, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }));
+    const source = turnSources(threadId, actor.turnId);
+    store.insertMessageAfter(threadId, last?.id ?? began, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }), undefined, source.parents, source.began);
   }
 
   /** The bot a connect card was raised for. */

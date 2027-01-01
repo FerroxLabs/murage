@@ -12,7 +12,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync
 import { StringDecoder } from "node:string_decoder";
 import { readBotPackageArchive } from "./bot-package-archive.ts";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openSse } from "./testing/sse.ts";
 import { connectorSystemPrompt, requiredAppsSystemPrompt } from "./composio.ts";
@@ -23,7 +23,7 @@ import { parseBotPackage } from "./bot-package.ts";
 // budget (server/memory/revoke-budget.ts) has its own tests; here it is lifted in the server child, as revoke-bounded.test.ts lifts
 // it in-process, so a turn is not held behind marker work the budget is pacing. Set before the harness module starts the child.
 vi.hoisted(() => { process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET = "1"; });
-import { BASE, DESKTOP_HEADERS, PAIRED_PHONE, SERVER_DIR, STATE_ONLY_SELECTION, indexDisplayApis, delayedJsonBody, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, DESKTOP_HEADERS, PAIRED_PHONE, SERVER_DIR, STATE_ONLY_SELECTION, indexDisplayApis, delayedJsonBody, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn, waitForFixtureEvidence, waitForFixturePrompt, waitForLineageSettled } from "./testing/index-harness.ts";
 const { api, desktopApi } = indexDisplayApis();
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -36,46 +36,34 @@ const dumpCursor = () => {
   }
 };
 
-const readBotDump = async (botId: string, cursor: number) => {
-  let dump: { systemPrompt?: string; mcpConfig?: { mcpServers?: Record<string, { env?: { MURAGE_BOT_ID?: string } }> } };
+const readBotDump = (botId: string, cursor: number, signal: AbortSignal) => {
   let offset = cursor;
   let pending = "";
-  let failure: unknown;
   const decoder = new StringDecoder("utf8");
   const chunk = Buffer.alloc(64 * 1024);
-  await expect.poll(() => {
+  return waitForFixtureEvidence(dirname(fakeClaudeDump), signal, () => {
+    let fd: number;
+    try { fd = openSync(fakeClaudeDump + ".jsonl", "r"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
     try {
-      let fd: number;
-      try { fd = openSync(fakeClaudeDump + ".jsonl", "r"); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
-      }
-      try {
-        for (let size; (size = readSync(fd, chunk, 0, chunk.length, offset)) > 0;) {
-          offset += size;
-          pending += decoder.write(chunk.subarray(0, size));
-          for (let end; (end = pending.indexOf("\n")) !== -1;) {
-            const line = pending.slice(0, end);
-            pending = pending.slice(end + 1);
-            dump = withTurnSecrets(JSON.parse(line));
-            const servers = dump.mcpConfig?.mcpServers;
-            const id = servers?.agents?.env?.MURAGE_BOT_ID ?? servers?.murage_connectors?.env?.MURAGE_BOT_ID;
-            if (id === botId) return id;
-          }
+      for (let size; (size = readSync(fd, chunk, 0, chunk.length, offset)) > 0;) {
+        offset += size;
+        pending += decoder.write(chunk.subarray(0, size));
+        for (let end; (end = pending.indexOf("\n")) !== -1;) {
+          const line = pending.slice(0, end);
+          pending = pending.slice(end + 1);
+          const dump = withTurnSecrets(JSON.parse(line)) as { systemPrompt?: string; mcpConfig?: { mcpServers?: Record<string, { env?: { MURAGE_BOT_ID?: string } }> } };
+          const servers = dump.mcpConfig?.mcpServers;
+          const id = servers?.agents?.env?.MURAGE_BOT_ID ?? servers?.murage_connectors?.env?.MURAGE_BOT_ID;
+          if (id === botId) return dump;
         }
-      } finally {
-        closeSync(fd);
       }
       return undefined;
-    } catch (error) {
-      // Exit the poll before rethrowing: expect.poll otherwise retries malformed complete lines and fs errors.
-      failure = error;
-      return botId;
-    }
-  }, { timeout: 5_000 }).toBe(botId);
-  if (failure) throw failure;
-  return dump!;
+    } finally { closeSync(fd); }
+  });
 };
 
 
@@ -1490,7 +1478,7 @@ describe("harness HTTP API", () => {
 
   // Independent threads (N7, 05cce991): a new task is admitted while a
   // sibling thread runs; the running thread and its transcript are untouched.
-  it("admits a new task after a delayed body while a sibling thread is running", async () => {
+  it("admits a new task after a delayed body while a sibling thread is running", async ({ signal }) => {
     const instance = (await api("GET", "/api/instances")).body.instances.find(
       (candidate: { instanceId: string }) => candidate.instanceId === "claude",
     );
@@ -1503,6 +1491,8 @@ describe("harness HTTP API", () => {
     const before = (await api("GET", "/api/bots")).body.bots.find(
       (candidate: { id: string }) => candidate.id === bot.id,
     );
+    const data = join(home, ".murage");
+    const delta = join(data, "bot-task-state", createHash("sha256").update(JSON.stringify([bot.id, before.threadId])).digest("hex") + ".json");
     const held = await delayedJsonBody("POST", `/api/bots/${bot.id}/tasks`, { title: "Delayed task" });
     try {
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "keep running" })).status).toBe(202);
@@ -1515,17 +1505,18 @@ describe("harness HTTP API", () => {
       // task created inside that window refuses the sibling turn at
       // acceptance and it settles. The task record's lastInstanceId is
       // written only after acceptance: wait for it before admitting the task.
-      // f0fcf15cfff: markTaskDispatched writes the task's bounded delta (bot-turn-state.ts writeTask), and bots.json takes it only at
-      // the next roster checkpoint, so the delta is read first.
-      await expect.poll(() => {
+      // The next roster checkpoint can move the task receipt from its delta into bots.json.
+      const accepted = await waitForFixtureEvidence(data, signal, () => {
         try {
-          const delta = join(home, ".murage", "bot-task-state", createHash("sha256").update(JSON.stringify([bot.id, before.threadId])).digest("hex") + ".json");
-          const fromDelta = existsSync(delta) ? (JSON.parse(readFileSync(delta, "utf8")) as { state?: { lastInstanceId?: string } }).state?.lastInstanceId : undefined;
-          if (fromDelta) return fromDelta;
-          const bots = JSON.parse(readFileSync(join(home, ".murage", "bots.json"), "utf8")) as Array<{ id: string; tasks?: Array<{ threadId: string; lastInstanceId?: string }> }>;
-          return bots.find((candidate) => candidate.id === bot.id)?.tasks?.find((task) => task.threadId === before.threadId)?.lastInstanceId;
-        } catch { return undefined; }
-      }, { timeout: 5_000 }).toBe("claude");
+          const receipt = (JSON.parse(readFileSync(delta, "utf8")) as { state?: { lastInstanceId?: string } }).state?.lastInstanceId;
+          if (receipt) return receipt;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const bots = JSON.parse(readFileSync(join(data, "bots.json"), "utf8")) as Array<{ id: string; tasks?: Array<{ threadId: string; lastInstanceId?: string }> }>;
+        return bots.find(candidate => candidate.id === bot.id)?.tasks?.find(task => task.threadId === before.threadId)?.lastInstanceId;
+      }, true);
+      expect(accepted).toBe("claude");
       const admitted = await held.finish();
       expect(admitted.status).toBe(201);
       expect(admitted.body.task).toMatchObject({ title: "Delayed task", busy: false });
@@ -2287,7 +2278,7 @@ describe("harness HTTP API", () => {
     expect(cleared.body.language).toBe("");
   });
 
-  it("keeps an active turn alive when the UI language changes", async () => {
+  it("keeps an active turn alive when the UI language changes", async ({ signal }) => {
     const bot = (await desktopApi("POST", "/api/bots", {
       modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       requireAvailableModel: true,
@@ -2295,7 +2286,7 @@ describe("harness HTTP API", () => {
     try {
       rmSync(fakeClaudeDump, { force: true });
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "stay active" })).status).toBe(202);
-      await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
+      await waitForFixturePrompt("stay active", signal);
 
       const saved = await desktopApi("PATCH", "/api/config", { language: "de" });
       expect(saved.status).toBe(200);
@@ -2345,7 +2336,7 @@ describe("harness HTTP API", () => {
     await desktopApi("PUT", "/api/config", { rooms: { turnTimeoutMinutes: 20 } });
   });
 
-  it("mounts the verification skill into a real turn when its trigger appears", async () => {
+  it("mounts the verification skill into a real turn when its trigger appears", async ({ signal }) => {
     const bot = (await desktopApi("POST", "/api/bots", {})).body.bot;
     const unrelated = (await desktopApi("POST", "/api/bots", {})).body.bot;
     try {
@@ -2366,12 +2357,17 @@ describe("harness HTTP API", () => {
       const cursor = dumpCursor();
       // Another bot's real launch must not stand in for the requested skill turn.
       const { dump: unrelatedDump } = await startInternalFixtureTurn(unrelated.id, undefined, "hold an unrelated fixture turn");
-      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, {
+      await waitForLineageSettled(bot.threadId);
+      const started = await desktopApi("POST", `/api/bots/${bot.id}/messages`, {
+        threadId: bot.threadId,
         text: "/create-verification-skill for my notes app",
-      })).status).toBe(202);
-      await readBotDump(bot.id, cursor);
+      });
+      expect(started.status).toBe(202);
+      expect(started.body.steered).not.toBe(true);
+      expect(started.body.queued).not.toBe(true);
+      await readBotDump(bot.id, cursor, signal);
       writeFileSync(fakeClaudeDump, JSON.stringify(unrelatedDump));
-      const seen = await readBotDump(bot.id, cursor);
+      const seen = await readBotDump(bot.id, cursor, signal);
       const system = seen.systemPrompt ?? "";
       // the skill's instructions ride the system prompt the agent receives
       expect(system).toContain('<murage-skill id="create-verification-skill"');
@@ -2472,7 +2468,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("refuses to delete a bot while it owns an active channel turn", async () => {
+  it("refuses to delete a bot while it owns an active channel turn", async ({ signal }) => {
     const bot = (await desktopApi("POST", "/api/bots", {
       modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       requireAvailableModel: true,
@@ -2485,7 +2481,7 @@ describe("harness HTTP API", () => {
     try {
       rmSync(fakeClaudeDump, { force: true });
       expect((await desktopApi("POST", `/api/groups/${room.id}/messages`, { text: "keep working" })).status).toBe(202);
-      await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
+      await waitForFixturePrompt("keep working", signal);
 
       const deletion = await desktopApi("DELETE", `/api/bots/${bot.id}`);
       expect(deletion.status).toBe(409);

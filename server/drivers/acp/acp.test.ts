@@ -32,6 +32,7 @@ import type { ProviderTurnRoute } from "../../provider-routing.ts";
 import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { recordAdmittedEvents as recordEvents, type EventRecorder } from "../../testing/admitted-events.ts";
 import { fixtureCredentialFingerprint } from "../../testing/fixture-dump.ts";
+import { fixtureFileReceipt } from "../../testing/fixture-file-receipt.ts";
 import { buildRemoteMount } from "../../custom-mcp-mounts.ts";
 import { acpErrorDiagnostic, acpFailedPromptLine, acpIsFluxRefusal, acpEngineErrorText, acpEngineExitStderrText, acpEngineStderrCapture, acpPromptIdleTimeoutMs, acpRpcErrorDetails, acpRpcErrorMessage, createAcpDriver, LOCATORS, skipSubscriptionAuthForLocalInject, splitAcpCacheReads, type AcpSupport } from "./core.ts";
 import { redactSecretsInText } from "../../redact.ts";
@@ -47,6 +48,7 @@ import { KimiAgentDriver, KIMI_LOGIN_NOTE, kimiSignedIn } from "./kimi.ts";
 import { DroidAgentDriver } from "./droid.ts";
 import { CursorAgentDriver } from "./cursor.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
+import { holdWindowsStop } from "../../testing/hold-windows-stop.ts";
 import { QUESTION_TIMEOUT_MS } from "../../../shared/questions.ts";
 import { resolveCall, type GrantCall } from "../../../shared/app-action-grant.ts";
 import { isMountRecord } from "../../../shared/mount-identity.ts";
@@ -168,7 +170,7 @@ describe("ACP decodeConfig", () => {
     });
     expect(instance.models).toEqual({
       default: "dynamic-model",
-      options: [{ id: "dynamic-model", label: "Dynamic model" }],
+      options: [{ id: "dynamic-model", label: "Dynamic model" }, { id: "fallback", label: "Fallback" }],
     });
     await instance.dispose();
   });
@@ -624,12 +626,17 @@ describe("ACP turns (fake CLI)", () => {
         await create(driver(), `gated-result:${kind}`);
         const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-unasked-${kind}-${dispose}`, text: "hi" });
         await until(() => polled(rpcFile, "session/prompt"));
+        const release = dispose ? holdWindowsStop() : undefined;
         const disposing = dispose ? instance.dispose().catch(() => undefined) : undefined;
-        writeFileSync(gate, "");
-        const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
-        writeFileSync(exit, "");
-        await disposing;
-        return { done, replied: JSON.stringify(recorder.events.filter((e) => "turnId" in e && e.turnId === turnId)).includes("late reply") };
+        try {
+          writeFileSync(gate, "");
+          const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+          return { done, replied: JSON.stringify(recorder.events.filter((e) => "turnId" in e && e.turnId === turnId)).includes("late reply") };
+        } finally {
+          release?.();
+          writeFileSync(exit, "");
+          await disposing;
+        }
       };
       it("an ordinary reply, no stop at all, is the completed turn", async () => {
         const { done, replied } = await ending("text", false);
@@ -3874,7 +3881,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 500, message: "credit balance is exhausted fake-secret-canary" } })).toBe("Internal error");
     expect(acpRpcErrorMessage({ data: { http_status: 402, message: "unknown provider response fake-secret-canary" } })).toBe("Your AI service said payment or account access is needed. Check billing and access with your AI service, then try again.");
     expect(acpRpcErrorMessage({ message: "Authentication required", data: { token: "fake-secret-canary" } })).toBe("Authentication required");
-    expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 402, message: "Your credit balance is exhausted. Top up at https://fluxrouter.ai/home/billing?token=fake-secret-canary" } })).toBe("Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Models & engines.");
+    expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 402, message: "Your credit balance is exhausted. Top up at https://fluxrouter.ai/home/billing?token=fake-secret-canary" } })).toBe("Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Settings.");
     expect(acpRpcErrorMessage({ message: "Internal error", data: { http_status: 402, message: "Your credit balance is exhausted. https://fluxrouter.ai.evil.invalid/" } })).not.toContain("Flux Router is out of credits");
   });
 
@@ -5800,7 +5807,12 @@ describe("C11 bounded tool-budget recovery", () => {
       }
       if (options.stopAt) {
         const handshake = join(root, "handshake-gate");
-        await expect.poll(() => existsSync(handshake + ".waiting"), { timeout: 10000 }).toBe(true);
+        await Promise.race([
+          fixtureFileReceipt(handshake + ".waiting"),
+          recorder.until(e => e.type === "turn.completed" && e.turnId === started.turnId).then(() => {
+            throw new Error(`Turn completed before the ${options.stopAt} receipt`);
+          }),
+        ]);
         const stopping = instance.adapter.interruptTurn(key, started.turnId);
         writeFileSync(handshake, "release"); await stopping;
       }

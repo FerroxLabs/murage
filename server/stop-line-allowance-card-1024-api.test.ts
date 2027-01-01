@@ -35,7 +35,8 @@ it.each([
 ] as const)('the owner’s chat words reach the card for %s', async (_name, mode) => {
   // repo folders (the fixture's data dir is not a stop-line place): the owner names docs/verification; the call deletes in it or in docs/mobile
   const place = resolve('docs/verification'), elsewhere = resolve('docs/mobile');
-  writeFileSync(join(root, 'command.json'), JSON.stringify({ command: `rm -f ${join(mode === 'named' ? place : elsewhere, 'q1024-note.txt')}` }));
+  const target = join(mode === 'named' ? place : elsewhere, 'q1024-note.txt').replaceAll('\\', '/');
+  writeFileSync(join(root, 'command.json'), JSON.stringify({ command: `rm -f '${target.replaceAll("'", "'\\''")}'` }));
   writeFileSync(join(root, 'allowance.json'), JSON.stringify({ kind: 'delete', place }));
   const model = (await api('GET', '/api/instances')).body.instances.find((row: any) => row.instanceId === 'verification').models.options[0].id;
   const bot = (await api('POST', '/api/bots', { name: `Chat allowance ${mode}`, modelSelection: { instanceId: 'verification', model } })).body.bot;

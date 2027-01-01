@@ -81,10 +81,10 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
     // the setting, in Bot settings, Permissions
     await openBotProfile(page, "Dax");
-    const dialog = page.getByRole("dialog", { name: "Bot settings: Dax", exact: true });
+    const dialog = page.getByRole("region", { name: "Dax's settings", exact: true });
     await expect(dialog).toBeVisible();
-    if (width < 640) await dialog.getByRole("combobox", { name: "Section", exact: true }).selectOption("permissions");
-    else await dialog.getByRole("button", { name: "Permissions", exact: true }).click();
+    if (width < 720) await dialog.getByRole("combobox", { name: "Section", exact: true }).selectOption("permissions");
+    else await dialog.getByRole("button", { name: "What Dax may do", exact: true }).click();
     const group = dialog.getByRole("radiogroup", { name: "Image approval" });
     const card = group.locator("..");
     await card.evaluate((el) => el.scrollIntoView({ block: "start" }));

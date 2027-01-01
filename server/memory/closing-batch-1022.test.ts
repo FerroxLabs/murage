@@ -113,16 +113,35 @@ const marks05 = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT (SELECT c
 /** CLOSING-1022 TURN-05B: turns arriving at random real times, from another thread on their own connection (a turn's write queues behind the
  * runner's write lock exactly as the server's does): every 4-20 ms for `ms` of real time, BEGIN IMMEDIATE (the write lock) then ROLLBACK
  * (nothing written, so the runner's own log measure is never refused); each arrival's wait for the lock, ms. */
-function turnArrivals(file: string, ms: number): Promise<{ waits: number[]; windows: Array<[number, number]> }> {
+function turnArrivals(file: string, ms: number, live: Int32Array): Promise<{ waits: number[]; windows: Array<[number, number]> }> {
   // windows: each arrival's wait for the lock on the epoch clock (performance.timeOrigin + now(), the same clock in every thread)
   const code = `const { parentPort, workerData } = require("node:worker_threads"); const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(workerData.file); db.exec("PRAGMA busy_timeout=5000");
-    const waits = [], windows = []; const end = performance.now() + workerData.ms;
-    while (performance.now() < end) { const gap = performance.now() + 4 + Math.random() * 16; while (performance.now() < gap) {}
-      const t = performance.now(); db.exec("BEGIN IMMEDIATE"); const t2 = performance.now(); waits.push(t2 - t);
-      windows.push([performance.timeOrigin + t, performance.timeOrigin + t2]); db.exec("ROLLBACK"); }
-    db.close(); parentPort.postMessage({ waits, windows });`;
-  return new Promise((resolve, reject) => { const w = new Worker(code, { eval: true, workerData: { file, ms } }); w.once("message", resolve); w.once("error", reject); });
+    const db = new DatabaseSync(workerData.file);
+    // SQLite's busy handler can sleep across several free locks on Windows. Probe continuously on this dedicated worker.
+    db.exec("PRAGMA busy_timeout=0");
+    const begin = db.prepare("BEGIN IMMEDIATE");
+    async function run() {
+      const waits = [], windows = [], end = performance.now() + workerData.ms;
+      while (performance.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 4 + Math.random() * 16));
+        Atomics.store(workerData.live, 0, 1);
+        try {
+          const t = performance.now();
+          for (;;) {
+            try { begin.run(); break; }
+            catch (error) { if ((error.errcode & 255) !== 5 || performance.now() - t >= 5000) throw error; }
+          }
+          const t2 = performance.now();
+          waits.push(t2 - t);
+          windows.push([performance.timeOrigin + t, performance.timeOrigin + t2]);
+          db.exec("ROLLBACK");
+        } finally { Atomics.store(workerData.live, 0, 0); }
+      }
+      db.close();
+      parentPort.postMessage({ waits, windows });
+    }
+    void run();`;
+  return new Promise((resolve, reject) => { const w = new Worker(code, { eval: true, workerData: { file, ms, live } }); w.once("message", resolve); w.once("error", reject); });
 }
 /** When each runner transaction on `db` took the write lock (BEGIN IMMEDIATE returned), on the same epoch clock as turnArrivals' windows. */
 function lockTakes(db: WritetimeFixture["db"]): number[] {
@@ -439,21 +458,21 @@ it("TURN-05B: turns arriving at random times during the idle 05b closing walk wa
   f = walkFixture05b();
   // the app's handle (database.ts:360): no checkpoint ever runs inside a runner COMMIT; the log is wal-maintenance's (not M06)
   f.db.exec("PRAGMA wal_autocheckpoint=0");
-  // the production admission and the production busy predicate (server/index.ts wakeMemoryRevocation at listen), real timers: real minutes
-  const workAdmission = createWorkAdmission({ restoreReview: () => false, flags: () => ({ autonomy: true, budgets: false }), threadRunning: () => false, speakingInRoom: () => false, directThreads: () => 0, maxThreads: 3, installCardCap: 4, rootCounters: () => ({ wakes: 0, workMs: 0 }), askWouldDeadlock: () => false, reachable: () => true, dependencyOpen: () => false, claimWriterRoot: () => () => {}, now: () => 1 });
+  // The writer is a separate thread here. Publish its admission before it asks SQLite for the lock.
+  const live = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   ledgerIdle(() => true);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const file = String(f.db.prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file);
   const shipped = OLD_IDLE.batch;
   const meter = commitMeter(f.db);
   runner.resetMemoryRevocationStats();
-  runner.wakeMemoryRevocation(() => f!.db, { busy: () => workAdmission.liveTurns({}).length > 0, sliceMs: SLICE05_MS });
+  runner.wakeMemoryRevocation(() => f!.db, { busy: () => Atomics.load(live, 0) === 1, sliceMs: SLICE05_MS });
   const ARRIVE_MS = Number(process.env.Q22CLO_ARRIVE_MS ?? "60000"); // q1026-revokestorm M06: long enough for the unpaced walk to END inside it (graded while it runs)
   const takes = lockTakes(f.db);
   // when the walk ended (its pending rows went), on the epoch clock of the arrival windows
   let endedAt = Number.POSITIVE_INFINITY;
   const watch = setInterval(() => { if (endedAt === Number.POSITIVE_INFINITY && !pendingStands(f!)) endedAt = performance.timeOrigin + performance.now(); }, 2);
-  const all = await turnArrivals(file, ARRIVE_MS).finally(() => clearInterval(watch));
+  const all = await turnArrivals(file, ARRIVE_MS, live).finally(() => clearInterval(watch));
   // q1026-revokestorm M06 (6) as amended by MAIN-RULING :20812: graded over the arrivals while the walk runs. The bar is what the owner waits:
   // no wait over ARRIVAL_BOUND_MS, and no arrival behind more than one runner transaction begun while it waited (mostBehind <= 1); share,
   // backToBack and the paired figure are logged only (the 5% share belonged to a runner that mostly slept)

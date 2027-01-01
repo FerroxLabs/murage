@@ -46,10 +46,15 @@ it.each(['ask', 'auto', 'full', 'unlimited'])('S3b BASE 292df98d spawn parity at
   await instance.adapter.sendTurn({ threadId: 'parity-' + level, cwd: fixtureBotFolder(), text: 'fixture',
    askLevel: level === 'ask' ? true : undefined, routeAsks: level === 'ask' || level === 'auto' ? true : undefined, stopLine: level === 'full' || level === 'unlimited' ? true : undefined, noLimits: level === 'unlimited' ? true : undefined });
   await recorder.until(e => e.type === 'turn.completed');
-  const { argv } = JSON.parse(readFileSync(dump, 'utf8'));
+  const { argv, env } = JSON.parse(readFileSync(dump, 'utf8'));
   const snapshot = normalizeStartup(argv, fixtureBotFolder());
+  const expected: string[] = [...startupBase.claudeFull[level]];
+  if (process.platform === 'win32') {
+   const tools = expected.indexOf('--disallowedTools') + 1;
+   expected[tools] += env.CLAUDE_CODE_SHELL_PREFIX ? ',PowerShell' : ',Bash';
+  }
   if (process.env.STARTUP_CAPTURE_DIR) writeFileSync(join(process.env.STARTUP_CAPTURE_DIR, `claude-${level}.json`), JSON.stringify(snapshot, null, 2));
-  else expect(snapshot).toEqual(startupBase.claudeFull[level]);
+  else expect(snapshot).toEqual(expected);
  } finally { recorder.stop(); await instance.dispose(); delete process.env.FAKE_CLAUDE_DUMP; await removeTempDir(scratch); }
 });
 

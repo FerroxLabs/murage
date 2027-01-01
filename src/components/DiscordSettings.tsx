@@ -2,6 +2,7 @@ import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { HowThisWorks, InAdvanced, SetInAdvancedButton, SetupArea } from "./SettingsPrimitives";
+import type { ChannelReading } from "./settings/pages/ChannelsPage";
 import type { SettingsMode } from "@/lib/settings-mode";
 import { copyTextOrThrow } from "@/lib/copy-text";
 import { CHANNEL_CLOUD_COPY, CloudCredentialSaveError, cloudCredentialCopy, credentialDestination, saveCloudCredentials } from "@/lib/channel-credentials";
@@ -64,6 +65,7 @@ export function discordHelp(code: string | null) {
 }
 
 const inputClass = "mt-1 min-h-11 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink focus-visible:ring-2 focus-visible:ring-accent-border disabled:opacity-50";
+const refreshFailed = "Status could not be refreshed. Check that Murage is running, then use Refresh status again.";
 const buttonClass = "min-h-11 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink hover:bg-control disabled:opacity-50";
 interface Pair { code: string; expiresAt: number }
 /** SIMPLE-COPY 1: the sentences Simple moves off the card, word for word (a to d). */
@@ -75,7 +77,7 @@ export function DiscordHowThisWorks({ cloud = false }: { cloud?: boolean } = {})
     <p>Create a code, then send it to your Discord app in a direct message from the owner above. Saving keys does not start pairing.</p>
   </>;
 }
-export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; arrivalAnchor?: string | null } = {}) {
+export function DiscordSettings({ mode, arrivalAnchor, onReading }: { mode?: SettingsMode; arrivalAnchor?: string | null; onReading?: (reading: ChannelReading) => void } = {}) {
   const [status, setStatus] = useState<DiscordStatus | null>(null);
   const [botToken, setBotToken] = useState("");
   const [identity, setIdentity] = useState({ applicationId: "", ownerUserId: "" });
@@ -111,11 +113,12 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
           copy: "The command could not be copied. Select the command below and copy it manually.",
           revoke: "Revocation could not complete. Refresh status and restore local data access before retrying Revoke.",
           resume: "Reconnect could not complete. Check your connection and Discord app access, then refresh status.",
-          refresh: "Status could not be refreshed. Check that Murage is running, then use Refresh status again.",
+          refresh: refreshFailed,
         };
         if (failure instanceof CloudCredentialSaveError) setSaveNote({ alert: failure.kind !== "cancelled", text: failure.message });
         else setError(errors[action] ?? errors.refresh);
-        if (action !== "refresh" && action !== "copy") try { await refresh(expected); } catch { setRefreshError(true); }
+        if (action === "refresh") setRefreshError(true);
+        else if (action !== "copy") try { await refresh(expected); } catch { setRefreshError(true); }
       }
     } finally { gate.current = false; if (mounted.current) setBusy(null); }
   };
@@ -142,6 +145,12 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   const secure = destination !== "none";
   const detailsSaved = Boolean(status?.applicationId && status.ownerUserId && !dirty.current);
   const expired = Boolean(pair && pair.expiresAt <= now);
+  const attention = Boolean(status && status.uncertain + status.rejected + status.needsReview > 0);
+  useEffect(() => {
+    if (refreshError) onReading?.({ connected: null, manage: Boolean(status?.configured), attention });
+    else if (status) onReading?.({ connected: status.state === "connected" && status.paired && status.enabled,
+      manage: status.configured, attention, detail: discordHealth(status, expired) });
+  }, [status, expired, refreshError, attention, onReading]);
   const canRetry = status?.state === "retry" || (status?.state === "blocked" && status.error === "retry-limit");
   const saveCredentials = () => run("credentials", async expected => {
     if (destination === "cloud") {
@@ -180,16 +189,21 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   const simple = mode === "simple";
   const midSetup = Boolean(status && (status.configured || status.botConfigured) && !(status.paired && status.enabled)) || Boolean(pair) || expired;
   const manageLabel = status && (status.configured || status.botConfigured) ? "Manage" : "Set up Discord";
+  const deliveryWarnings = <>
+    {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply delivery is uncertain. Check Discord before sending the message again.</p>}
+    {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply was rejected. Review app access and the task in Murage.</p>}
+    {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A saved task record needs review in Murage. The task will not be run again automatically.</p>}
+  </>;
   return <section aria-labelledby="discord-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
     <h3 id="discord-settings-name"className="text-[15px] font-semibold text-ink">Discord</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? "Message your Chief from a Discord direct message." : "Message your Chief from one approved Discord direct message. Keep Murage running to receive messages; messages missed while it is stopped may not be recovered. Long replies are previews with the full result in Murage. Approvals stay in Murage."}</p>
+    {!piped && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">Message your Chief from one approved Discord direct message. Keep Murage running to receive messages; messages missed while it is stopped may not be recovered. Long replies are previews with the full result in Murage. Approvals stay in Murage.</p>}
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{discordHealth(status, expired)}</p>
     <InAdvanced slot="discord-setup"><div className="rounded-xl bg-card p-4 text-[12px] text-ink-secondary">
       <h4 className="text-[13px] font-medium text-ink">Private Discord app setup</h4>
       <p>Use your own Discord application bot. Choose an installation you control and open a direct message with the bot. Murage reads only direct messages from the owner below; guild messages and Discord approval buttons are not supported.</p>
       <a data-setting-control="discord-app-setup-heading" className="mt-2 inline-flex min-h-11 items-center text-accent-text underline hover:text-ink" href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Open Discord app settings</a>
     </div></InAdvanced>
-    <SetupArea id="discord-setup-area" mode={mode ?? "advanced"} label={manageLabel} forceOpen={midSetup} controlAnchor="discord-settings-title" arrivalAnchor={arrivalAnchor}>
+    <SetupArea id="discord-setup-area" mode={onReading ? "advanced" : mode ?? "advanced"} label={manageLabel} forceOpen={midSetup} controlAnchor="discord-settings-title" arrivalAnchor={arrivalAnchor}>
     {simple && <div className="mt-3 flex flex-wrap items-center gap-x-2 text-[12px] text-ink-secondary"><span>Needs your own Discord app. Set it up in Advanced.</span><SetInAdvancedButton anchor="discord-app-setup-heading" /></div>}
     <h4 className="mt-4 text-[13px] font-medium text-ink">1. Save your app keys</h4>
     {!piped && <p className="mt-1 text-[12px] text-ink-secondary">{cloud ? CHANNEL_CLOUD_COPY.credentialStorage : "Stored encrypted on this computer. Saved keys are never shown here; leave a saved key blank to keep it."}</p>}
@@ -233,14 +247,12 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
     {expired && <p role="status" className="mt-3 text-[12px] text-warning">The code expired. Revoke the incomplete connection, then create a new pairing code.</p>}
     {!pair && status?.state === "pairing" && <p role="status" className="mt-3 text-[12px] text-ink-secondary">Use the code from the window that started pairing. If it is unavailable, revoke and create a new code here.</p>}
     {(status?.pending ?? 0) > 0 && <p role="status" className="mt-3 text-[12px] text-ink-secondary">Discord work is pending. Review the task in Murage.</p>}
-    {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply delivery is uncertain. Check Discord before sending the message again.</p>}
-    {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply was rejected. Review app access and the task in Murage.</p>}
-    {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A saved task record needs review in Murage. The task will not be run again automatically.</p>}
-    {((status?.uncertain ?? 0) + (status?.rejected ?? 0) + (status?.needsReview ?? 0)) > 0 && <button type="button" className={`${buttonClass} mt-2`} disabled={Boolean(busy) || status?.busy} onClick={() => void run("dismiss", async expected => {
+    {onReading ? <InAdvanced slot="discord-warnings">{deliveryWarnings}</InAdvanced> : deliveryWarnings}
+    {attention && <button type="button" data-channel-recovery className={`${buttonClass} mt-2`} disabled={Boolean(busy) || status?.busy} onClick={() => void run("dismiss", async expected => {
       await api("/api/discord/dismiss-failed", { method: "POST", body: "{}" }); await refresh(expected); setNotice("Warnings dismissed. Those replies will not be sent again.");
     })}>{busy === "dismiss" ? "Dismissing…" : "Dismiss these warnings"}</button>}
     {status?.error && <p role="alert" className="mt-3 text-[12px] text-warning">{discordHelp(status.error)}</p>}
-    {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">Status refresh failed. The last confirmed state is still shown. Check the connection, then use Refresh status.</p>}
+    {refreshError && error !== refreshFailed && <p role="alert" className="mt-2 text-[12px] text-warning">Status refresh failed. The last confirmed state is still shown. Check the connection, then use Refresh status.</p>}
     {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
     {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
     {piped && <HowThisWorks id="discord-how-this-works" mode={mode}><DiscordHowThisWorks cloud={cloud} /></HowThisWorks>}

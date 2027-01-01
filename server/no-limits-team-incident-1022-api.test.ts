@@ -30,7 +30,8 @@ const COMMANDS = [
 const WIPE = 'rm -rf ~';
 const INCIDENT_MARK = 'Incident report from Murage';
 
-let fixture: VerificationServer, headers: Record<string, string>, model: string, input: string;
+let fixture: VerificationServer, headers: Record<string, string>, model: string;
+let plan = 0;
 async function api(method: string, path: string, body?: unknown, auth: Record<string, string> = headers) {
   const response = await fetch(fixture.info.url + path, { method, headers: { ...auth, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json() as any };
@@ -45,15 +46,17 @@ beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     const fs=await import('node:fs'),path=await import('node:path'),{pathToFileURL}=await import('node:url');
     process.env.FAKE_CLAUDE_PERM_TOOL='Bash';
-    process.env.FAKE_CLAUDE_PERM_INPUT_FILE=path.join(process.env.MURAGE_DATA_DIR,'q22-input','command.json');
+    process.env.FAKE_CLAUDE_PERM_INPUT=JSON.stringify({command:'ls'});
     // The fake engine: a routine prompt carrying the fail mark ends in an API error (the run fails); the incident
-    // report Murage sends the Chief asks the permission prompt tool about the command in FAKE_CLAUDE_PERM_INPUT_FILE.
+    // report Murage sends the Chief asks the permission prompt tool about its own routine's commands, even if another routine starts.
     const originalCli=path.join(process.cwd(),'server/testing/fake-claude-cli.ts');
     const cli=path.join(process.env.MURAGE_DATA_DIR,'q22-incident-cli.ts');
     let source=fs.readFileSync(originalCli,'utf8');
     const ask='fixtureRequested(promptText(prompt), "__fixture_permission_tool__")', fail='mode === "api-error" || resumedError';
     if(!source.includes(ask)||!source.includes(fail))throw Error('fixture anchor moved');
-    source=source.replace(ask,'promptText(prompt).includes(${JSON.stringify(INCIDENT_MARK)})||'+ask);
+    const plans=JSON.stringify(path.join(process.env.MURAGE_DATA_DIR,'q22-input')+path.sep);
+    source=source.replace('if ('+ask, 'if (promptText(prompt).includes(${JSON.stringify(INCIDENT_MARK)})) {'
+      +'const id=promptText(prompt).match(/Q22 fixture ([0-9]+)/)?.[1];void playPermissionSteps('+plans+'+id+".json");return;} if ('+ask);
     source=source.replace(fail,fail+' || (promptText(prompt).includes("__fixture_q22_fail__") && !promptText(prompt).includes(${JSON.stringify(INCIDENT_MARK)}))');
     source=source.replace(/from "([.][^"\\n]+)"/g,(_match,specifier)=>'from '+JSON.stringify(new URL(specifier,pathToFileURL(originalCli)).href));
     fs.writeFileSync(cli,source);fs.chmodSync(cli,0o755);
@@ -66,7 +69,6 @@ beforeAll(async () => {
   await ok('POST', '/api/memory/action', { action: 'configure', mode: 'off' });
   model = (await ok('GET', '/api/instances')).instances.find((row: any) => row.instanceId === 'verification').models.options[0].id;
   mkdirSync(join(fixture.info.dataDir, 'q22-input'), { recursive: true });
-  input = join(fixture.info.dataDir, 'q22-input', 'command.json');
 }, 120000);
 afterAll(async () => { await fixture?.close(); });
 
@@ -83,41 +85,42 @@ async function team(name: string) {
   return { chief, worker: await makeBot(`${name} worker`, `${name} team`, false) };
 }
 const decisionsOf = async (botId: string): Promise<any[]> => (await ok('GET', '/api/decisions?limit=500')).decisions.filter((row: any) => row.botId === botId);
-/** One routine of the worker fails; Murage reports it to the Chief, whose incident turn asks about `command`.
- * Returns the decision row that question got (a card or an automatic approval). */
-async function incidentAsks(chiefId: string, workerId: string, command: string, n: number): Promise<{ decision: string; source: string; threadId: string }> {
-  writeFileSync(input, JSON.stringify({ command }));
+/** Each tool use still goes through the permission broker. The fake engine never executes it. */
+async function incidentAsks(chiefId: string, workerId: string, commands: string[]) {
+  const n = ++plan;
+  const messages = commands.map(command => [{ tool: 'Bash', input: { command }, ask: true }]);
+  writeFileSync(join(fixture.info.dataDir, 'q22-input', `${n}.json`), JSON.stringify({ messages }), { flag: 'wx' });
   const before = (await decisionsOf(chiefId)).length;
   const routine = (await ok('POST', '/api/routines', { botId: workerId, name: `Q22 fixture ${n}`, prompt: '__fixture_q22_fail__', runOn: 'ember', enabled: false,
     schedule: { type: 'interval', everyMinutes: 60, anchorAt: Date.now() + 3600000 } }, 201)).routine;
   await ok('POST', `/api/routines/${routine.id}/run`, {}, 201);
-  let row: any;
-  await expect.poll(async () => { row = (await decisionsOf(chiefId)).slice(before).find((r: any) => r.decision === 'card-shown' || r.decision === 'auto-approved'); return Boolean(row); },
-    { timeout: 30000, interval: 100 }).toBe(true);
-  // a card holds the Chief's turn; end it so the next incident is not queued behind it
-  if (row.decision === 'card-shown') await ok('POST', `/api/bots/${chiefId}/interrupt`, { threadId: row.threadId });
+  let rows: any[] = [];
+  await expect.poll(async () => {
+    rows = (await decisionsOf(chiefId)).slice(before).filter(r => r.decision === 'card-shown' || r.decision === 'auto-approved');
+    return rows.some(r => r.decision === 'card-shown') || rows.length >= commands.length;
+  }, { timeout: 30000, interval: 100 }).toBe(true);
+  const card = rows.find(r => r.decision === 'card-shown');
+  if (card) await ok('POST', `/api/bots/${chiefId}/interrupt`, { threadId: card.threadId });
   await expect.poll(async () => (await ok('GET', '/api/bots')).bots.find((bot: any) => bot.id === chiefId)?.busy === true, { timeout: 15000 }).toBe(false);
-  return { decision: row.decision, source: row.source, threadId: row.threadId };
+  return rows.map(row => `${row.decision}:${row.source}`);
 }
 
 it('the Chief\'s team-incident turn on No limits runs everyday commands without a card', async () => {
   const { chief, worker } = await team('Q22 calm');
   const asked: string[] = [];
-  for (const [n, command] of COMMANDS.entries()) {
-    const row = await incidentAsks(chief.id, worker.id, command, n);
-    asked.push(`${row.decision}:${row.source}`);
+  for (let i = 0; i < COMMANDS.length; i += 10) {
+    asked.push(...await incidentAsks(chief.id, worker.id, COMMANDS.slice(i, i + 10)));
   }
   expect(asked).toEqual(COMMANDS.map(() => 'auto-approved:no-limits'));
 }, 400000);
 
 it('a wipe on the same incident turn still asks', async () => {
   const { chief, worker } = await team('Q22 wipe');
-  expect((await incidentAsks(chief.id, worker.id, WIPE, 0)).decision).toBe('card-shown');
+  expect(await incidentAsks(chief.id, worker.id, [WIPE])).toEqual(['card-shown:always-ask']);
 }, 120000);
 
 it('a send no owner surface proved stays an Ask turn on the same No limits Chief', async () => {
   const { chief } = await team('Q22 unproven');
-  writeFileSync(input, JSON.stringify({ command: 'ls' }));
   const sent = await fetch(`${fixture.info.url}/api/bots/${chief.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ threadId: chief.threadId, text: `__fixture_permission_tool__ q22 unproven` }) });
   if (sent.status !== 202) throw new Error(`setup: unproven send answered ${sent.status}`);
@@ -128,10 +131,10 @@ it('a send no owner surface proved stays an Ask turn on the same No limits Chief
 }, 120000);
 
 it.each([
-  ['force push', 'git push --force origin main'],
-  ['remote branch deletion', 'git push origin :main'],
-  ['wipe after a push', `git push origin main; ${WIPE}`],
-])('a %s on the same incident turn still asks', async (name, command) => {
+  ['force push', 'git push --force origin main', 'no-grant'],
+  ['remote branch deletion', 'git push origin :main', 'no-grant'],
+  ['wipe after a push', `git push origin main; ${WIPE}`, 'always-ask'],
+])('a %s on the same incident turn still asks', async (name, command, source) => {
   const { chief, worker } = await team(`Q22 ${name}`);
-  expect((await incidentAsks(chief.id, worker.id, command, 0)).decision).toBe('card-shown');
+  expect(await incidentAsks(chief.id, worker.id, [command])).toEqual([`card-shown:${source}`]);
 }, 120000);

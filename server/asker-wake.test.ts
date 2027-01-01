@@ -21,6 +21,39 @@ const stillOwed = () => true;
 const owedOnly = (ids: string[]) => (r: { messageId?: string }) => Boolean(r.messageId && ids.includes(r.messageId));
 
 describe("asker wakes", () => {
+  it.each([false, true])("separates direct wakes by sender across restart (%s)", restart => {
+    const { saved, persist } = kept();
+    let wakes = new AskerWakes(persist);
+    for (const [task, senderSubject] of [["a", "owner"], ["b", ""], ["c", "owner"]] as const) {
+      wakes.register(task, { ...intent(), senderSubject });
+      wakes.deliver(task, reply);
+    }
+    if (restart) {
+      wakes = new AskerWakes();
+      wakes.restore("t1", saved.get("t1")!, new Set());
+    }
+    const first = wakes.claim("t1")!, second = wakes.claim("t1");
+    expect([first, second].map(wake => wake && [wake.results.map(r => r.taskId), askerWakeTurnOptions(wake.intent).senderSubject]))
+      .toEqual([[["a", "c"], "owner"], [["b"], ""]]);
+  });
+
+  it("refuses pending and answered asks with an unknown sender after restart, but keeps a recorded desktop ask", () => {
+    const { saved, persist } = kept();
+    const before = new AskerWakes(persist);
+    before.register("desktop", intent());
+    const snapshot = saved.get("t1")!;
+    snapshot.intents.push({ taskId: "legacy", intent: intent() });
+    for (const [taskId, senderSubject] of [["invalid", 7], ["long", "s".repeat(300)]] as const) {
+      snapshot.intents.push({ taskId, intent: { ...snapshot.intents[0].intent, senderSubject } as AskerWakeIntent });
+    }
+    snapshot.wakes.push({ id: "old", state: "owed", intent: intent(), results: [{ taskId: "answered", ...reply }], attempts: 0 });
+    const after = new AskerWakes();
+    after.restore("t1", snapshot, new Set());
+    for (const task of ["desktop", "legacy", "invalid", "long"]) after.deliver(task, reply);
+    expect(after.claim("t1")?.results.map(r => r.taskId)).toEqual(["desktop"]);
+    expect(after.claim("t1")).toBeUndefined();
+  });
+
   it("owes one wake per handed-over ask, once", () => {
     const wakes = new AskerWakes();
     wakes.register("task-1", intent());
@@ -161,7 +194,7 @@ describe("asker wakes", () => {
     expect(askerWakeTurnOptions(first.intent)).toEqual({ askerWake: true, askerWakeCeiling: "ask", coordination: { rootId: "r", path: ["lead"] } });
     expect(wakes.claim("t1")!.intent.askingMode).toBe("full");
     const restored = new AskerWakes();
-    restored.restore("t1", { intents: [{ taskId: "x", intent: { ...intent(), askingMode: "ask" } }, { taskId: "y", intent: { ...intent(), askingMode: "root" } }], wakes: [] } as never, new Set());
+    restored.restore("t1", { intents: [{ taskId: "x", intent: { ...intent(), senderRecorded: true, askingMode: "ask" } }, { taskId: "y", intent: { ...intent(), senderRecorded: true, askingMode: "root" } }], wakes: [] } as never, new Set());
     expect(restored.deliver("x", reply)).toBe(true);
     expect(restored.deliver("y", reply)).toBe(false);
     expect(restored.claim("t1")!.intent.askingMode).toBe("ask");
@@ -605,19 +638,20 @@ describe("asker wakes", () => {
   });
   it("restores nothing from a malformed record, and nothing that widens a wake", () => {
     const wakes = new AskerWakes();
-    wakes.restore("t1", { intents: [{ taskId: "x", intent: { ...intent(), routineAuthority: { permissionMode: "root", triggerSource: "manual" } } }] } as never, new Set());
-    wakes.restore("t1", { intents: [{ taskId: "y", intent: { ...intent(), threadId: "elsewhere" } }] } as never, new Set());
+    const recorded = { ...intent(), senderRecorded: true };
+    wakes.restore("t1", { intents: [{ taskId: "x", intent: { ...recorded, routineAuthority: { permissionMode: "root", triggerSource: "manual" } } }] } as never, new Set());
+    wakes.restore("t1", { intents: [{ taskId: "y", intent: { ...recorded, threadId: "elsewhere" } }] } as never, new Set());
     wakes.restore("t1", { intents: "nope" } as never, new Set());
     wakes.restore("t1", null as never, new Set());
-    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "running", intent: intent(), results: [{ taskId: "a", ...reply }], attempts: 0 }] } as never, new Set());
-    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: intent(), results: [], attempts: 0 }] } as never, new Set());
+    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "running", intent: recorded, results: [{ taskId: "a", ...reply }], attempts: 0 }] } as never, new Set());
+    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: recorded, results: [], attempts: 0 }] } as never, new Set());
     // a counter that does not read back exactly is not repaired into fresh attempts, and a reply list is not trimmed to fit
-    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: intent(), results: [{ taskId: "a", ...reply }], attempts: -1 }] } as never, new Set());
-    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: intent(), results: [{ taskId: "a", ...reply }], attempts: "0" }] } as never, new Set());
-    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: intent(), results: Array.from({ length: MAX_ASKER_RESULTS + 1 }, (_, i) => ({ taskId: `a${i}`, ...reply })), attempts: 0 }] } as never, new Set());
-    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: intent(), results: [{ taskId: "a", ...reply }, "junk"], attempts: 0 }] } as never, new Set());
+    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: recorded, results: [{ taskId: "a", ...reply }], attempts: -1 }] } as never, new Set());
+    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: recorded, results: [{ taskId: "a", ...reply }], attempts: "0" }] } as never, new Set());
+    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: recorded, results: Array.from({ length: MAX_ASKER_RESULTS + 1 }, (_, i) => ({ taskId: `a${i}`, ...reply })), attempts: 0 }] } as never, new Set());
+    wakes.restore("t1", { intents: [], wakes: [{ id: "w", state: "owed", intent: recorded, results: [{ taskId: "a", ...reply }, "junk"], attempts: 0 }] } as never, new Set());
     // the round-2 shape (owed results under one list) never shipped and restores as nothing
-    wakes.restore("t1", { intents: [], owed: { results: [{ taskId: "a", ...reply, intent: intent() }], attempts: 0 } } as never, new Set());
+    wakes.restore("t1", { intents: [], owed: { results: [{ taskId: "a", ...reply, intent: recorded }], attempts: 0 } } as never, new Set());
     expect(wakes.deliver("x", reply)).toBe(false);
     expect(wakes.deliver("y", reply)).toBe(false);
     expect(wakes.threads()).toEqual([]);

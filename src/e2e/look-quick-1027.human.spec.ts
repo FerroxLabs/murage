@@ -16,7 +16,7 @@ import tailwindcss from "./scoped-tailwind";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dismissFirstRunWelcome, openSidebar } from "./fixtures";
+import { openSidebar } from "./fixtures";
 import { accountMenuTrigger } from "./sidebar-nav";
 
 type Running = { info: { url: string; dataDir: string }; close(): Promise<void> };
@@ -128,14 +128,17 @@ test.describe("a first start", () => {
   for (const [size, width, height] of SIZES) test(`1 nothing lies over Skip and Continue (${size})`, async ({ page }) => {
     await staleUpdates(page);
     await start(page, app, width, height);
-    await dismissFirstRunWelcome(page);
-    const name = page.getByLabel("Your name");
+    const welcome = page.getByRole("dialog", { name: "Hi, I'm Ember. What should I call you?", exact: true });
+    const name = welcome.getByLabel("Your name");
     await expect(name).toBeVisible({ timeout: 40_000 });
     await name.fill("Alex");
     await page.waitForTimeout(1_000);
     await picture(page, "1-first-start", width);
     await expect(page.locator("[data-automatic-notice]"), "the Automatic notice waits").toHaveCount(0);
-    for (const label of ["Skip", "Continue"]) expect(await coveredBy(page, label), `${label} is free`).toEqual([]);
+    for (const label of ["Skip", "Continue"]) {
+      await expect(welcome.getByRole("button", { name: label, exact: true })).toBeEnabled();
+      expect(await coveredBy(page, label), `${label} is free`).toEqual([]);
+    }
   });
 });
 
@@ -264,9 +267,9 @@ test.describe("a workspace in use", () => {
       await page.addInitScript(() => { try { localStorage.setItem("murage.settings.mode", "advanced"); } catch { /* blocked */ } });
       await start(page, app, width, height);
       const settings = await openAppSettings(page);
-      if (width < 768) await settings.getByRole("combobox", { name: "Settings page", exact: true }).selectOption({ label: "Usage" });
-      else await settings.getByRole("button", { name: "Usage", exact: true }).click();
-      await expect(settings.getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
+      if (width < 768) await settings.getByRole("combobox", { name: "Settings page", exact: true }).selectOption({ label: "Usage and cost" });
+      else await settings.getByRole("button", { name: "Usage and cost", exact: true }).click();
+      await expect(settings.getByRole("heading", { name: "Usage and cost", exact: true, level: 1 })).toBeVisible();
       for (const name of [/^Read: 0 of /, /^Written: 0 of /, /^Read this month$/, /^Written this month$/]) {
         await expect(settings.getByRole("progressbar", { name })).toBeVisible({ timeout: 20_000 });
       }

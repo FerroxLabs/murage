@@ -1,0 +1,40 @@
+.settings-usage {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settings-usage-block { display: grid; gap: 10px; min-width: 0; }
+.settings-usage-block + .settings-usage-block { margin-block-start: 28px; }
+.settings-usage-block > h2 { margin-inline: 4px; }
+.settings-usage-block > .lk-notice { margin-block-end: 14px; }
+.settings-limit-card { padding: 0 16px; }
+.settings-limit-accounts > :not(.settings-limit-account) { padding-block: 10px; }
+.settings-limit-account {
+  display: grid;
+  grid-template-columns: minmax(0, 232px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 14px 0;
+  border-block-end: 1px solid var(--lk-line);
+}
+.settings-usage-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.settings-usage-tiles[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-payer-card { display: flex; flex-direction: column; gap: 6px; }
+.settings-payer-card > .lk-btn:last-child { align-self: flex-start; margin-block-start: auto; }
+.settings-usage-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 6px 24px; padding-inline: 4px; }
+.settings-usage-totals > div { display: flex; flex-direction: column-reverse; gap: 2px; min-width: 0; }
+.settings-usage-totals dt { color: var(--color-ink-secondary); font-size: 13px; }
+.settings-usage-totals dd, .settings-usage-figure { font: 650 22px/28px var(--font-sans); }
+.settings-usage .t-bar > span:first-child i:not([data-hollow]) { background: color-mix(in srgb, var(--color-ink) 24%, var(--color-card)); }
+.settings-usage .t-bar:last-child > span:first-child i:not([data-hollow]) { background: var(--color-ink-secondary); }
+.settings-usage #usage-heading > .bg-card,
+.settings-usage #usage-by-routine-heading > .bg-card,
+.settings-usage #usage-learning-heading > .bg-card {
+  border: 1px solid var(--lk-line);
+  border-radius: var(--lk-r-card);
+}
+
+@media (max-width: 900px) {
+  .settings-usage-tiles, .settings-usage-tiles[data-columns="2"], .settings-limit-account { grid-template-columns: minmax(0, 1fr); }
+}

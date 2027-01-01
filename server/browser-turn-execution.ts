@@ -89,6 +89,11 @@ export class BrowserTurnExecution {
     this.remove(owner.threadId);
     this.entries.set(owner.threadId, { owner, resources: [...resources], releasable: [...releasable], questions: new Set(), epoch: 0, calls: 0, suspended: false, parked: 0, snapshotRequired: false, changed: new Set() });
   }
+  /** A host tool now needs this screen independently of the browser. */
+  retainResource(owner: TurnOwner, resource: string): void {
+    const entry = this.entries.get(owner.threadId);
+    if (entry?.owner.generation === owner.generation) entry.releasable = entry.releasable.filter(key => key !== resource);
+  }
   forget(owner: TurnOwner): void { this.forgetThread(owner.threadId, owner.generation); }
   /** The turn's browser use is over (Stop, turn end, engine reload): nothing can call the browser for it again. A stopped run's
    * browser claims go back now, whenever the run itself is released; another run's stay until it is stopped, proven gone or
@@ -154,7 +159,7 @@ export class BrowserTurnExecution {
   /** Called just before this turn claims again: anyone else having held a handed-back resource since makes its page
    * references and approvals stale, so the step needs a fresh snapshot first. */
   private settleHandBack(entry: Execution): void {
-    if (entry.handedBack && entry.releasable.some(resource => this.runs.takenCount(resource) !== entry.handedBack!.get(resource))) entry.snapshotRequired = true;
+    if (entry.handedBack && [...entry.handedBack].some(([resource, count]) => this.runs.takenCount(resource) !== count)) entry.snapshotRequired = true;
   }
   private proven(owner: TurnOwner): boolean {
     try { return this.gone?.(owner) === true; } catch { return false; }
@@ -191,7 +196,9 @@ export class BrowserTurnExecution {
     }
     // Claim atomically without releasing unrelated computer/folder resources.
     // If busy, return a plain reason; a retry must revalidate this generation.
-    if (!this.runs.claim(owner, entry.resources)) throw new BrowserExecutionRefusal("browser_busy_sibling", "Another conversation is using this bot's browser. Try the browser snapshot again after it finishes; you can check the Browser panel.");
+    if (passive || method === "tools/list") {
+      if (!entry.resources.every(resource => this.runs.owns(owner, resource))) throw new BrowserExecutionRefusal("browser_snapshot_required", SNAPSHOT_FIRST);
+    } else if (!this.runs.claim(owner, entry.resources)) throw new BrowserExecutionRefusal("browser_busy_sibling", "Another conversation is using this bot's browser. Try the browser snapshot again after it finishes; you can check the Browser panel.");
     entry.suspended = false;
     entry.handedBack = undefined;
     let epoch = entry.epoch;

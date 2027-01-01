@@ -279,7 +279,7 @@ function UpdateCardBody({ s, popup = false, band = false, onDismiss }: { s: Upda
     later={<Button kind="quiet" disabled={pending !== null} onClick={onDismiss}>{t("updates.later")}</Button>} onClose={onDismiss} />;
   const title = updateTitle(s);
   const subtitle = s.action === "metered" ? t("updates.metered") : backupFailed ? t("updates.backupKept") :
-    installer ? t("updates.installerSteps", { version: installer.version }) : verificationRefused ? t("updates.verificationRefused") : deferred ? "This update is waiting for the pre-upgrade backup flow. Review Settings → Backups if it needs attention." : s.status === "available"
+    installer ? t("updates.installerSteps", { version: installer.version }) : verificationRefused ? t("updates.verificationRefused") : deferred ? "This update is waiting for the pre-upgrade backup flow. Review Settings → Backups and storage if it needs attention." : s.status === "available"
       ? "A newer version is ready to download."
       : s.status === "downloading"
         ? // no percent yet means the transfer hasn't reported in — don't imply 0

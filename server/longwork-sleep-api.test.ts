@@ -69,6 +69,7 @@ describe.skipIf(process.platform === "win32")("C3: an ACP permission card across
       }),
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 30_000;
     for (;;) {

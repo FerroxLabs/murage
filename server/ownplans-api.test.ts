@@ -131,6 +131,8 @@ async function boot(cloud: boolean, catalog: readonly string[], allowed: string[
   const memory = new DatabaseSync(join(home.info.dataDir, "messages.db"), { readOnly: true });
   try { expect(memory.prepare("SELECT mode FROM memory_meta WHERE id=1").get()).toEqual({ mode: "off" }); }
   finally { memory.close(); }
+  // Opening the picker refreshes the Cloud catalog. The background refresh has a staggered start.
+  if (cloud) expect((await api("GET", "/api/provider-connections")).status).toBe(200);
   await expect.poll(async () => {
     const response = await api("GET", "/api/provider-connections/legacy-flux/catalog");
     return { status: response.status, models: response.body.models?.map((row: { id: string }) => row.id).sort() };

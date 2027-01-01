@@ -89,7 +89,7 @@ it('GNL-A1 restricted No limits turns receive enabled owner MCP servers', async 
     expect((await desktopApi('PATCH','/api/mcp/servers/gnllink',{enabled:false})).status).toBe(200);
     const disabled=await rpc(token,{jsonrpc:'2.0',id:2,method:'tools/list'},'/api/internal/mcp-remote/gnllink');
     expect(disabled.status).toBe(404);
-    expect(disabled.body.error).toBe('gnllink is off. Press Turn on on its row in Settings → Connected apps → Your connected tools.');
+    expect(disabled.body.error).toBe('gnllink is off. Press Turn on on its row in Settings → MCP servers.');
   }
   finally { if (turn) await stopFixtureTurn(bot.id, turn); await desktopApi('DELETE', '/api/mcp/servers/gnlnotes'); await desktopApi('DELETE','/api/mcp/servers/gnllink'); }
 });

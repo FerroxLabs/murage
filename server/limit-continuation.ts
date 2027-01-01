@@ -18,7 +18,7 @@ import { PromptSM, isTerminal, REFUSAL_REASONS, type Decision, type Reason } fro
 import type { ModelSelection } from "./contracts.ts";
 import type { EngineBilling } from "./limit-backup.ts";
 import { billingLabel } from "./limit-backup.ts";
-import { channelReply, channelReplyTime } from "./channels/reply-text.ts";
+import { channelReply, channelReplyTime, ownerLocaleText } from "./channels/reply-text.ts";
 import { FLUX_REFUSAL_CODES, type FluxRefusalCode } from "./flux-refusal.ts";
 
 export interface LimitTurn {
@@ -28,6 +28,8 @@ export interface LimitTurn {
   engineName: string;
   driverKind: string;
   viaGateway: boolean;
+  signInRevision?: string;
+  limitAccount?: string;
   /** every send id the turn's words came under (a drained batch has several) */
   sendIds: string[];
   sourceMessageId: string;
@@ -57,6 +59,8 @@ export interface LimitTurn {
   text?: string;
   /** the engine's driver said with its error that it wrote no prompt of this turn */
   nothingSent?: boolean;
+  /** when this turn was admitted (epoch ms) */
+  startedAt?: number;
   /** no prompt of this turn went out, by the driver's word or the turn's own submission record, and Murage's own gates did not refuse it */
   unsent?: (driverSays: boolean) => boolean;
   /** the last runtime error the engine reported in this turn */
@@ -207,7 +211,7 @@ export function isGatewayEngine(turn: Pick<LimitTurn, "driverKind" | "viaGateway
  * `hourly` (429 hourly_burn_limit, Flux's hourly spend gate), `busy` (a 429 with no reset time). `null`: a limit or a payment card as before. */
 export type GatewayBusyReason = Exclude<Reason, "other"> | "repeated";
 export const GATEWAY_HOLD = /because other requests have temporarily reserved it|x-flux-hold-reason/i;
-export function gatewayBusy(turn: Pick<LimitTurn, "driverKind" | "viaGateway" | "errorText" | "gatewayCode" | "fluxDecision">, facts: { preset?: string; resetsAt: number | null }): GatewayBusyReason | null {
+export function gatewayBusy(turn: Pick<LimitTurn, "driverKind" | "viaGateway" | "errorText" | "gatewayCode" | "fluxDecision">, facts: { preset?: string; resetsAt: number | null; planPaused?: boolean }): GatewayBusyReason | null {
   if (!isGatewayEngine(turn, facts.preset)) return null;
   if (turn.fluxDecision && REFUSAL_REASONS.has(turn.fluxDecision.reason)) return turn.fluxDecision.reason as GatewayBusyReason;
   // The structured code first: Flux puts it in error.state, a header or a Python repr the engine's sanitiser drops.
@@ -223,7 +227,7 @@ export function gatewayBusy(turn: Pick<LimitTurn, "driverKind" | "viaGateway" | 
   // FLUX-BURN-COPY-1018: Flux's hourly spend gate (429 hourly_burn_limit). Never retried.
   if (/\bhourly_burn_limit\b/i.test(text)) return "hourly";
   if (GATEWAY_HOLD.test(text)) return "hold";
-  if (facts.resetsAt !== null) return null;
+  if (facts.resetsAt !== null || facts.planPaused) return null;
   return /\b402\b|payment|credits?\b|billing/i.test(text) ? null : "busy";
 }
 /** FLUX-BURN-COPY-1018: the one row a gateway refusal's card is put on: the turn's own error row. A person's message is
@@ -304,9 +308,11 @@ export function limitOfferCard(input: { requestId: string; engine: string; until
   const choices: LimitChoice[] = input.choices.map(choice => ({ label: limitChoiceLabel(choice.engine, choice.billing), selection: structuredClone(choice.selection), billing: choice.billing }));
   return {
     title: input.resetsAt === null ? `${input.engine} is at its limit.` : `${input.engine} is at its limit until ${aboutTime(input.until)}.`,
-    subtitle: choices.length
-      ? "Pick an engine to answer your message now, or wait for the limit to reset."
-      : "No other engine can answer right now. Your message is kept; send it again after the limit resets.",
+    subtitle: [
+      input.resetsAt === null ? ownerLocaleText("slik.limitUnknown") : "",
+      ownerLocaleText(choices.length ? "slik.limitPick" : "slik.limitNone"),
+      ownerLocaleText("slik.limitKept"), ownerLocaleText("slik.limitHeld"),
+    ].filter(Boolean).join(" "),
     options: [...choices.map(choice => choice.label), LIMIT_WAIT_OPTION],
     requestId: input.requestId,
     tool: LIMIT_CARD_TOOL,
@@ -318,7 +324,7 @@ export type LimitCardAnswer =
   | { kind: "wait" }
   | { kind: "engine"; choice: LimitChoice; nextTime: boolean; routines: boolean };
 
-/** Only an answer that names one of the card's engines switches; a decline, free text or a dismiss is Wait. */
+/** Only an answer that names one of the card's engines switches; the registered card handler checks for an exact Wait separately. */
 export function limitCardAnswer(offer: LimitOffer, behavior: string | undefined, message: unknown, flags: { nextTime?: unknown; routines?: unknown }): LimitCardAnswer {
   if (behavior !== "answer" || typeof message !== "string") return { kind: "wait" };
   const choice = offer.choices.find(item => item.label === message);

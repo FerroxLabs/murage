@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBackgroundLifecycle } from "./background-lifecycle.mjs";
+import { guardSettingsWindowClose } from "./window-chrome.mjs";
 
 const { updater, handlers, fixturePath, netFetch, ringFeedOptions } = vi.hoisted(() => ({
   netFetch: vi.fn(async () => new Response("")), ringFeedOptions: [],
@@ -184,6 +185,7 @@ it("the actual main createWindow and activate wiring retargets the process updat
       this.webContents = { send: vi.fn(), on: vi.fn(), once: vi.fn(), setWindowOpenHandler: vi.fn() };
       this.once = vi.fn((event, listener) => { if (event === "closed") this.onClosed = listener; });
       this.on = vi.fn();
+      this.prependListener = vi.fn();
       this.loadURL = vi.fn();
       this.destroyed = false;
       this.isDestroyed = () => this.destroyed;
@@ -212,6 +214,7 @@ it("the actual main createWindow and activate wiring retargets the process updat
     resolveWindowState: () => ({ bounds: {}, maximized: false }), readWindowState: () => null,
     readPersistedSkin: () => null, nativeTheme: { shouldUseDarkColors: true },
     APP_ICON: "fixture", skinChrome: () => ({ color: "#000000" }), windowChromeOptions: () => ({}),
+    guardSettingsWindowClose,
     process: { platform: "darwin", env: {} }, path, __dirname: "/unused-fixture",
     startBrowserSurface: vi.fn(), installWindowStatePersistence: vi.fn(), applyUnreadBadge: vi.fn(),
     createMacInstallerFallback:()=>({peekPendingOffer:()=>null}),returnAuthority:{generation:0,userQuitRequested:false},backupScheduleHost:null,

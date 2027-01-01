@@ -1,3 +1,4 @@
+import { creditAnswers } from "../testing/flux-credit-answers.ts";
 import { resetUnavailable } from "./voice-routes.ts";
 import { installFluxStartGate } from "../flux-start-gate.ts";
 // Flux transcription, driven against a stub rather than the live service —
@@ -228,6 +229,17 @@ describe("refusals decided locally", () => {
     });
     expect(seen).toHaveLength(0);
   });
+});
+
+it.each(creditAnswers)("Flux credit transcription $name", async ({ body, reason }) => {
+  refuse = { status: 402, body };
+  await expect(transcribe({ bytes: CLIP, filename: "clip.ogg" }, { env: env() })).rejects.toMatchObject({ reason: reason === "credit" ? "budget" : reason, retryable: false });
+  expect(seen).toHaveLength(1);
+  if (reason !== "credit") {
+    refuse = null;
+    await expect(transcribe({ bytes: CLIP, filename: "clip.ogg" }, { env: env() })).resolves.toHaveProperty("text", "ship it");
+    expect(seen).toHaveLength(2);
+  }
 });
 
 for (const body of [{ error: { code: "key_budget_reached" } }, { error: "key_budget_reached" }]) it(`transcription keeps budget distinct: ${JSON.stringify(body)}`, async () => {

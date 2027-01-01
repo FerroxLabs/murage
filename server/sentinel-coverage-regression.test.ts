@@ -46,11 +46,11 @@ it("H2 retained scheduler and attached fallback cannot qualify a partial writer 
 it("inventory independently enumerates nested scanner spawn and Linux autostart",async()=>{
  const {SENTINEL_LAUNCHERS}=await import("./io-sentinel-launchers.ts");
  const {sentinelLauncherAudit}=await import("./testing/sentinel-launcher-audit.ts");
- for(const route of ["autostart","scan-child","probe"]){
-  expect(SENTINEL_LAUNCHERS.some(row=>row.route===route)).toBe(true);
-  const result=sentinelLauncherAudit(SENTINEL_LAUNCHERS.filter(row=>row.route!==route));
-  expect(result.unmapped.length).toBeGreaterThan(0);
- }
+ const routes=new Set(["autostart","scan-child","probe"]);
+ const omitted=SENTINEL_LAUNCHERS.filter(row=>routes.has(row.route));
+ expect(new Set(omitted.map(row=>row.route))).toEqual(routes);
+ const result=sentinelLauncherAudit(SENTINEL_LAUNCHERS.filter(row=>!routes.has(row.route)));
+ expect(result.unmapped).toEqual(omitted.map(row=>row.site).sort());
 });
 it("H2 real scheduler readback restores the old task while attached fallback coverage remains UNKNOWN",()=>{
  expect(run(`

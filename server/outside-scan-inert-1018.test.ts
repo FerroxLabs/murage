@@ -208,7 +208,8 @@ describe("I18 an edit is held under its normalized and real spellings", () => {
     mkdirSync(join(root, "w")); mkdirSync(join(root, "other")); mkdirSync(join(root, "other", "sub"));
     symlinkSync(join(root, "other", "sub"), join(root, "w", "link"));
     edit(`${root}/w/link/../newtool`);
-    expect(later(join(root, "other", "newtool"))).toContain("interpreter");
+    // Windows takes `link/..` away before it follows the link, so there the file really is beside the link.
+    expect(later(join(root, process.platform === "win32" ? "w" : "other", "newtool"))).toContain("interpreter");
   });
   it("I18d a write under a missing parent, reached later through a symlinked ancestor, marks", () => {
     wire();
@@ -226,7 +227,7 @@ describe("I18 an edit is held under its normalized and real spellings", () => {
     mkdirSync(join(root, "real"));
     symlinkSync(join(root, "real"), join(root, "link"));
     const lex = (name: string) => `${root}/link/${"a/".repeat(30)}${name}`;
-    const real = (name: string) => `${root}/real/${"a/".repeat(30)}${name}`;
+    const real = (name: string) => join(root, "real", ..."a".repeat(30), name);
     return { lex, real };
   };
   it("I18e one call that repeats a path looks it up once, so the next path still gets its realpath", () => {

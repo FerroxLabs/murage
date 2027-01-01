@@ -64,12 +64,18 @@ function world() {
   return { skills, mcp, receipt, deps };
 }
 
+/** The reads this test started. A finished read gives its folders back on the helper's own thread, a moment after its answer; until then
+ * Windows refuses to rename them. `released` waits until the helper itself says every folder is closed. */
+const sessions: unknown[] = [];
+const released = () => expect.poll(() => sessions.every((session) => addon!.anchorEnd!(session) === true), { timeout: 5_000 }).toBe(true);
+
 /** The addon with a hook that runs immediately before and after each anchorOpen (CONTRACTS-B 1.3 tests). */
 function hooked(before?: (name: string) => void, after?: (name: string) => void) {
   const real = addon!;
   const opens: string[] = [];
   const anchor = {
     ...real,
+    anchorBegin: (...args: unknown[]) => { const session = real.anchorBegin!(...args); sessions.push(session); return session; },
     anchorOpen: (parent: unknown, name: string, want: string) => {
       opens.push(name);
       before?.(name);
@@ -87,6 +93,7 @@ function everything(...values: unknown[]): string { return JSON.stringify(values
 
 beforeEach(() => {
   resetClaudeCodeImportState();
+  sessions.length = 0;
   home = realpathSync(mkdtempSync(join(tmpdir(), "cci-win-home-")));
   outside = realpathSync(mkdtempSync(join(tmpdir(), "cci-win-out-")));
   writeFileSync(join(outside, "SKILL.md"), `---\nname: canary\ndescription: ${CANARY}\n---\n${CANARY}\n`);
@@ -215,7 +222,7 @@ describe.skipIf(!onWindows || (!haveHelper && !process.env.CI))("Windows anchore
     expect(lstatSync(`${skillsDir}2`).isDirectory()).toBe(true);
   });
 
-  it("8c: static junctions, links and hardlinks are refused; each ancestor case is its own request next to a clean one", () => {
+  it("8c: static junctions, links and hardlinks are refused; each ancestor case is its own request next to a clean one", async () => {
     skill("Beta", { "notes.md": "beta notes" });
     const clean = () => {
       const { deps } = world();
@@ -235,11 +242,13 @@ describe.skipIf(!onWindows || (!haveHelper && !process.env.CI))("Windows anchore
       expect(refused.status).toBe(422);
       expect(everything(refused)).not.toContain(CANARY);
     }
+    await released();
     rmdirSync(skillsDir);
     renameSync(join(home, ".claude", "skills-real"), skillsDir);
     clean();
     // ~/.claude itself a junction: the "reached through a link" copy
     const dotClaude = join(home, ".claude");
+    await released();
     renameSync(dotClaude, join(home, "claude-real"));
     symlinkSync(join(home, "claude-real"), dotClaude, "junction");
     {
@@ -249,6 +258,7 @@ describe.skipIf(!onWindows || (!haveHelper && !process.env.CI))("Windows anchore
       expect(linked.status).toBe(422);
       expect(linked.body).toEqual({ code: "source-linked", error: "Claude Code files are reached through a link, so Murage did not read them." });
     }
+    await released();
     rmdirSync(dotClaude);
     renameSync(join(home, "claude-real"), dotClaude);
     clean();

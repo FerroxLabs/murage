@@ -36,6 +36,8 @@ const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|^[^\S\n
 
 /** Each file's writable connections, their purpose, and their count when there is more than one. Guarded workers name each write set. */
 const WRITABLE_OPENERS: Record<string, { opens: string | string[]; sites?: number; worker?: WorkerOpener[] }> = {
+  "brief-tracker.ts": { opens: "morning-brief.db, the bot's own brief store" },
+  "installation-owner-files.ts": { opens: "scratch inventory.sqlite and paths.sqlite in the archive stage" },
   "backup-run-child.ts": { opens: "the scratch messages.db copied by VACUUM INTO: sanitizes the copy for the archive" },
   "boot-writer-wait.ts": { opens: "the live database before startup: tries BEGIN IMMEDIATE and rolls it back without writing rows" },
   "database.ts": { opens: "the main database: the one connection the wake triggers and the commit observer are installed on" },
@@ -72,7 +74,7 @@ const WRITABLE_OPENERS: Record<string, { opens: string | string[]; sites?: numbe
   "memory-reset-hidden-rules.ts": { opens: "messages.db: dry-run reads; reset writes only under the offline data directory lease" },
   // sites 1 -> 2 in the projpre rehearsal: train7 520b6ed957 carryRestoredMemoryDeletions writes the Forgets made in a restored copy into the
   // original folder at its Undo, before that folder becomes live again.
-  "memory/restore.ts": { opens: ["a restore candidate, not the live file", "the original folder at an Undo, before it becomes live again: the restored copy's Forget ledger rows"] },
+  "memory/restore.ts": { opens: ["the original held at separate restore to clear alarm consent", "a restore candidate, not the live file", "the original folder at an Undo, before it becomes live again: the restored copy's Forget ledger rows"] },
   // train7 a058a023cd (restore/Undo forget carry, lanes cl-memcorerestore1 / cl-port-memcorerestore1): both run offline before a restore or Undo
   // moves anything, on the folders being swapped, never on the running server's connection.
   "flux-forget-carry.ts": { opens: "the folder becoming live at a restore or Undo: carries its owed Flux forget rows (flux_mem_forget_msg)" },

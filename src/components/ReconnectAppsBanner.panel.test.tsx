@@ -201,3 +201,25 @@ it("the line is a band in the app's top stack, never a box fixed over the rail a
   const inbox = readFileSync("src/components/Inbox.tsx", "utf8");
   expect(inbox).toMatch(/<ReconnectAppsNeedsYou /);
 });
+
+it("a missed check keeps the apps already named and is not an answer; the next check, also one asked for, is", async () => {
+  const { useReconnectLine, RECONNECT_CHECK_EVENT } = module;
+  const seen: Array<{ apps: number; read: boolean | undefined }> = [];
+  function Probe() { const line = useReconnectLine(); seen.push({ apps: line.apps.length, read: line.read }); return null; }
+  const side = document.createElement("div"); document.body.append(side);
+  const root = createRoot(side);
+  await act(async () => root.render(createElement(Probe)));
+  await poll();
+  expect(seen.at(-1)).toEqual({ apps: 2, read: true });
+  mocks.api.mockImplementation(async () => { throw new Error("offline"); });
+  await poll();
+  expect(seen.at(-1)).toEqual({ apps: 2, read: false });
+  mocks.api.mockImplementation(async () => ({ notifications: [] }));
+  await poll();
+  expect(seen.at(-1)?.read).toBe(false);
+  mocks.api.mockImplementation(async () => answer);
+  await act(async () => { window.dispatchEvent(new Event(RECONNECT_CHECK_EVENT)); });
+  expect(seen.at(-1)).toEqual({ apps: 2, read: true });
+  await act(async () => root.unmount());
+  side.remove();
+});

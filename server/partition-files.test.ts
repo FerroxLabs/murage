@@ -4,7 +4,8 @@
 // The partition write gate's folder test on every platform's spelling. It was a
 // `base + "/"` prefix test, which no Windows path ever matched, so a Full access
 // bot's write into another team's folder was never refused there (CI 37733026826).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inside } from "./partition-files.ts";
@@ -129,9 +130,20 @@ it.each([
   { route: "native", target: "missing", shared: true, verdict: "decline", refusal: "Murage could not check this call" },
   { route: "legacy", target: "missing", shared: true, verdict: "denied", refusal: "Murage could not check this call" },
   { route: "legacy", target: "partial projection", shared: true, verdict: "denied", refusal: "Murage could not check this call" },
+  // The same edit in a deep folder passes the event bus's 1 MB mark too: it is still checked and still answered.
+  { route: "legacy", target: "partial projection, long paths", shared: true, verdict: "denied", refusal: "Murage could not check this call" },
 ])("H245 Codex No limits $route, $target, partitioned=$shared", async ({ route, target, shared, verdict, refusal }) => {
   const { launchVerificationServer } = await import("../scripts/control-murage.ts");
   const { raiseLevel } = await import("./testing/raise-level.ts");
+  // Windows cannot run a server that deep; its own longer paths already pass the mark in the row above.
+  const deep = target.endsWith("long paths") && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "partition-deep-")) : undefined;
+  const usualTmp = process.env.TMPDIR;
+  if (deep) mkdirSync(process.env.TMPDIR = join(deep, "d".repeat(100), "e".repeat(100)), { recursive: true });
+  const restoreTmp = () => {
+    if (!deep) return;
+    if (usualTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = usualTmp;
+    rmSync(deep, { recursive: true, force: true });
+  };
   // The fake app-server records the genuine permission reply and never writes the proposed edit.
   const fixture = await launchVerificationServer({}, undefined, { instrumentationSource: `
     import { join } from 'node:path';
@@ -156,7 +168,7 @@ it.each([
     } else {
       env.FAKE_CODEX_MODE = 'approval';
       // The raw and placed paths together exceed the projection's 10,000 keys.
-      const fileChanges = target === 'partial projection'
+      const fileChanges = target.startsWith('partial projection')
         ? { ...Object.fromEntries(Array.from({ length: 5000 }, (_, i) => ['note-' + i, 'add'])), [join(peer, 'note.txt')]: 'add' }
         : [{ path: file, kind: 'add' }];
       env.FAKE_CODEX_APPROVAL = JSON.stringify({ method: route === 'legacy' ? 'applyPatchApproval' : 'item/fileChange/requestApproval', params: {
@@ -167,7 +179,7 @@ it.each([
     const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
     cfg.instances.codexFixture = { driver: 'codex', displayName: 'Fixture Codex', config: { cli: join(process.cwd(), 'server/testing/fake-codex-app-server.ts'), fullAuto: true }, environment: env };
     writeFileSync(configPath, JSON.stringify(cfg));
-  ` });
+  ` }).catch(error => { restoreTmp(); throw error; });
   try {
     let headers: Record<string, string> = {};
     const api = async (method: string, path: string, body?: unknown) => {
@@ -212,5 +224,5 @@ it.each([
       native: verdict, refusal, cards: 0, registrations: [{ actor: "owner", level: "unlimited" }],
     });
     expect(readFileSync(join(fixture.info.dataDir, "workspaces", "fixture-peer", "note.txt"), "utf8")).toBe("fixture");
-  } finally { await fixture.close(); }
+  } finally { await fixture.close().finally(restoreTmp); }
 }, 90000);

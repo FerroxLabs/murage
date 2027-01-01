@@ -5,6 +5,12 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/index.ts::<module>::rename::0": { "kind": "not-live-db", "reason": "Recursive in-memory helper that renames task titles inside a kept SSE replay payload after a Forget; moves no file" },
   "server/index.ts::rename::rename::0": { "kind": "not-live-db", "reason": "Recursive in-memory helper that renames task titles inside a kept SSE replay payload after a Forget; moves no file" },
   "server/index.ts::rename::rename::1": { "kind": "not-live-db", "reason": "Recursive in-memory helper that renames task titles inside a kept SSE replay payload after a Forget; moves no file" },
+  "server/drivers/acp/fuigo-agent-id.ts::keepId::renameSync::0": {
+    "kind": "not-live-db", "reason": "Moves an agent_id file that holds no id aside inside its own Fuigo home before a new one is published; never a Murage database.",
+  },
+  "server/drivers/acp/fuigo-agent-id.ts::publish::publishNoReplace::0": {
+    "kind": "not-live-db", "reason": "Publishes the one-line agent_id file of a Fuigo home under its name when none is there; never a Murage database.",
+  },
   "server/folder-trust-seed.ts::fillForgottenTrustHome::copyFileSync::0": {
     "kind": "not-live-db", "reason": "Copies Fuigo configuration into an isolated launch home after Folder Trust is forgotten. The copy is never installed as a Murage database.",
   },
@@ -814,10 +820,6 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Publishes encrypted backup ciphertext outside the installation directory."
   },
-  "server/installation-encrypted-backup.ts::restoreEncryptedInstallationNew::renameSync::0": {
-    "kind": "not-live-db",
-    "reason": "Moves encrypted archive or intermediate recovery staging files before installation preparation."
-  },
   "server/installation-encrypted-backup.ts::writeEncryptedInstallationBackup::linkSync::0": {
     "kind": "not-live-db",
     "reason": "Moves encrypted archive or intermediate recovery staging files before installation preparation."
@@ -842,7 +844,10 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Materializes owner documents or moves quarantine and review-marker files in the prepared candidate."
   },
-  "server/installation-restore.ts::move::renameWithRetry::0": {
+  "server/index.ts::handleRequest::move::0": { "kind": "not-live-db", "reason": "Changes engine selection for a sign-in resend." },
+  "server/index.ts::handleRequest::move::1": { "kind": "not-live-db", "reason": "Changes engine selection without resending." },
+  "server/installation-restore.ts::moveRestoreDirectory::renameSync::0": { "kind": "generic" },
+  "server/installation-restore.ts::moveRestoreDirectory::renameWithRetry::0": {
     "kind": "generic"
   },
   "server/installation-restore.ts::publishJournal::linkSync::0": {
@@ -853,15 +858,15 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Retires a completed restore's receipt before the original it set aside is removed (MC63 notes round 2 task 4); installs no database."
   },
-  "server/installation-restore.ts::restoreInstallation::move::0": {
+  "server/installation-restore.ts::restoreInstallation::moveRestoreDirectory::0": {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
   },
-  "server/installation-restore.ts::restoreInstallation::move::1": {
+  "server/installation-restore.ts::restoreInstallation::moveRestoreDirectory::1": {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
   },
-  "server/installation-restore.ts::restoreInstallation::move::2": {
+  "server/installation-restore.ts::restoreInstallation::moveRestoreDirectory::2": {
     "kind": "installs-live-db",
     "drop": "server/restore-prep-core.ts::prepareRestoredDatabase",
     "test": "S5p"
@@ -870,16 +875,16 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
   },
-  "server/installation-restore.ts::rollbackInstallationRestore::move::0": {
+  "server/installation-restore.ts::rollbackInstallationRestore::moveRestoreDirectory::0": {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
   },
-  "server/installation-restore.ts::rollbackInstallationRestore::move::1": {
+  "server/installation-restore.ts::rollbackInstallationRestore::moveRestoreDirectory::1": {
     "kind": "installs-live-db",
     "drop": "server/installation-restore.ts::dropUndoNotice",
     "test": "P5a"
   },
-  "server/installation-restore.ts::rollbackInstallationRestore::move::2": {
+  "server/installation-restore.ts::rollbackInstallationRestore::moveRestoreDirectory::2": {
     "kind": "not-live-db",
     "reason": "Moves a transaction receipt or candidate aside; this call does not install the live database."
   },
@@ -1073,7 +1078,7 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Publishes a voice note audio file."
   },
-  "server/workspace-files.ts::writeWorkspaceMarkdown::renameSync::0": {
+  "server/workspace-files.ts::commitWorkspaceFile::renameSync::0": {
     "kind": "not-live-db",
     "reason": "Publishes or renames an owner workspace document."
   },
@@ -1167,8 +1172,8 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/wipe-guard/shim/tests/test_shim.py::test_22_compact_reader_boundaries::shutil.copyfile::0": {"kind": "not-live-db", "reason": "Copies a shim or fixture executable into a test temporary folder."},
   "server/workspace-files-add.ts::addWorkspaceFile::renameSync::0": {"kind": "not-live-db", "reason": "Names an empty private upload stage by file identity before writing."},
   "server/workspace-files-add.ts::addWorkspaceFile::publishNoReplace::0": {"kind": "not-live-db", "reason": "Uploads use a hard link or an exclusive move within the checked folder. Only other callers may reserve then rename."},
-  "server/workspace-files.ts::writeWorkspaceMarkdown::publishNoReplace::0": {"kind": "not-live-db", "reason": "Publishes a workspace Markdown document below the checked destination."},
-  "server/workspace-files.ts::writeWorkspaceMarkdown::renameWithRetry::0": {"kind": "not-live-db", "reason": "Publishes a workspace Markdown document below the checked destination."},
+  "server/workspace-files.ts::commitWorkspaceFile::publishNoReplace::0": {"kind": "not-live-db", "reason": "Publishes or restores a workspace document below the checked destination."},
+  "server/workspace-files.ts::commitWorkspaceFile::renameWithRetry::0": {"kind": "not-live-db", "reason": "Publishes or restores a workspace document below the checked destination."},
   "server/workspace.ts::saveNotebookFile::checkedRename::0": {"kind": "not-live-db", "reason": "Writes or replaces the bot's Notebook Markdown within the checked workspace."},
   "server/workspace.ts::saveNotebookFile::checkedRename::1": {"kind": "not-live-db", "reason": "Writes or replaces the bot's Notebook Markdown within the checked workspace."},
   "server/counted-fs-promises.ts::copyFile::installCopyMeter::0": { "kind": "not-live-db", "reason": "Installs the filesystem copy meter. No source or destination is opened by this call." },

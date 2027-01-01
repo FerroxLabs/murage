@@ -24,6 +24,7 @@ import { SETTINGS_CARDS, cardLabel, cardNameWords } from "./settings-card-regist
 import { SETTINGS_EXPLAINERS, SETTINGS_INDEX, type ExplainerIndexEntry, type SettingsIndexEntry } from "./settings-index";
 import { findStem, findTokens, queryTokens, withinOneEdit } from "./palette-rank";
 import { t } from "./i18n";
+import "./settings-copy";
 import { BOT_SETTINGS_SECTIONS, botSettingsSectionLabel, botSettingsSectionWords } from "@/components/bot-settings-sections";
 import {
   SETTINGS_SECTIONS,
@@ -55,7 +56,7 @@ export const SETTINGS_KEYWORDS = Object.fromEntries(SETTINGS_SECTIONS.map((entry
  *  aliases), in this language. */
 function groupWords(page: SettingsPage): string[] {
   const group = settingsPageGroup(page), names = new Set([settingsGroupLabel(group), t(`settings.menu.${group}` as LocaleKey)]);
-  return [...names, ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))];
+  return [...names, ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))].filter(Boolean);
 }
 
 /** True when `query` (already trimmed and lower-cased) finds this section. */
@@ -105,7 +106,7 @@ export const SETTINGS_SYNONYMS: readonly SynonymFamily[] = [
   { core: ["picture", "image", "photo", "draw"] }, { core: ["voice", "speech", "transcribe", "dictate"], also: ["talk"] },
   { core: ["dark", "light", "theme", "skin"] }, { core: ["cost", "spend", "usage", "billing"], also: ["tokens", "limit"] },
   { core: ["delete", "forget", "erase", "wipe"], also: ["remove"] }, { core: ["wifi", "tailscale", "remote access"] },
-  { core: ["mcp"], also: ["tools", "servers"] }, { core: ["ring", "phone call"], also: ["call"] },
+  { core: ["screen recording"], also: ["mac permissions"] }, { core: ["mcp"], also: ["tools", "servers"] }, { core: ["ring", "phone call"], also: ["call"] },
 ];
 
 /** An entry's own words (plus "advanced" under a fold), and apart from them the members of every family it joins. */
@@ -190,9 +191,12 @@ interface TokenFields {
   group: string[];
 }
 
-function tokenFields(fields: FindFields): TokenFields {
+function tokenFields(tokens: readonly string[], fields: FindFields): TokenFields {
+  // A phrase is an alternate label only for that query, so it cannot dilute unrelated label matches.
+  const nameWords = (fields.nameWords ?? []).map(findTokens).filter(words =>
+    words.length < 2 || (words.length === tokens.length && words.every((word, i) => wordMatch(tokens[i]!, word) !== -1)));
   return {
-    label: [...findTokens(fields.label), ...(fields.nameWords ?? []).flatMap(findTokens)],
+    label: [...findTokens(fields.label), ...nameWords.flat()],
     words: fields.words.flatMap(findTokens),
     synonyms: fields.synonyms.flatMap(findTokens),
     section: findTokens(fields.section),
@@ -328,7 +332,8 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
   const cloud = context.cloud ?? isCloudOrigin();
   const ranked: Array<{ hit: SettingsIndexHit; band: number; exact: number; coverage: number; at: number }> = [];
   let at = 0;
-  for (const entry of [...entries, ...explainers]) {
+  // A line that explains the word leads the cards that only share a synonym with it.
+  for (const entry of [...explainers, ...entries]) {
     if (entry.surface === "desktop" && context.desktop !== true) continue;
     if (scoped && entry.scope !== "bot") continue;
     const label = entry.label();
@@ -336,7 +341,7 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
     const { words, synonyms } = withSynonyms(entry.words, label, entry.advanced);
     if (entry.scope === "explainer") {
       const path = entry.path();
-      const score = findScore(tokens, tokenFields({ label, words, synonyms, section: path.join(" "), page: "", group: [] }));
+      const score = findScore(tokens, tokenFields(tokens, { label, words, synonyms, section: path.join(" "), page: "", group: [] }));
       if (score) {
         const hit: SettingsIndexHit = { entry, label, path: [...path, label], tier: score.tier };
         ranked.push({ hit, band: scopeBand(hit, context), exact: score.exact, coverage: score.coverage, at: at++ });
@@ -349,7 +354,7 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
       // The own transcription key renders only while an old key is in use (Sean 11-06), so search never offers it.
       if (entry.anchor === OWN_TRANSCRIPTION_KEY_ANCHOR) continue;
       const page = settingsPageLabel(entry.section);
-      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: page, page: "", group: [...groupWords(entry.section), ...gate] }));
+      const score = findScore(tokens, tokenFields(tokens, { label, nameWords: cardNameWords(entry.id), words, synonyms, section: page, page: "", group: [...groupWords(entry.section), ...gate] }));
       if (score) {
         const hit: SettingsIndexHit = { entry, label, path: [page, ...(entry.advanced ? [t("settings.l1.advancedPath")] : []), label], tier: score.tier };
         ranked.push({ hit, band: scopeBand(hit, context), exact: score.exact, coverage: score.coverage, at: at++ });
@@ -359,7 +364,7 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
     const section = sectionEntry(entry.section);
     for (const bot of bots) {
       // The bot's name is a page match only for a query that is nothing but a name (R1); a mixed query never scores it.
-      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: botSettingsSectionWords(section), page: scope.nameOnly ? bot.name : "", group: [BOTS_GROUP(), t("settings.group.bots"), ...gate] }));
+      const score = findScore(tokens, tokenFields(tokens, { label, nameWords: cardNameWords(entry.id), words, synonyms, section: botSettingsSectionWords(section), page: scope.nameOnly ? bot.name : "", group: [BOTS_GROUP(), t("settings.group.bots"), ...gate] }));
       if (!score) continue;
       const named = botSettingsSectionLabel(section, bot.name);
       const path = label === named ? [bot.name, label] : [bot.name, named, label];
@@ -391,7 +396,7 @@ export function searchSettingsCards(
   const ranked: Array<{ hit: SettingsSearchHit; score: FindScore; at: number }> = [];
   cardsForSurface(cards, desktop).filter((card) => !cloudCardBlocked(card, cloud)).forEach((card, at) => {
     const label = labelOf(card), page = pageLabelOf(card.section);
-    const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(card.id), words: card.words, synonyms: [], section: page, page: "", group: [] }));
+    const score = findScore(tokens, tokenFields(tokens, { label, nameWords: cardNameWords(card.id), words: card.words, synonyms: [], section: page, page: "", group: [] }));
     if (score) ranked.push({ hit: { card, label, page, advanced: card.advanced }, score, at });
   });
   return ranked

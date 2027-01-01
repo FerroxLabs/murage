@@ -36,6 +36,8 @@ export function normalizeSubtasks(value: unknown): Subtask[] | null {
       startedAt: row.startedAt,
       ...(typeof row.endedAt === "number" ? { endedAt: row.endedAt } : {}),
       toolCount: typeof row.toolCount === "number" && row.toolCount >= 0 ? row.toolCount : 0,
+      ...(typeof row.activity === "string" && row.activity ? { activity: row.activity } : {}),
+      ...(typeof row.result === "string" && row.result ? { result: row.result } : {}),
     });
   }
   return rows;

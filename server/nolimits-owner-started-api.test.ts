@@ -122,7 +122,8 @@ async function startServer() {
       env: { ...fixturePlatformEnv(),
         NODE_ENV: "test",
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-        HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: join(home, ".murage"),
+        MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
         MURAGE_TEST_SETUP_HOLD: join(home, "setup-hold"),
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -145,6 +146,7 @@ describe("NOLIMITS-MEANS-IT real starts", () => {
     queueGate=join(home,"queue-session-gate");
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
+    for (const dir of ["events", "native"]) mkdirSync(join(home, ".murage", dir), { mode: 0o700 });
     // FAKE_ACP_TOOL_KIND think: the fake's scripted tool row is a local one, so the owner's turn is a clean turn (an unknown
     // tool kind marks the turn and its session, M2 / M5b)
     const engine = (driver: string, command: string) => ({ driver, environment: { FAKE_ACP_MODE: "permission",FAKE_ACP_PERMISSION_SESSION:"1", FAKE_ACP_MCP_READY:"1",FAKE_ACP_MCP_READY_METHOD:driver === "grokAgent" ? "_x.ai/mcp_initialized" : "_fuigo/mcp_initialized", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: command, ...(driver === "customAcp" ? { FAKE_ACP_MODELS: "fake-model" } : {}) }, config: { cli: FAKE_CLI, fullAuto: false } });

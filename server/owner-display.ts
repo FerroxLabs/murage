@@ -13,7 +13,9 @@
 // On the late tip (fix/1020-redact-residual-fable) only two call sites use it: the error row the host writes
 // (index.ts runtime.error) and the read of a room the owner runs (ownerOnlyTranscript). The broad reply/tool
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
-import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactText } from "./redact.ts";
+import { LABEL_FLOOR, ownerValueShapeIn, redactCredentialShapesInText, redactSecretsInText, redactText } from "./redact.ts";
+import type { RuntimeEvent, Subtask } from "./contracts.ts";
+import type { GroupRecord } from "./store.ts";
 import { ENGINE_ERROR_KIND_PREFIX, engineErrorCategory, engineKindReason } from "../shared/provider-error.ts";
 import { MASKED_VALUE_BOUNDS, lightValue, mixedValue, normValue, skeletonValue, type MaskedClass, type MaskedValueView } from "./harness/masked-values.ts";
 
@@ -65,6 +67,26 @@ export function ownerDisplayFailedCheck(facts: OwnerDisplayFacts): keyof OwnerDi
 export function ownerOnlyRead(facts: OwnerDisplayFacts): boolean {
   if (ownerOnlyDisplay(facts)) return true;
   return facts.room === true && facts.ownerPrincipal === true && facts.notOwnerTurn === false && facts.pairedChannel === false;
+}
+
+export function ownerHelperRoom(group: GroupRecord, member: (id: string) => { partitionedAt?: number } | null | undefined): boolean {
+  return !group.dm && !group.channelProject && !group.dmAudience && !group.partitionedFor && group.memberIds.length > 0
+    && group.memberIds.every(id => { const bot = member(id); return bot != null && bot.partitionedAt === undefined; });
+}
+
+/** Use the collector's host identities and validated shape, with the original helper text. */
+export function ownerSubtaskRows(event: Extract<RuntimeEvent, { type: "turn.subtask" }>, rows: readonly Subtask[], scrub = (text: string) => text): Subtask[] {
+  const raw = event.subtasks ?? [event.subtask];
+  return rows.map((row, i) => {
+    const source = raw[i];
+    const text = (key: "ownerLabel" | "label" | "activity" | "result", max: number) => {
+      const value = source && Object.getOwnPropertyDescriptor(source, key)?.value;
+      return typeof value === "string" ? scrub(redactSecretsInText(value)).slice(0, max) : undefined;
+    };
+    const label = text("ownerLabel", 160) ?? text("label", 160) ?? row.label;
+    const activity = text("activity", 240), result = text("result", 240);
+    return { ...row, label, ...(activity ? { activity } : {}), ...(result ? { result } : {}) };
+  });
 }
 
 /** s-display (3): the owner reads the engine's own words with credential shapes masked in place, whatever the turn's scan latched;

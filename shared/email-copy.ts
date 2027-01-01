@@ -16,7 +16,7 @@ export function bindingFailureLine(code: string | null | undefined): string {
     case "invalid_request": return "That username or name cannot be used. Use letters, numbers, dots or dashes, then press Retry.";
     case "inbox_limit_reached": return "Your account has reached its number of bot addresses. Remove one, then press Retry.";
     case "premium_locked": return FLUX_EMAIL_ANSWER_COPY.plan;
-    case "email_not_enabled": return "Bot email is off for your account. Turn it on in Settings > Bot email, then press Retry.";
+    case "email_not_enabled": return "Bot email is off for your account. Turn it on in Settings > Connected apps > Bot email, then press Retry.";
     default: return "Murage could not finish setting up this address. Press Retry, or Remove it.";
   }
 }
@@ -116,7 +116,7 @@ export const EMAIL_POLICY_COPY = {
 /** Section 8: one line per credential health state (server/email/key-health.ts). The first is the design's own words. */
 export const EMAIL_KEY_HEALTH_COPY = {
   rejected: "Email is not reachable: Flux did not accept the saved key.",
-  email_off: "Bot email is off for your account. Turn it on in Settings > Bot email.",
+  email_off: "Bot email is off for your account. Turn it on in Settings > Connected apps > Bot email.",
   not_eligible: "Your plan doesn't include email.",
   /** 1.0.11: 403 email_scope_required on the owner token: a valid key without email scope. Signing in mints the email:owner key. */
   scope: "Sign in with Flux to connect email.",
@@ -137,7 +137,7 @@ export const EMAIL_SETUP_COPY = {
   pauseSending: "Pause sending",
   pauseConfirm: (bot: string) => `${bot} keeps its address and its mail, and the inbox is still billed while paused.`,
   removeConfirm: (address: string, bot: string) => `Remove ${address}? ${bot} stops sending and receiving now. Mail is deleted after 30 days and this address can't be used again.`,
-  accountOff: "Bot email is off for this account. Turn it on in Settings > Bot email.",
+  accountOff: "Bot email is off for this account. Turn it on in Settings > Connected apps > Bot email.",
   fluxOff: "Email addresses for bots come with Flux. Connect Flux in Settings to use them.",
   /** 1.0.11: the capability read on the saved Flux key answered 401 (the key was revoked or Flux does not know it). */
   fluxKeyRefused: "Your Flux key stopped working. Sign in with Flux again.",
@@ -295,7 +295,7 @@ export function ownerRouteLine(code: string | null | undefined): string {
 export const FLUX_EMAIL_ANSWER_COPY = {
   deadKey: EMAIL_SETUP_COPY.fluxKeyRefused,
   signIn: "Sign in with Flux to connect email.",
-  turnOn: "Turn on email in Settings > Bot email.",
+  turnOn: "Turn on email in Settings > Connected apps > Bot email.",
   notYet: "Not on for your account yet.",
   addCredit: "Add credit to use email.",
   full: "Email is full right now. Try again later.",

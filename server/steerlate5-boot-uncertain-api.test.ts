@@ -65,11 +65,11 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
       // the engine takes every interject (answers "queued" and echoes it); the owner turn carries __fixture_cancel_ack__ (held, "cancelled" on Stop)
       cfg.instances.bootRequeue={driver:'grokAgent',displayName:'Boot requeue',environment:{...ready,FAKE_ACP_INTERJECT:'fallback',FAKE_ACP_LATE_ECHO_MS:'300',FAKE_ACP_RPC_FULL_LOG:path.join(data,'boot-rpc.jsonl')},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       fs.writeFileSync(file,JSON.stringify(cfg));
-      // armed by the test: the first time the server prepares the move of a delivered steer back to queued, the holder takes the lock first
+      // armed by the test: when the server reads the steers of the turn that ended, right before the transaction that puts one back, the holder takes the lock first
       const {DatabaseSync}=await import('node:sqlite');const prepare=DatabaseSync.prototype.prepare;const dir=path.join(data,'sl5-boot-hold');let fired=false;
       const nap=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
       DatabaseSync.prototype.prepare=function(sql,...rest){
-        if(!fired&&typeof sql==='string'&&sql.startsWith("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?")&&fs.existsSync(path.join(dir,'arm'))){
+        if(!fired&&typeof sql==='string'&&sql.startsWith("SELECT * FROM owner_sends WHERE thread_id=? AND status IN ('dispatched',")&&fs.existsSync(path.join(dir,'arm'))){
           fired=true;fs.writeFileSync(path.join(dir,'go'),String(Date.now()));
           for(const end=Date.now()+10000;Date.now()<end&&!fs.existsSync(path.join(dir,'held'));)nap(5);
         }
@@ -77,7 +77,9 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
       };
       const exec=DatabaseSync.prototype.exec;
       DatabaseSync.prototype.exec=function(sql,...rest){
-        if(!fired&&sql==='BEGIN IMMEDIATE'&&fs.existsSync(path.join(dir,'arm-line'))&&new Error().stack.includes('settleWithLine')){
+        if(!fired&&sql==='BEGIN IMMEDIATE'&&(
+          fs.existsSync(path.join(dir,'arm'))&&new Error().stack.includes('holdFollowUp') ||
+          fs.existsSync(path.join(dir,'arm-line'))&&new Error().stack.includes('settleWithLine'))){
           fired=true;fs.writeFileSync(path.join(dir,'go'),String(Date.now()));
           for(const end=Date.now()+10000;Date.now()<end&&!fs.existsSync(path.join(dir,'held'));)nap(5);
         }
@@ -108,9 +110,9 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
       registerHooks({load(url,context,next){
         if(!url.endsWith('/server/index.ts'))return next(url,context);
         let source=fs.readFileSync(new URL(url),'utf8');
-        const at='        submissionBoundary.assertNotRefused();\\n        turnAttribution.accepted(dispatchClaimId, accepted.turnId);';
+        const at='}, recordHandOver(threadId, dispatchClaimId, instance.adapter)).finally(acceptedNow);';
         if(source.split(at).length!==2)throw Error('sl5 fixture anchor moved');
-        source=source.replace(at,'        await globalThis.__sl5Accept();\\n'+at);
+        source=source.replace(at,'}, async (accepted, record) => { acceptedNow(); await globalThis.__sl5Accept(); return recordHandOver(threadId, dispatchClaimId, instance.adapter)(accepted, record); }).finally(acceptedNow);');
         const writer='function inOwnerLineUntilDone(what: string, write: () => void, done: () => void = () => {}): void {';
         source=source.replace(writer,writer+
           ' if (what === "steer line" && globalThis.__sl5HoldReceipt(() => inOwnerLineUntilDone(what, write, done))) return;');
@@ -165,9 +167,10 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
     await sleep(3_000);
     const outcome = { taken, locked, beforeRestart, afterBoot: sendRow(steerSend)?.status,
       lines: (await messages(bot.threadId)).filter((m) => m.role === "user" && m.text === steerText).map((m) => m.steerUnconfirmed),
+      cards: (await api("GET", "/api/bots")).body.pendingSends?.[bot.threadId]?.map((card: any) => [card.text, card.state, card.notice]) ?? [],
       prompts: prompts(steerText) };
     expect(outcome, `${JSON.stringify(steered.body)}\n${await dump(bot.threadId)}`).toEqual({ taken: { reply: 202, row: "delivered", dispatchedIn: null },
-      locked: true, beforeRestart: "delivered", afterBoot: "unconfirmed", lines: [true], prompts: 0 });
+      locked: true, beforeRestart: "delivered", afterBoot: "refused", lines: [true], cards: [[steerText, "refused", "notConfirmed"]], prompts: 0 });
   }, 240_000);
 
   it("binds an owed steer to the setup it reached before a crash at its receipt commit", async () => {
@@ -214,8 +217,9 @@ posixOnly("a crash interrupts an unstamped steer's outcome", () => {
     await fixture.restart();
     await signIn();
     await expect.poll(() => settled(bot.id), { timeout: 30_000 }).toBe(true);
+    // the turn that took it died with Murage: the line names that turn and says that the bot may not have got it
     expect({ reply: steered.status, status: sendRow(steerSend)?.status, bindings: bindings(steerSend), prompts: prompts(steerText) })
-      .toEqual({ reply: 202, status: "delivered", bindings: acceptingTurn, prompts: 0 });
+      .toEqual({ reply: 202, status: "unconfirmed", bindings: acceptingTurn, prompts: 0 });
     expect(cutAtReceipt).toBe(true);
   }, 240_000);
 });

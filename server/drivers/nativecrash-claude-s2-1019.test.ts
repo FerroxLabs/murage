@@ -8,11 +8,14 @@ import { fencedTurnInput } from "./engine-input.ts";
 import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
 import { checkedOpenTurns } from "../memory/lineage-write.ts";
 import { afterEach, expect, it, vi, beforeEach } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ensureDirs } from "../config.ts";
+import * as procs from "../procs.ts";
+import { holdWindowsStop } from "../testing/hold-windows-stop.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
 import { ClaudeDriver, permissionSocketPath, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
@@ -70,7 +73,7 @@ vi.mock("../procs.ts", async original => {
   return { ...api, awaitCliTreeStopped: (...a: Parameters<typeof api.awaitCliTreeStopped>) => heldKill.gate ? Promise.resolve(false) : api.awaitCliTreeStopped(...a),
     forceCliTreeStopped: (...a: Parameters<typeof api.forceCliTreeStopped>) => heldKill.gate ? Promise.resolve(false) : api.forceCliTreeStopped(...a),
     cliTreeStoppedSignal: (child: any) => heldKill.gate ? heldStop(child) : api.cliTreeStoppedSignal(child),
-    killCliTree: (child: any, ...r: any[]) => { if (heldKill.gate) { xtOrder.push(`held-kill:${child?.pid}`); return; } xtOrder.push(`kill:${child?.pid}`); return (api.killCliTree as any)(child, ...r); }, spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
+    killCliTree: (child: any, ...r: any[]) => { if (heldKill.gate) { xtOrder.push(`held-kill:${api.engineProcessPid(child)}`); return; } xtOrder.push(`kill:${child?.pid}`); return (api.killCliTree as any)(child, ...r); }, spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
     const child = api.spawnCli(...args);
     const write = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: any, ...rest: any[]) => {
@@ -82,8 +85,8 @@ vi.mock("../procs.ts", async original => {
 });
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
   heldKill.release(); heldKill.gate = undefined;
+  for (const close of cleanup.splice(0).reverse()) await close();
   stdinProbe.write = undefined;
   vi.unstubAllEnvs(); resetClaudeMcpReadinessForTests(); resetClaudeVersionGate();
 });
@@ -94,7 +97,7 @@ async function until(check: () => boolean) {
 async function fixture(fail: boolean, incoming?: string, unsupported = false, onFirst?: (instance: any, turn: (t: string) => SendTurnInput, ev: any, bindings: any[]) => void, refuseFirst = false) {
   ensureDirs(); // server/testing/setup.ts owns the isolated test data HOME
   const root = mkdtempSync(join(tmpdir(), "s2-production-"));
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(root, { strict: true }));
   const cli = join(root, "claude.mjs");
   const runtime = readFileSync(new URL("claude-s2-runtime-cli.fixture.mjs", import.meta.url), "utf8");
   // The copied executable still loads the real process-visibility helper;
@@ -357,21 +360,32 @@ it.each([["late-result", false], ["exit", false], ["stop", false], ["dispose", f
 }, 60_000);
 
 // N2 behaviour check: an unconfirmed retire quarantines at once (no 5 s close timer), so a HEALTHY close must not be read as unconfirmed.
-// The kept child ignores SIGTERM: its stop is confirmed only after the SIGTERM grace, by the forced kill, inside the caller deadline.
-// That retire is confirmed (never a quarantine, never a late confirmation), and the thread takes its next turn on a fresh process.
-it("N2 no false quarantine: a retire confirmed after the SIGTERM grace is a confirmed close, and the thread's next turn runs", async () => {
+// The kept child survives the stop request until forced termination. Confirmation must leave the thread free for its next turn.
+it("N2 no false quarantine: a forced retire is a confirmed close, and the thread's next turn runs", async () => {
   vi.stubEnv("S2_IGNORE_TERM", "1");
   const x = await fixture(false);
   const input = x.turn("second"); const f = x.bindings.at(-1)!;
-  const sent = x.instance.adapter.sendTurn(input);
+  const sent = x.instance.adapter.sendTurn(input).then(() => "sent", (e: unknown) => `threw:${String((e as Error)?.message ?? e).slice(0, 80)}`);
   await until(() => x.rows().some(r => r.frame.request?.subtype === "mcp_reconnect"));
   f.flip();
-  const at = Date.now();
-  writeFileSync(x.release, "release");
-  expect(await sent.then(() => "sent", (e: unknown) => `threw:${String((e as Error)?.message ?? e).slice(0, 80)}`)).toBe("threw:MEMORY_CONTEXT_REVOKED");
+  const releaseStop = holdWindowsStop();
+  const request = vi.spyOn(procs, "killCliTree"), signal = vi.spyOn(process, "kill");
+  cleanup.push(() => { releaseStop(); request.mockRestore(); signal.mockRestore(); });
+  const releasedAt = Date.now();
+  try {
+    writeFileSync(x.release, "release");
+    if (process.platform === "win32") {
+      await until(() => request.mock.calls.some(([child]) => procs.engineProcessPid(child) === x.pid));
+      expect(() => process.kill(x.pid, 0), "the job's stop has been requested and its engine still runs").not.toThrow();
+    }
+  } finally { releaseStop(); }
+  expect(await sent).toBe("threw:MEMORY_CONTEXT_REVOKED");
+  if (process.platform !== "win32") expect(signal).toHaveBeenCalledWith(-x.pid, "SIGKILL");
   const R = fencedRefusals().filter(r => r.threadId === x.threadId)[0]!;
   expect(await R.teardown, "a stop confirmed inside the deadline is a confirmed close").toEqual({ confirmed: true });
-  expect(Date.now() - at, "the child really ignored SIGTERM: the confirmation came from the forced kill").toBeGreaterThanOrEqual(2_500);
+  if (process.platform !== "win32") {
+    expect(Date.now() - releasedAt, "the child survived the SIGTERM grace before forced termination").toBeGreaterThanOrEqual(2_500);
+  }
   expect(R.lateConfirmedAt, "never a late confirmation").toBeNull();
   expect(() => process.kill(x.pid, 0), "kept child is gone").toThrow();
   const next = await x.instance.adapter.sendTurn(x.turn("first"));

@@ -2,7 +2,7 @@
 // secret-scan: fixture
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { guardRoot } from '../testing/guard-root.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RuntimeEvent, RuntimeEventListener, SendTurnInput } from '../contracts.ts';
@@ -134,8 +134,8 @@ it.each([
 
 
 it('Git Bash guard roots retain native drive, home, system and project spellings', () => {
-  const roots = wipeGuardRootPaths({ home: 'D:/Users/fixture', project: 'D:/project', dataDir: 'D:/app-data', env: { SystemRoot: 'E:/Windows' } }, [], 'win32');
-  expect(roots).toEqual(expect.arrayContaining(['C:/', 'D:/', 'Z:/', 'E:/Windows', 'D:/Users/fixture', 'D:/project', 'D:/app-data']));
+  const roots = wipeGuardRootPaths({ home: posix.join('D:/Users', 'fixture'), project: 'D:/project', dataDir: 'D:/app-data', env: { SystemRoot: 'E:/Windows' } }, [], 'win32');
+  expect(roots).toEqual(expect.arrayContaining(['C:/', 'D:/', 'Z:/', 'E:/Windows', posix.join('D:/Users', 'fixture'), 'D:/project', 'D:/app-data']));
   expect(roots).not.toContain('/usr');
 });
 
@@ -199,8 +199,8 @@ it('Windows: a not-ready drive (UNKNOWN) stays a protected lexical root beside t
     if (/^d:/i.test(p)) throw Object.assign(new Error('wipe-path-probe-failed'), { code: 'UNKNOWN' });
     return /^[c]:/i.test(p) ? p : null;
   } };
-  const roots = wipeGuardRootPaths({ home: 'C:/Users/fixture', project: 'C:/project', pathPort }, ['D:/'], 'win32');
-  expect(roots).toEqual(expect.arrayContaining(['C:/', 'D:/', 'Z:/', 'C:/Users/fixture', 'C:/project']));
+  const roots = wipeGuardRootPaths({ home: posix.join('C:/Users', 'fixture'), project: 'C:/project', pathPort }, ['D:/'], 'win32');
+  expect(roots).toEqual(expect.arrayContaining(['C:/', 'D:/', 'Z:/', posix.join('C:/Users', 'fixture'), 'C:/project']));
 });
 
 it('an owner No limits turn starts its guard with an unreadable root instead of failing setup', async () => {
@@ -228,4 +228,9 @@ it('a guard that cannot start refuses the turn with a plain line, never a raw pr
   const failure = await wipeGuardTurnEnvironment(f.input).then(() => undefined, (error: Error) => error);
   expect(failure?.message).toBe("Murage couldn't start this reply because its delete protection could not be set up.");
   expect(failure?.message).not.toMatch(/wipe-/);
+});
+
+it('Git Bash keeps the system and profile drives together', () => {
+  const roots = wipeGuardRootPaths({ home: posix.join('D:/Users', 'fixture'), env: { SystemRoot: 'E:/Windows' } }, [], 'win32');
+  expect(roots).toEqual(expect.arrayContaining(['C:/Windows', 'D:/Windows', 'E:/Windows', 'E:/Windows/System32']));
 });

@@ -88,8 +88,9 @@ const CLAIM_FROM = `FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id
 /** Everything that makes a job claimable now; `due` and `lease` are the parameter tokens of the time (they differ between the
  * statements that number their parameters and those that do not). The source terms are the one shared predicate
  * (claim-settle.ts CLAIMABLE_SOURCE): a deleted conversation or scope, or a tombstoned source, is never claimed. */
-const claimWhere = (due: string, lease: string) => `${CLAIMABLE_SOURCE("s")} AND j.attempts<3 AND j.retry_at<=${due}
-  AND j.status IN ('pending','partial','deferred','leased') AND (j.status!='leased' OR j.lease_until<${lease})`;
+const claimDue = (due: string) => `${CLAIMABLE_SOURCE("s")} AND j.attempts<3 AND j.retry_at<=${due}
+  AND j.status IN ('pending','partial','deferred','leased')`;
+const claimWhere = (due: string, lease: string) => `${claimDue(due)} AND (j.status!='leased' OR j.lease_until<${lease})`;
 const CLAIM_WHERE = claimWhere("?", "?");
 /** The most claimable jobs the scope and head aggregates look at. Fairness is unchanged while the backlog is under this, and the cost stays bounded above it. */
 export const CLAIM_WINDOW = 256;
@@ -146,6 +147,9 @@ export const MEMORY_CLAIM_SQL = {
     AND NOT (?4 IS NOT NULL AND s.thread_id=?4 AND s.message_id IN (SELECT value FROM json_each(?5)))`,
   /** One job by its primary key, if it is claimable (a turn's own capture). */
   byId: `SELECT j.rowid AS rid ${CLAIM_FROM} WHERE ${CLAIM_WHERE} AND j.id=?`,
+  // Only an admitted turn claiming its exact reply may overtake the helper. The new generation fences its late result.
+  recentReply: `SELECT j.rowid AS rid ${CLAIM_FROM} WHERE ${claimDue("?")} AND j.id=? AND j.stage='capture' AND j.stage_version='1'
+    AND s.kind='text' AND s.thread_id=? AND s.message_id=?`,
   row: `SELECT j.*,s.scope_id,s.kind,s.speaker,s.outcome ${CLAIM_FROM} WHERE j.rowid=?`,
   /** The single payload read of a claim: length and first slice, one parse. */
   payload: `WITH t AS MATERIALIZED (SELECT CAST(json_extract(payload,'$.text') AS BLOB) AS b FROM memory_source_versions WHERE source_id=? AND revision=?)
@@ -163,6 +167,8 @@ const POISON_STEP_LIMIT = 8;
 export interface ClaimOptions { /** Lock wait before the claim gives up; BUSY means "try later". Default: the background budget. */ busyMs?: number;
   /** Recent-scopes mode only: messages of this thread that are not claimed. */ exclude?: { threadId: string; messageIds: readonly string[] };
   /** Recent-scopes mode only: a newest job older than this is left to the worker (a standing backlog is not a turn's business). */ recentWithinMs?: number;
+  /** A turn catching up the last reply by job id can finish the helper's slice before it reads. */
+  reply?: { threadId: string; messageId: string };
   /** Claim exactly this job (a primary-key read), if it is claimable: no scope search, no claim-index read. A starting turn's own capture. */ jobId?: string }
 
 export function claimMemoryJob(worker: string, now = Date.now(), recentScopes?: readonly string[] | RecallViewHandle, options: ClaimOptions = {}): MemoryWork | null {
@@ -171,7 +177,7 @@ export function claimMemoryJob(worker: string, now = Date.now(), recentScopes?: 
     // a branch move still being flipped (branch-change.ts) leaves sources on the wrong side: nothing is claimed until it is done
     if (branchChangesMayBePending(database())) return null;
     for (let step = 0; ; step++) {
-      try { return claimOnce(worker, now, recentScopes, options.busyMs ?? BACKGROUND_BUSY_MS, options.exclude, options.recentWithinMs, options.jobId); }
+      try { return claimOnce(worker, now, recentScopes, options); }
       catch (error) {
         // A claim by id has nothing to step on to: its one job is failed inside what is left of the caller's own lock wait, and
         // the claim ends (MEMSAVE-1024: a save's capture step never outwaits its bound on a poisoned job).
@@ -264,7 +270,8 @@ function pickFromWindows(db: DatabaseSync, now: number): bigint | null {
   notifyMemoryWork();
   return null;
 }
-function claimOnce(worker: string, now: number, recentScopes: readonly string[] | RecallViewHandle | undefined, busyMs: number, exclude?: ClaimOptions["exclude"], recentWithinMs?: number, onlyJobId?: string): MemoryWork | null {
+function claimOnce(worker: string, now: number, recentScopes: readonly string[] | RecallViewHandle | undefined, options: ClaimOptions): MemoryWork | null {
+  const { busyMs = BACKGROUND_BUSY_MS, exclude, recentWithinMs, jobId: onlyJobId, reply } = options;
   // Idle guard: with nothing open this is one indexed probe, not a write transaction. A claim by id is its own probe (the primary key).
   if (onlyJobId === undefined && !database().prepare(MEMORY_CLAIM_SQL.anyOpen).get(now,now)) return null;
   // ONEINDEX: a scope-set reader claims by its scopes (the index path below), never through a built view's job list.
@@ -275,7 +282,9 @@ function claimOnce(worker: string, now: number, recentScopes: readonly string[] 
     if (db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id='memory-roster-policy' AND state='pending'").get()) return null;
     // Rowids are read and bound as BigInt: a rowid past 2^53 does not fit a JS number.
     let rid: bigint | null | undefined;
-    if (onlyJobId !== undefined) {
+    if (onlyJobId !== undefined && reply) {
+      rid = bigStatement(db,MEMORY_CLAIM_SQL.recentReply).get(now,onlyJobId,reply.threadId,reply.messageId)?.rid as bigint | undefined;
+    } else if (onlyJobId !== undefined) {
       rid = bigStatement(db,MEMORY_CLAIM_SQL.byId).get(now,now,onlyJobId)?.rid as bigint | undefined;
     } else if (recentScopes && !Array.isArray(recentScopes)) {
       // a handle that is not a computed scope set (no per-thread view exists since 1.0.25) claims nothing
@@ -304,7 +313,7 @@ function claimOnce(worker: string, now: number, recentScopes: readonly string[] 
       }
     }
     const row = rid == null ? undefined : db.prepare(MEMORY_CLAIM_SQL.row).get(rid);
-    if (!row) return null;
+    if (!row || (reply && (!Array.isArray(recentScopes) || !recentScopes.includes(String(row.scope_id))))) return null;
     if ((recentScopes || onlyJobId !== undefined) && recentWithinMs !== undefined) {
       const written = db.prepare("SELECT created_at FROM memory_source_versions WHERE source_id=? AND revision=?").get(row.source_id,row.source_revision);
       if (!written || now - Number(written.created_at) > recentWithinMs) return null;

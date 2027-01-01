@@ -244,10 +244,13 @@ if (process.platform === 'win32') {
   }, 200000);
 }
 
-it('Full access: a push that lands on the default branch waits for the owner', async () => {
-  const rows = await rig.outcomes('U3 default branch', 'full', TO_DEFAULT);
-  expect(rows).toEqual(TO_DEFAULT.map(command => `${command} => card-shown:no-grant`));
-}, 300000);
+for (let offset = 0; offset < TO_DEFAULT.length; offset += 8) {
+  const commands = TO_DEFAULT.slice(offset, offset + 8);
+  it(`Full access: a push that lands on the default branch waits for the owner (from row ${offset + 1})`, async () => {
+    const rows = await rig.outcomes('U3 default branch', 'full', commands);
+    expect(rows).toEqual(commands.map(command => `${command} => card-shown:no-grant`));
+  }, 300000);
+}
 
 it('Full access: a push to the bot\'s own branch runs', async () => {
   expect(await rig.outcomes('U3 own branch', 'full', OWN_BRANCH)).toEqual(OWN_BRANCH.map(command => `${command} => auto-approved:full-access`));

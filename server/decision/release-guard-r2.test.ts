@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Payloads are inert; only links in the isolated scratch directory change.
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdtempSync, mkdirSync, statSync, symlinkSync, unlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -14,7 +14,7 @@ import type { ApprovalRef } from './types.ts';
 import { guardEngineRelease } from './provider-release.ts';
 import { fixture, d, baseCard } from './fixture.ts';
 import { systemFile } from '../testing/no-limits-paths.ts';
-import { registeredWipeProjects } from '../wipe/registry.ts';
+import { registeredWipeProjects, RootRegistry } from '../wipe/registry.ts';
 import { projectReferents } from '../testing/no-limits-a4-fixture.ts';
 import { installWipeContextReader } from '../wipe/context.ts';
 import { fixturePathPort, linuxContext } from '../wipe/corpus/v3-context.fixture.ts';
@@ -22,9 +22,9 @@ let dispose = () => {};
 let resetWipe = () => {};
 const roots: string[] = [];
 afterEach(async () => { dispose(); resetWipe(); vi.restoreAllMocks(); for (const root of roots.splice(0)) { registeredWipeProjects.drop(root); await removeTempDir(root); } });
-function protectedPair(cwd: string) {
+function protectedPair(cwd: string, registry = registeredWipeProjects) {
   const [first, second] = ['a', 'b'].map(name => realpathSync.native(projectReferents(cwd, name)[0]));
-  registeredWipeProjects.replace(cwd, [first, second]);
+  registry.replace(cwd, [first, second]);
   return { first, second };
 }
 // Windows removes or refuses a final link. A protected child beneath the link is a real wipe.
@@ -39,7 +39,22 @@ function retargetPair(cwd: string, link: string, tool: string, variant: string) 
     resetWipe = installWipeContextReader(() => context);
     return { first, second, suffix: '', retarget() { target = second; } };
   }
-  const { first, second } = protectedPair(cwd);
+  // Use native readings for the isolated link while the approval path uses the real classifier.
+  const pathPort = {
+    realpath: (path: string) => {
+      try { return realpathSync.native(path); }
+      catch (error) {
+        if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+        throw error;
+      }
+    },
+    isBlockDevice: (path: string) => statSync(path, { throwIfNoEntry: false })?.isBlockDevice() ?? null,
+    stat: (path: string) => statSync(path, { bigint: true, throwIfNoEntry: false }) ?? null,
+    lstat: (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false }) ?? null,
+  };
+  const registry = new RootRegistry(pathPort);
+  const { first, second } = protectedPair(cwd, registry);
+  resetWipe = installWipeContextReader(() => ({ platform: process.platform, pathPort, registry }));
   const child = process.platform === 'win32' && tool !== 'Bash';
   const point = (path: string) => symlinkSync(child ? dirname(path) : path, link, 'dir');
   point(first);

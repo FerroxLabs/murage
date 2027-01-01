@@ -125,8 +125,13 @@ describe("SEAN 1114-MODEL-ORDER", () => {
     ]);
     expect(rows.map(row => row.id)).toEqual(["model-3", "other-2", "other-1", "model-2", "model-1"]);
   });
-  it("orders 500 rows in under 5 ms, including a cold list", () => {
-    const input = Array.from({ length: 500 }, (_, i) => ({ id: `vendor-family${i % 50}-${Math.floor(i / 50) + 1}`, label: `Model ${i}`, priceTier: i % 5 + 1 }));
+  const largeList = () => Array.from({ length: 500 }, (_, i) => ({ id: `vendor-family${i % 50}-${Math.floor(i / 50) + 1}`, label: `Model ${i}`, priceTier: i % 5 + 1 }));
+  it("preserves every choice in a 500-model list", () => {
+    const input = largeList();
+    expect(orderModels(input).map(row => row.id).sort()).toEqual(input.map(row => row.id).sort());
+  });
+  it("orders 500 rows in under 5 ms, including a cold list", { tags: ["perf-budget"] }, () => {
+    const input = largeList();
     const start = performance.now();
     const rows = orderModels(input);
     expect(performance.now() - start).toBeLessThan(5);

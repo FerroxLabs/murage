@@ -141,11 +141,17 @@ it("T11 diagnostic refusal logs contain no query, Referer path or malformed Orig
   expect((await f.request(`/api/search?q=${sentinel}`, f.opened.value, { "sec-fetch-site": "cross-site", referer: `https://foreign.invalid/path?q=${sentinel}`, origin: `https://foreign.invalid/${sentinel}` })).status).toBe(403);
   expect(spy).toHaveBeenCalled(); expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
 });
-it("D1 real demo session has no chats reads or stream proof", async () => {
+it("D1 demo pairing is refused on Windows and demo sessions get no chats reads or stream proof", async () => {
   mkdirSync(DATA_DIR, { recursive: true }); writeFileSync(join(DATA_DIR, DEMO_HOST_MARKER), "demo\n", { mode: 0o600 });
   vi.stubEnv("MURAGE_DEMO_HOST", "1"); vi.stubEnv("MURAGE_DEMO_PAIRING_CODE", "483920");
-  const f = await fixture(); const demo = f.registry.redeem("483920", "Demo");
+  const registry = new DeviceRegistry();
+  const demo = registry.redeem("483920", "Demo");
+  if (process.platform === "win32") {
+    expect(demo).toMatchObject({ reason: "no-pairing" });
+    return;
+  }
   expect("error" in demo).toBe(false); if ("error" in demo) return;
+  const f = await fixture(token, registry);
   expect(demo.device.demo).toBe(true); const session = f.registry.openSession(demo.device.id, "Demo")!;
   for (const path of ["/api/chats", search]) expect((await f.request(path, session.value)).status).toBe(404);
   await f.request("/api/events", session.value); expect(f.seen.at(-1)?.headers["x-murage-chats-reader"]).toBeUndefined();

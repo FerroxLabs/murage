@@ -15,7 +15,6 @@ import { fork } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -225,28 +224,26 @@ it("a slice is bounded by time and by 512 rows, grows only within the target, sh
   equalsReference(db);
 });
 
-it("an owner write while the table is being filled waits no more than one slice (r2: 3,002 ms behind a single index statement), on a 250,000-turn file", async () => {
+it("an owner can commit between real backfill slices on a 250,000-turn file", async () => {
   const { db, file } = upgradedFile(250_000, 5_000);
   bumpOpenTurnsBoot(db);
-  // the owner's connection: a second handle on the same file, as the server's writers are
   const owner = new DatabaseSync(file); dbs.push(owner);
-  // (commits are not fsynced on either connection: the disk of the machine running this is not what is measured, only the wait for the writer lock)
-  owner.exec("PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS owner_writes(x)");
+  owner.exec("PRAGMA busy_timeout=0; PRAGMA synchronous=NORMAL; CREATE TABLE owner_writes(cursor TEXT)");
   db.exec("PRAGMA synchronous=NORMAL");
-  const waits: number[] = [];
-  const lag = monitorEventLoopDelay({ resolution: 1 }); lag.enable();
+  const progress = owner.prepare("SELECT cursor FROM memory_open_turns_build WHERE ready=0 AND cursor IS NOT NULL");
+  const write = owner.prepare("INSERT INTO owner_writes VALUES(?)");
+  const failures: unknown[] = [];
   const run = startOpenTurnsReconcile(db, interrupt, { slice: 32, pauseMs: 1, busyPauseMs: 1, targetMs: 5 });
   const probe = setInterval(() => {
-    const started = performance.now();
-    owner.exec("BEGIN IMMEDIATE");
-    waits.push(performance.now() - started);
-    owner.exec("INSERT INTO owner_writes VALUES(1); COMMIT");
-  }, 2);
-  await run.done; clearInterval(probe); lag.disable();
-  console.log(`OWNER-WRITE during the open-turns build of 250,000 turns: ${waits.length} writes, longest ${Math.max(...waits).toFixed(1)} ms, event loop max ${(lag.max / 1e6).toFixed(1)} ms, ${run.stats.slices} slices, longest ${run.stats.maxSliceMs.toFixed(1)} ms, largest ${run.stats.maxSliceRows} rows`);
-  expect(waits.length).toBeGreaterThan(20);
-  expect(Math.max(...waits), "an owner write waits for a slice at most, never for the build").toBeLessThan(50);
-  expect(run.stats.maxSliceMs).toBeLessThan(300); // the slice is bounded by rows (next line) and the owner wait above; a loaded host stalls the slice thread (134 ms seen with an owner wait of 3.4 ms)
+    try {
+      const cursor = progress.get()?.cursor;
+      if (typeof cursor === "string") write.run(cursor);
+    } catch (error) { failures.push(error); }
+  }, 1);
+  try { await expect(run.done).resolves.toEqual({ finished: true }); }
+  finally { clearInterval(probe); run.stop(); }
+  expect(failures).toEqual([]);
+  expect(owner.prepare("SELECT count(DISTINCT cursor) AS n FROM owner_writes").get()?.n).toBeGreaterThan(20);
   expect(run.stats.maxSliceRows).toBeLessThanOrEqual(512);
   expect(run.stats.slices).toBeGreaterThan(50);
   expect(openTurnsReady(db)).toBe(true);

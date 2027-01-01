@@ -45,6 +45,8 @@ const SUPPORT = {
   pooledSessions: true,
 } satisfies AcpSupport;
 const Driver = createAcpDriver(SUPPORT);
+/** As Fuigo ships (fuigo.ts): a kept engine whose connectors did not change announces nothing, its list answers instead. */
+const ConnectorDriver = createAcpDriver({ ...SUPPORT, mcpListMethod: "_fuigo/mcp/list" });
 /** The model also pinned on the session unless the session already reports it, with the argv model left out so a model change
  *  can keep the process: with session/set_model as the real Fuigo row does (fuigo.ts configureSession; MAIN-RULING n4:24407 term
  *  (1)), or with session/set_config_option (CfgDriver, the setter MAIN-RULING D5 n4:24026 named). */
@@ -123,7 +125,7 @@ describe.skipIf(process.platform === "win32")("bundled Fuigo prompt scope gates 
   afterEach(async () => {
     setWarmAcpReuseSource(() => undefined);
     setWarmS2rSource(() => undefined);
-    for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_RPC_FULL_LOG", "FAKE_ACP_MCP_READY", "FAKE_ACP_MCP_READY_METHOD", "MURAGE_ACP_POOL", "FAKE_ACP_INIT_CAPTURE", "FAKE_ACP_RAW_IN_LOG",
+    for (const name of ["FAKE_ACP_SPAWN_LOG", "FAKE_ACP_RPC_FULL_LOG", "FAKE_ACP_MCP_READY", "FAKE_ACP_MCP_READY_METHOD", "FAKE_ACP_MCP_CONNECT", "FAKE_ACP_MCP_READY_AFTER_LIST", "FAKE_ACP_MCP_BATCH", "MURAGE_ACP_POOL", "FAKE_ACP_INIT_CAPTURE", "FAKE_ACP_RAW_IN_LOG",
       "FAKE_ACP_PSCOPE_IDLE_LATE_MS", "FAKE_ACP_PSCOPE_IDLE_EXTRA", "FAKE_ACP_OUTPUT_LOG", "FAKE_ACP_MODELS", "FAKE_ACP_PSCOPE_ECHO_VALUE", "FAKE_ACP_PSCOPE_EXTRA_LATE_MS",
       "FAKE_ACP_SET_MODEL_GATE", "FAKE_ACP_SET_MODEL_GATE_ANSWER", "FAKE_ACP_DUMP"]) delete process.env[name];
     infoSpy?.mockRestore();
@@ -514,12 +516,14 @@ describe.skipIf(process.platform === "win32")("bundled Fuigo prompt scope gates 
   /** MAIN-RULING P15 D6 (n4:24026): two turns with the owner's connector `notes` mounted; `frame` follows each turn's own frames. */
   const connectorTurns = async (frame: unknown, second = "notes", late = false) => {
     process.env.FAKE_ACP_PSCOPE_IDLE_EXTRA = JSON.stringify(frame);
+    // the engine holds its connectors, as the real one does: an engine that lost them is never taken again
+    Object.assign(process.env, { FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1", FAKE_ACP_MCP_BATCH: "1" });
     if (late) process.env.FAKE_ACP_PSCOPE_EXTRA_LATE_MS = "150";
     process.env.FAKE_ACP_INIT_CAPTURE = capturePath("1.0.51");
     // the decided owner's mounted turn on a prompt-scoped Fuigo pools only with both flags (MAIN-RULING n4:20700, core.ts mountedReuse)
     setWarmAcpReuseSource(() => ({ warmAcpReuse: true }));
     setWarmS2rSource(() => ({ warmS2r: true }));
-    instance = await Driver.create({ instanceId: "fuigobump-mcp", displayName: "Fuigo Bump", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
+    instance = await ConnectorDriver.create({ instanceId: "fuigobump-mcp", displayName: "Fuigo Bump", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     recorder = recordEvents(instance.adapter);
     const mount = (name: string) => ({ custom: { [name]: { command: process.execPath, args: [IDLE_MCP], env: {} } } });
     const owner = { botId: "bot-pscope", audience: "owner" as const, decidedOwner: true };

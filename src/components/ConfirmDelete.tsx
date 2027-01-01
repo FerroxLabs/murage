@@ -17,6 +17,7 @@ import { t } from "@/lib/i18n";
 import { Button, IconButton } from "./ui/Button";
 import { Field } from "./ui/Field";
 import { FormRow } from "./ui/FormRow";
+import { botSettingsWord } from "./settings/bot-settings-words";
 import { useDeletionPreview } from "@/lib/use-deletion-preview";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 import { enterSaves } from "@/lib/composer-enter";
@@ -104,7 +105,7 @@ function DeleteDialog({
           <IconButton icon={X} name={t("projects.dialog.close")} onClick={onCancel} />
         </BoxHead>
         <BoxBody className="lk-dialog-body break-words text-[13.5px] leading-5">
-          <p>{lead ? <><strong>{lead}</strong> <span className="text-ink-secondary">{t("ux.face-g2.delete.noUndo")}</span></> : detail}</p>
+          <p>{lead ? <><strong>{lead}</strong> <span className="text-ink-secondary">{botSettingsWord("deleteNoUndo")}</span></> : detail}</p>
           {waiting ? failed
             ? <div role="alert">{t("ux.face-g2.delete.countFailed")} <Button onClick={onRetry}>{t("ux.face-g2.delete.retry")}</Button></div>
             : <div role="status" className="flex items-center gap-2"><Loader2 size={16} className="animate-spin" />{t("ux.face-g2.delete.counting")}</div>

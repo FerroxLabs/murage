@@ -122,7 +122,7 @@ const ROWS: Row[] = [
   { site: 'server/limit-continuation.ts:213 fluxRefusalLine planCap (RuntimeErrorCard)', desktop: /Upgrade/,
     draw: store => chat(store, { name: `error:${FLUX_REFUSAL_LINES.planCap}` }, runtime) },
   { site: 'server/drivers/acp/core.ts:879 (RuntimeErrorCard)', desktop: /Add credits in Flux Router/,
-    draw: store => chat(store, { name: 'error:Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Models & engines.' }, runtime) },
+    draw: store => chat(store, { name: 'error:Flux Router is out of credits. Add credits in Flux Router, then try again, or pick another AI in Settings.' }, runtime) },
   { site: 'server/drivers/acp/core.ts:881 (RuntimeErrorCard)', desktop: /Add credit with your AI service/,
     draw: store => chat(store, { name: 'error:Your AI service says the account is out of credit. Add credit with your AI service, then try again, or pick another AI.' }, runtime) },
   { site: 'ModelRouteRow.tsx:29 Add credit -> flux.ferroxlabs.com (route-state.ts:125)', desktop: /Add credit/i,

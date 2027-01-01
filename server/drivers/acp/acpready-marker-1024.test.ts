@@ -17,6 +17,8 @@ import type { ProviderInstance } from "../../contracts.ts";
 import { recordEvents } from "../../testing/events.ts";
 import { fixtureMountTurn } from "../../testing/mcp-admission-fixture.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
+import * as catalog from "../../mcp-listed.ts";
+import * as procs from "../../procs.ts";
 import { resetAcpMcpReadinessForTests } from "./core.ts";
 import { GeminiAgentDriver } from "./gemini.ts";
 import * as native from "../engine-input.ts";
@@ -77,25 +79,42 @@ const toldTitle = (records: { events: any[] }) => String(records.events.find(eve
 const completion = (records: Awaited<ReturnType<typeof create>>, turnId: string) => records.until(e => e.type === "turn.completed" && e.turnId === turnId, 40_000);
 
 describe("1.0.24 acpready: a marker-only engine's owner turn is never refused for a required mount that missed its marker deadline", () => {
-  it("a routine retries a late agents marker before retiring the mount", async () => {
-    const gate = join(root, "finish-startup");
+  it.each(["at the first deadline", "during the retry"] as const)("a routine takes the agents marker that arrives %s", async (arrival) => {
+    const agents = ["-e", "process.stdin.resume()", "late-agents-fixture"];
+    let marker: string | undefined;
+    let firstMiss = false;
+    let published = false;
+    const spawn = procs.spawnCli;
+    vi.spyOn(procs, "spawnCli").mockImplementation((command, args, options, ...rest) => {
+      if (args?.includes("late-agents-fixture")) marker = options?.env?.[catalog.MCP_LISTED_FILE_ENV];
+      return spawn(command, args, options, ...rest);
+    });
+    const publish = () => {
+      if (!marker) throw new Error("Missing agents marker path");
+      writeFileSync(marker, String(Date.now()));
+      published = true;
+    };
     const warn = console.warn;
     vi.spyOn(console, "warn").mockImplementation((...args) => {
-      if (String(args[0]).includes("not listed by the engine")) writeFileSync(gate, "");
+      if (String(args[0]).includes("not listed by the engine")) {
+        firstMiss = true;
+        if (arrival === "at the first deadline") publish();
+      }
       warn(...args);
     });
-    const agents = ["-e", `const fs = require("node:fs");
-      const timer = setInterval(() => {
-        if (fs.existsSync(process.argv[1])) {
-          clearInterval(timer);
-          fs.writeFileSync(process.env.MURAGE_MCP_LISTED_FILE, String(Date.now()));
-        }
-      }, 20);
-      process.stdin.resume();`, gate];
+    if (arrival === "during the retry") {
+      const markerReady = catalog.mcpMarkerReady;
+      vi.spyOn(catalog, "mcpMarkerReady").mockImplementation(path => {
+        const ready = markerReady(path);
+        if (firstMiss && !published && path === marker && !ready) publish();
+        return ready;
+      });
+    }
     const records = await create(true);
     const turn = turnFor(OWNER, { id: "late", memory: MARKS, agents, connect: true, told: /./ });
     const sent = await instance!.adapter.sendTurn({ ...turn, background: true, usageFeature: "routine" });
     const done = await completion(records, sent.turnId);
+    expect(published).toBe(true);
     expect({ unknown: done.type === "turn.completed" && done.mcpReadiness, loading: JSON.stringify(prompts()).includes("may still have been loading") })
       .toEqual({ unknown: undefined, loading: false });
     expect({ ok: done.type === "turn.completed" && done.ok, prompts: prompts().length, told: toldTitle(records) }).toEqual({ ok: true, prompts: 1, told: "" });

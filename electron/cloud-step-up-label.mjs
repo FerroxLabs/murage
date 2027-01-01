@@ -36,6 +36,7 @@ export const STEP_UP_LABELS = Object.freeze([
 
   { methods: ANY, path: /^\/api\/restore-job(?:\/|$)/, label: "Restore from an existing backup", summary: "none" },
   { methods: ["GET", "POST"], path: rx("/api/permissions/no-limits"), label: "Change app settings", summary: "settings" },
+  { methods: ["GET", "POST"], path: rx("/api/settings/payer/choices"), label: "Check who pays for AI in Settings", fullConfirmation: true },
 
   // Bots.
   { methods: ["POST"], path: rx("/api/bots"), label: "Create a bot", summary: "bot" },
@@ -69,6 +70,7 @@ export const STEP_UP_LABELS = Object.freeze([
   { methods: ["POST"], path: rx(`/api/bots/${ID}/computer/(?:provision|sleep|exec|screenshot|remove)`), label: "Control a bot's cloud computer" },
   { methods: ANY, path: rx(`/api/bots/${ID}/local-computer(?:/run|/stop|/remove|/screenshot|/keepalive)?`), label: "Control a bot's host computer" },
   { methods: ANY, path: /^\/api\/bots\/[^/]+\/browser-extension\/(?:activity|mode|sites|check|start-task)$/, label: "Change a bot's browser access" },
+  { methods: ["POST"], path: rx("/api/browser-extension/setup"), label: "Connect my browser", fullConfirmation: true },
   { methods: ANY, path: rx("/api/browser-extension/clients"), label: "Turn outside app access to your browser on or off, add an outside app (this adds a bot), or remove one" },
   { methods: ANY, path: rx("/api/browser/linux-sandbox/enable"), label: "Enable the bot browser on this Linux computer" },
 
@@ -145,6 +147,7 @@ export const STEP_UP_LABELS = Object.freeze([
   // Routines, webhooks, connectors.
   { methods: ["POST"], path: rx("/api/routines"), label: "Create a routine", summary: "settings" },
   { methods: ["POST"], path: rx(`/api/routines/${ID}/run`), label: "Run a routine now" },
+  { methods: ["POST"], path: rx(`/api/routines/${ID}/desk`), label: "Change a routine" },
   { methods: ["POST"], path: rx(`/api/routines/${ID}/always-allow(?:/remove)?`), label: "Change what a routine is always allowed to do" },
   { methods: ["PATCH"], path: rx(`/api/routines/${ID}`), label: "Change a routine", summary: "settings" },
   { methods: ["DELETE"], path: rx(`/api/routines/${ID}`), label: "Delete a routine" },

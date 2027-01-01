@@ -78,19 +78,26 @@ async function home(seed: (db: DatabaseSync) => void = () => {}, empty: string[]
     .run(chat, `m-${chat}`, NOW, `Hello ${chat}`, JSON.stringify({ id: `m-${chat}`, role: "user", kind: "text", text: `Hello ${chat}`, at: NOW }));
   seed(db);
   closeDatabase(); await stopWalMaintenance();
-  put(at("config.json"), JSON.stringify({ instances: {} }));
+  put(at("config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {} }));
   // a stand-in for the native helper that finds no engine open: no delete here waits for an engine's folder
   put(at("fixture-helper.cjs"), `module.exports={version:()=>${ADDON_VERSION},lock:()=>true,processes:()=>[process.pid,process.ppid].map(pid=>({pid,ppid:0,mine:true,start:1,exe:process.execPath,argv:["node","server"]})),renameNoReplace:()=>2,fullSync:()=>{},writers:()=>({writers:[],unreadable:[]})};`);
   put(at("bots.json"), JSON.stringify([bot("finch", "Finch", ["finch-main", "finch-old"]), bot("wren", "Wren", ["wren-main"])]));
   put(at("groups.json"), JSON.stringify([{ id: "room", name: "Room", threadId: "room-main", memberIds: ["finch", "wren"], defaultResponder: { kind: "member", botId: "finch" }, bulletin: "", unread: false, createdAt: NOW, tasks: [task("room-main")] }]));
 }
 type Call = (method: string, path: string) => Promise<{ status: number; body: any }>;
-async function onServer<T>(use: (call: Call) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
-  const port = await freePortBlock([0, 1], 21_961, 2_000), run = startServer(dirname(DATA_DIR), port, { NODE_ENV: "test", MURAGE_ENGINE_EXCLUSION_PATH: at("fixture-helper.cjs"), MURAGE_DATA_DIR: DATA_DIR, ...env });
+async function onServer<T>(use: (call: Call, output: () => string) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
+  const start = async () => {
+    const port = await freePortBlock([0, 1], 21_961, 2_000);
+    return { port, run: startServer(dirname(DATA_DIR), port, { NODE_ENV: "test", MURAGE_ENGINE_EXCLUSION_PATH: at("fixture-helper.cjs"), MURAGE_DATA_DIR: DATA_DIR, ...env,
+      NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${new URL("./testing/idle-load-preload.mjs", import.meta.url).href}`].filter(Boolean).join(" ") }) };
+  };
+  let { port, run } = await start(), up = await healthOk(port, run, 150_000);
+  // another test's server took the port between the look and the start: this server never ran, so it starts on another one
+  for (let left = 3; !up && left > 0 && run.exited() !== undefined && run.out().includes("EADDRINUSE"); left--) { ({ port, run } = await start()); up = await healthOk(port, run, 150_000); }
   try {
-    expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
+    expect(up, run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);
-    return await use(async (method, path) => { const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers }); return { status: response.status, body: await response.json() }; });
+    return await use(async (method, path) => { const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers }); return { status: response.status, body: await response.json() }; }, run.out);
   } finally {
     run.child.kill("SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
@@ -101,9 +108,11 @@ function sql<T>(use: (db: DatabaseSync) => T): T { const db = new DatabaseSync(a
 const count = (query: string) => sql(db => Number(db.prepare(query).get()!.n));
 const rows = (chat: string) => count(`SELECT count(*) AS n FROM messages WHERE thread_id='${chat}'`);
 const pending = () => existsSync(at("pending-deletions.json")) ? (JSON.parse(readFileSync(at("pending-deletions.json"), "utf8")) as Array<{ threadIds: string[] }>).filter(entry => entry.threadIds.length).length : 0;
-/** The start's own clean-up has ended: each deletion is gone, or waits only for an engine's own folder (or `ms` went by). */
+/** Used when a fixture keeps a fault in place and the journal must retain what is owed. */
 const waiting = () => pending() > 0 && (JSON.parse(readFileSync(at("pending-deletions.json"), "utf8")) as Array<{ threadIds: string[]; owed?: unknown }>).some(entry => entry.threadIds.length && !entry.owed);
-const settled = async (ms = 45_000) => { for (const end = Date.now() + ms; waiting() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 100)); };
+const waitForOwedJournal = async (ms: number) => { for (const end = Date.now() + ms; waiting() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 100)); };
+const waitForDeletionBootPass = async (_call: Call, output: () => string) =>
+  expect.poll(() => output().includes("conversation deletion: start-up pass tried"), { timeout: 45_000 }).toBe(true);
 const listed = async (call: Call) => (await call("GET", "/api/bots?messages=0")).body.bots.map((item: any) => [item.id, item.tasks.map((chat: any) => chat.threadId)]);
 
 /** Makes the server's saves of `file` fail while `fixture-arm` is there (only those a `when` text is missing from, if given). */
@@ -126,7 +135,7 @@ it("the saved list of unfinished deletions never says a listed bot is deleted", 
   put(at("pending-deletions.json"), JSON.stringify([["finch-gone", "finch"], ["robin-main", "robin"]].map(([threadId, botId], i) => ({ id: `1b3f5a1e-6c1d-4a0b-9b52-0d9a8f7c6e5${i}`, createdAt: NOW, threadIds: [threadId], botIds: [botId], engineHomes: [], attachments: [], artifactBlobs: [], leftovers: [], desks: [{ botId, threadId }] }))));
   const env = failingSave("decisions.ndjson");
   writeFileSync(at("fixture-arm"), "");
-  await onServer(async () => settled(4_000), env);
+  await onServer(async () => waitForOwedJournal(4_000), env);
   const kept = (JSON.parse(readFileSync(at("pending-deletions.json"), "utf8")) as Array<{ threadIds: string[]; botIds?: string[] }>).filter(entry => entry.threadIds.length);
   expect(kept.map(entry => [entry.threadIds, entry.botIds])).toEqual([[["finch-gone"], []], [["robin-main"], ["robin"]]]);
   expect(existsSync(at("workspaces", "finch", "MEMORY.md"))).toBe(true);
@@ -143,7 +152,7 @@ it.each(["restart", "try again"] as const)("a deleted bot's chat whose words the
     expect.soft(answer.body.leftovers).toContainEqual(OWED);
     if (how === "try again") await call("POST", "/api/deletions/retry");
   });
-  if (how === "restart") await onServer(async () => settled());
+  if (how === "restart") await onServer(waitForDeletionBootPass);
   expect({ rows: rows("finch-old"), pending: pending() }).toEqual({ rows: 0, pending: 0 });
 });
 
@@ -168,7 +177,7 @@ it.each([["routines", "restart"], ["routines", "try again"], ["learning", "resta
     expect.soft(pending(), "still owed").toBe(1);
     if (how === "try again") await call("POST", "/api/deletions/retry");
   }, env);
-  if (how === "restart") await onServer(async () => settled());
+  if (how === "restart") await onServer(waitForDeletionBootPass);
   expect({ left: left(), pending: pending() }).toEqual({ left: false, pending: 0 });
 });
 
@@ -186,7 +195,7 @@ it.each(["restart", "try again"] as const)("a decision log that cannot be read k
     expect.soft(await shown(call)).toEqual(["Hello wren-main"]);
     if (how === "try again") await call("POST", "/api/deletions/retry");
   }, read.hook ? preload(read.hook) : undefined);
-  if (how === "restart") await onServer(async () => settled());
+  if (how === "restart") await onServer(waitForDeletionBootPass);
   expect({ summary: readFileSync(log, "utf8").includes("Hello finch-old"), pending: pending() }).toEqual({ summary: false, pending: 0 });
 });
 
@@ -342,7 +351,7 @@ it("an unreachable learning parent keeps the bot cleanup owed", { timeout: 120_0
     expect([answer.status, existsSync(note), (await listed(call)).length, answer.body.warning]).toEqual([200, true, 1, undefined]);
     expect([pending(), answer.body.leftovers]).toEqual([1, expect.arrayContaining([OWED])]);
   }, lookup.hook ? preload(lookup.hook) : undefined);
-  await onServer(async () => settled());
+  await onServer(waitForDeletionBootPass);
   expect([pending(), existsSync(note), readFileSync(join(root, "wren", "note"), "utf8")]).toEqual([0, false, "kept"]);
 });
 
@@ -396,7 +405,7 @@ it("a failed artifact table lookup preserves a kept chat's shared file", { timeo
     expect([existsSync(at("fixture-mark")), count("SELECT count(*) AS n FROM artifacts WHERE thread_id='wren-main'"), rows("finch-old")]).toEqual([true, 1, 0]);
     expect([existsSync(file), pending(), Boolean(answer.body.failed?.length || answer.body.leftovers?.length)]).toEqual([true, 1, true]);
   }, env);
-  await onServer(async () => settled());
+  await onServer(waitForDeletionBootPass);
   expect([readFileSync(file, "utf8"), pending()]).toEqual(["shared", 0]);
 });
 
@@ -435,7 +444,7 @@ it("Try again cannot finish a delete while the engine is retiring", { timeout: 1
     }
     expect([(await deleting).status, pending()]).toEqual([200, 1]);
   }, env);
-  await onServer(async () => settled());
+  await onServer(waitForDeletionBootPass);
   expect([pending(), readFileSync(file, "utf8").includes("Hello finch-old")]).toEqual([0, false]);
 });
 
@@ -458,6 +467,6 @@ it("a failed commit proof read keeps the journal until the next start", { timeou
     expect((await call("POST", "/api/deletions/retry")).body.started).toBe(0);
     expect([pending(), rows("finch-old")]).toEqual([1, 1]);
   }, env);
-  await onServer(async () => settled());
+  await onServer(waitForDeletionBootPass);
   expect([pending(), rows("finch-old"), rows("finch-main"), rows("wren-main")]).toEqual([0, 0, 0, 1]);
 });

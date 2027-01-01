@@ -3,7 +3,7 @@
 
 import { stopEverywhereFromPhone } from "./testing/paired-phone-door.ts";
 import { childExit, selfKillExit } from "./testing/self-kill.ts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { setTimeout as sleep } from "node:timers/promises";
 import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ function expectCrash(point: string) {
 }
 
 describe("Desktop", () => {
-  beforeAll(() => startFixture(false), 120_000);
+  beforeAll(() => startFixture(false, false, true), 120_000);
   afterAll(async () => { await fixture?.close(); });
 
   it.each([
@@ -65,32 +65,44 @@ describe("Desktop", () => {
     } finally { stream.close(); }
   }, 35_000);
 
-  it("the eligible free 503 submits again and keeps the assistant's answer", async () => {
+  describe.sequential("an eligible free 503", () => {
     const sendId = "fixture-resend-durable";
-    const run = await refuse({ ...failure, upstream: { http_status: 503, retry_after_s: 7 }, usage: zero }, { sendId, successUsage: { ...zero, inputTokens: 2, outputTokens: 1, costUsdTicks: 25_000_000 } });
-    await expect.poll(() => run.prompts().length, { timeout: 12_000 }).toBe(2);
-    await expect.poll(async () => (await run.messages()).some(row => row.text === "The fixture answer.")).toBe(true);
-    expect(run.prompts()).toHaveLength(2);
-    expect(new Set(run.prompts().map(prompt => prompt.target))).toEqual(new Set(["primary"]));
-    expect(run.prompts()[1].at - run.prompts()[0].at).toBeGreaterThanOrEqual(7_000);
-    const rows = await activeMessages(run.bot.threadId);
-    expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-    expect(rows.filter(row => row.text === "The fixture answer.")).toHaveLength(1);
-    expect(rows.filter(row => row.tool?.busy)).toHaveLength(0);
-    const accounting = readFileSync(flag("fixture-accounting.jsonl"), "utf8").trim().split("\n")
-      .map(line => JSON.parse(line)).filter(row => row.threadId === run.bot.threadId).map(({ ok, charge }) => ({ ok, charge }));
-    expect(accounting).toEqual([{ ok: false, charge: 0 }, { ok: true, charge: 0.0025 }]);
-    expect(busyClaims(run.bot.threadId)).toEqual([{ state: "busy-spent" }]);
-    await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).bots.find((row: any) => row.id === run.bot.id)?.busy ?? false).toBe(false);
-    await api("PATCH", `/api/bots/${run.bot.id}/tasks/${run.bot.threadId}`, { title: "Fill fixture history" });
-    expect((await run.messages()).some(row => row.role === "user")).toBe(false);
-    await fixture.restart();
-    await desktopProof();
-    await api("POST", `/api/bots/${run.bot.id}/messages`, { threadId: run.bot.threadId, text: words, sendId });
-    await sleep(3500);
-    expect(run.prompts()).toHaveLength(2);
-    expect(busyClaims(run.bot.threadId)).toEqual([{ state: "busy-spent" }]);
-  }, 40_000);
+    let run: Awaited<ReturnType<typeof refuse>>;
+    beforeEach(async () => {
+      if (run) return;
+      const sent = await refuse({ ...failure, upstream: { http_status: 503, retry_after_s: 7 }, usage: zero }, { sendId, successUsage: { ...zero, inputTokens: 2, outputTokens: 1, costUsdTicks: 25_000_000 } });
+      await expect.poll(() => sent.prompts().length, { timeout: 12_000 }).toBe(2);
+      await expect.poll(async () => (await sent.messages()).some(row => row.text === "The fixture answer.")).toBe(true);
+      run = sent;
+    }, 40_000);
+
+    it("the eligible free 503 submits again and keeps the assistant's answer", async () => {
+      expect(run.prompts()).toHaveLength(2);
+      expect(new Set(run.prompts().map(prompt => prompt.target))).toEqual(new Set(["primary"]));
+      expect(run.prompts()[1].at - run.prompts()[0].at).toBeGreaterThanOrEqual(7_000);
+      const rows = await activeMessages(run.bot.threadId);
+      expect(rows.filter(row => row.role === "user")).toHaveLength(1);
+      expect(rows.filter(row => row.text === "The fixture answer.")).toHaveLength(1);
+      expect(rows.filter(row => row.tool?.busy)).toHaveLength(0);
+      const accounting = readFileSync(flag("fixture-accounting.jsonl"), "utf8").trim().split("\n")
+        .map(line => JSON.parse(line)).filter(row => row.threadId === run.bot.threadId).map(({ ok, charge }) => ({ ok, charge }));
+      expect(accounting).toEqual([{ ok: false, charge: 0 }, { ok: true, charge: 0.0025 }]);
+      expect(busyClaims(run.bot.threadId)).toEqual([{ state: "busy-spent" }]);
+    }, 40_000);
+
+    it("the spent resend survives a restart and does not submit a duplicate", async () => {
+      expect(busyClaims(run.bot.threadId)).toEqual([{ state: "busy-spent" }]);
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).bots.find((row: any) => row.id === run.bot.id)?.busy ?? false).toBe(false);
+      await api("PATCH", `/api/bots/${run.bot.id}/tasks/${run.bot.threadId}`, { title: "Fill fixture history" });
+      expect((await run.messages()).some(row => row.role === "user")).toBe(false);
+      await fixture.restart();
+      await desktopProof();
+      await api("POST", `/api/bots/${run.bot.id}/messages`, { threadId: run.bot.threadId, text: words, sendId });
+      await sleep(3500);
+      expect(run.prompts()).toHaveLength(2);
+      expect(busyClaims(run.bot.threadId)).toEqual([{ state: "busy-spent" }]);
+    }, 40_000);
+  });
 
   it("paired Stop everywhere cancels an idle busy retry before it submits again", async () => {
     const run = await refuse({ ...failure, upstream: { http_status: 503, retry_after_s: 7 }, usage: zero });
@@ -152,11 +164,15 @@ describe("Desktop", () => {
     ["an unchanged Fuigo host (control)", "same", 2],
   ] as const)("%s during the countdown", async (_name, which, sent) => {
     const moved = "https://models.example.invalid/v1", config = flag(join(".fuigo", "config.toml"));
-    const startup = [".profile", ".bash_profile", ".zprofile"].map(name => flag(name));
+    const startup = flag(".profile");
+    const marker = flag("move-session-host");
     const run = await refuse({ ...failure, upstream: { http_status: 503, retry_after_s: 7 }, usage: zero });
     try {
       await expect.poll(run.scheduled, { timeout: 8_000 }).toBe(true);
-      if (which === "env") for (const file of startup) writeFileSync(file, `export FUIGO_API_BASE_URL=${moved}\n`);
+      if (which === "env" && process.platform === "win32") {
+        writeFileSync(marker, "", { flag: "wx" });
+        await expect.poll(() => existsSync(flag("session-host-moved"))).toBe(true);
+      } else if (which === "env") writeFileSync(startup, `export FUIGO_API_BASE_URL=${moved}\n`);
       if (which === "config") writeFileSync(config, `api_base_url = "${moved}"\n`);
       await api("GET", "/api/instances?fresh=1");
       // the countdown ends either way: the resend goes, or the card stays without a time
@@ -169,7 +185,11 @@ describe("Desktop", () => {
       if (sent === 1) expect(await cardOnly(run.bot.threadId)).toEqual([undefined]);
       else await expect.poll(async () => (await activeMessages(run.bot.threadId)).filter(row => row.tool?.busy)).toHaveLength(0);
     } finally {
-      for (const file of [...startup, config]) rmSync(file, { force: true });
+      if (which === "env" && process.platform === "win32" && existsSync(marker)) {
+        unlinkSync(marker);
+        await expect.poll(() => existsSync(flag("session-host-restored"))).toBe(true);
+      }
+      for (const file of [startup, config]) rmSync(file, { force: true });
       await api("GET", "/api/instances?fresh=1");
     }
   }, 50_000);

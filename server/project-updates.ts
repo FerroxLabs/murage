@@ -58,9 +58,9 @@ export function recordProjectKeepAsking(groupId: string, keepAsking: boolean, no
 
 // A folder with no pin keeps asking, so its line ends before "without asking" (MAIN-RULING :20813 (3), removal only).
 const lineText = (roots: number, folderWorks: boolean) => roots === 0
-  ? folderWorks ? "This project now uses the new layout. Your old board is listed under Threads, your files are in one folder, and the bots now work in the project folder without asking."
-    : "This project now uses the new layout. Your old board is listed under Threads and your files are in one folder."
-  : `This project now uses the new layout. Your old board is listed under Threads and your files are in one folder. Bots can work in this folder and your ${roots} other folder${roots === 1 ? "" : "s"} without asking once you turn it on.`;
+  ? folderWorks ? "This project now uses the new layout. Your files are in one folder, and the bots now work in the project folder without asking."
+    : "This project now uses the new layout. Your files are in one folder."
+  : `This project now uses the new layout. Your files are in one folder. Bots can work in this folder and your ${roots} other folder${roots === 1 ? "" : "s"} without asking once you turn it on.`;
 
 /** Display and acceptance use the same registered paths and pins, including an offline drive. */
 export function projectFolderFacts(group: GroupRecord, roots: ProjectWorkRoot[], trusted: (cwd: string) => boolean, dir = DATA_DIR) {

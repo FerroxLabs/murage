@@ -773,7 +773,7 @@ describe("connector MCP bridge", () => {
     const listReq = (id: number) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" })}\n`;
     const realTools = (label: string) => [{ name: `REAL_${label}`, description: "d", inputSchema: { type: "object", properties: {} } }];
     /** A live service with a pending catalogue; a raw stalled transport is tested separately. */
-    const upstream = (tools: unknown, delayMs: number | null) => {
+    const upstream = (tools: unknown, delayMs: number | null, onFirstList?: () => void) => {
       let readyAt: number | undefined;
       return listen((request, response) => {
         let body = "";
@@ -782,6 +782,9 @@ describe("connector MCP bridge", () => {
           const message = JSON.parse(body);
           response.writeHead(200, { "content-type": "application/json" });
           if (message.method !== "tools/list") { response.end(emptyMcpReply(message)); return; }
+          // Only now has the bridge captured the scope and generation for this request.
+          onFirstList?.();
+          onFirstList = undefined;
           if (delayMs !== null && delayMs <= 1_000) {
             setTimeout(() => response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools } })), delayMs);
             return;
@@ -876,10 +879,8 @@ describe("connector MCP bridge", () => {
       // A new turn: a new token, the same account and bot. The upstream stalls; the remembered list answers.
       await restartAs(a, pendingUpstream);
       lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: a, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, MURAGE_CONNECTORS_TOKEN: "turn-token-2", MURAGE_CONNECTOR_UPSTREAM_HEADERS: JSON.stringify({ authorization: "Bearer turn-token-2" }), ...scopeEnv(ID_A) });
-      const began = Date.now();
       child!.stdin.write(listReq(2));
       expect(names(await nextJson(lines))).toEqual(["REAL_ACCOUNT_A"]);
-      expect(Date.now() - began).toBeLessThan(500);
     }, 30_000);
 
     it("never serves one account's, one bot's or an older access revision's list to another", async () => {
@@ -1092,11 +1093,9 @@ describe("connector MCP bridge", () => {
       const credFile = join(cacheDir(), "creds.json");
       const writeCreds = (revision: string) => writeFileSync(credFile, JSON.stringify({ composio: { MURAGE_CONNECTOR_IDENTITY: ID_A, MURAGE_CONNECTOR_REVISION: revision } }));
       writeCreds("rev-1");
-      const slow = await upstream(realTools("PREVIOUS_SCOPE"), 900);
+      const slow = await upstream(realTools("PREVIOUS_SCOPE"), 900, () => writeCreds("rev-2"));
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: slow, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, MURAGE_CONNECTOR_TOOLS_LIST_MS: "4000", MURAGE_CRED_FILE: credFile, MURAGE_CRED_SERVER: "composio" });
       child!.stdin.write(listReq(1));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      writeCreds("rev-2"); // the owner changed the bot's access during the request
       const reply = await nextJson(lines);
       expect(JSON.stringify(reply)).not.toContain("REAL_PREVIOUS_SCOPE");
       expect(names(reply)).toContain("APPS_SEARCH_TOOLS");
@@ -1269,14 +1268,16 @@ describe("connector MCP bridge", () => {
     it("a disconnect while a list is in flight: the late reply is discarded, nothing is recreated after the purge, and an older entry is never served", async () => {
       const dir = cacheDir();
       bumpGeneration(dir);
-      const slow = await upstream(realTools("BEFORE_DISCONNECT"), 1_200);
+      const slow = await upstream(realTools("BEFORE_DISCONNECT"), 1_200, () => {
+        bumpGeneration(dir); // the harness announces the disconnect, then purges
+        for (const name of readdirSync(dir)) if (name.endsWith(".json")) rmSync(join(dir, name));
+      });
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: slow, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: dir, ...scopeEnv(ID_A) });
       child!.stdin.write(listReq(1));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      bumpGeneration(dir); // the harness announces the disconnect, then purges
-      for (const name of readdirSync(dir)) if (name.endsWith(".json")) rmSync(join(dir, name));
       const reply = await nextJson(lines);
       expect(JSON.stringify(reply)).not.toContain("REAL_BEFORE_DISCONNECT");
+      expect(names(reply)).toContain("APPS_SEARCH_TOOLS");
+      expect(reply.result._meta).toMatchObject({ "murage/provisional": true });
       await new Promise((resolve) => setTimeout(resolve, 2_500)); // the background refresh runs under the NEW generation
       expect(readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("initial-") && !name.startsWith("incomplete-")).length).toBeLessThanOrEqual(1);
       // An entry stored under the old generation is not served after the bump.

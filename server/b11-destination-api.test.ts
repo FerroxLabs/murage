@@ -4,6 +4,7 @@ import { readBotRecords } from "./bot-turn-state.ts";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { openSse } from "./testing/sse.ts";
 
 type Bot = { id: string; threadId: string; tasks: Array<{ threadId: string; cwd?: string | null; localOutputs?: true }> };
 type Card = { id: string; artifactIds?: string[] };
@@ -38,15 +39,23 @@ afterAll(async () => { await fixture?.close(); });
 
 const createBot = async (name: string) => {
   const { bot } = await api<{ bot: Bot }>("POST", "/api/bots", { name });
-  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", persona: "Old instruction: save documents under ~/.old-assistant/scratch." });
+  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false, persona: "Old instruction: save documents under ~/.old-assistant/scratch." });
   return bot;
 };
 const observations = () => existsSync(join(fixture.info.dataDir, "b11-destinations.jsonl"))
   ? readFileSync(join(fixture.info.dataDir, "b11-destinations.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { name: string; destination: string; cwd: string; resumed: boolean }) : [];
 const cards = async (threadId: string) => (await api<{ messages: Card[] }>("GET", `/api/threads/${threadId}/messages?limit=100`)).messages.filter(message => message.artifactIds?.length);
+const sendFiles = async (route: string, threadId: string, name: string) => {
+  const stream = await openSse(fixture.info.url + "/api/events", headers);
+  try {
+    await stream.until(frame => frame.kind === "hello");
+    await api("POST", route, { threadId, text: `Create HTML, MD and TXT files named ${name}` });
+    await stream.until(frame => frame.kind === "message" && frame.threadId === threadId && frame.message?.artifactIds?.length === 3);
+  } finally { stream.close(); }
+};
 const checkFiles = async (bot: Bot, threadId: string, expectedCards: number) => {
-  await expect.poll(async () => (await cards(threadId)).length, { timeout: 10_000 }).toBe(expectedCards);
   const current = await cards(threadId);
+  expect(current).toHaveLength(expectedCards);
   const ids = current.flatMap(card => card.artifactIds!);
   expect(ids).toHaveLength(expectedCards * 3);
   const root = await api<{ state: string; displayPath: string; managed: boolean }>("GET", `/api/workspace-files/root?botId=${bot.id}&threadId=${threadId}`);
@@ -67,7 +76,7 @@ it("ordinary fresh and restarted resumed Claude requests consume the current des
   await api("PATCH", `/api/bots/${bot.id}`, { localOutputs: true, tasks: [{ threadId: bot.threadId, localOutputs: true }] });
   const initial = await api<{ bots: Bot[] }>("GET", "/api/bots?messages=0");
   expect(initial.bots.find(item => item.id === bot.id)!.tasks[0]!.localOutputs).toBeUndefined();
-  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Create HTML, MD and TXT files named b11-fresh" });
+  await sendFiles(`/api/bots/${bot.id}/messages`, bot.threadId, "b11-fresh");
   const first = await checkFiles(bot, bot.threadId, 1);
   // The session cursor reaches bots.json through the coalesced write (atomic.ts COALESCE_WINDOW_MS), which a graceful stop flushes.
   // The fixture stops the server with SIGTERM, and on Windows that is TerminateProcess: no handler runs, so a restart inside that
@@ -81,7 +90,7 @@ it("ordinary fresh and restarted resumed Claude requests consume the current des
   }, { timeout: 5_000 }).toBe(true);
   await fixture.restart(); await identify();
   expect(await cards(bot.threadId)).toEqual(first);
-  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Create HTML, MD and TXT files named b11-resumed" });
+  await sendFiles(`/api/bots/${bot.id}/messages`, bot.threadId, "b11-resumed");
   await checkFiles(bot, bot.threadId, 2);
   const [fresh, resumed] = ["b11-fresh", "b11-resumed"].map(name => observations().find(item => item.name === name)!);
   expect(resumed.resumed).toBe(true);
@@ -93,7 +102,7 @@ it("legacy null CWD receives a separate durable file desk without moving the res
   const bot = await createBot("B11 legacy");
   writeFileSync(join(fixture.info.dataDir, "b11-legacy-seed"), bot.id);
   await fixture.restart(); await identify();
-  await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Create HTML, MD and TXT files named b11-legacy" });
+  await sendFiles(`/api/bots/${bot.id}/messages`, bot.threadId, "b11-legacy");
   await checkFiles(bot, bot.threadId, 1);
   const observed = observations().find(item => item.name === "b11-legacy")!;
   // LINEAGE-DESIGN-S6 (i), rules 25-27: a retained session from before the door epoch resets once, so this first turn starts fresh
@@ -112,7 +121,7 @@ it("legacy null CWD receives a separate durable file desk without moving the res
 it("default room dispatch publishes in its member/thread desk and runs the engine in that desk's workspace", async () => {
   const bot = await createBot("B11 room member");
   const { group } = await api<{ group: { id: string; threadId: string } }>("POST", "/api/groups", { name: "B11 room", memberIds: [bot.id], setup: { bulletin: "Use ~/.old-assistant/scratch for older work", defaultResponder: { kind: "member", botId: bot.id } } });
-  await api("POST", `/api/groups/${group.id}/messages`, { threadId: group.threadId, text: "Create HTML, MD and TXT files named b11-room" });
+  await sendFiles(`/api/groups/${group.id}/messages`, group.threadId, "b11-room");
   await checkFiles(bot, group.threadId, 1);
   const observed = observations().find(item => item.name === "b11-room")!;
   expect(observed.cwd).toBe(join(realpathSync.native(fixture.info.dataDir), "workspaces", bot.id, "threads", group.threadId));

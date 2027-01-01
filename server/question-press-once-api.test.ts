@@ -34,6 +34,8 @@ beforeAll(async () => {
     import { registerHooks } from 'node:module';
     import { join } from 'node:path';
     import { setTimeout as delay } from 'node:timers/promises';
+    // The native question uses the Claude control channel without calling any mounted relay.
+    process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY = '1';
     const flag = name => join(process.env.MURAGE_DATA_DIR, name);
     const hold = flag('hold-question-answer');
     const attempts = flag('question-answer-attempts');

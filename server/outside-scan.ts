@@ -1403,6 +1403,14 @@ function originalCaseText(raw: string, g: OutsideScanHooks, marks: Set<OutsideMa
       }
     }
   }
+  // Cmd and PowerShell keep backslashes. Only add drive-local readings, never a share, device or home expansion.
+  if (g.registry && raw.includes("\\") && /^[a-z]:[\\/]/i.test(g.cwd ?? "")) {
+    for (const segment of listBW(raw)) for (const word of segment) for (const part of partsOf(word)) {
+      if (!part.includes("\\") || /(?:^|=)["']*(?:[\\/]{2}|~[\\/])/.test(part)) continue;
+      const hit = g.registry(part, false, false);
+      if (hit) marks.add(hit);
+    }
+  }
   return searches;
 }
 
@@ -1442,6 +1450,7 @@ function blankCode(c: number): boolean {
 }
 
 function splitWords(s: string, keepBackslash: boolean): ReadonlyArray<readonly string[]> {
+  keepBackslash = keepBackslash && s.includes("\\");
   const key = `${keepBackslash ? "W" : "B"}${s}`;
   const known = memo?.lists.get(key);
   if (known) return known;
@@ -1519,7 +1528,7 @@ function bodyQueue(first: readonly string[], scan: (body: string) => readonly st
 }
 
 function scanSegments(segments: ReadonlyArray<readonly string[]>, s: string, g: OutsideScanHooks, marks: Set<OutsideMark>): void {
-  const textRuns = segments.some((seg) => seg.some((w) => partsOf(w).some((p) => SHELLS.has(p) || isInterp(p))));
+  const textRuns = !!g.sessionEdits?.size && segments.some((seg) => seg.some((w) => partsOf(w).some((p) => SHELLS.has(p) || isInterp(p))));
   const counts = basenameCounts(segments);
   for (const segment of segments) {
     spend(segment.length + 1);
@@ -1677,7 +1686,8 @@ function scanTextBody(text: string, g: OutsideScanHooks, marks: Set<OutsideMark>
   if (g.pwsh && raw.includes("[scriptblock]")) marks.add("interpreter"), noteInterpBranch("i12");
   // H6 allowlist: the raw-text checks run BEFORE any tokenizing (M1, M2, S5, S11 R1, the env ruling E1-E3)
   if (rawInterpreterMarks(text, raw)) marks.add("interpreter"), noteInterpBranch("i13");
-  scanSegments(listA(raw), raw, g, marks);
+  // The tokenizers differ only on these characters and on empty segments.
+  if (/["'`\\(){}<>,=:$]/.test(raw)) scanSegments(listA(raw), raw, g, marks);
   const b = listBMemo(raw);
   scanSegments(b, raw, g, marks);
   if (boundInterp(b)) marks.add("interpreter"), noteInterpBranch("i14");

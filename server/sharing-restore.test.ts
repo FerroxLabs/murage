@@ -35,3 +35,24 @@ it("a restored pair-room marker must name a live, non-pair room, or the pair roo
  expect(groups.find(g=>g.id==="gone")!.dmAudience).toEqual({kind:"isolated"});
  expect(groups.find(g=>g.id==="pair")!.dmAudience).toEqual({kind:"isolated"});
 });
+
+it("a bot that has left the project still counts as shared, whatever the team of those who stayed",()=>{
+ const bots:Record<string,unknown>[]=[{id:"iris",section:"Tiles"},{id:"sam",section:"Paint"},{id:"lee",section:"Tiles"}];
+ const groups:Record<string,unknown>[]=[{id:"tiles",section:"Tiles",memberIds:["iris","lee"]},
+  {id:"left",dm:true,memberIds:["iris","sam"],dmAudience:{kind:"project",groupId:"tiles"}},{id:"stayed",dm:true,memberIds:["iris","lee"],dmAudience:{kind:"project",groupId:"tiles"}}];
+ repairRestoredSharing(bots,groups,10);
+ expect(bots.map(bot=>bot.partitionedAt)).toEqual([10,10,undefined]);
+});
+
+it.each([
+ ["a project inside one team",{kind:"project",groupId:"tiles"},"Tiles",undefined],
+ ["a project across teams",{kind:"project",groupId:"tiles"},"Paint",10],
+ ["a project that is gone",{kind:"project",groupId:"gone"},"Tiles",10],
+ ["another team's work",{kind:"team",teamId:"a1111111-1111-4111-8111-111111111111"},"Tiles",10],
+ ["a shared room",{kind:"room",groupId:"tiles"},"Tiles",10],
+])("the pair room of %s decides whether a restored bot counts as shared",(_,dmAudience,section,expected)=>{
+ const bots:Record<string,unknown>[]=[{id:"iris",section:"Tiles"},{id:"sam",section}];
+ const groups:Record<string,unknown>[]=[{id:"tiles",section:"Tiles",memberIds:["iris","sam"]},{id:"pair",dm:true,memberIds:["iris","sam"],dmAudience}];
+ repairRestoredSharing(bots,groups,10);
+ expect(bots.map(bot=>bot.partitionedAt)).toEqual([expected,expected]);
+});

@@ -11,11 +11,11 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFailed } from "vitest";
 import { SEND_NOTICE_ENGLISH } from "../shared/send-notice.ts";
 
-import { registerPhoneFixture, PHONE_A, PHONE_B, fixture, desktop, askDir, api, jobsEnv, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, finish, restartClean, refusedSplitAnswer, nothingSent, copyTurn, resendableReceipt, pressReceipt, sendLine, callLandsOn, TWO, typedParts, quiet, agedRestart, questionRecords, nextSendNumber } from "./testing/phone-asking-device-fixture.ts";
+import { registerAskingDeviceFixture, PHONE_A, PHONE_B, fixture, desktop, askDir, api, jobsEnv, phoneDoor, jobsOn, idle, arm, release, turns, messages, createBot, noLimits, holdTurn, CAL, finish, restartClean, refusedSplitAnswer, nothingSent, copyTurn, resendableReceipt, pressReceipt, sendLine, callLandsOn, TWO, typedParts, quiet, agedRestart, questionRecords, nextSendNumber } from "./testing/phone-asking-device-fixture.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 posixOnly("a turn started from a phone uses the asking phone (q1026-askphone)", () => {
-  registerPhoneFixture();
+  registerAskingDeviceFixture();
   /** An ordinary line sent with `headers`, its turn finished. */
   const sentLine = async (bot: { id: string; threadId: string }, text: string, headers: Record<string, string>) => {
     quiet();

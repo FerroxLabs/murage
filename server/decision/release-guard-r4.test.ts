@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Commands are inert. Filesystem mutations stay inside this suite's scratch home.
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -27,7 +27,9 @@ function scratch() {
   return cwd;
 }
 function retarget(cwd: string, path: string, target = '../b') {
-  unlinkSync(join(cwd, path)); (target === SYSTEM || target === OTHER_SYSTEM ? systemLink : symlinkSync)(target, join(cwd, path));
+  const link = join(cwd, path);
+  (WINDOWS && path === 'out/system' ? rmdirSync : unlinkSync)(link);
+  (target === SYSTEM || target === OTHER_SYSTEM ? systemLink : symlinkSync)(target, link);
 }
 function request(command: string, cwd: string): ReleaseRequest {
   const result = extractInspectedOperation({ tool: 'Bash', input: { command, cwd } });
@@ -145,18 +147,22 @@ it.each(['out/disk', 'out/disk/', 'out/disk/child'])('R4 dangling link resolutio
 it.each(repros)('R4 final writer %s rechecks after approval delivery begins', async (_id, command, path) => {
   const cwd = scratch(); systemLink(SYSTEM, join(cwd, 'out/system'));
   const input = { command, cwd }, f = fixture(); let released: boolean | undefined;
+  let writerError: unknown;
   try {
     const h = f.open('r4-final-writer', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
     const outcome = d.decide(h, baseCard); expect(outcome.kind).toBe('card');
     if (outcome.kind !== 'card') throw Error('wipe card required');
     await d.presentApproval(outcome.ref, { title: 'Wipe', subtitle: 'Inert fixture' });
     f.respond.mockImplementation(async target => {
-      retarget(cwd, path, path === 'out/system' ? OTHER_SYSTEM : '../b');
-      released = guardEngineRelease(target);
+      try {
+        retarget(cwd, path, path === 'out/system' ? OTHER_SYSTEM : '../b');
+        released = guardEngineRelease(target);
+      } catch (error) { writerError = error; }
       return { state: 'failed' };
     });
     // H113 (MAIN-RULING :24183 (2)): the held attempt's failed settlement never writes the record the writer renewed under it.
     await expect(d.answerApproval(outcome.ref, { behavior: 'allow' })).resolves.toBeUndefined();
+    if (writerError) throw writerError;
     expect(released).toBe(false); expect(f.respond).toHaveBeenCalledOnce();
     expect(d.openApprovals('t')).toHaveLength(1); expect(d.openApprovals('t')[0].why).toBe('wipe');
     const renewed = d.openApprovals('t')[0]; expect(renewed.ref).not.toBe(outcome.ref);

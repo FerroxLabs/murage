@@ -22,7 +22,10 @@ import { queuedDelegationsByThread } from "./pending-delegations-schema.ts";
 
 
 import { mentionedBots, normalizeGroupDefaultResponder, roomResponders } from "./store.ts";
-import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { removeTempDir } from "./testing/cleanup.ts";
+import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtures.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
+import { openSse } from "./testing/sse.ts";
 import { ASK_STOP_NOTE } from "./drivers/ask-stop.ts";
 import { allInstanceConfigs } from "./config.ts";
 import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
@@ -155,22 +158,23 @@ describe("roomResponders", () => {
 // including the wrapper entry, and check the focused dispatch cases after each turn.
 describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipped"] : ["normal recall", "recall skipped"])("comms e2e (fake ACP fleet, %s)", (recallMode) => {
   const recallSkip = recallMode === "recall skipped";
-  const PORT = 18800 + Math.floor(Math.random() * 10_000);
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let BASE: string;
   // Preserve all original scenarios in each recall mode.
   let child: ChildProcess;
   let home: string;
+  let compileCache: string | undefined;
   let gateFile = "";
   let helperHangRpc = "";
   let stderr = "";
 
   // A failed recall assertion aborts the remaining afterEach hooks. Still release this server before the next home.
   const closeServer = async () => {
-    await waitForExit(child, { signal: "SIGTERM" });
+    await stopFixtureServer(child);
     await removeTempDir(home);
   };
   if (recallSkip) beforeEach(({ onTestFinished }) => { onTestFinished(closeServer); });
   else afterAll(closeServer);
+  afterAll(async () => { if (compileCache) await removeTempDir(compileCache); });
 
   const waitUntil = async (predicate: () => Promise<boolean>, timeout: number, what: string): Promise<void> => {
     const deadline = Date.now() + timeout;
@@ -295,6 +299,7 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     chmodSync(FAKE_CLI, 0o755);
     chmodSync(FAKE_AGY_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-comms-test-"));
+    compileCache ??= mkdtempSync(join(tmpdir(), "murage-comms-compile-"));
     // Producer owner: c3-memory (real native meter fixture); consumer owner:
     // sc-safety (this private server). Background recall keeps its actual
     // byte-admission VFS; the engine-lock stand-in cannot grant BG writes.
@@ -305,6 +310,7 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     gateFile = join(home, "helper-gate");
     helperHangRpc = join(home, "helper-hang-rpc.json");
     mkdirSync(join(home, ".murage"), { recursive: true });
+    for (const dir of ["events", "native"]) mkdirSync(join(home, ".murage", dir), { mode: 0o700 });
     writeFileSync(
       join(home, ".murage", "config.json"),
       JSON.stringify({
@@ -406,10 +412,12 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     );
 
     const env: NodeJS.ProcessEnv = {
+      ...fixturePlatformEnv(),
       HOME: home,
       USERPROFILE: home,
+      MURAGE_DATA_DIR: join(home, ".murage"),
+      NODE_COMPILE_CACHE: compileCache,
       MURAGE_ENGINE_EXCLUSION_PATH: nativeMeter,
-      MURAGE_PORT: String(PORT),
       MURAGE_TEST_COMMS_OBSERVATIONS: join(home, "comms-mounts.jsonl"),
       // Pinned through the dev injection so the caller above can hold the
       // same secret the harness minted. A packaged child ignores this.
@@ -418,8 +426,6 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       // caller is released promptly without a test-only timeout override.
     };
     if (process.env.PATH) env.PATH = process.env.PATH;
-    // Without SystemRoot, winsock fails to initialize in the child.
-    if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
     // RECALL-SKIP-DROP (comms-recall-skip.test.ts): the same suite with every overlapped recall skipped, the branch a
     // slow machine takes when recall runs past RECALL_WAIT_MS.
     const preload = recallSkip ? ["--import", pathToFileURL(join(SERVER_DIR, "testing", "recall-skip-preload.mjs")).href] : [];
@@ -434,26 +440,19 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       preload.push("--import", pathToFileURL(join(SERVER_DIR, "testing", "recall-ready-preload.mjs")).href);
       env.MURAGE_TEST_RECALL_SKIP = "1";
     }
-    child = spawn(process.execPath, [...preload, join(SERVER_DIR, "index.ts")], {
-      windowsHide: true,
-      cwd: join(SERVER_DIR, ".."),
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    child.stderr!.on("data", (c) => (stderr += c));
-
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      try {
-        const res = await fetch(`${BASE}/api/health`);
-        if (res.ok && (await res.json() as { pid?: unknown }).pid === child.pid) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
-      await new Promise((r) => setTimeout(r, 150));
-    }
+    const { port } = await bootOnOwnPorts(port => {
+      child = spawn(process.execPath, [...preload, join(SERVER_DIR, "index.ts")], {
+        windowsHide: true,
+        cwd: join(SERVER_DIR, ".."),
+        env: { ...env, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1) },
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      });
+      child.stdout!.resume();
+      child.stderr!.on("data", c => { stderr += c; });
+      return child;
+    }, { from: 18_800, span: 10_000, waitMs: 20_000,
+      headers: { "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET } });
+    BASE = `http://127.0.0.1:${port}`;
   }, 30_000);
 
   if (recallSkip) {
@@ -1962,12 +1961,15 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
   it("queues eight helpers in one turn and runs no more than four together", async () => {
     await (async () => {
     rmSync(gateFile, { force: true });
-    const helpers: Array<{ id: string }> = [];
+    const helpers: Array<{ id: string; threadId: string }> = [];
     for (let i = 0; i < 8; i++) {
       const bot = (await api("POST", "/api/bots", { name: `Batch helper ${i}`, section: "Batch team", modelSelection: { instanceId: "helperGate", model: "fake-model" } })).body.bot;
       helpers.push(bot);
     }
     const chief = (await api("POST", "/api/bots", { name: "Batch lead", section: "Batch team", modelSelection: { instanceId: "batchChief", model: "fake-model" } })).body.bot;
+    for (const bot of [chief, ...helpers]) {
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+    }
     // Keep bounded fixture evidence before cleanup removes its isolated HOME.
     // Diagnostics do not add requests, retries, or time to the deadline.
     const startedAt = Date.now();
@@ -2027,7 +2029,9 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
         console.warn("Could not save bounded batch fixture diagnostics");
       }
     };
+    const stream = await openSse(BASE + "/api/events", { "x-murage-surface": "desktop", "x-murage-surface-secret": DESKTOP_SECRET });
     try {
+      await stream.until(frame => frame.kind === "hello");
       expect((await api("POST", `/api/bots/${chief.id}/messages`, { text: "Assign the eight helpers" })).status).toBe(202);
       const deadline = Date.now() + 30000;
       let busy = 0;
@@ -2044,30 +2048,38 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       writeFileSync(gateFile, "continue");
       gateReleasedAt = Date.now();
       capture("gate");
-      let completed = 0;
-      let leadSettled = false;
-      while (Date.now() < deadline) {
-        const state = (await api("GET", "/api/bots")).body.bots;
-        latestState = state;
-        completed = state.filter((bot: any) => helpers.some(helper => helper.id === bot.id) && !bot.busy && bot.messages.some((message: any) => message.role === "bot" && message.kind === "text" && message.text?.includes("batch work"))).length;
-        const lead = state.find((bot: any) => bot.id === chief.id);
-        leadSettled = !lead.busy && lead.messages.some((message: any) => message.role === "bot" && message.kind === "text" && message.text === "BATCH RESUMED: read the teammates' replies");
-        if (completed === 8 && leadSettled) break;
-        await new Promise(resolve => setTimeout(resolve, 100));
+      const completed = (frame: any, threadId: string) => frame.kind === "runtime" &&
+        frame.event?.type === "turn.completed" && frame.event.threadId === threadId;
+      const [, wake] = await Promise.all([
+        Promise.all(helpers.map(helper => stream.until(frame => completed(frame, helper.threadId), 30_000))),
+        stream.until(frame => (frame.kind === "message" || frame.kind === "message.patch") && frame.threadId === chief.threadId &&
+          frame.message?.text === "BATCH RESUMED: read the teammates' replies", 30_000),
+      ]);
+      expect(wake.message.turnId).toBeTruthy();
+      await stream.until(frame => completed(frame, chief.threadId) && frame.event.turnId === wake.message.turnId, 30_000);
+      const active = new Set<string>();
+      const helperThreads = new Set(helpers.map(helper => helper.threadId));
+      for (const { kind, event } of stream.frames) {
+        if (kind !== "runtime" || !helperThreads.has(event?.threadId)) continue;
+        if (event.type === "turn.started") active.add(event.threadId);
+        if (event.type === "turn.completed") active.delete(event.threadId);
+        expect(active.size).toBeLessThanOrEqual(4);
       }
-      expect(completed).toBe(8);
-      expect(leadSettled).toBe(true);
+      latestState = (await api("GET", "/api/bots")).body.bots;
+      expect(latestState.find(bot => bot.id === chief.id)?.busy).toBe(false);
       // A result wake must not make the fake assign a second batch. Merely
       // observing eight idle helpers could catch a gap between extra batches.
       for (const helper of helpers) {
         const bot = latestState.find(bot => bot.id === helper.id);
+        expect(bot.busy).toBe(false);
+        expect(bot.messages.some((message: any) => message.role === "bot" && message.kind === "text" && message.text?.includes("batch work"))).toBe(true);
         expect(bot.messages.filter((message: any) => message.role === "user" && /\bbatch work \d+\b/.test(message.text ?? ""))).toHaveLength(1);
       }
       capture("settled");
     } catch (error) {
       capture("failure", error);
       throw error;
-    }
+    } finally { stream.close(); }
     })().catch(async (error: unknown) => {
       await new Promise(resolve => setImmediate(resolve));
       const safe = (value: unknown) => String(value ?? "").replaceAll(DESKTOP_SECRET, "[fixture-secret]").replace(/Bearer\s+[^\s"']+/gi, "Bearer [redacted]");

@@ -1,0 +1,88 @@
+{
+  "version": "1.0.56",
+  "status": "filled",
+  "source": "3759aa1d7e5f9eee6c9421a7dd7fc05f475b36f3",
+  "registry": "https://registry.npmjs.org",
+  "verificationBasis": "Release manifest source matched the tag. Verified all 13 SHA-256 digests against the release, npm package identity, integrity and shasum, and all six decompressed executables against the published programs. No install scripts or native code run during pin preparation.",
+  "installScriptsExecuted": false,
+  "nativeExecutablesRun": false,
+  "packages": [
+    {
+      "target": "wrapper",
+      "name": "fuigo",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/fuigo/-/fuigo-1.0.56.tgz",
+      "tarballSha256": "f0a68750c7811174ec27005c8ec25cb2298902cd6c00e0428b3d3f60e8b8d892",
+      "integrity": "sha512-wgjC45EXi/3+9+gJf2DQMhv7yLsBsD5p2APjGxNBYvuUdIY2/cPOLl6gOuIU1FG3AVMyBg86fVDn12e1RvrWWw==",
+      "shasum": "cc9515c7237b1f9e4af0097faa9a09b23ff72054",
+      "optionalDependencies": {
+        "@fuigo/darwin-arm64": "1.0.56",
+        "@fuigo/darwin-x64": "1.0.56",
+        "@fuigo/linux-arm64": "1.0.56",
+        "@fuigo/linux-x64": "1.0.56",
+        "@fuigo/win32-arm64": "1.0.56",
+        "@fuigo/win32-x64": "1.0.56"
+      }
+    },
+    {
+      "target": "darwin-arm64",
+      "name": "@fuigo/darwin-arm64",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/@fuigo/darwin-arm64/-/darwin-arm64-1.0.56.tgz",
+      "tarballSha256": "9afd9c3ce236d755a4a6791b2f740eb68f5acd565335a27206e1fefa94deac6a",
+      "integrity": "sha512-wQ1Gj8wk9AMl8YWV1wNiWLXIPkF9N399U7BY3lyKVGOFz00QJnT9sMRocPbQBRTqXUu5qq9qyxH06SJJyQANgQ==",
+      "shasum": "8d28729fa7c129c25e2fce102823f4bbe04ce0fd",
+      "binarySha256": "8944782cd274f2ff8b4f16f857d3066793d2752fcb9b3735200bd9a2e86b5a7c"
+    },
+    {
+      "target": "darwin-x64",
+      "name": "@fuigo/darwin-x64",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/@fuigo/darwin-x64/-/darwin-x64-1.0.56.tgz",
+      "tarballSha256": "e3e6fef61880dba2e37804f1723813d61b93fc82f49c2b366a6e732fc913f545",
+      "integrity": "sha512-XvqyjGah8r1QFVS5k1jqLxIGaNbz3mAeyBj5n662VP8PIRfVSHTKpRxvlcfrk5EIRFNpkJbxWfNveAH6LNVRLw==",
+      "shasum": "8d3b422b149ee39400d8e339c9d79e8b70f86800",
+      "binarySha256": "436995c46e6819659187094acad8c17c960707ae2ab885ae567473f3458720c3"
+    },
+    {
+      "target": "linux-arm64",
+      "name": "@fuigo/linux-arm64",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/@fuigo/linux-arm64/-/linux-arm64-1.0.56.tgz",
+      "tarballSha256": "ec6d0ef79814065100d0c8bf7300b99027556a00832fb8e48cabaffc45032bb5",
+      "integrity": "sha512-43L7n1AMubEiA01XdrsKm0xXFbc0/XjCd9OkgIxydeOoxm9E3/DoJANRS88hEiODSLXhMce+ipt/zIFiIeFYWw==",
+      "shasum": "2606dc408bd669268ec3abaf551c2206612ede50",
+      "binarySha256": "b8622dd2963c285fa2ba215e7028967760121d561dbaf12d90e04debbfd60a8c"
+    },
+    {
+      "target": "linux-x64",
+      "name": "@fuigo/linux-x64",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/@fuigo/linux-x64/-/linux-x64-1.0.56.tgz",
+      "tarballSha256": "93407a1a02f302d806fba569417422be2d1e0e212bbc0de3a6595d1a550c2381",
+      "integrity": "sha512-pdGh1hHI/5SmadlEkOYLmP9yFEy4UsbDkh6P11d9mEsNlGs00mJxRhueqpiaUCLWJSx5tDinMxJ2IoSCZcc++A==",
+      "shasum": "d9eb21315d9a5b4c444fe7e884d4071b54b48e1d",
+      "binarySha256": "19384d31cb70fed5e6a9e5595e099d628f7f206be6344ef9f04659beb39d707b"
+    },
+    {
+      "target": "win32-arm64",
+      "name": "@fuigo/win32-arm64",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/@fuigo/win32-arm64/-/win32-arm64-1.0.56.tgz",
+      "tarballSha256": "bc7d098adf44ed451929a151d1bf94e5556ba4c02df59cc75850ad85909f1163",
+      "integrity": "sha512-V0E+Dol0ri26JnGKK9V7P95sZBqp3PzXpcVRbJUG+N+aW+LfoGFZIU7kCDenwQVhDPUmf0LHN+3CmUpo9zXaHQ==",
+      "shasum": "7a57c2867b846ef83b7a7af19d8cb9f410cd226e",
+      "binarySha256": "db2f174bfa4ac7400e618579275d1b4551bc022246d5eb48d497ce87080c4e1e"
+    },
+    {
+      "target": "win32-x64",
+      "name": "@fuigo/win32-x64",
+      "version": "1.0.56",
+      "tarball": "https://registry.npmjs.org/@fuigo/win32-x64/-/win32-x64-1.0.56.tgz",
+      "tarballSha256": "8b145970e3d3c92ae19a0a9cbb4dd72df045b9b1b179e5184612de00aad2bb97",
+      "integrity": "sha512-9zucQKJOFmS0iDd5s8hzj9+UqJ9erWyvR4b+kghKX/9nKJTOX1UCWSHKl2dPWrTr9fjelrK9cg9wfz7hmkJW2g==",
+      "shasum": "c53da5cf0eb563cb68959ab7ef2dfa8aac79de0e",
+      "binarySha256": "d753fafcc4828a29e12274fbadb5c7737c75c5e70103f02d47b832755f4c65b3"
+    }
+  ]
+}

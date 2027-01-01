@@ -13,13 +13,17 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const fixture = vi.hoisted(() => ({ instances: [] as unknown[], connections: [] as unknown[], store: null as unknown }));
+const fixture = vi.hoisted(() => ({
+  instances: [] as unknown[], connections: [] as unknown[], store: null as unknown,
+  receipt: null as { title: string; items: string[]; settingsSuccess: true } | null,
+  sent: [] as unknown[],
+}));
 vi.mock("@/state/store", async (original) => {
   const real = await original<typeof import("@/state/store")>();
   // One store value per mount, as the real provider keeps one between renders.
   const store = () => (fixture.store ??= {
-    state: { ...real.initialState, connected: true, hydrated: true, templates: [], bots: [], groups: [], selectedId: null, instances: fixture.instances },
-    dispatch: () => {}, refreshInstances: async () => {}, flushBotPatches: async () => {},
+    state: { ...real.initialState, connected: true, hydrated: true, templates: [], bots: [], groups: [], selectedId: null, instances: fixture.instances, deletionNote: fixture.receipt },
+    dispatch: (action: unknown) => { fixture.sent.push(action); }, refreshInstances: async () => {}, flushBotPatches: async () => {},
   });
   return {
     ...real,
@@ -52,7 +56,7 @@ const CRASH = "Murage hit an error and stopped drawing";
 const engine = (driverKind: string, displayName: string, patch: Record<string, unknown> = {}) => ({
   instanceId: `fixture-${driverKind}`, driverKind, displayName, enabled: true,
   // What a key-less engine reports (server/drivers/openai-chat.ts: unavailable, no models of its own).
-  snapshot: { state: "unavailable", reason: "No API key yet. Add one in App Settings → Models." },
+  snapshot: { state: "unavailable", reason: "No API key yet. Add one in Settings → API keys." },
   models: { default: "", options: [] }, ...patch,
 });
 const compat = (patch: Record<string, unknown> = {}) => engine("openai-compat", "OpenAI-compatible", { install: { docsUrl: "https://router.invalid/keys" }, ...patch });
@@ -80,6 +84,8 @@ afterEach(async () => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  fixture.receipt = null;
+  fixture.sent = [];
 });
 /** Mounts the app and lets the Models connections read answer. */
 const wall = async (instances: unknown[], connections: unknown[]) => {
@@ -102,7 +108,7 @@ describe("#17 the No Engines wall and an OpenAI-compatible engine on a Models ke
     const text = await wall([compat(), cli()], [{ ...keyConnection, enabled: false }, { ...keyConnection, id: "fixture-claude-only", preset: "anthropic", protocol: "anthropic" }]);
     expect(text).not.toContain(CRASH);
     expect(text).toContain(WALL);
-    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Models.");
+    expect(text).toContain("OpenAI-compatible needs an API key. Add one in Settings → API keys.");
   });
 
   it("the engine is switched off: a Models key does not lift the wall", async () => {
@@ -116,4 +122,19 @@ describe("#17 the No Engines wall and an OpenAI-compatible engine on a Models ke
     expect(text).not.toContain(CRASH);
     expect(text).toContain(WALL);
   });
+});
+
+
+it("R5b A10 shows the confirmed Settings delete when no conversation remains", async () => {
+  const receipt = { title: "Moss is deleted for good", items: [], settingsSuccess: true as const };
+  fixture.receipt = receipt;
+  const text = await wall([compat(), cli()], [keyConnection]);
+  expect(text).not.toContain(CRASH);
+  expect(text).not.toContain(WALL);
+  const toast = host.querySelector('[data-settings-delete-toast]');
+  expect(toast).not.toBeNull();
+  expect(toast?.textContent).toContain(receipt.title);
+  expect(toast?.querySelectorAll("button")).toHaveLength(1);
+  await act(async () => { toast!.querySelector("button")!.click(); });
+  expect(fixture.sent).toContainEqual({ type: "deletionNote", note: null, previous: receipt });
 });

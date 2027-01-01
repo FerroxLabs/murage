@@ -27,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GRACEFUL_CLOSE_MESSAGE } from "../electron/server-child-lifecycle.mjs";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { redactSecrets } from "./redact.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -111,6 +112,7 @@ describe("an engine change or an app close around a run waiting for the person",
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: {
+        ...fixturePlatformEnv(),
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         HOME: home,
         USERPROFILE: home,
@@ -122,6 +124,7 @@ describe("an engine change or an app close around a run waiting for the person",
       // utility-process port does in the app.
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     if (packaged) child.on("message", (message: { type?: string; secret?: string }) => {
       if (message?.type === "murage:desktop-secret" && message.secret) desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": message.secret };

@@ -1,0 +1,1375 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settings-1029-copyrev-bc",
+    "account": "claude-fable-5-2, independent read-only copy seat"
+  },
+  "author": "cl-1029-setlookc",
+  "date": "2026-12-31",
+  "base": "2b9a5b1da5494423001d4bfba63c1f1bf8de51ee",
+  "scope": "MAIN r2023 independent Settings copy verdict",
+  "strings": {
+    "en:settings.lookc.memory.how": {
+      "text": "How bots learn",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.memory.what": {
+      "text": "What they remember",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.memory.bots": {
+      "text": "Bots with memory",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.memory.history": {
+      "text": "Learned lately",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.memory.notes": {
+      "text": "Notes waiting for you",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.houseNote": {
+      "text": "Rules every bot follows, in your words.",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.edit": {
+      "text": "Edit rules",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.use": {
+      "text": "Use house rules",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.files": {
+      "text": "Files bots make open",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.ask": {
+      "text": "Ask before sending",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.askCount": {
+      "text": "{ask} of {total} bots are set to Ask first.",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.higher": {
+      "text": "Bots that do more without asking",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.askLess": {
+      "text": "Let a bot ask less",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.newBots": {
+      "text": "New bots",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.channels": {
+      "text": "Channels",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.rules.askLessNote": {
+      "text": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.skills.scan": {
+      "text": "How Murage checks a skill",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.skills.scanNote": {
+      "text": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.skills.rules": {
+      "text": "Show the rules",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.skills.filter": {
+      "text": "Filter",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.tools.searchWith": {
+      "text": "Search with",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.tools.builtIn": {
+      "text": "Built-in tools",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.tools.inventory": {
+      "text": "Each tool: on or off, details",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.tools.showAll": {
+      "text": "Show all {count}",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.tools.allowImages": {
+      "text": "Let bots make images",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.tools.imagesWith": {
+      "text": "Make images with",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.more": {
+      "text": "Show more",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.computer.default": {
+      "text": "A new bot works on",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.computer.off": {
+      "text": "No computer",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.computer.vm": {
+      "text": "A separate desktop on this computer",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.browser.grants": {
+      "text": "Bots that may use your own browser",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.browser.allowed": {
+      "text": "Bots with access: {count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.browser.approval": {
+      "text": "How bots ask in your browser",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "en:settings.lookc.bots.one": {
+      "text": "{count} bot",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.memory.how": {
+      "text": "Wie Bots lernen",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.memory.what": {
+      "text": "Was sie sich merken",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.memory.bots": {
+      "text": "Bots mit Gedächtnis",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.memory.history": {
+      "text": "Kürzlich gelernt",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.memory.notes": {
+      "text": "Notizen, die auf dich warten",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.houseNote": {
+      "text": "Regeln für alle Bots, in deinen eigenen Worten.",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.edit": {
+      "text": "Regeln bearbeiten",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.use": {
+      "text": "Hausregeln verwenden",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.files": {
+      "text": "Dateien von Bots öffnen",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.ask": {
+      "text": "Vor dem Senden fragen",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.askCount": {
+      "text": "{ask} von {total} Bots fragen zuerst.",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.higher": {
+      "text": "Bots, die ohne Nachfrage mehr tun",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.askLess": {
+      "text": "Einen Bot weniger fragen lassen",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.newBots": {
+      "text": "Neue Bots",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.channels": {
+      "text": "Kanäle",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.rules.askLessNote": {
+      "text": "Keine Lust, jeden Schritt zu bestätigen? Stell einen Bot eine Stufe höher. Auf Automatisch arbeitet er selbst weiter und fragt vor riskanten Schritten trotzdem nach.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.skills.scan": {
+      "text": "Wie Murage einen Skill prüft",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.skills.scanNote": {
+      "text": "Murage liest jeden importierten Skill zuerst: unauffällig, von dir zu prüfen oder blockiert.",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.skills.rules": {
+      "text": "Regeln anzeigen",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.skills.filter": {
+      "text": "Filtern",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.tools.searchWith": {
+      "text": "Suchen mit",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.tools.builtIn": {
+      "text": "Integrierte Werkzeuge",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.tools.inventory": {
+      "text": "Werkzeuge: Status und Details",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.tools.showAll": {
+      "text": "Alle {count} anzeigen",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.tools.allowImages": {
+      "text": "Bots Bilder erstellen lassen",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.tools.imagesWith": {
+      "text": "Bilder erstellen mit",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.more": {
+      "text": "Mehr anzeigen",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.computer.default": {
+      "text": "Ein neuer Bot arbeitet auf",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.computer.off": {
+      "text": "Kein Computer",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.computer.vm": {
+      "text": "Ein separater Desktop auf diesem Computer",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.browser.grants": {
+      "text": "Bots, die deinen Browser verwenden dürfen",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.browser.allowed": {
+      "text": "Bots mit Zugriff: {count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.browser.approval": {
+      "text": "Wie Bots in deinem Browser fragen",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "de:settings.lookc.bots.one": {
+      "text": "{count} Bot",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.memory.how": {
+      "text": "Cómo aprenden los bots",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.memory.what": {
+      "text": "Qué recuerdan",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.memory.bots": {
+      "text": "Bots con memoria",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.memory.history": {
+      "text": "Aprendido recientemente",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.memory.notes": {
+      "text": "Notas pendientes",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.houseNote": {
+      "text": "Reglas para todos los bots, en tus propias palabras.",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.edit": {
+      "text": "Editar reglas",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.use": {
+      "text": "Usar las reglas de la casa",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.files": {
+      "text": "Mostrar los archivos que crean los bots",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.ask": {
+      "text": "Preguntar antes de enviar",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.askCount": {
+      "text": "{ask} de {total} bots tienen activado Preguntar primero.",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.higher": {
+      "text": "Bots que hacen más sin preguntar",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.askLess": {
+      "text": "Hacer que un bot pregunte menos",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.newBots": {
+      "text": "Bots nuevos",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.channels": {
+      "text": "Canales",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.rules.askLessNote": {
+      "text": "¿Cansado de aprobar cada paso? Sube el nivel de un bot. En Automático sigue por su cuenta y pregunta antes de los pasos arriesgados.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.skills.scan": {
+      "text": "Cómo revisa Murage una habilidad",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.skills.scanNote": {
+      "text": "Murage lee primero cada habilidad importada: sin problemas, pendiente de tu revisión o bloqueada.",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.skills.rules": {
+      "text": "Mostrar las reglas",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.skills.filter": {
+      "text": "Filtrar",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.tools.searchWith": {
+      "text": "Buscar con",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.tools.builtIn": {
+      "text": "Herramientas integradas",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.tools.inventory": {
+      "text": "Herramientas: estado y detalles",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.tools.showAll": {
+      "text": "Mostrar las {count}",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.tools.allowImages": {
+      "text": "Permitir que los bots creen imágenes",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.tools.imagesWith": {
+      "text": "Crear imágenes con",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.more": {
+      "text": "Mostrar más",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.computer.default": {
+      "text": "Un bot nuevo trabaja en",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.computer.off": {
+      "text": "Sin ordenador",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.computer.vm": {
+      "text": "Un escritorio separado en este ordenador",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.browser.grants": {
+      "text": "Bots que pueden usar tu navegador",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.browser.allowed": {
+      "text": "Bots con acceso: {count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.browser.approval": {
+      "text": "Cómo piden permiso los bots en tu navegador",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "es:settings.lookc.bots.one": {
+      "text": "{count} bot",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.memory.how": {
+      "text": "Comment les bots apprennent",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.memory.what": {
+      "text": "Ce qu’ils retiennent",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.memory.bots": {
+      "text": "Bots avec une mémoire",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.memory.history": {
+      "text": "Appris récemment",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.memory.notes": {
+      "text": "Notes en attente",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.houseNote": {
+      "text": "Les règles que suivent tous tes bots, dans tes propres mots.",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.edit": {
+      "text": "Modifier les règles",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.use": {
+      "text": "Appliquer les règles de la maison",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.files": {
+      "text": "Afficher les fichiers créés par les bots",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.ask": {
+      "text": "Demander avant d’envoyer",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.askCount": {
+      "text": "{ask} bots sur {total} sont réglés sur Demander d’abord.",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.higher": {
+      "text": "Bots qui font plus sans demander",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.askLess": {
+      "text": "Faire qu’un bot demande moins",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.newBots": {
+      "text": "Nouveaux bots",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.channels": {
+      "text": "Canaux",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.rules.askLessNote": {
+      "text": "Tu en as assez de valider chaque étape ? Monte le niveau d’un bot. En Automatique, il continue seul et te demande avant une étape risquée.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.skills.scan": {
+      "text": "Comment Murage vérifie une compétence",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.skills.scanNote": {
+      "text": "Murage lit d’abord chaque compétence importée : sans problème, à vérifier par toi ou bloquée.",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.skills.rules": {
+      "text": "Afficher les règles",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.skills.filter": {
+      "text": "Filtrer",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.tools.searchWith": {
+      "text": "Rechercher avec",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.tools.builtIn": {
+      "text": "Outils intégrés",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.tools.inventory": {
+      "text": "Outils : état et détails",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.tools.showAll": {
+      "text": "Tout afficher ({count})",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.tools.allowImages": {
+      "text": "Laisser les bots créer des images",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.tools.imagesWith": {
+      "text": "Créer des images avec",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.more": {
+      "text": "Afficher plus",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.computer.default": {
+      "text": "Un nouveau bot travaille sur",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.computer.off": {
+      "text": "Sans ordinateur",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.computer.vm": {
+      "text": "Un bureau séparé sur cet ordinateur",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.browser.grants": {
+      "text": "Bots autorisés à utiliser ton navigateur",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.browser.allowed": {
+      "text": "Bots avec accès : {count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.browser.approval": {
+      "text": "Comment les bots demandent ton accord dans ton navigateur",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "fr:settings.lookc.bots.one": {
+      "text": "{count} bot",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.memory.how": {
+      "text": "बॉट कैसे सीखते हैं",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.memory.what": {
+      "text": "वे क्या याद रखते हैं",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.memory.bots": {
+      "text": "मेमोरी वाले बॉट",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.memory.history": {
+      "text": "हाल में सीखा",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.memory.notes": {
+      "text": "आपकी समीक्षा के लिए नोट",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.houseNote": {
+      "text": "आपके शब्दों में ऐसे नियम जिनका हर बॉट पालन करता है।",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.edit": {
+      "text": "नियम संपादित करें",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.use": {
+      "text": "घर के नियम लागू करें",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.files": {
+      "text": "बॉट की बनाई फ़ाइलें खोलें",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.ask": {
+      "text": "भेजने से पहले पूछें",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.askCount": {
+      "text": "{total} में से {ask} बॉट पहले पूछने के लिए सेट हैं।",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.higher": {
+      "text": "बिना पूछे ज़्यादा काम करने वाले बॉट",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.askLess": {
+      "text": "किसी बॉट को कम पूछने दें",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.newBots": {
+      "text": "नए बॉट",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.channels": {
+      "text": "चैनल",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.rules.askLessNote": {
+      "text": "हर कदम की अनुमति देते-देते थक गए हैं? किसी बॉट का स्तर बढ़ाएँ। ऑटो पर वह खुद आगे बढ़ता है और जोखिम वाले कदम से पहले पूछता है।",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.skills.scan": {
+      "text": "Murage किसी स्किल की जाँच कैसे करता है",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.skills.scanNote": {
+      "text": "हर इंपोर्ट की गई स्किल पहले पढ़ी जाती है: ठीक है, आपकी समीक्षा चाहिए या ब्लॉक की गई है।",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.skills.rules": {
+      "text": "नियम दिखाएँ",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.skills.filter": {
+      "text": "फ़िल्टर",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.tools.searchWith": {
+      "text": "इससे खोजें",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.tools.builtIn": {
+      "text": "बिल्ट-इन टूल",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.tools.inventory": {
+      "text": "हर टूल: चालू है या बंद, और विवरण",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.tools.showAll": {
+      "text": "सभी {count} दिखाएँ",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.tools.allowImages": {
+      "text": "बॉट को चित्र बनाने दें",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.tools.imagesWith": {
+      "text": "इससे चित्र बनाएँ",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.more": {
+      "text": "और दिखाएँ",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.computer.default": {
+      "text": "नया बॉट इस पर काम करता है",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.computer.off": {
+      "text": "कोई कंप्यूटर नहीं",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.computer.vm": {
+      "text": "इस कंप्यूटर पर अलग डेस्कटॉप",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.browser.grants": {
+      "text": "वे बॉट जो आपका ब्राउज़र इस्तेमाल कर सकते हैं",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.browser.allowed": {
+      "text": "पहुँच वाले बॉट: {count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.browser.approval": {
+      "text": "आपके ब्राउज़र में बॉट अनुमति कैसे माँगते हैं",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "hi:settings.lookc.bots.one": {
+      "text": "{count} बॉट",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.memory.how": {
+      "text": "ボットの学習方法",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.memory.what": {
+      "text": "ボットが覚えていること",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.memory.bots": {
+      "text": "メモリを使うボット",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.memory.history": {
+      "text": "最近学んだこと",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.memory.notes": {
+      "text": "確認待ちのメモ",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.houseNote": {
+      "text": "すべてのボットが従うルールを、自分の言葉で書きます。",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.edit": {
+      "text": "ルールを編集",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.use": {
+      "text": "ハウスルールを使う",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.files": {
+      "text": "ボットが作ったファイルの表示",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.ask": {
+      "text": "送信前に確認",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.askCount": {
+      "text": "{total} 体のうち {ask} 体が「先に確認」に設定されています。",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.higher": {
+      "text": "確認せずにできることが多いボット",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.askLess": {
+      "text": "ボットの確認を減らす",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.newBots": {
+      "text": "新しいボット",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.channels": {
+      "text": "チャンネル",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.rules.askLessNote": {
+      "text": "毎回の承認が多い場合は、ボットのレベルを上げられます。「自動」では自分で進み、リスクのある操作の前に確認します。",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.skills.scan": {
+      "text": "Murage がスキルを確認する方法",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.skills.scanNote": {
+      "text": "取り込んだスキルは先に確認され、問題なし、要確認、またはブロック済みになります。",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.skills.rules": {
+      "text": "ルールを表示",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.skills.filter": {
+      "text": "絞り込み",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.tools.searchWith": {
+      "text": "検索サービス",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.tools.builtIn": {
+      "text": "内蔵ツール",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.tools.inventory": {
+      "text": "各ツールのオン・オフと詳細",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.tools.showAll": {
+      "text": "すべて表示（{count} 件）",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.tools.allowImages": {
+      "text": "ボットによる画像作成を許可",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.tools.imagesWith": {
+      "text": "画像の生成サービス",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.more": {
+      "text": "さらに表示",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.computer.default": {
+      "text": "新しいボットが使うコンピューター",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.computer.off": {
+      "text": "コンピューターなし",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.computer.vm": {
+      "text": "このコンピューター上の別のデスクトップ",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.browser.grants": {
+      "text": "あなたのブラウザーを使えるボット",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.browser.allowed": {
+      "text": "アクセスできるボット：{count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.browser.approval": {
+      "text": "ブラウザー内でボットが確認する方法",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "ja:settings.lookc.bots.one": {
+      "text": "{count} 体",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.memory.how": {
+      "text": "Como os bots aprendem",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.memory.what": {
+      "text": "O que eles lembram",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.memory.bots": {
+      "text": "Bots com memória",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.memory.history": {
+      "text": "Aprendido recentemente",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.memory.notes": {
+      "text": "Notas aguardando sua revisão",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.houseNote": {
+      "text": "Regras que todos os bots seguem, nas suas palavras.",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.edit": {
+      "text": "Editar regras",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.use": {
+      "text": "Usar as regras da casa",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.files": {
+      "text": "Exibir arquivos criados pelos bots",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.ask": {
+      "text": "Perguntar antes de enviar",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.askCount": {
+      "text": "{ask} de {total} bots estão em Perguntar primeiro.",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.higher": {
+      "text": "Bots que fazem mais sem perguntar",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.askLess": {
+      "text": "Fazer um bot perguntar menos",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.newBots": {
+      "text": "Novos bots",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.channels": {
+      "text": "Canais",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.rules.askLessNote": {
+      "text": "Cansou de aprovar cada etapa? Aumente o nível de um bot. No Automático, ele segue sozinho e pergunta antes de etapas arriscadas.",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.skills.scan": {
+      "text": "Como o Murage verifica uma habilidade",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.skills.scanNote": {
+      "text": "O Murage lê cada habilidade importada primeiro: sem problemas, precisa de revisão ou bloqueada.",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.skills.rules": {
+      "text": "Mostrar as regras",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.skills.filter": {
+      "text": "Filtrar",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.tools.searchWith": {
+      "text": "Buscar com",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.tools.builtIn": {
+      "text": "Ferramentas integradas",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.tools.inventory": {
+      "text": "Ferramentas: estado e detalhes",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.tools.showAll": {
+      "text": "Mostrar todas as {count}",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.tools.allowImages": {
+      "text": "Permitir que os bots criem imagens",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.tools.imagesWith": {
+      "text": "Criar imagens com",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.more": {
+      "text": "Mostrar mais",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.computer.default": {
+      "text": "Um novo bot trabalha em",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.computer.off": {
+      "text": "Sem computador",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.computer.vm": {
+      "text": "Uma área de trabalho separada neste computador",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.browser.grants": {
+      "text": "Bots que podem usar seu navegador",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.browser.allowed": {
+      "text": "Bots com acesso: {count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.browser.approval": {
+      "text": "Como os bots pedem permissão no seu navegador",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "pt-br:settings.lookc.bots.one": {
+      "text": "{count} bot",
+      "en": "{count} bot",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.memory.how": {
+      "text": "机器人如何学习",
+      "en": "How bots learn",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.memory.what": {
+      "text": "它们记住了什么",
+      "en": "What they remember",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.memory.bots": {
+      "text": "使用记忆的机器人",
+      "en": "Bots with memory",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.memory.history": {
+      "text": "最近学到的内容",
+      "en": "Learned lately",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.memory.notes": {
+      "text": "等待你审核的笔记",
+      "en": "Notes waiting for you",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.houseNote": {
+      "text": "用你自己的话写下每个机器人都要遵守的规则。",
+      "en": "Rules every bot follows, in your words.",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.edit": {
+      "text": "编辑规则",
+      "en": "Edit rules",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.use": {
+      "text": "使用自定义规则",
+      "en": "Use house rules",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.files": {
+      "text": "显示机器人创建的文件",
+      "en": "Files bots make open",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.ask": {
+      "text": "发送前询问",
+      "en": "Ask before sending",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.askCount": {
+      "text": "{total} 个机器人中有 {ask} 个设为先询问。",
+      "en": "{ask} of {total} bots are set to Ask first.",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.higher": {
+      "text": "无需询问即可执行更多操作的机器人",
+      "en": "Bots that do more without asking",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.askLess": {
+      "text": "减少机器人的询问",
+      "en": "Let a bot ask less",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.newBots": {
+      "text": "新机器人",
+      "en": "New bots",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.channels": {
+      "text": "频道",
+      "en": "Channels",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.rules.askLessNote": {
+      "text": "每一步都要批准太麻烦？可以提高某个机器人的级别。在自动模式下，它会自行继续，遇到有风险的操作仍会询问。",
+      "en": "Tired of approving every step? Raise one bot's level. At Auto it keeps going on its own and still asks before risky steps.",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.skills.scan": {
+      "text": "Murage 如何检查技能",
+      "en": "How Murage checks a skill",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.skills.scanNote": {
+      "text": "每个导入的技能都会先经过检查，结果为通过、需要你审核或已拦截。",
+      "en": "Every imported skill is read first: clean, needs your review, or blocked.",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.skills.rules": {
+      "text": "显示规则",
+      "en": "Show the rules",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.skills.filter": {
+      "text": "筛选",
+      "en": "Filter",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.tools.searchWith": {
+      "text": "搜索服务",
+      "en": "Search with",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.tools.builtIn": {
+      "text": "内置工具",
+      "en": "Built-in tools",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.tools.inventory": {
+      "text": "各工具的开关状态和详情",
+      "en": "Each tool: on or off, details",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.tools.showAll": {
+      "text": "显示全部 {count} 个",
+      "en": "Show all {count}",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.tools.allowImages": {
+      "text": "允许机器人生成图像",
+      "en": "Let bots make images",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.tools.imagesWith": {
+      "text": "图像生成服务",
+      "en": "Make images with",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.more": {
+      "text": "显示更多",
+      "en": "Show more",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.computer.default": {
+      "text": "新机器人使用的电脑",
+      "en": "A new bot works on",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.computer.off": {
+      "text": "不使用电脑",
+      "en": "No computer",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.computer.vm": {
+      "text": "此电脑上的独立桌面",
+      "en": "A separate desktop on this computer",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.browser.grants": {
+      "text": "可以使用你的浏览器的机器人",
+      "en": "Bots that may use your own browser",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.browser.allowed": {
+      "text": "有权限的机器人：{count}",
+      "en": "Bots with access: {count}",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.browser.approval": {
+      "text": "机器人如何在你的浏览器中请求许可",
+      "en": "How bots ask in your browser",
+      "verdict": "pass"
+    },
+    "zh:settings.lookc.bots.one": {
+      "text": "{count} 个机器人",
+      "en": "{count} bot",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

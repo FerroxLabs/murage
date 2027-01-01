@@ -52,8 +52,8 @@ test.beforeAll(async () => {
         load(id) { if (id !== "\0task-list") return; return `
           import React from 'react';import {createRoot} from 'react-dom/client';import {StoreProvider,useStore} from '/src/state/store.tsx';import {TaskPicker} from '/src/components/TaskPicker.tsx';import '/src/styles.css';
           function Surface(){const {state}=useStore();const bot=state.bots.find(b=>b.id==='${ids.bot}');return React.createElement('section',{'aria-label':'Bot conversation',style:{display:'flex',justifyContent:'flex-end',alignItems:'center',gap:12,minHeight:640}},React.createElement('h1',{style:{marginRight:'auto',fontSize:15}},'Task list fixture'),bot&&React.createElement(TaskPicker,{bot}));}
-          createRoot(document.getElementById('root')).render(React.createElement(StoreProvider,null,React.createElement(Surface)));`; },
-        configureServer(server) { server.middlewares.use((req, res, next) => { if (req.url !== "/__tasks") return next(); res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;background:var(--color-app);color:var(--color-ink)"><main id="root" style="max-width:760px;margin:0 auto;padding:12px 16px"></main><script type="module" src="/__tasks.js"></script>'); }); },
+          createRoot(document.getElementById('tasks')).render(React.createElement(StoreProvider,null,React.createElement(Surface)));`; },
+        configureServer(server) { server.middlewares.use((req, res, next) => { if (req.url !== "/__tasks") return next(); res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;background:var(--color-app);color:var(--color-ink)"><div id="root"><main id="tasks" style="max-width:760px;margin:0 auto;padding:12px 16px"></main></div><script type="module" src="/__tasks.js"></script>'); }); },
       }] });
     await vite.listen(0); const address = vite.httpServer!.address(); if (!address || typeof address === "string") throw Error("No task list fixture port"); origin = `http://127.0.0.1:${address.port}`;
   } catch (error) { await vite?.close(); await fixture.close(); throw error; }
@@ -112,7 +112,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) for (const ski
   await expect(list.getByText("New task", { exact: true })).toHaveCount(0);
 
   // no horizontal overflow: the menu fits the viewport and nothing scrolls sideways
-  const menu = page.locator("div.absolute.z-40").first();
+  const menu = page.locator("[data-chat-list-menu]");
   const box = (await menu.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(width);
@@ -120,7 +120,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) for (const ski
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
   await page.addScriptTag({ path: axeScriptPath });
-  const axe = await page.evaluate(async () => (window as any).axe.run(document.querySelector("div.absolute.z-40"), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] } }));
+  const axe = await page.evaluate(async () => (window as any).axe.run(document.querySelector("[data-chat-list-menu]"), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] } }));
   writeFileSync(info.outputPath(`axe-${width}-${skin}.json`), JSON.stringify(axe.violations, null, 2));
   expect(axe.violations.map((violation: { id: string; impact: string }) => `${violation.impact}:${violation.id}`)).toEqual([]);
   await page.screenshot({ path: info.outputPath(`task-list-${width}-${skin}.png`) });
@@ -205,13 +205,16 @@ test("filters, search across everything, and the remembered sort", async ({ page
 
 test("pin, unpin and delete still work from the grouped list", async ({ page }) => {
   const { list } = await openPicker(page);
-  await list.getByRole("button", { name: "Pin Tax receipts", exact: true }).click();
+  await list.getByRole("button", { name: "Actions for Tax receipts", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Pin", exact: true, checked: false }).click();
   await expect(list.getByRole("group", { name: "Pinned", exact: true }).getByRole("button", { name: /^Tax receipts/ })).toBeVisible();
-  await list.getByRole("button", { name: "Unpin Tax receipts", exact: true }).click();
+  await list.getByRole("button", { name: "Actions for Tax receipts", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Unpin", exact: true, checked: true }).click();
   await expect(list.getByRole("group", { name: "Pinned", exact: true }).getByRole("button", { name: /^Tax receipts/ })).toHaveCount(0);
   const row = list.getByRole("button", { name: /^From Sable/ }).locator("xpath=..");
   await row.hover();
-  await row.getByRole("button", { name: "Delete task", exact: true }).click();
+  await row.getByRole("button", { name: "Actions for From Sable", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete task", exact: true }).click();
   // Since 0.1.60 the row asks first and says what goes (10963286).
   await list.getByRole("group", { name: /^Delete From Sable.*\?$/ }).getByRole("button", { name: "Delete", exact: true }).click();
   await expect(list.getByRole("button", { name: /^From Sable/ })).toHaveCount(0);

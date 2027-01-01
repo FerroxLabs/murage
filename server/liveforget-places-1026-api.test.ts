@@ -105,11 +105,11 @@ posixOnly("M15 the live word Forget leaves no word behind (witnesses, step 1)", 
       .toEqual({ said: payloadsAfter.length > 0, memoryStatus: false, bot: false, screenChat: true, tablesRestart: [], filesRestart: [] });
   }, 300_000);
 
-  it("PLACE-3b captured copy, decoded and in reach: a word after a line break leaves the copy in the Forget; another bot's copy is not touched and says nothing of this bot's Forget", async () => {
-    const word = "Brindlewickham", other = "Tollimarshby";
+  it.each([["\n", "Brindlewickham"], ["\\n", "Windsorfield"]])("PLACE-3b captured copy (%#), decoded and in reach: a word after a line break leaves the copy in the Forget; another bot's copy is not touched and says nothing of this bot's Forget", async (separator, word) => {
+    const other = "Tollimarshby";
     const bot = await lf.newBot("Liveforget capture split"), peer = await lf.newBot("Liveforget capture peer");
     let before = lf.dump(bot.threadId).length;
-    expect((await lf.say(bot, `first\n${word}`, "liveforget-split-said")).status).toBe(202);
+    expect((await lf.say(bot, `first${separator}${word}`, "liveforget-split-said")).status).toBe(202);
     await lf.turnDone(bot, before);
     before = lf.dump(peer.threadId).length;
     expect((await lf.say(peer, `The barn code is ${other}`, "liveforget-split-peer")).status).toBe(202);
@@ -125,9 +125,9 @@ posixOnly("M15 the live word Forget leaves no word behind (witnesses, step 1)", 
     expect({ split, peerCopy, own: own.status, elsewhere: elsewhere.status }, "setup: both lines captured").toEqual({ split: true, peerCopy: true, own: 200, elsewhere: 200 });
     // Astra fencebuild7 item 3, now MAIN-RULING :34511 kept-source-payload: the payload is matched decoded, so the word after the line break
     // leaves the asking bot's copy in the Forget itself and the answer says no copy is left; the peer's copy is outside this bot's reach:
-    // it keeps its word and says nothing of this bot's Forget
+    // it keeps its word and says nothing of this bot's Forget. A typed backslash and n can be a folder name: that copy stays and is said left
     expect({ own: (own.left ?? []).includes("legacy-copy"), ownCopy: holding(word), elsewhere: (elsewhere.left ?? []).includes("legacy-copy"), peerCopy: holding(other) > 0 })
-      .toEqual({ own: false, ownCopy: 0, elsewhere: false, peerCopy: true });
+      .toEqual({ own: separator === "\\n", ownCopy: separator === "\\n" ? 1 : 0, elsewhere: false, peerCopy: true });
   }, 240_000);
 
   it("PLACE-4 chat title: after the live word Forget the title made from the first line holds no word (list, export, files)", async () => {

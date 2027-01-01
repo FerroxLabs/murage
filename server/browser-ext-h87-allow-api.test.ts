@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { turnSecret } from "./turn-credential.ts";
+import { openSse } from "./testing/sse.ts";
 
 // The continuation's own words (index.ts continueBrowserApproval); the fake engine holds that turn open so it can be seen.
 const CONTINUED = "The owner allowed the step you were waiting on";
@@ -418,9 +419,10 @@ it.skipIf(process.platform !== "linux")("H87 order G (FABLE :21594): an Allow in
  *  the hold) carries the continuation's words. A held turn dumps again when the hold opens (same pid), so pids are counted, not lines. */
 const continuationStarts = () => { const file = join(fixture.info.dataDir, "turns.jsonl"); return existsSync(file) ? new Set(readFileSync(file, "utf8").split("\n").filter(line => line.includes(CONTINUED)).map(line => JSON.parse(line).pid)).size : 0; };
 // Row F is the last held-continuation case: it opens the hold gate, which any later continuation would skip.
-it.skipIf(process.platform !== "linux")("H87 order F (ASTRA :21593): two Allows inside one turn both continue, the second after the first ends", async () => {
+it.skipIf(process.platform !== "linux")("H87 order F (ASTRA :21593): two Allows inside one turn both continue, the second after the first ends", async ({ onTestFinished }) => {
   const { bot, card, t0, mounted, seen } = await park("F");
-  const starts = continuationStarts();
+  const stream = await openSse(fixture.info.url + "/api/events", headers);
+  onTestFinished(() => stream.close());
   // setup: a second click in the same turn parks on a second step card
   const shortWait = join(fixture.info.dataDir, "short-approval-wait");
   writeFileSync(shortWait, "");
@@ -429,16 +431,23 @@ it.skipIf(process.platform !== "linux")("H87 order F (ASTRA :21593): two Allows 
   expect(second?.requestId).toBeTruthy();
   // setup: both Allows are taken while T0 still runs, so both continuations wait for T0's idle release, where one drain fires both
   for (const c of [card, second]) expect(await allow(bot, c)).toMatchObject({ status: 200, body: { outcome: "allowed-once" } });
+  const starts = (frame: any) => frame.kind === "runtime" && frame.event.threadId === bot.threadId &&
+    frame.event.type === "turn.started" && typeof frame.event.turnId === "string";
+  const completed = (turnId: string) => (frame: any) => frame.kind === "runtime" && frame.event.threadId === bot.threadId &&
+    frame.event.type === "turn.completed" && frame.event.turnId === turnId && frame.event.ok === true;
   await finish(bot.id, t0, seen);
-  try { await expect.poll(continuations, { timeout: 15_000 }).toBeGreaterThan(seen); } catch { /* checked below */ }
-  // the first continuation ends as a turn ends; the second must start at its idle release
-  const first = continuations() > seen ? readFileSync(join(fixture.info.dataDir, "continuations.log"), "utf8").split("\n").filter(Boolean).at(-1) : undefined;
+  const first = await stream.until(starts, 120_000);
+  await expect.poll(continuations, { timeout: 15_000 }).toBe(seen + 1);
+  const pid = readFileSync(join(fixture.info.dataDir, "continuations.log"), "utf8").split("\n").filter(Boolean).at(-1)!;
   writeFileSync(join(fixture.info.dataDir, "hold-gate-never"), "");
-  if (first) writeFileSync(join(fixture.fixtureFinishGateDir, first), "finish");
-  try { await expect.poll(() => continuationStarts() - starts, { timeout: 15_000 }).toBeGreaterThan(1); } catch { /* checked below */ }
-  await new Promise(resolve => setTimeout(resolve, 2000));
-  console.log(`H87 F ${JSON.stringify({ seen, first, started: continuationStarts() - starts })}`);
-  expect({ started: continuationStarts() - starts }).toEqual({ started: 2 });
+  writeFileSync(join(fixture.fixtureFinishGateDir, pid), "finish");
+
+  const firstEnd = await stream.until(completed(first.event.turnId), 120_000);
+  const secondStart = await stream.until(frame => starts(frame) && frame.event.turnId !== first.event.turnId, 120_000);
+  expect(stream.frames.indexOf(secondStart)).toBeGreaterThan(stream.frames.indexOf(firstEnd));
+  await stream.until(completed(secondStart.event.turnId), 120_000);
+  expect([...new Set(stream.frames.filter(starts).map(frame => frame.event.turnId))])
+    .toEqual([first.event.turnId, secondStart.event.turnId]);
 }, 120_000);
 
 // Area E D3 refusal. MAIN :26063 requires a real answered card, zero provider writes and one visible retry line.

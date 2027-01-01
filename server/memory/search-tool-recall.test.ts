@@ -9,7 +9,7 @@
 import { openTestIndex, put } from "./testing/open-index.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { database } from "../database.ts";
 import { resetObserveWindows, setObserveSink } from "../observe.ts";
@@ -56,9 +56,14 @@ it("under worker load a turn's recall and a tool search both wait for the helper
 
 it("a semantic timeout with no word index returns keyword hits marked partial, with a note the bot can read", async () => {
   await seed();
-  const started = performance.now();
-  const result = await searchMemory("harbour restaurant", accessFor().access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, caller: "tool" });
-  expect(performance.now() - started).toBeLessThan(TOOL_SEARCH_BUDGET_MS + 400);
+  const deadline = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  const search = searchMemory("harbour restaurant", accessFor().access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, caller: "tool" });
+  const budgetCalls = [...timer.mock.calls];
+  timer.mockRestore();
+  deadline.abort();
+  const result = await search;
+  expect(budgetCalls).toContainEqual([TOOL_SEARCH_BUDGET_MS]);
   expect(result.hits.map(hit => hit.text)).toEqual(["Dinner reservations are at the harbour restaurant."]);
   expect(result).toMatchObject({ partial: true, recallMode: "keyword", degradedReason: "MEMORY_RECALL_PARTIAL", coverageComplete: false });
   expect(result.note).toMatch(/^Partial results/);

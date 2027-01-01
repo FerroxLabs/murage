@@ -74,7 +74,10 @@ it("browser choices apply once on busy to idle and retain their held tasks", () 
 it("decision levels recheck the live bot and forget a missing bot", () => {
   const { store, bot, patch } = world(), recheck = vi.fn(), levels = vi.fn();
   const remembered = new Map([[bot.id, "level"]]);
-  const callback = subscriber("directRuns.recheck", { store, directRuns: { recheck }, decisionBotLevels: remembered, recheckDecisionLevels: levels });
+  const callback = subscriber("directRuns.recheck", {
+    store, warmPool: { recheckSettings: vi.fn() }, directRuns: { recheck },
+    decisionBotLevels: remembered, recheckDecisionLevels: levels,
+  });
   patch(callback);
   expect(recheck).toHaveBeenCalledOnce();
   expect(levels).toHaveBeenCalledExactlyOnceWith(bot.id);

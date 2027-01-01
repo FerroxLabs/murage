@@ -14,6 +14,19 @@
 // scrolls up; so does this. It scrolls to the top of the log, waits for the question to mount, and puts the reader back at the live end
 // so the cards driven next are followed as they arrive.
 import { expect, type Page } from "@playwright/test";
+import { HARNESS_URL, desktopHeaders } from "./rig";
+
+// More than one setup card can offer “Not now” at the same time.
+export function notNowBeside(app: Page, action: string) {
+  return app.getByRole("button", { name: action, exact: true }).locator("..").getByRole("button", { name: "Not now", exact: true });
+}
+
+/** Record the old welcome before opening the current renderer, as an incomplete checklist on upgrade. */
+export async function prepareLegacyChecklist(): Promise<void> {
+  const response = await fetch(`${HARNESS_URL}/api/setup`, { headers: await desktopHeaders() });
+  expect(response.ok).toBe(true);
+  expect((await response.json()).shortStart).toBeFalsy();
+}
 
 export async function chiefHasSpoken(app: Page): Promise<void> {
   const question = app.getByText(/Tell me what to call you and I will get the rest ready/i);

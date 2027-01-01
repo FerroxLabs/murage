@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough,Readable } from "node:stream";
-import { expect,it } from "vitest";
+import { expect,it,vi } from "vitest";
 import { backupIdentity,backupRecipient,encryptBackupStream,decryptBackupFile,stopBackupAgeProcess } from "./installation-backup-encryption.ts";
 import { testAgeKeys,rawAgeHost } from "./testing/backup-fixture.ts";
 import { MAX_BACKUP_DURATION_MS } from "../shared/backup-budget.mjs";
@@ -42,4 +42,21 @@ it("never reports an unobserved close after bounded TERM and KILL attempts",asyn
   const signals:NodeJS.Signals[]=[];
   const result=await stopBackupAgeProcess({kill:signal=>signals.push(signal)},()=>false,new Promise(()=>{}),2);
   expect(result).toBe(false);expect(signals).toEqual(["SIGTERM","SIGKILL"]);
+});
+
+it.skipIf(!rawAgeHost)("large recovery keeps a moving pinned decrypt alive beyond fifteen minutes",async()=>{
+  const keys=testAgeKeys(),root=mkdtempSync(join(tmpdir(),"murage-age-progress-"));
+  const file=join(root,"copy.age"),plain=join(root,"plain"),bytes=Buffer.alloc(4*1024**2,23);
+  try{
+    const maxBytes=bytes.length+4096;
+    await encryptBackupStream(keys.ageExecutable,keys.recipient,Readable.from([bytes]),file,{maxBytes});
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+    let ticks=0;
+    const outcome=await decryptBackupFile(keys.ageExecutable,keys.identity,file,plain,{maxBytes,onBytes:()=>{
+      ticks++;vi.advanceTimersByTime(60_000);
+    }}).then(()=>"finished",error=>error.code);
+    expect(outcome).toBe("finished");
+    expect(ticks).toBeGreaterThan(15);
+    expect(readFileSync(plain).equals(bytes)).toBe(true);
+  }finally{vi.useRealTimers();removeTempDirSync(root);}
 });

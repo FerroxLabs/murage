@@ -475,7 +475,7 @@ test.skipIf(process.platform !== "linux")("Ask receipts from real Vitest shards 
 
 // A substitute package runner stands in for Vitest so the replay reaches its receipt writes quickly.
 // Runners that clean up through safe-wipe need its import closure in the fixture.
-const SAFE_WIPE = ["server/testing/safe-wipe.mjs", "electron/data-dir-lease.mjs", "electron/windows-native.mjs", "shared/win-hide-child-process.mjs", "shared/win-hide-child-process.cjs"];
+const SAFE_WIPE = ["server/testing/safe-wipe.mjs", "server/safe-wipe.mjs", "electron/data-dir-lease.mjs", "electron/windows-native.mjs", "shared/win-hide-child-process.mjs", "shared/win-hide-child-process.cjs"];
 function replayFixture(files) {
   const fixture = gitFixture(["scripts/evidence-path.mjs", "scripts/check-repository-custody.mjs", ...files]);
   const temp = mkdtempSync(join(tmpdir(), "murage-replay-custody-"));

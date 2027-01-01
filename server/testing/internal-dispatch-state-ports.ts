@@ -1,6 +1,8 @@
 // Owner: sc-safety-rd (isolated service state and constructor recipes).
 // Owner: production index callbacks and imported classes (all policy).
 import ts from "typescript";
+import { HandOvers } from "../hand-over.ts";
+import { StepRows } from "../step-rows.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { indexSourceData } from "./internal-source-data.ts";
@@ -88,6 +90,9 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
   // (this later port wins over the generic empty Set of index-ports.ts, as skillSetupFlights does)
   const owedRoutineDeliveries = new Set<string>();
   return[
+    port("stepRows", () => new StepRows()),
+    port("handOvers", () => new HandOvers(callbacks<ConstructorParameters<typeof HandOvers>[0]>(context, "handOvers", {}))),
+    port("followUpIo", () => callbacks(context, "followUpIo", {})),
     port("skillOwnerSettlement", createOwnerSettlementRegistry),
     port("skillSetupFlights", () => new Set<string>()),
     port("executeSkillSwitch", () => createSkillSwitchExecutor(
@@ -105,6 +110,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("queuedOwnerStartsPending",()=>new Map<string,{botId:string;seqs:number[]}>()),
     port("ownerSendsStarting",()=>new Map<number,string>()),
     port("appClosing",()=>false),
+    port("ROOM_START_END_WAIT_MS",()=>indexSourceData("ROOM_START_END_WAIT_MS")),
     port("ENGINE_START_WAIT_MS",()=>indexSourceData("ENGINE_START_WAIT_MS")),
     port("ledgerLeasesByAdmission",()=>new WeakMap<object,unknown>()),
     port("ledgerProviderInstances",()=>new WeakMap<object,string>()),
@@ -119,6 +125,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("approvalAttention",()=>cardAttention(callbacks<Parameters<typeof cardAttention>[0]>(context,"approvalAttention",{}))),
     // 1.0.20 stop-chip: the module-level owner Stop terminal is the real createOwnerStopTerminals with the production callbacks from index.ts.
     port("stopWithoutEngineTurn",()=>createOwnerStopTerminals(callbacks<Parameters<typeof createOwnerStopTerminals>[0]>(context,"stopWithoutEngineTurn",{}))),
+    port("followUpIo", () => callbacks(context, "followUpIo", {})),
     port("skillOwnerSettlement", () => skillOwnerSettlement),
     port("executeSkillSwitch", () => createSkillSwitchExecutor(skillOwnerSettlement, {
       automatic: context.production("skillAutomaticPolicy"),
@@ -157,7 +164,6 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     // H68 day watch, which the Concierge deps read: the real object literal's callbacks, its state file in this fixture's data directory (index.ts DAY_WATCH_FILE).
     port("dayWatchDeps",()=>callbacks<DayWatchDeps>(context,"dayWatchDeps",{})),
     port("DAY_WATCH_FILE",()=>join(context.dataDir,"day-watch.json")),
-    port("DAY_WATCH_NOTICE_ID",()=>indexSourceData("DAY_WATCH_NOTICE_ID")),
     port("SETUP_ROUTINE_TEMPLATES",()=>indexSourceData("SETUP_ROUTINE_TEMPLATES")),
     // TURNKEEP kept-notebook passes and W17 unproven Stop turns, at their index.ts initial values (empty).
     port("keptForgetWords",()=>new WeakMap()),

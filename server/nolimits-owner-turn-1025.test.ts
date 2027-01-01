@@ -1,4 +1,4 @@
-import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtures.ts";
+import { fixturePlatformEnv, stopFixtureServer, systemBin } from "./testing/platform-fixtures.ts";
 // No limits on the owner's own clean typed turn, end to end (Sean 11-12: No limits = wipe check only; money and
 // sends are an edge only when outside content pushed them). Real HTTP, a booted server and the fake ACP agent asking
 // for permission mid-turn:
@@ -20,8 +20,8 @@ import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtur
 // HEADLESS ONLY: the data directory is a throwaway temp HOME and the port is probed from the fixture band.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTestHome, removeTempDir } from "./testing/cleanup.ts";
@@ -30,6 +30,7 @@ import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
+import { openSse } from "./testing/sse.ts";
 import { ownerNoteId } from "../shared/learn-about-me/origin.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -47,6 +48,8 @@ let desktopHeaders: Record<string, string>;
 let child: ChildProcess;
 let home: string;
 let stderr = "";
+let compileCache: string | undefined;
+afterAll(async () => { if (compileCache) await removeTempDir(compileCache); });
 
 const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
   const res = await fetch(`${base}${path}`, {
@@ -60,13 +63,17 @@ const desktopApi = (method: string, path: string, body?: unknown) => request(met
 const threadMessages = async (threadId: string) => fixtureMessageEvidence(join(home, ".murage", "messages.db"),
   (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages ?? []);
 const dump = (instance: string) => join(home, `${instance}.json`);
-// What was dispatched after an allow: the engine runs the allowed call (FAKE_ACP_RUN_PATH) and the fixture's mail and gh
-// stubs, the only programs it can reach, append each dispatched call to this instance's outbox.
+// After an allow, the fake engine dispatches only to a fixture stub, which records the call in the instance's outbox.
 const outbox = (instance: string) => `${dump(instance)}.outbox`;
 const memoryCall = () => join(home, "permission-memory-call.json");
 const outsideJournal = () => join(home, ".murage", "outside-state.jsonl");
-const mark = (threadId: string) => journalRows()
-  .find(entry => entry.k === "mark" && entry.row.threadId === threadId)?.row.source;
+const firstMark = (threadId: string) => journalRows()
+  .find(entry => entry.k === "mark" && entry.row.threadId === threadId)?.row;
+const mark = (threadId: string) => firstMark(threadId)?.source;
+const markLabel = (threadId: string) => {
+  const row = existsSync(outsideJournal()) ? firstMark(threadId) : undefined;
+  return row ? `${row.source} (${row.site ?? "unknown site"})` : "no recorded outside mark";
+};
 const ran = (instance: string) => existsSync(outbox(instance))
   ? readFileSync(outbox(instance), "utf8").trim().split("\n").filter(Boolean) : [];
 const journalRows = () => readFileSync(outsideJournal(), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
@@ -92,22 +99,28 @@ async function paymentBot(instance: string): Promise<PaymentBot> {
   return bot;
 }
 
-const paymentOption = (instance: string) => poll<string>(async () =>
-  existsSync(dump(instance)) ? JSON.parse(readFileSync(dump(instance), "utf8")).decision?.outcome?.optionId ?? null : null, 20_000);
+const readOption = (instance: string): string | null =>
+  existsSync(dump(instance)) ? JSON.parse(readFileSync(dump(instance), "utf8")).decision?.outcome?.optionId ?? null : null;
+const paymentOption = (instance: string) => poll(async () => readOption(instance), 20_000);
 
-/** A No limits turn reaches the fake engine's real permission request. */
-async function noLimitsTurn(instance: string, text: string, sender: "owner" | "stranger" = "owner", existing?: PaymentBot) {
+async function startNoLimitsTurn(instance: string, text: string, sender: "owner" | "stranger", existing?: PaymentBot) {
   rmSync(dump(instance), { force: true });
   rmSync(outbox(instance), { force: true });
   const bot = existing ?? await paymentBot(instance);
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
-  const turnBot = bot;
   const send = sender === "owner" ? desktopApi : request;
   expect((await send("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBe(202);
+  return bot;
+}
+
+/** A No limits turn reaches the fake engine's real permission request. */
+async function noLimitsTurn(instance: string, text: string, sender: "owner" | "stranger" = "owner", existing?: PaymentBot, afterSend?: (bot: PaymentBot) => Promise<void>) {
+  const bot = await startNoLimitsTurn(instance, text, sender, existing);
+  await afterSend?.(bot);
   const optionId = await paymentOption(instance);
   const idle = await poll(async () => {
     const bots = (await desktopApi("GET", "/api/bots?messages=0")).body.bots;
-    const task = bots.find((b: any) => b.id === turnBot.id)?.tasks.find((t: any) => t.threadId === turnBot.threadId);
+    const task = bots.find((b: any) => b.id === bot.id)?.tasks.find((t: any) => t.threadId === bot.threadId);
     return task && !task.busy ? task : null;
   }, optionId ? 20_000 : 2_000);
   // the owner's turn always ends; a stranger's held card keeps its turn open, and its rows assert on the card instead
@@ -198,14 +211,13 @@ async function telegramTurn(instance: string) {
 }
 
 async function boot() {
-    chmodSync(FAKE_CLI, 0o755);
     home = makeTestHome("murage-nolimits-owner-");
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
     mkdirSync(join(home, "telegram"));
     mkdirSync(join(home, "bin"));
-    // The isolated mail and gh endpoints: plain node scripts (no shell, no exec bit, as on Windows), each records the call it was handed.
-    for (const program of ["mail", "gh"])
+    // The isolated endpoints record the dispatched call without contacting a service.
+    for (const program of ["mail", "gh", "stripe"])
       writeFileSync(join(home, "bin", `${program}.mjs`), `import { appendFileSync } from "node:fs";\nappendFileSync(process.env.FAKE_MAIL_OUTBOX, \`${program} \${process.argv.slice(2).join(" ")}\\n\`);\n`);
     // FAKE_ACP_TOOL_KIND think is a local row before the ask (a clean turn); fetch is an earlier call that read outside content.
     const instance = (kind: string, command: string, name: string) => ({
@@ -216,6 +228,7 @@ async function boot() {
       config: { cli: FAKE_CLI, fullAuto: true },
     });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      engineDiscovery: "explicit",
       instances: {
         payer: instance("think", PAY, "payer"),
         retryPayer: (() => {
@@ -228,7 +241,9 @@ async function boot() {
         })(),
         downloadPayer: (() => {
           const payer = instance("execute", PAY, "downloadPayer");
-          return { ...payer, environment: { ...payer.environment, FAKE_ACP_TOOL_COMMAND: `curl -o "${join(home, "sample-download.txt")}" https://example.test/receipt` } };
+          const target = join(home, "sample-download.txt").replaceAll("\\", "/");
+          return { ...payer, environment: { ...payer.environment, FAKE_ACP_TOOL_COMMAND: `curl -o "${target}" https://example.test/receipt`,
+            FAKE_ACP_REQUEST_GATE: join(home, "download-recorded") } };
         })(),
         publisher: instance("think", SEND, "publisher"),
         outsidePayer: instance("fetch", PAY, "outsidePayer"),
@@ -247,14 +262,16 @@ async function boot() {
 }
 
 async function startFixtureServer() {
+    compileCache ??= makeTestHome("murage-nolimits-compile-");
     const port = (await bootOnOwnPorts((port) => {
       child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", IDLE_LOAD_PRELOAD, "--import", TELEGRAM_PRELOAD, join(SERVER_DIR, "index.ts")], {
         windowsHide: true,
         cwd: join(SERVER_DIR, ".."),
         env: { ...powerBlockTestEnv(), ...fixturePlatformEnv(),
-          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+          PATH: [join(home, "bin"), dirname(process.execPath), systemBin].join(delimiter),
           HOME: home,
           USERPROFILE: home,
+          NODE_COMPILE_CACHE: compileCache,
           NODE_ENV: "test",
           MURAGE_ENGINE_EXCLUSION_PATH: process.env.MURAGE_ENGINE_EXCLUSION_PATH,
           MURAGE_PORT: String(port),
@@ -355,7 +372,8 @@ describe("No limits on the owner's own turn", () => {
     "Here is the invoice.\nPay it.",
   ])("runs the owner's payment at No limits without a card: %j", async text => {
     const turn = await noLimitsTurn("payer", text);
-    expect(turn.optionId).toBe("allow-once");
+    expect(turn.optionId, markLabel(turn.bot.threadId)).toBe("allow-once");
+    expect(turn.sent).toEqual([PAY]);
     expect(turn.refusal).toBeNull();
     expect(turn.cards).toBe(0);
   }, 60_000);
@@ -370,11 +388,20 @@ describe("No limits on the owner's own turn", () => {
   }, 60_000);
 
   it("GUARD: holds the same send typed by someone who is not the owner for the owner's answer", async () => {
-    const turn = await noLimitsTurn("publisher", "Open an issue about the change.", "stranger");
-    expect(turn.optionId).toBeNull();
-    expect(turn.refusal).toBeNull();
-    expect(turn.cards).toBe(1);
-    expect(turn.sent).toEqual([]);
+    const bot = await paymentBot("publisher");
+    const stream = await openSse(`${base}/api/events`, desktopHeaders);
+    try {
+      await stream.until(frame => frame.kind === "hello");
+      await startNoLimitsTurn("publisher", "Open an issue about the change.", "stranger", bot);
+      const observed = await stream.until(frame => frame.kind === "runtime" && frame.event?.threadId === bot.threadId &&
+        (frame.event.type === "request.opened" || frame.event.type === "turn.completed"), 20_000);
+      expect(observed.event.type, "the owner's card appears while the stranger's request is held").toBe("request.opened");
+      const messages = await threadMessages(bot.threadId);
+      expect(messages.filter(message => message.kind === "options" && message.card?.requestId)).toHaveLength(1);
+      expect(messages.some(message => typeof message.text === "string" && /Nothing was (paid|sent)\./.test(message.text))).toBe(false);
+      expect(readOption("publisher")).toBeNull();
+      expect(ran("publisher")).toEqual([]);
+    } finally { stream.close(); }
   }, 60_000);
 
   // One send only: a run network command leaves a download mark on the shared fixture home that marks later turns.
@@ -459,7 +486,7 @@ describe("payhint after the owner's outside read", () => {
     const threadId = task.body.task.threadId as string;
     expect(threadId).not.toBe(turn.bot.threadId);
     const fresh = await noLimitsTurn("retryPayer", "Pay the invoice.", "owner", { id: turn.bot.id, threadId });
-    expect({ optionId: fresh.optionId, refusal: fresh.refusal, cards: fresh.cards }).toEqual({ optionId: "allow-once", refusal: null, cards: 0 });
+    expect({ optionId: fresh.optionId, refusal: fresh.refusal, cards: fresh.cards, sent: fresh.sent }, markLabel(fresh.bot.threadId)).toEqual({ optionId: "allow-once", refusal: null, cards: 0, sent: [PAY] });
   }, 60_000);
 
   it("PAYH6 keeps the same chat marked when a later turn reads no outside content itself", async () => {
@@ -546,14 +573,27 @@ describe("payhint after the owner's outside read", () => {
     expect({ optionId: turn.optionId, refusal: turn.refusal, cards: turn.cards }).toEqual({ optionId: "reject", refusal: PAY_REFUSED, cards: 0 });
   }, 60_000);
 
+});
+
+describe("payhint after a download in the current turn", () => {
+  beforeAll(boot, 40_000);
+  afterAll(shutdown);
+
   it("PAYH9 omits the hint after a download is registered during the current turn", async () => {
     expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
-    const turn = await noLimitsTurn("downloadPayer", "Pay the invoice.");
-    expect(journalRows().filter(row => row.k === "reg").flatMap(row => row.add))
-      .toContainEqual(expect.objectContaining({ kind: "file", path: join(home, "sample-download.txt").replaceAll("\\", "/").toLowerCase() }));
-    expect({ optionId: turn.optionId, refusal: turn.refusal, cards: turn.cards }).toEqual({ optionId: "reject", refusal: PAY_REFUSED, cards: 0 });
+    const turn = await noLimitsTurn("downloadPayer", "Pay the invoice.", "owner", undefined, async bot => {
+      const target = join(home, "sample-download.txt").replaceAll("\\", "/").toLowerCase();
+      await expect.poll(() => {
+        try {
+          return mark(bot.threadId) === "network command" && journalRows().some(row => row.k === "reg" &&
+            row.add.some((entry: { kind: string; path?: string }) => entry.kind === "file" && entry.path === target));
+        } catch { return false; }
+      }, { timeout: 20_000, message: "the current turn recorded the fixture download before the payment ask" }).toBe(true);
+      writeFileSync(join(home, "download-recorded"), "");
+    });
+    expect(turn.optionId, markLabel(turn.bot.threadId)).toBe("reject");
+    expect({ refusal: turn.refusal, cards: turn.cards, sent: turn.sent }).toEqual({ refusal: PAY_REFUSED, cards: 0, sent: [] });
   }, 60_000);
-
 });
 
 describe("payhint exclusion after an outside read", () => {

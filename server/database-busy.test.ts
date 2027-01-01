@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { beginBounded, currentBusy, DEFAULT_BUSY_MS, holdWritersForIndexBuild, setBusy, SETTLE_LOCK_MS } from "./db-busy.ts";
+import { beginBounded, currentBusy, DEFAULT_BUSY_MS, holdWritersForIndexBuild, holdWritersForRewrite, retryWhileBusy, setBusy, SETTLE_LOCK_MS } from "./db-busy.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
@@ -27,10 +27,7 @@ beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_
 afterEach(() => { vi.useRealTimers(); try { other?.close(); } catch { /* closed */ } other = null; closeDatabase(); setObserveSink(); });
 const holdWriteLock = () => { other = new DatabaseSync(join(DATA_DIR, "messages.db")); other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE"); };
 const release = () => { other!.exec("ROLLBACK"); };
-// q1025-iobudget: the admission clock is Date.now (io-budget.ts readAdmissionProcess), and no background ticket is granted in a minute's
-// last 5 s (io-budget.ts admit, BG and BOOT_RECOVERY): that refusal (BG_DEFERRED, retried at the minute) comes before any lock wait. The
-// lock ceiling tests below pin the admission clock mid-minute (Date only; the waits are timed with performance.now), so they never
-// depend on where the wall clock falls (base: ~1 run in 5 failed BG_DEFERRED with retryInMs under 5 s).
+// Keep the lock tests independent of the transition between accounting minutes.
 const atMidMinute = () => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime((Math.floor(Date.now() / 60_000) + 1) * 60_000 + 30_000); };
 
 it("opens with the owner budget and a journal cap, and reads them back", () => {
@@ -92,17 +89,18 @@ it("scheduled owner-notebook transactions retain the background lock ceiling", (
   expect(ioBudget.withSource("owner-notebook", () => transaction(() => 2))).toBe(2);
 });
 
-it("in a minute's last 5 s a scheduled owner-notebook write is deferred to the minute before any lock wait, and the next minute admits it", () => {
+it("a scheduled owner-notebook write commits in the last five seconds and again in the next minute", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const minuteEnd = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
   vi.setSystemTime(minuteEnd - 2_000);
-  database();
-  let caught: unknown;
-  try { ioBudget.withSource("owner-notebook", () => transaction(() => 1)); } catch (error) { caught = error; }
-  expect(caught).toMatchObject({ message: "BG_DEFERRED" });
-  expect((caught as { retryInMs: number }).retryInMs).toBeLessThanOrEqual(2_000);
+  const db = database();
+  db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY)");
+  const write = () => ioBudget.withSource("owner-notebook", () => transaction(conn => conn.exec("INSERT INTO notes DEFAULT VALUES")));
+  write();
+  expect(db.prepare("SELECT id FROM notes").all()).toEqual([{ id: 1 }]);
   vi.setSystemTime(minuteEnd + 30_000);
-  expect(ioBudget.withSource("owner-notebook", () => transaction(() => 2))).toBe(2);
+  write();
+  expect(db.prepare("SELECT id FROM notes ORDER BY id").all()).toEqual([{ id: 1 }, { id: 2 }]);
 });
 
 // 1.0.25 S5 (SIMPLIFY row 19): this is the serving thread's one synchronous wait for any request, kept at 1 s; an owner send or Send again
@@ -330,5 +328,38 @@ describe("T9b bounded foreground BEGIN", () => {
       expect(db.isTransaction).toBe(false);
       expect(synchronous(db)).toBe(2);
     } finally { db.close(); }
+  });
+});
+
+// The one rewrite of the file lets the write lock go before its log is copied. A message that went in there committed behind the whole
+// rewrite, on the serving thread: 5 to 6 s without an answer on a slow disk.
+describe("the owner write line while the whole file is rewritten", () => {
+  afterEach(() => holdWritersForRewrite(false));
+  it("makes no try until the writer has ended, also when the lock is free for a moment, and keeps the order", async () => {
+    const wrote: string[] = [];
+    holdWritersForRewrite(true);
+    const sends = ["first", "second"].map(text => retryWhileBusy(() => { wrote.push(text); return text; }, 30_000));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(wrote).toEqual([]);
+    holdWritersForRewrite(false);
+    expect(await Promise.all(sends)).toEqual(["first", "second"]);
+    expect(wrote).toEqual(["first", "second"]);
+  });
+  it("a try that met the lock waits for a writer declared meanwhile", async () => {
+    let tries = 0;
+    const send = retryWhileBusy(() => { if (++tries === 1) { holdWritersForRewrite(true); throw new DatabaseBusyError("fixture", 0); } return tries; }, 30_000);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(tries).toBe(1);
+    holdWritersForRewrite(false);
+    expect(await send).toBe(2);
+  });
+  it("still tries when its time is up, so it never hangs on a writer that does not end", async () => {
+    holdWritersForRewrite(true);
+    expect(await retryWhileBusy(() => "tried", 200)).toBe("tried");
+  });
+  it("tries at once during an index build's hold, which also stands while nothing holds the lock", async () => {
+    holdWritersForIndexBuild(true);
+    try { expect(await Promise.race([retryWhileBusy(() => "tried", 30_000), new Promise(resolve => setTimeout(resolve, 2_000, "waited"))])).toBe("tried"); }
+    finally { holdWritersForIndexBuild(false); }
   });
 });

@@ -2,6 +2,7 @@
 // revision (later versions of the same id an edge chain leads to from it), on a started server through POST /api/memory/action.
 // Fixture words only. LIVE-2 (:190) is the source Forget row: the edit is not readable once the Forget answers.
 import { DatabaseSync } from 'node:sqlite';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
@@ -20,6 +21,7 @@ const rows = (sql: string, ...args: Array<string | number>) => {
   try { return db.prepare(sql).all(...args) as Array<Record<string, any>>; } finally { db.close(); }
 };
 const action = (body: Record<string, unknown>) => api('POST', '/api/memory/action', body);
+const holdFile = () => join(fixture.info.dataDir, 'source-revocation-held');
 const textAt = (id: string, version: number) => String(rows('SELECT text FROM memory_records WHERE id=? AND version=?', id, version)[0]?.text ?? '');
 const listHolds = async (query: string, words: string) => JSON.stringify((await action({ action: 'list', query })).body ?? null).includes(words);
 /** remember P@1, then `edits` owner corrections of the newest version: P@2 .. P@1+edits, same id */
@@ -42,7 +44,22 @@ async function drained() {
 }
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env);
+  const tick = 'async function tick(): Promise<void> {\n  if (ticking) return;';
+  const inline = 'export const INLINE_REVOCATION = { rows: 256, ms: 8 };';
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const { readFileSync } = await import('node:fs'), { registerHooks } = await import('node:module');
+    registerHooks({ load(url, context, next) {
+      if (!url.endsWith('/server/memory/memory-revocation.ts')) return next(url, context);
+      let source = readFileSync(new URL(url), 'utf8');
+      const tick = ${JSON.stringify(tick)}, inline = ${JSON.stringify(inline)};
+      if (source.split(tick).length !== 2 || source.split(inline).length !== 2) throw Error('revocation fixture boundary moved');
+      source = source.replace(tick, tick + '\\n  if (sourceRevocationHeld()) { setTimeout(() => void tick(), 100); return; }')
+        .replace(inline, 'export const INLINE_REVOCATION = { rows: 256, get ms() { return sourceRevocationHeld() ? 0 : 8; } };');
+      source += "\\nimport { existsSync as hasHold } from 'node:fs'; import { join as holdPath } from 'node:path';";
+      source += "\\nfunction sourceRevocationHeld() { return hasHold(holdPath(process.env.MURAGE_DATA_DIR, 'source-revocation-held')); }";
+      return { format: 'module-typescript', shortCircuit: true, source };
+    } });
+  ` });
   const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
   headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret };
 }, 120_000);
@@ -99,12 +116,18 @@ it('LIVE-2: once a source Forget answers, the owner same-id edit of a record res
   headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret };
   const edited = await action({ action: 'correct', id, version: first, text: 'The fixture safe opens with 7154, left dial.' });
   expect(edited.status, `setup correct: ${JSON.stringify(edited.body)}`).toBe(200);
-  const forgot = await action({ action: 'forget', kind: 'source', id: 'live2-src' });
-  expect(forgot.status, `setup: the source Forget is accepted ${JSON.stringify(forgot.body)}`).toBe(200);
-  // read at once, before waiting on the job
-  console.log('LIVE2-AT-ANSWER', JSON.stringify(rows('SELECT version,state,length(text) AS n FROM memory_records WHERE id=? ORDER BY version', id)), JSON.stringify(forgot.body?.derivedCleanup));
-  expect(await listHolds('safe', 'left dial'), 'the owner list shows the edit at the Forget answer').toBe(false);
-  expect(JSON.stringify((await action({ action: 'inspect', id, version: first + 1 })).body ?? null), 'inspect shows the edit at the Forget answer').not.toContain('left dial');
+  await expect.poll(() => listHolds('safe', 'left dial'), { timeout: 10_000 }).toBe(true);
+  writeFileSync(holdFile(), '');
+  try {
+    const forgot = await action({ action: 'forget', kind: 'source', id: 'live2-src' });
+    expect(forgot.status, `setup: the source Forget is accepted ${JSON.stringify(forgot.body)}`).toBe(200);
+    expect(forgot.body.derivedCleanup).toBe('pending');
+    expect(textAt(id, first + 1), 'the stored edit is still awaiting cleanup').toContain('left dial');
+    expect.soft(await listHolds('safe', 'left dial'), 'the owner list shows the edit at the Forget answer').toBe(false);
+    const inspect = await action({ action: 'inspect', id, version: first + 1 });
+    expect(inspect.status).toBe(200);
+    expect(inspect.body).toMatchObject({ forgotten: true, record: { text: '' }, evidence: [], earlier: [] });
+  } finally { rmSync(holdFile()); }
   await drained();
   expect(textAt(id, first + 1), 'P@2 keeps the words after the job').not.toContain('7154');
 });

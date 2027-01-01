@@ -76,6 +76,7 @@ beforeAll(async () => {
     const cli = path.join(process.cwd(), 'server/testing/fake-acp-cli.ts'); fs.chmodSync(cli, 0o755);
     fs.mkdirSync(path.join(process.env.HOME, '.fuigo'), { recursive: true }); fs.writeFileSync(path.join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json'); const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (process.platform === "win32") cfg.features = { ...cfg.features, warmS2r: false };
     cfg.instances.fuigo = { driver: 'fuigoAgent', config: { cli, fullAuto: false }, environment: { FAKE_ACP_MODE: 'folder-trust', FAKE_ACP_MCP_READY: '1' } };
     fs.writeFileSync(file, JSON.stringify(cfg));
   ` });
@@ -226,8 +227,8 @@ it("W-P04-PIN: on 1.0.25 data the update pins a desktop-trusted project folder o
   rmSync(updatesFile(), { force: true });
   await restart();
   const seen: Record<string, unknown> = {};
-  const full = "This project now uses the new layout. Your old board is listed under Threads, your files are in one folder, and the bots now work in the project folder without asking.";
-  const short = "This project now uses the new layout. Your old board is listed under Threads and your files are in one folder.";
+  const full = "This project now uses the new layout. Your files are in one folder, and the bots now work in the project folder without asking.";
+  const short = "This project now uses the new layout. Your files are in one folder.";
   seen["trusted: pinned, line, write in folder"] = [Boolean(pin(trusted.id)), await line(trusted.threadId), await decided(trusted.id, sides.trusted, { file_path: join(trusted.folder, "a.md"), content: "a" }, 11)];
   seen["untrusted: pinned, line, write in folder"] = [Boolean(pin(untrusted.id)), await line(untrusted.threadId), await decided(untrusted.id, sides.untrusted, { file_path: join(untrusted.folder, "a.md"), content: "a" }, 12)];
   // the owner trusts the folder later on the desktop (a desktop pick writes folder trust, index.ts rememberPickedFolder), not through Saves here
@@ -369,8 +370,7 @@ it("W-PROJTRUST-NOSOURCE: a pinned project folder with no source writes by the i
   seen["swapped, pinned and trusted: write in folder"] = [Boolean(pinned), await write(swapped, 53)];
   const move = () => renameSync(swapped.folder, `${swapped.folder}-moved`);
   if (process.platform === "win32") {
-    // Locking the desktop retires the idle engine holding this directory open, keeping the server's trust state live.
-    await setup("POST", "/api/presence", { clientId: "project-fixture", seq: 1, visible: false, state: "locked" });
+    // The single-use engine releases its cwd when its process closes.
     await expect.poll(move, { timeout: 5_000 }).toBeUndefined();
   } else move();
   mkdirSync(swapped.folder);
@@ -945,11 +945,15 @@ it("W-P10D: after the update a goal budget still stops bot-started work with no 
   await startWake("held");
   await expect.poll(() => runOf("held"), { timeout: 60_000 }).toBe("running");
   await expect.poll(() => existsSync(join(fixture.info.dataDir, "budget-started")), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 5_000)); // the held wake's running time takes the goal over its 100 min
-  for (const name of ["next", "doneTagged", "settled", "done", "shared"] as const) await startWake(name);
+  await expect.poll(async () => (await setup("GET", `/api/groups/${running.id}/project`)).budgets.find((entry: any) => entry.id === "p10d-b4")?.state, { timeout: 5_000 }).toBe("paused");
+  await startWake("next");
+  // The next wake must reach admission before the same worker starts the finished goal's wake in another room.
+  await expect.poll(() => outcome("next"), { timeout: 60_000 }).toMatch(/^not started: (budget_reached|project_paused)$/);
+  seen.next = outcome("next");
+  for (const name of ["doneTagged", "settled", "done", "shared"] as const) await startWake(name);
   // A missing stop must fail on the durable request, not time out waiting for the busy lead.
   await expect.poll(() => ["done", "doneTagged", "shared"].every(key => ran(runOf(key)) === "started"), { timeout: 60_000 }).toBe(true).catch(() => undefined);
-  for (const name of ["settled", "done", "shared", "next", "doneTagged"]) seen[name] = outcome(name);
+  for (const name of ["settled", "done", "shared", "doneTagged"]) seen[name] = outcome(name);
   // the stop is deferred out of the admission check (project-budgets.ts evaluate), and the project timer evaluates every 30 s too
   const heldNow = () => { const row = runRow("held"); return row?.state === "running" ? "still running" : `${row?.state}: ${row?.note}`; };
   await expect.poll(heldNow, { timeout: 45_000, interval: 500 }).not.toBe("still running").catch(() => undefined);
@@ -1590,7 +1594,7 @@ it("W-P04B-CAPTURE: a captureBotDeletion error after replacing the roster still 
   } finally { p04Sql("messages.db", "DROP TRIGGER p04_capture"); }
 }, 90_000);
 
-it("W-P04B-OWED: removal failure after DELETE is reported and the next erase retries", async () => {
+it("W-P04B-OWED: removal failure after DELETE is reported and the next erase retries", () => withP04RunningFixture(async () => {
   const bot = await newCopyBot("Copy owed bot");
   const first = await remember("p04-owed-first", "Linden guide.");
   const retry = await remember("p04-owed-retry", "Alder guide.");
@@ -1606,8 +1610,13 @@ it("W-P04B-OWED: removal failure after DELETE is reported and the next erase ret
       "delete stands and Forget reports the copy still owed").toEqual({ deleted: 200, warning: true, listed: false, forgot: 200, pending: true, copy: before });
   } finally { rmSync(fault, { force: true }); }
   const after = await forgetRecord(retry);
-  expect({ status: after.status, pending: after.body?.pending ?? [], copy: copyBytes() }, "later erase clears the recovery copy debt").toEqual({ status: 200, pending: [], copy: [] });
-}, 90_000);
+  expect({ status: after.status, copy: copyBytes() }, "later erase clears the recovery copy").toEqual({ status: 200, copy: [] });
+  // The erase commits before the background revocation walk finishes.
+  expect([[], ["derived"]], "only asynchronous derived cleanup may remain at the erase reply").toContainEqual(after.body?.pending ?? []);
+  await expect.poll(async () => (await setup("GET", "/api/memory/status")).forget, { timeout: 15_000 })
+    .toMatchObject({ finished: true, pending: [] });
+  expect(copyBytes()).toEqual([]);
+}), 90_000);
 
 it("W-P04B-KEPT-LINK: matching only a retained place link then rolling back keeps the copy", async () => {
   const id = await remember("p04-retained-link", "The fir lane.");

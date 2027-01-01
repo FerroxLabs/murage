@@ -98,6 +98,7 @@ export function scheduleError(cause: unknown, { folderName }: { folderName?: str
     BACKUP_CLOSED_VOLUME_UNREADABLE: "Murage or its data folder is on a drive a background job can't read, so backups while Murage is closed can't be set up. Keep Murage in your Applications folder and its data folder on this computer's own disk, then turn this on again.",
     // Back up now, refused before anything started (audit IPC-L2).
     BACKUP_ACTIVITY_UNAVAILABLE: "Murage couldn't check whether your bots are busy, so the backup didn't start. Wait a moment for Murage to finish starting, then try again.",
+    BACKUP_WINDOWS_SIZE_LIMIT: "On Windows one backup can hold up to 20 GiB. This backup went past that while it was being made, so Murage stopped it and saved no new backup. Move large files out of your bots' folders, then back up again.",
     BACKUP_PREPARE_UNCONFIRMED: "Murage couldn't confirm your bots had paused for the backup, so it didn't start. Your workspace is unchanged. Wait a moment, then try again.",
   };
   for (const [key, value] of Object.entries({ ...messages, ...BACKUP_FOLDER_REFUSALS })) if (code.includes(key)) return value;

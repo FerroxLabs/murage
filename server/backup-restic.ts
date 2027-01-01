@@ -2,8 +2,9 @@ import "../shared/win-hide-child-process.mjs";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { writeFileSync, writeSync } from "./counted-fs.ts";
-import { constants, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, rmSync, type BigIntStats } from "node:fs";
+import {archiveDigest,runArchiveWorker,sweepScratch} from "../electron/backup-archive.mjs";
+import { writeFileSync } from "./counted-fs.ts";
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statfsSync, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { MAX_BACKUP_BYTES } from "../shared/backup-limits.ts";
@@ -13,7 +14,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { resticChildEnvironment,resticS3CredentialsSchema,resticS3Repository,resticS3TargetSchema,resticSftpCredentialsSchema,resticSftpRepository,resticSftpTargetSchema,type ResticS3Credentials,type ResticS3Run,type ResticS3Target,type ResticSftpCredentials,type ResticSftpTarget,type ResticRemoteTarget } from "./backup-restic-target.ts";
 import { classifySshFailure,probeSftpFolder,resticSftpCommandOption,scanHostKey,sftpSshArguments,sweepSshMaterial,writeSshMaterial,type SshTools } from "./backup-sftp.ts";
 import {trustedBackupResticExecutableAsync} from "../electron/backup-restic-attestation.mjs";
-import {pathOverlaps,pathWithin,samePath} from "../shared/path-identity.mjs";
+import {pathOverlaps,samePath} from "../shared/path-identity.mjs";
 export type { ResticS3Credentials,ResticS3Target,ResticSftpCredentials,ResticSftpTarget,ResticRemoteTarget } from "./backup-restic-target.ts";
 
 export {RESTIC_ORIGINAL_SHA256} from "../shared/backup-restic-pin.mjs";
@@ -21,25 +22,6 @@ const digest=(bytes:Uint8Array|string)=>createHash("sha256").update(bytes).diges
 /** Windows lists an account on the password file Murage cannot identify: this refusal keeps its own name to the window, which shows the fix-it sentence. */
 const PASSWORD_ACCOUNT_UNKNOWN="BACKUP_REMOTE_PASSWORD_ACCOUNT_UNKNOWN_WINDOWS";
 const isAccountUnknown=(error:unknown)=>error instanceof Error&&error.message===PASSWORD_ACCOUNT_UNKNOWN;
-/** Hash only the admitted restored bytes, keeping one bounded buffer and fd. */
-function restoredArchiveDigest(path:string,expectedBytes:number):string {
-  const before=lstatSync(path,{bigint:true});
-  const valid=(stat:BigIntStats)=>stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1n&&stat.size===BigInt(expectedBytes);
-  const same=(stat:BigIntStats)=>valid(stat)&&(["dev","ino","mode","size","nlink","mtimeNs","ctimeNs"] as const).every(key=>stat[key]===before[key]);
-  if(!valid(before))throw new Error("RESTIC_ARCHIVE_CHANGED");
-  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
-  try{
-    if(!same(fstatSync(fd,{bigint:true})))throw new Error("RESTIC_ARCHIVE_CHANGED");
-    const hash=createHash("sha256"),buffer=Buffer.alloc(65536);let count=0;
-    while(count<expectedBytes){
-      const length=readSync(fd,buffer,0,Math.min(buffer.length,expectedBytes-count),count);
-      if(length<=0)throw new Error("RESTIC_ARCHIVE_CHANGED");
-      count+=length;hash.update(buffer.subarray(0,length));
-    }
-    if(!same(fstatSync(fd,{bigint:true}))||!same(lstatSync(path,{bigint:true})))throw new Error("RESTIC_ARCHIVE_CHANGED");
-    return hash.digest("hex");
-  }finally{closeSync(fd);}
-}
 const snapshotId=z.string().regex(/^[a-f0-9]{64}$/);
 const remoteSnapshotSchema=z.object({id:snapshotId,hostname:z.literal("murage"),time:z.string().max(100),tags:z.array(z.string().max(200)).max(32),paths:z.array(z.string().max(8192)).length(2)});
 const repositoryBindingSchema=z.object({kind:z.enum(["s3","sftp"]),remoteRef:z.string().max(120),revision:z.number().int().nonnegative(),targetHash:snapshotId,repositoryId:snapshotId}).strict();
@@ -53,8 +35,6 @@ export type ResticRetentionPolicy=z.infer<typeof resticRetentionPolicySchema>;
 const retentionJournalSchema=z.object({version:z.literal(1),previewId:snapshotId,repositoryId:snapshotId,installationRef:backupReferenceSchema,remove:z.array(snapshotId).min(1).max(1000),state:z.enum(["forgetting","pruning","complete","needs-review"]),error:z.enum(["repository-locked","forget-failed","prune-failed","operation-failed"]).optional(),lockRelease:z.literal("unconfirmed").optional()}).strict();
 const retentionRowSchema=z.object({id:snapshotId,tags:z.array(z.string().max(200)).max(32)});
 const retentionGroupsSchema=z.array(z.object({keep:z.array(retentionRowSchema).max(1000).nullable(),remove:z.array(retentionRowSchema).max(1000).nullable()})).max(1000);
-/** Scopes retention to one installation; other installations and untagged snapshots are never considered. */
-const installationTag=(reference:string)=>`murage-installation:${backupReferenceSchema.parse(reference)}`;
 export interface ResticRun { args:string[]; cwd:string; password:Uint8Array; timeoutMs:number;s3?:ResticS3Run;sftp?:boolean }
 export interface ResticResult { code:number|null; stdout:string; uncertain?:boolean; lockReleaseUnconfirmed?:boolean; removalUnconfirmed?:boolean; sshFailure?:string }
 export type ResticRunner=(input:ResticRun)=>Promise<ResticResult>;
@@ -88,14 +68,35 @@ export function resticRunner(executable:string,signal?:AbortSignal):ResticRunner
     }catch{throw new Error("RESTIC_TOOL_UNVERIFIED");}
     return new Promise((resolveResult,reject)=>{
     let env:Record<string,string>;try{env=resticChildEnvironment(input.cwd,input.s3);}catch{reject(Error("RESTIC_S3_CREDENTIALS_INVALID"));return;}
+    const transfer=input.args.includes("backup")||input.args.includes("restore");
+    if(transfer)env.RESTIC_PROGRESS_FPS="1";
     const child=spawn(executable,[...input.args],withHideInherit({cwd:input.cwd,env,stdio:["pipe","pipe","pipe"],windowsHide:true}));
     let stdout="",overflow=false,timedOut=false,closed=false;let escalation:ReturnType<typeof setTimeout>|undefined;
-    const stop=()=>{child.kill("SIGTERM");escalation=setTimeout(()=>{if(!closed)child.kill("SIGKILL");},1000);};
-    const timer=setTimeout(()=>{timedOut=true;stop();},input.timeoutMs);
-    child.stdout.on("data",chunk=>{if(stdout.length+chunk.length>2*1024*1024){if(!overflow){overflow=true;stop();}}else stdout+=chunk;});
+    const stop=()=>{if(closed||escalation)return;child.kill("SIGTERM");escalation=setTimeout(()=>{if(!closed)child.kill("SIGKILL");},1000);};
+    const interrupt=()=>{timedOut=true;stop();};
+    const timer=setTimeout(interrupt,input.timeoutMs);
+    signal?.addEventListener("abort",interrupt,{once:true});
+    const finish=()=>{closed=true;signal?.removeEventListener("abort",interrupt);clearTimeout(timer);if(escalation)clearTimeout(escalation);};
+    let partial="",bytes=0;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data",(chunk:string)=>{
+      if(overflow||timedOut)return;
+      // Status records can outgrow the result budget. Only advancing counters renew the idle timer.
+      if(transfer){
+        const lines=(partial+chunk).split("\n");partial=lines.pop()!;
+        for(const line of lines){
+          let row;try{row=JSON.parse(line);}catch{/* keep non-status output within the result limit */}
+          if(row?.message_type==="status"){
+            const next=row.bytes_done??row.bytes_restored;
+            if(Number.isSafeInteger(next)&&next>bytes){bytes=next;timer.refresh();}
+          }else stdout+=line+"\n";
+        }
+      }else stdout+=chunk;
+      if(stdout.length+partial.length>2*1024*1024){overflow=true;stop();}
+    });
     let stderrTail="",unlockFailed=false,removalFailed=false,sshFailure:string|undefined;child.stderr.on("data",chunk=>{stderrTail=(stderrTail+chunk).slice(-65536);unlockFailed||=UNLOCK_FAILURE.test(stderrTail);removalFailed||=REMOVAL_FAILURE.test(stderrTail);if(input.sftp&&!sshFailure&&SSH_REFUSAL.test(stderrTail))sshFailure=classifySshFailure(stderrTail);});child.stdin.on("error",()=>{});
-    child.once("error",()=>{closed=true;clearTimeout(timer);if(escalation)clearTimeout(escalation);reject(new Error("RESTIC_PROCESS_FAILED"));});
-    child.once("close",code=>{closed=true;clearTimeout(timer);if(escalation)clearTimeout(escalation);resolveResult({code,stdout:overflow?"":stdout,uncertain:timedOut||overflow,...(unlockFailed?{lockReleaseUnconfirmed:true}:{}),...(removalFailed?{removalUnconfirmed:true}:{}),...(sshFailure?{sshFailure}:{})});});
+    child.once("error",()=>{finish();reject(new Error("RESTIC_PROCESS_FAILED"));});
+    child.once("close",code=>{finish();resolveResult({code,stdout:overflow?"":stdout+partial,uncertain:timedOut||overflow,...(unlockFailed?{lockReleaseUnconfirmed:true}:{}),...(removalFailed?{removalUnconfirmed:true}:{}),...(sshFailure?{sshFailure}:{})});});
     child.stdin.end(Buffer.concat([input.password,Buffer.from("\n")]));
     });
   };
@@ -231,23 +232,39 @@ export class BackupRestic {
     const receipt=backupReceiptSchema.parse(rawReceipt),prior=this.readStoredJournal(receipt);
     return{state:!prior?"not-uploaded":prior.state==="verified"?"verified":"needs-review",jobId:receipt.jobId,...(prior?.snapshotId?{snapshotId:prior.snapshotId}:{}),...(prior?.lockRelease?{lockRelease:prior.lockRelease}:{})};
   }
+  get interrupted(){return this.options.attestationSignal?.aborted===true;}
+  private digestArchive(path:string,bytes:number,destination?:string){
+    return this.target?runArchiveWorker({path,bytes,destination},this.options.attestationSignal):archiveDigest(path,bytes,destination);
+  }
+  private requireSpace(bytes:number){
+    const fs=statfsSync(this.options.workDirectory);
+    if(!(fs.bavail*fs.bsize>=bytes+256*1024**2))throw Error("RESTIC_SPACE_REQUIRED");
+  }
+  cleanInterruptedCopies(){
+    const lease=this.lock();
+    try{
+      const latest=this.uploadJournals().filter(job=>job.state!=="verified").sort((a,b)=>b.input.verifiedAt-a.input.verifiedAt)[0];
+      sweepScratch(this.options.workDirectory,latest&&basename(latest.stage));
+    }finally{lease.release();}
+  }
   private async verifySnapshot(id:string,receipt:BackupReceipt,stage:string,options?:{expectedPaths?:string[];onVerified?:(directory:string)=>void}):Promise<"snapshot-mismatch"|"restore-mismatch"|undefined>{
     const listed=await this.execute(["snapshots",id],stage);if(listed.code!==0||listed.uncertain)return "snapshot-mismatch";
     const snapshots=JSON.parse(listed.stdout),expectedPaths=[...(options?.expectedPaths??[join(stage,"backup.age"),join(stage,"receipt.json")])].sort();
     if(!Array.isArray(snapshots)||snapshots.length!==1||snapshots[0].id!==id||!snapshots[0].tags?.includes(`murage-job:${receipt.jobId}`)||JSON.stringify([...snapshots[0].paths].sort())!==JSON.stringify(expectedPaths))return "snapshot-mismatch";
     // The verification copy is a full second copy of the archive: it goes once checked, unless the caller (a download) keeps it.
+    this.requireSpace(receipt.bytes);
     const restore=mkdtempSync(join(this.options.workDirectory,"restore-"));let kept=false;
     try{
       const restored=await this.execute(["restore",id,"--target",restore,"--verify"],stage);if(restored.code!==0||restored.uncertain)return "restore-mismatch";
       if(JSON.stringify(readdirSync(restore).sort())!==JSON.stringify(["backup.age","receipt.json"]))return "restore-mismatch";
       const receiptText=JSON.stringify(receipt);
       const restoredPath=(name:"backup.age"|"receipt.json",bytes:number)=>{const path=join(restore,name),stat=lstatSync(path);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size!==bytes)throw Error();return path;};
-      if(restoredArchiveDigest(restoredPath("backup.age",receipt.bytes),receipt.bytes)!==receipt.sha256||readFileSync(restoredPath("receipt.json",Buffer.byteLength(receiptText)),"utf8")!==receiptText)return "restore-mismatch";
+      if(await this.digestArchive(restoredPath("backup.age",receipt.bytes),receipt.bytes)!==receipt.sha256||readFileSync(restoredPath("receipt.json",Buffer.byteLength(receiptText)),"utf8")!==receiptText)return "restore-mismatch";
       options?.onVerified?.(restore);
       kept=Boolean(options?.onVerified);
     }finally{if(!kept)rmSync(restore,{recursive:true,force:true});}
   }
-  async reconcile(rawReceipt:BackupReceipt){
+  async reconcile(rawReceipt:BackupReceipt,retryMissing=false){
     const receipt=backupReceiptSchema.parse(rawReceipt),lease=this.lock();
     try{
       const repository=await this.connectedRepository(),prior=this.readStoredJournal(receipt);
@@ -257,15 +274,26 @@ export class BackupRestic {
       const save=()=>writeFileAtomic(file,JSON.stringify(journalSchema.parse(prior)),{mode:0o600});
       const failed=()=>{prior.state="needs-review";prior.error="snapshot-mismatch";save();return{state:"needs-review",jobId:receipt.jobId};};
       // Stage is private host state, never a caller-supplied working directory.
-      if(!isAbsolute(prior.stage)||!pathWithin(realpathSync.native(this.options.workDirectory),prior.stage)||samePath(realpathSync.native(this.options.workDirectory),prior.stage)||!samePath(realpathSync.native(prior.stage),prior.stage)||!lstatSync(prior.stage).isDirectory())throw Error("RESTIC_JOB_REVIEW_REQUIRED");
+      if(!isAbsolute(prior.stage)||!samePath(realpathSync.native(this.options.workDirectory),dirname(prior.stage))||!/^capture-[A-Za-z0-9]{6}$/.test(basename(prior.stage))||!samePath(realpathSync.native(prior.stage),prior.stage)||!lstatSync(prior.stage).isDirectory())throw Error("RESTIC_JOB_REVIEW_REQUIRED");
       try{
         const listed=await this.execute(["snapshots","--tag",`murage-job:${receipt.jobId}`],prior.stage);
         if(listed.code!==0||listed.uncertain)return failed();const rows=JSON.parse(listed.stdout);
+        if(retryMissing&&Array.isArray(rows)&&!rows.length&&!prior.snapshotId){
+          // Reuse only the exact staged ciphertext and receipt, under the same lease.
+          const text=JSON.stringify(receipt);
+          if(receipt.bytes>(this.options.maxBytes??MAX_BACKUP_BYTES)||await this.digestArchive(join(prior.stage,"backup.age"),receipt.bytes)!==receipt.sha256||
+             archiveDigest(join(prior.stage,"receipt.json"),Buffer.byteLength(text))!==digest(text)||
+             await this.repositoryId()!==repository.repositoryId)return failed();
+          this.requireSpace(receipt.bytes);
+          prior.state="uploading";delete prior.error;
+          return {...await this.upload(prior,this.lockReleaseWarnings),jobId:receipt.jobId};
+        }
         if(!Array.isArray(rows)||rows.length!==1||!snapshotId.safeParse(rows[0]?.id).success||!rows[0]?.tags?.includes(`murage-job:${receipt.jobId}`))return failed();
         const id=rows[0].id as string;
         if(prior.snapshotId&&prior.snapshotId!==id)return failed();
+        prior.snapshotId=id;save();
         if(await this.verifySnapshot(id,receipt,prior.stage)||await this.repositoryId()!==repository.repositoryId)return failed();
-        prior.state="verified";prior.snapshotId=id;delete prior.error;save();try{rmSync(prior.stage,{recursive:true,force:true});}catch{/* a verified record stands without its copy */}return{state:"verified",jobId:receipt.jobId,snapshotId:id};
+        prior.state="verified";delete prior.error;save();try{rmSync(prior.stage,{recursive:true,force:true});}catch{/* a verified record stands without its copy */}return{state:"verified",jobId:receipt.jobId,snapshotId:id};
       }catch{return failed();}
     }finally{lease.release();}
   }
@@ -338,11 +366,17 @@ export class BackupRestic {
     const value=this.readRetention();if(!value)return{state:"none" as const};
     return{state:value.state,previewId:value.previewId,removed:value.remove.length,...(value.error?{error:value.error}:{}),...(value.lockRelease?{lockRelease:value.lockRelease}:{})};
   }
-  /** Retention never follows a failed or unknown upload: every job journal must be verified. */
-  private settledUploads(){
+  // The host creates a random remoteRef. Bind it to the private control directory outside
+  // the archive so even a copy of the settings and journals gets a different mark.
+  private installationTag(reference:string){
+    const {ino,birthtimeNs}=lstatSync(this.options.workDirectory,{bigint:true});
+    const mark=digest([this.target?.remoteRef,reference,ino,birthtimeNs].join(":"));
+    return `murage-installation:v2:${mark}`;
+  }
+  private uploadJournals(){
     mkdirSync(this.options.workDirectory,{recursive:true,mode:0o700});
     return readdirSync(this.options.workDirectory).filter(name=>/^[a-f0-9]{64}\.json$/.test(name)).map(name=>{
-      try{const file=join(this.options.workDirectory,name),stat=lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>32768)throw Error();const journal=journalSchema.parse(JSON.parse(readFileSync(file,"utf8")));if(journal.state!=="verified")throw Error();return journal;}
+      try{const file=join(this.options.workDirectory,name),stat=lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>32768)throw Error();const journal=journalSchema.parse(JSON.parse(readFileSync(file,"utf8")));if(name!==journal.jobId+".json"||journal.jobId!==journal.input.jobId)throw Error();return journal;}
       catch{throw Error("RESTIC_RETENTION_REVIEW_REQUIRED");}
     });
   }
@@ -351,29 +385,63 @@ export class BackupRestic {
     const policy=resticRetentionPolicySchema.safeParse(rawPolicy),installationRef=backupReferenceSchema.safeParse(value.installationRef),protectedJobId=snapshotId.safeParse(value.protectedJobId);
     if(!policy.success||!installationRef.success||!protectedJobId.success)throw Error("RESTIC_RETENTION_POLICY_INVALID");
     const prior=this.readRetention();if(prior&&prior.state!=="complete")throw Error("RESTIC_RETENTION_REVIEW_REQUIRED");
-    const journals=this.settledUploads(),credentials=await this.maintenanceCredentials(),saved=this.readTarget();
+    const journals=this.uploadJournals(),credentials=await this.maintenanceCredentials(),saved=this.readTarget();
     if(!saved||saved.state!=="connected"||!saved.repositoryId)throw Error("RESTIC_CONNECTION_REQUIRED");
     if(await this.repositoryId(credentials)!==saved.repositoryId)throw Error("RESTIC_REPOSITORY_CHANGED");
     const repository=repositoryBindingSchema.parse({kind:this.targetKind(),...this.targetIdentity(),repositoryId:saved.repositoryId});
     const protectedCopy=journals.find(journal=>journal.jobId===protectedJobId.data),protectedSnapshot=protectedCopy?.snapshotId;
-    if(!protectedCopy||!protectedSnapshot||JSON.stringify(protectedCopy.repository)!==JSON.stringify(repository)||protectedCopy.input.installationRef!==installationRef.data)throw Error("RESTIC_RETENTION_VERIFIED_COPY_REQUIRED");
-    const tag=installationTag(installationRef.data),protectedTag=`murage-job:${protectedJobId.data}`;
+    if(protectedCopy?.state!=="verified"||!protectedSnapshot||JSON.stringify(protectedCopy.repository)!==JSON.stringify(repository)||protectedCopy.input.installationRef!==installationRef.data)throw Error("RESTIC_RETENTION_VERIFIED_COPY_REQUIRED");
+    const tag=this.installationTag(installationRef.data),protectedTag=`murage-job:${protectedJobId.data}`;
+    // Legacy copies contribute only to the displayed total, never to the retention policy.
+    const legacy=`murage-installation:${installationRef.data}`,root=realpathSync.native(this.options.workDirectory);
+    const older=await this.execute(["--no-lock","snapshots","--host","murage","--tag",legacy],root,credentials);
+    if(older.code!==0||older.uncertain)throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");
+    const preserved=new Set<string>();
+    try{
+      for(const row of z.array(retentionRowSchema).parse(JSON.parse(older.stdout)))if(row.tags.includes(legacy))preserved.add(row.id);
+    }catch{throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");}
+    const verified=new Map<string,string>();
+    for(const job of journals){
+      if(job.snapshotId&&preserved.has(job.snapshotId))continue;
+      if(JSON.stringify(job.repository)!==JSON.stringify(repository))throw Error("RESTIC_RETENTION_REVIEW_REQUIRED");
+      if(job.state!=="verified"||!job.snapshotId){
+        if(job.input.verifiedAt>=protectedCopy.input.verifiedAt)throw Error("RESTIC_RETENTION_REVIEW_REQUIRED");
+      }else if(job.input.installationRef===installationRef.data&&samePath(dirname(job.stage),root)){
+        verified.set(job.snapshotId,`murage-job:${job.jobId}`);
+      }
+    }
+    const tags=["--tag",tag];
     const flags=retentionKeys.flatMap(([key,flag])=>policy.data[key]===undefined?[]:[flag,String(policy.data[key])]);
-    const listed=await this.execute(["forget","--dry-run","--group-by","host","--host","murage","--tag",tag,"--keep-tag",protectedTag,...flags],this.options.workDirectory,credentials);
+    const listed=await this.execute(["forget","--dry-run","--group-by","host","--host","murage",...tags,"--keep-tag",protectedTag,...flags],this.options.workDirectory,credentials);
     if(listed.code===11)throw Error("RESTIC_REPOSITORY_LOCKED");
     if(listed.code!==0||listed.uncertain)throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");
     let groups:z.infer<typeof retentionGroupsSchema>;
-    try{groups=retentionGroupsSchema.parse(JSON.parse(listed.stdout));}catch{throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");}
+    // Restic prints nothing when no snapshot matches this installation.
+    try{groups=listed.stdout.trim()?retentionGroupsSchema.parse(JSON.parse(listed.stdout)):[];}catch{throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");}
     const keep=new Set<string>(),remove=new Set<string>();
+    const proven=(item:z.infer<typeof retentionRowSchema>)=>{
+      const job=verified.get(item.id);
+      return job&&item.tags.length===2&&item.tags.includes(job)&&item.tags.includes(tag);
+    };
     for(const group of groups){
-      for(const item of group.keep??[]){if(!item.tags.includes(tag))throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");keep.add(item.id);}
-      for(const item of group.remove??[]){if(!item.tags.includes(tag)||item.tags.includes(protectedTag))throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");remove.add(item.id);}
+      for(const item of group.keep??[]){
+        // Restic already counted these rows. Any unproven one could have displaced a verified copy.
+        if(!proven(item))throw Error("RESTIC_RETENTION_REVIEW_REQUIRED");
+        keep.add(item.id);
+      }
+      for(const item of group.remove??[]){
+        if(item.tags.includes(protectedTag))throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");
+        if(proven(item))remove.add(item.id);
+        else keep.add(item.id);
+      }
     }
+    if(remove.size&&!keep.has(protectedSnapshot))throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");
+    for(const id of preserved)keep.add(id);
     if(!keep.has(protectedSnapshot)||[...remove].some(id=>keep.has(id)))throw Error("RESTIC_RETENTION_PREVIEW_UNCONFIRMED");
     if(await this.repositoryId(credentials)!==repository.repositoryId)throw Error("RESTIC_REPOSITORY_CHANGED");
     const ids=[...remove].sort(),canonical=Object.fromEntries(retentionKeys.flatMap(([key])=>policy.data[key]===undefined?[]:[[key,policy.data[key]]]));
     const previewId=digest(JSON.stringify({repository,installationRef:installationRef.data,protectedJobId:protectedJobId.data,policy:canonical,remove:ids}));
-    return{credentials,repository,installationRef:installationRef.data,tag,previewId,remove:ids,keep:keep.size};
+    return{credentials,repository,installationRef:installationRef.data,tags,previewId,remove:ids,keep:keep.size};
   }
   /** Read-only removal preview using separate maintenance credentials. */
   async previewRetention(policy:unknown,input:unknown){
@@ -400,7 +468,7 @@ export class BackupRestic {
         const forgot=await this.execute(["forget",...plan.remove],this.options.workDirectory,plan.credentials);
         if(forgot.code===11)return fail("repository-locked");
         if(forgot.code!==0||forgot.uncertain||this.removalWarnings>removals)return fail("forget-failed");
-        const listed=await this.execute(["snapshots","--host","murage","--tag",plan.tag],this.options.workDirectory,plan.credentials);
+        const listed=await this.execute(["snapshots","--host","murage",...plan.tags],this.options.workDirectory,plan.credentials);
         const rows:unknown=listed.code===0&&!listed.uncertain?JSON.parse(listed.stdout):undefined;
         if(!Array.isArray(rows)||rows.some(row=>plan.remove.includes((row as {id?:string})?.id??"")))return fail("forget-failed");
         journal.state="pruning";save();
@@ -485,24 +553,26 @@ export class BackupRestic {
       }catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw new Error("RESTIC_JOB_REVIEW_REQUIRED");}
       if(!isAbsolute(archivePath)||!basename(archivePath).endsWith(".age"))throw new Error("RESTIC_VERIFIED_ARCHIVE_REQUIRED");
       const before=lstatSync(archivePath);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size!==receipt.bytes||before.size>(this.options.maxBytes??MAX_BACKUP_BYTES))throw new Error("RESTIC_VERIFIED_ARCHIVE_REQUIRED");
-      const fd=openSync(archivePath,constants.O_RDONLY|constants.O_NOFOLLOW);
-      // restic/Go resolves cwd physically; compare its snapshot paths to the
-      // same identity, including macOS /var -> /private/var aliases.
-      const stage=realpathSync.native(mkdtempSync(join(this.options.workDirectory,"capture-")));const archive=join(stage,"backup.age"),receiptPath=join(stage,"receipt.json");
-      const out=openSync(archive,"wx",0o600),hash=createHash("sha256");
+      if(this.target)sweepScratch(this.options.workDirectory);
+      this.requireSpace(2*receipt.bytes);
+      const stage=realpathSync.native(mkdtempSync(join(this.options.workDirectory,"capture-")));
       try{
-        const opened=fstatSync(fd);if(opened.dev!==before.dev||opened.ino!==before.ino)throw Error();
-        const buffer=Buffer.alloc(65536);let count=0;
-        for(;;){const length=readSync(fd,buffer,0,buffer.length,null);if(!length)break;count+=length;if(count>receipt.bytes)throw Error();hash.update(buffer.subarray(0,length));let offset=0;while(offset<length)offset+=writeSync(out,buffer,offset,length-offset);}
-        if(count!==receipt.bytes||hash.digest("hex")!==receipt.sha256)throw Error();
-      }catch{throw new Error("RESTIC_ARCHIVE_CHANGED");}finally{closeSync(fd);closeSync(out);}
-      const receiptText=JSON.stringify(receipt);writeFileSync(receiptPath,receiptText,{flag:"wx",mode:0o600});
+        if(await this.digestArchive(archivePath,receipt.bytes,join(stage,"backup.age"))!==receipt.sha256)throw Error("RESTIC_ARCHIVE_CHANGED");
+        writeFileSync(join(stage,"receipt.json"),JSON.stringify(receipt),{flag:"wx",mode:0o600});
+      }catch{rmSync(stage,{recursive:true,force:true});throw Error("RESTIC_ARCHIVE_CHANGED");}
       const state:z.infer<typeof journalSchema>={version:1,jobId:receipt.jobId,input:receipt,stage,state:"uploading",...(repository?{repository}:{})};
+      try{return await this.upload(state,warnings);}
+      catch(error){rmSync(stage,{recursive:true,force:true});throw error;}
+    }finally{lease.release();}
+  }
+  private async upload(state:z.infer<typeof journalSchema>,warnings:number){
+      const {input:receipt,stage,repository}=state,journal=join(this.options.workDirectory,receipt.jobId+".json");
+      const publicIdentity=repository?{remoteRef:repository.remoteRef,revision:repository.revision,repositoryId:repository.repositoryId,jobId:receipt.jobId,archiveSha256:receipt.sha256}:{};
       const save=()=>writeFileAtomic(journal,JSON.stringify(journalSchema.parse(state)),{mode:0o600});save();
       const released=()=>{if(this.lockReleaseWarnings>warnings)state.lockRelease="unconfirmed";return state.lockRelease?{lockRelease:state.lockRelease}:{};};
       const fail=(error:NonNullable<typeof state.error>)=>{state.state="needs-review";state.error=error;const lock=released();save();return {state:state.state,snapshotId:state.snapshotId,error,...lock,...publicIdentity};};
       try{
-        const uploaded=await this.execute(["backup","--host","murage","--tag",`murage-job:${receipt.jobId}`,"--tag",installationTag(receipt.installationRef),"backup.age","receipt.json"],stage);
+        const uploaded=await this.execute(["backup","--host","murage","--tag",`murage-job:${receipt.jobId}`,"--tag",this.installationTag(receipt.installationRef),"backup.age","receipt.json"],stage);
         if(uploaded.code!==0||uploaded.uncertain)return fail(uploaded.code===3?"incomplete":uploaded.code===11?"repository-locked":uploaded.code===12?"wrong-password":"upload-uncertain");
         const summaries=uploaded.stdout.trim().split("\n").flatMap(line=>{try{const row=JSON.parse(line);return row.message_type==="summary"?[row]:[];}catch{return [];}});
         const id=snapshotId.safeParse(summaries.at(-1)?.snapshot_id);if(!id.success)return fail("upload-uncertain");state.snapshotId=id.data;save();
@@ -513,7 +583,7 @@ export class BackupRestic {
         try{rmSync(stage,{recursive:true,force:true});}catch{/* the verified record stands without a copy removal */}
         return {state:state.state,snapshotId:id.data,...lock,...publicIdentity};
       }catch{return fail("operation-failed");}
-    }finally{lease.release();}
   }
 }
+export {runArchiveWorker};
 export { resolveSshTools } from "./backup-sftp.ts";

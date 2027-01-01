@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "usage-page-builder",
+  "date": "2026-12-31",
+  "base": "e99594e983509f7e0a563b53973e7693b2e3f307",
+  "scope": "Usage summary pagination",
+  "strings": {
+    "en:settings.usagePage.visibleReadings": {
+      "text": "This summary covers the accounts shown here.",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.visibleReadings": {
+      "text": "Diese Übersicht gilt für die hier gezeigten Konten.",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.visibleReadings": {
+      "text": "Este resumen abarca las cuentas que se muestran aquí.",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.visibleReadings": {
+      "text": "Ce résumé concerne les comptes affichés ici.",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.visibleReadings": {
+      "text": "यह सारांश यहाँ दिखाए गए खातों के लिए है।",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.visibleReadings": {
+      "text": "この要約は、ここに表示されているアカウントが対象です。",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.visibleReadings": {
+      "text": "Este resumo cobre as contas mostradas aqui.",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.visibleReadings": {
+      "text": "此摘要涵盖这里显示的账户。",
+      "en": "This summary covers the accounts shown here.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

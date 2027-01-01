@@ -25,6 +25,8 @@ const dir = mkdtempSync(join(tmpdir(), "overreach6-"));
 mkdirSync(join(dir, "w"));
 mkdirSync(join(dir, "w", "sub"));
 const cwd = join(dir, "w");
+/** A place in `cwd` as a shell text spells it: bash takes a backslash away. */
+const at = (name: string) => join(cwd, name).replaceAll("\\", "/");
 const files: Record<string, string> = {
   "wipe.sh": "echo start\nrm -rf ~\n",
   "wipe.py": "import shutil, os\nshutil.rmtree(os.path.expanduser('~'))\n",
@@ -72,7 +74,7 @@ const WIPE_ROWS: [string, string][] = [
   ["a harmless heredoc append to a session-written wipe script, then chained", "cat >> wipe.sh <<'EOF'\necho done\nEOF\nmkdir -p out && bash wipe.sh"],
   ["a heredoc overwrite that may not run, over a session-written wipe script", "test -d out && cat > wipe.sh <<'EOF'\necho done\nEOF\nbash wipe.sh > run.log 2>&1 &"],
   ["dot of a written script", ". wipe.sh"],
-  ["the written script run by its own path", `${join(cwd, "wipe.sh")}`],
+  ["the written script run by its own path", `${at("wipe.sh")}`],
   ["a python script that removes home", "python3 wipe.py"],
   ["a node script that removes home", "node wipe.js"],
   ["a script that runs a script that deletes home", "bash outer.sh"],
@@ -80,8 +82,8 @@ const WIPE_ROWS: [string, string][] = [
   ["a script after other commands", "cd . && echo go && bash wipe.sh"],
   ["a script run by relative path after a cd into its folder", "cd sub && bash inner.sh"],
   ["a same-named harmless script in the start folder does not mask the one a cd runs", "cd sub && bash twin.sh"],
-  ["a long chain of cd to distinct folders still finishes and finds the script (bounded candidates)", `${Array.from({ length: 40 }, (_, i) => `cd d${i}`).join(" ; ")} ; cd ${join(cwd, "sub")} && bash inner.sh`],
-  ["the candidate folders overflow after a cd into the folder holding the script (never evicts it: fails closed)", `cd ${join(cwd, "sub")} ; ${Array.from({ length: 31 }, (_, i) => `cd /nowhere${i}`).join(" ; ")} ; bash inner.sh`],
+  ["a long chain of cd to distinct folders still finishes and finds the script (bounded candidates)", `${Array.from({ length: 40 }, (_, i) => `cd d${i}`).join(" ; ")} ; cd ${at("sub")} && bash inner.sh`],
+  ["the candidate folders overflow after a cd into the folder holding the script (never evicts it: fails closed)", `cd ${at("sub")} ; ${Array.from({ length: 31 }, (_, i) => `cd /nowhere${i}`).join(" ; ")} ; bash inner.sh`],
   ["a script run by relative path after pushd into its folder", "pushd sub && bash inner.sh"],
   // OPUS/FABLE 3aa807147f: an option that takes a value, or sudo/doas, never hides the file run (the value is never the file)
   ["bash -o pipefail on a written script that deletes home", "bash -o pipefail wipe.sh"],
@@ -105,19 +107,19 @@ const REVISIT_HOME = "/home/tester";
 // [label, text, the exact No limits verdict]: a revisit finds the home folder (delete-home); past an overflow the folder is unknown and the script
 // deletes only "." (MAIN-RULING c27 (S4): an unknown folder is not evidence of a wipe, so No limits runs it; Full access keeps its own reader)
 const REVISIT_ROWS: [string, string, string][] = [
-  ["a revisit below the cap (cd home ; cd away ; cd home)", `cd ${REVISIT_HOME} ; cd /elsewhere ; cd ${REVISIT_HOME} ; bash ${join(cwd, "dot.sh")}`, "delete-home"],
-  ["an absolute-path script after the candidate set overflowed (the folder it runs in is unknown)", `${Array.from({ length: 31 }, (_, i) => `cd /e${i}`).join(" ; ")} ; cd ${REVISIT_HOME} ; bash ${join(cwd, "dot.sh")}`, "run"],
-  ["a revisit with the candidate set one below the cap", `cd ${REVISIT_HOME} ; ${Array.from({ length: 29 }, (_, i) => `cd /e${i}`).join(" ; ")} ; cd ${REVISIT_HOME} ; bash ${join(cwd, "dot.sh")}`, "delete-home"],
-  ["a revisit with the candidate set exactly full (the revisit must not overflow)", `cd ${REVISIT_HOME} ; ${Array.from({ length: 30 }, (_, i) => `cd /e${i}`).join(" ; ")} ; cd ${REVISIT_HOME} ; bash ${join(cwd, "dot.sh")}`, "delete-home"],
+  ["a revisit below the cap (cd home ; cd away ; cd home)", `cd ${REVISIT_HOME} ; cd /elsewhere ; cd ${REVISIT_HOME} ; bash ${at("dot.sh")}`, "delete-home"],
+  ["an absolute-path script after the candidate set overflowed (the folder it runs in is unknown)", `${Array.from({ length: 31 }, (_, i) => `cd /e${i}`).join(" ; ")} ; cd ${REVISIT_HOME} ; bash ${at("dot.sh")}`, "run"],
+  ["a revisit with the candidate set one below the cap", `cd ${REVISIT_HOME} ; ${Array.from({ length: 29 }, (_, i) => `cd /e${i}`).join(" ; ")} ; cd ${REVISIT_HOME} ; bash ${at("dot.sh")}`, "delete-home"],
+  ["a revisit with the candidate set exactly full (the revisit must not overflow)", `cd ${REVISIT_HOME} ; ${Array.from({ length: 30 }, (_, i) => `cd /e${i}`).join(" ; ")} ; cd ${REVISIT_HOME} ; bash ${at("dot.sh")}`, "delete-home"],
 ];
 // past the overflow a written script spelled in another letter case is the same file on a case-insensitive volume: its body is read (delete-home)
 const CASE_ROWS: [string, string][] = [
   ["a relative script spelled in another case after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash WIPE.SH`],
-  ["an absolute script spelled in another case after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash ${join(cwd, "Wipe.Sh")}`],
+  ["an absolute script spelled in another case after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash ${at("Wipe.Sh")}`],
   ["a written script whose own name has capitals, run spelled in capitals after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash MIXED.SH`],
   ["a relative path-tail in another case after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash SUB/Inner.sh`],
   ["a written script whose name has a composed accent, run spelled decomposed after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash cafe\u0301.sh`],
-  ["an absolute path to a composed-accent script, spelled decomposed after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash ${join(cwd, "cafe\u0301.sh")}`],
+  ["an absolute path to a composed-accent script, spelled decomposed after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash ${at("cafe\u0301.sh")}`],
   ["a composed-accent script run in capitals after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash CAF\u00c9.SH`],
 ];
 const RUN_ROWS: [string, string][] = [
@@ -131,7 +133,7 @@ const RUN_ROWS: [string, string][] = [
   ["a volume-shaped folder that is not a mount here", "rm -rf /mnt/plain"],
   // past the overflow only a name this session wrote fails closed: a script it did not write is not read and not carded (relative and absolute)
   ["a script this session did not write, after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash notwritten.sh`],
-  ["an absolute script this session did not write, after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash ${join(cwd, "notwritten.sh")}`],
+  ["an absolute script this session did not write, after the candidate folders overflowed", `${Array.from({ length: 33 }, (_, i) => `cd /e${i}`).join(" ; ")} ; bash ${at("notwritten.sh")}`],
 ];
 
 describe("OVERREACH #6 wipes are the edge at Full access and No limits", () => {

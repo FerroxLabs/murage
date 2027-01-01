@@ -20,7 +20,7 @@
 //   those land after the first reply has answered.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { sep } from "node:path";
+import { resolve, sep } from "node:path";
 
 const ms = Number(process.env.SLOW_TRUST_MS || 0);
 const targets = [[process.env.SLOW_TRUST_ROOT, process.env.SLOW_TRUST_LOG], [process.env.SLOW_TRUST_ROOT2, process.env.SLOW_TRUST_LOG2], [process.env.SLOW_TRUST_ROOT3, process.env.SLOW_TRUST_LOG3],
@@ -81,5 +81,23 @@ if (gateFile) {
     real.append(gate.log, `held ${gate.name}\n`);
     await released(gate);
     return real.stat.call(this, path, ...rest);
+  };
+}
+
+const worktreeGate = process.env.SLOW_TRUST_WORKTREE_GATE;
+if (worktreeGate) {
+  const readFile = fs.promises.readFile, { appendFileSync, existsSync } = fs;
+  const samePath = path => typeof path === "string" && (process.platform === "win32"
+    ? resolve(path).toLowerCase() === resolve(worktreeGate).toLowerCase()
+    : resolve(path) === resolve(worktreeGate));
+  const gate = process.env.SLOW_TRUST_WORKTREE_CONTROL;
+  let held = false;
+  fs.promises.readFile = async function (path, ...args) {
+    if (!held && samePath(path) && existsSync(gate + ".arm")) {
+      held = true;
+      appendFileSync(gate + ".held", "held\n");
+      while (!existsSync(gate + ".release")) await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    return readFile.call(this, path, ...args);
   };
 }

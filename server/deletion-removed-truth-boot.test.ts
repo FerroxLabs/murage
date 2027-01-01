@@ -9,17 +9,18 @@
 // pass (which nobody reads) never ends a record with a copy still there.
 import { afterEach, expect, it } from "vitest";
 import { OID, TID } from "./testing/engine-scope-fixture.ts";
-import { api, boot, cleanupWorlds, codexLine, deletedWithScope, loginGeneration, PAIR, pending, sleep, snapshot, stop, world } from "./testing/removed-truth-world.ts";
+import { api, boot, cleanupWorlds, codexLine, deletedWithScope, loginGeneration, PAIR, pending, snapshot, stop, world } from "./testing/removed-truth-world.ts";
+import { waitForDeletionBootPass } from "./testing/strict-fs.ts";
 
 afterEach(cleanupWorlds);
 
-it("SW20 row 1: Try again now with one copy staying (a login generation came after the first attempt) does not say Removed from Codex, tells the copy, touches nothing in it", async () => {
+it("SW20 row 1: Try again now with one copy staying (a login generation came after the first attempt) does not say Removed from Codex, tells the copy, touches nothing in it", async ({ signal }) => {
   const w = world();
   const first = await boot(w.home);
   const a = await deletedWithScope(first, w, "Scoped");
   await stop(first);
   const second = await boot(w.home);
-  await sleep(2_500);
+  await waitForDeletionBootPass(second, signal);
   expect(pending(w.data).map((entry) => entry.id), "the start-up pass left the scope owed").toContain(a.recordId);
   await a.release();
   loginGeneration(a.scope);
@@ -36,14 +37,14 @@ it("SW20 row 1: Try again now with one copy staying (a login generation came aft
   expect(pending(w.data).map((entry) => entry.id), "told in the answer, the record ends").not.toContain(a.recordId);
 }, 300_000);
 
-it("SW20 row 3: two deletions owe Codex; at the press one scope is clean and private, the other has a generation: Codex is not named, the copy is told, the clean one's conversation is gone", async () => {
+it("SW20 row 3: two deletions owe Codex; at the press one scope is clean and private, the other has a generation: Codex is not named, the copy is told, the clean one's conversation is gone", async ({ signal }) => {
   const w = world();
   const first = await boot(w.home);
   const a = await deletedWithScope(first, w, "Clean");
   const b = await deletedWithScope(first, w, "Signed in");
   await stop(first);
   const second = await boot(w.home);
-  await sleep(2_500);
+  await waitForDeletionBootPass(second, signal);
   expect(pending(w.data).map((entry) => entry.id), "both records still owed after the start-up pass").toEqual(expect.arrayContaining([a.recordId, b.recordId]));
   await a.release();
   await b.release();
@@ -59,7 +60,7 @@ it("SW20 row 3: two deletions owe Codex; at the press one scope is clean and pri
   expect(snapshot(b.scope)).toEqual(beforeB);
 }, 300_000);
 
-it("SW20 row 2 (boot row): a restart instead of the press keeps the record owed and its Codex line shown with Try again now, the scope untouched; the press then tells the copy and ends it", async () => {
+it("SW20 row 2 (boot row): a restart instead of the press keeps the record owed and its Codex line shown with Try again now, the scope untouched; the press then tells the copy and ends it", async ({ signal }) => {
   const w = world();
   const first = await boot(w.home);
   const a = await deletedWithScope(first, w, "Restarted");
@@ -68,7 +69,7 @@ it("SW20 row 2 (boot row): a restart instead of the press keeps the record owed 
   loginGeneration(a.scope);
   const before = snapshot(a.scope);
   const second = await boot(w.home);
-  await sleep(2_500);
+  await waitForDeletionBootPass(second, signal);
   expect(pending(w.data).map((entry) => entry.id), "the start-up pass ended the record with a copy still there").toContain(a.recordId);
   await expect.poll(async () => (await codexLine(second))?.tryAgain, { timeout: 150_000, interval: 2_000, message: "GET /api/deletions/owed shows no Codex line" }).toBe(true);
   expect(snapshot(a.scope), "the scope was touched").toEqual(before);
@@ -79,7 +80,7 @@ it("SW20 row 2 (boot row): a restart instead of the press keeps the record owed 
   expect(snapshot(a.scope)).toEqual(before);
 }, 300_000);
 
-it("SW20 row 11: a Codex line the owner dismissed is shown again after the restart when the copy now stays; the press tells it and ends the record. Guard: a dismissed line whose copy is merely owed stays hidden", async () => {
+it("SW20 row 11: a Codex line the owner dismissed is shown again after the restart when the copy now stays; the press tells it and ends the record. Guard: a dismissed line whose copy is merely owed stays hidden", async ({ signal }) => {
   const w = world();
   const first = await boot(w.home);
   const a = await deletedWithScope(first, w, "Dismissed");
@@ -91,7 +92,7 @@ it("SW20 row 11: a Codex line the owner dismissed is shown again after the resta
   await a.release();
   loginGeneration(a.scope);
   const second = await boot(w.home);
-  await sleep(2_500);
+  await waitForDeletionBootPass(second, signal);
   expect(pending(w.data).map((entry) => entry.id), "the start-up pass ended the record with a copy still there").toContain(a.recordId);
   await expect.poll(async () => (await codexLine(second))?.tryAgain, { timeout: 150_000, interval: 2_000, message: "the dismissed line is not shown again" }).toBe(true);
   const line = await codexLine(second);

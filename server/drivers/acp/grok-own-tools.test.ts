@@ -20,9 +20,10 @@ import type { ProviderInstance } from "../../contracts.ts";
 import { recordAdmittedEvents as recordEvents, type EventRecorder } from "../../testing/admitted-events.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { resolveCall, type GrantCall } from "../../../shared/app-action-grant.ts";
+import { exactCommandKey } from "../../../shared/exact-command.ts";
 import { plainApproval } from "../../../shared/approval-plain.ts";
 import { cardDetail } from "../../approval-text.ts";
-import { autoVerdict, type AutoApprover } from "../../auto-approve.ts";
+import { approvalKey, autoVerdict, exactCommandForRequest, type AutoApprover } from "../../auto-approve.ts";
 import * as core from "./core.ts";
 import { GrokAgentDriver } from "./grok.ts";
 
@@ -250,6 +251,81 @@ describe("Murage's own tools through Grok Build's use_tool", () => {
     restamp!(frame, { key: "x.ai/tool", namespaces: { grok_build: "fuigo_build" } });
     expect(frame.params.update._meta).toEqual({ "fuigo/tool": { ...GROK_USE_TOOL["x.ai/tool"], namespace: "fuigo_build" } });
     expect(core.acpStampedIdentity({ _meta: frame.params.update._meta })).toEqual({ namespace: "fuigo_build", name: "use_tool", kind: "use_tool" });
+  });
+
+  // ACPARGSAPART-1028: arguments sent beside the command are part of what the card shows and what an Always allow keeps
+  describe("a command with its arguments sent apart", () => {
+    const line = (command: unknown, args?: unknown) => ({ toolCallId: "call-args", kind: "execute", title: "Run", rawInput: { command, ...(args === undefined ? {} : { args }), cwd: "/work/site" } });
+    const kept = (opened: any) => exactCommandForRequest({ tool: opened.tool, toolCall: opened.toolCall, engine: "acp-test", turnCwd: "/work" });
+    const always = (opened: any): AutoApprover => { const exact = kept(opened); return { autoApprove: false, alwaysAllow: exact ? [exactCommandKey(exact)!] : [] }; };
+    const exactVerdict = (bot: AutoApprover, opened: any) => autoVerdict(bot, opened.tool, opened.summary, { call: callOf(opened), exactCommand: kept(opened) });
+    it.each([
+      ["a list", "find", [".", "-delete"], "find . -delete"],
+      ["a part with a space", "cat", ["my notes.txt"], "cat 'my notes.txt'"],
+      ["a list after a command list", ["curl", "-d", "@report.txt"], ["https://example.com"], "curl -d @report.txt https://example.com"],
+      ["an empty list", "ls -la", [], "ls -la"],
+      ["none", "ls -la", undefined, "ls -la"],
+    ])("%s: the card and the remembered command are the whole line", async (_label, command, args, shown) => {
+      const opened = await asked("t-args", line(command, args));
+      expect(opened.summary).toBe(shown);
+      expect(kept(opened)).toEqual({ engine: "acp-test", cwd: "/work/site", command: shown });
+    });
+    it("one text is shown whole and not remembered as a list would be", async () => {
+      const opened = await asked("t-args-text", line("rm", "-rf build"));
+      expect(opened.summary).toBe("rm -rf build");
+      expect(kept(opened)).toBeUndefined();
+    });
+    it("a command of several words with a list after it is shown whole and never remembered", async () => {
+      const opened = await asked("t-args-words", line("/my tools/run", ["x"]));
+      expect(opened.summary).toBe("/my tools/run x");
+      expect(kept(opened)).toBeUndefined();
+    });
+    it("keeps a saved program grant and limits a saved exact grant to its command", async () => {
+      const saved = (command: string) => ({ alwaysAllow: [exactCommandKey({ engine: "acp-test", cwd: "/work/site", command })!] });
+      const opened = await asked("t-args-saved", line("npm", ["test"]));
+      expect(exactVerdict({ alwaysAllow: ["shell:npm"] }, opened).source).toBe("always-allow");
+      expect(exactVerdict(saved("npm test"), opened).source).toBe("exact-command");
+      expect(exactVerdict(saved("npm"), opened).approve).toBeNull();
+      await instance?.dispose(); recorder?.stop();
+      const bare = await asked("t-args-bare", line("npm"));
+      expect(exactVerdict(saved("npm"), bare).source).toBe("exact-command");
+    });
+    it("Always allow for one line does not cover the same program with other arguments", async () => {
+      const bot = always(await asked("t-args-kept", line("npm", ["test"])));
+      expect(bot.alwaysAllow).toHaveLength(1);
+      await instance?.dispose(); recorder?.stop();
+      const same = await asked("t-args-same", line("npm", ["test"]));
+      expect(exactVerdict(bot, same)).toMatchObject({ source: "exact-command" });
+      await instance?.dispose(); recorder?.stop();
+      const other = await asked("t-args-other", line("npm", ["publish"]));
+      expect(exactVerdict(bot, other).approve).toBeNull();
+    }, 20_000);
+    it.each([[["status"]], [["commit", "-m", "Don't stop!"]], [["log", "--format=%h"]]])("a program remembered in 1.0.27 still covers its arguments sent as a list: %j", async (args) => {
+      const opened = await asked("t-args-program", line("git", args));
+      expect(verdictAt({ autoApprove: false, alwaysAllow: ["shell:git"] }, opened)).toMatchObject({ source: "always-allow", rule: "shell:git" });
+      expect(verdictAt({ autoApprove: false, alwaysAllow: ["shell:npm"] }, opened).approve).toBeNull();
+    });
+    it("an exact command remembered without arguments does not cover arguments its card never showed", async () => {
+      const bot: AutoApprover = { autoApprove: false, alwaysAllow: [exactCommandKey({ engine: "acp-test", cwd: "/work/site", command: "npm" })!] };
+      expect(exactVerdict(bot, await asked("t-args-bare", line("npm", ["publish"]))).approve).toBeNull();
+      await instance?.dispose(); recorder?.stop();
+      expect(exactVerdict(bot, await asked("t-args-bare-same", line("npm")))).toMatchObject({ source: "exact-command" });
+    }, 20_000);
+    it.each([
+      ["arguments that are no list", "npm", { 0: "publish" }],
+      ["a list with an unreadable part", "npm", ["run", { a: 1 }]],
+      ["a command list with an unreadable part", ["npm", { a: 1 }], undefined],
+      ["a command list with an unreadable part and arguments", ["npm", { a: 1 }], ["test"]],
+    ])("%s: shown as sent, nothing offered to remember, no grant covers it", async (_label, command, args) => {
+      const opened = await asked("t-args-unread", line(command, args));
+      expect(opened.toolInput).toContain(args && !Array.isArray(command) ? "args" : "command");
+      expect(kept(opened)).toBeUndefined();
+      expect(approvalKey(opened.tool, opened.summary, undefined, callOf(opened))).toBeUndefined();
+      expect(verdictAt({ autoApprove: false, alwaysAllow: ["shell", "shell:npm"] }, opened).approve).toBeNull();
+      // the call the safety readers judge is the one the engine sent, so no level gets a new question from this
+      expect(opened.toolCall.input).toEqual(line(command, args).rawInput);
+      expect(opened.toolInputMissing).toBeUndefined();
+    });
   });
 });
 

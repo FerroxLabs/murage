@@ -10,7 +10,7 @@ import { ADDON_VERSION, HANDLE_FUNCTIONS, WINDOWS_NATIVE_FUNCTIONS } from "./eng
 import { METER_COPY_FILE, METER_COPY_MARKER, ownerIsDead, realCleanupHost, removeOwnCopyDir, sweepStaleMeterCopies, writeCopyMarker, type CleanupHost } from "./meter-copy-cleanup.ts";
 import { safeWipeSync } from "./testing/safe-wipe.mjs";
 
-const standIn = `const f = () => 0; module.exports = { version: () => ${ADDON_VERSION}, lock: f, processes: f, renameNoReplace: f, writers: f, fullSync: f, ioMeterAdd: f, ioMeterTotal: f, ioMeterBytes: f }; for (const name of ${JSON.stringify([...HANDLE_FUNCTIONS, ...WINDOWS_NATIVE_FUNCTIONS])}) module.exports[name] ??= f;`;
+const standIn = `const f = () => 0; module.exports = { version: () => ${ADDON_VERSION}, lock: f, processes: f, renameNoReplace: f, writers: f, fullSync: f, ioMeterAdd: f, ioMeterTotal: f, ioMeterBytes: f, fileOwnerSid: () => "fixture-owner", processStart: () => null }; for (const name of ${JSON.stringify([...HANDLE_FUNCTIONS, ...WINDOWS_NATIVE_FUNCTIONS])}) module.exports[name] ??= f;`;
 const saved = { ...process.env };
 const exts = (Module as unknown as { _extensions: Record<string, (m: { _compile(c: string, f: string): void }, f: string) => void> })._extensions;
 const nativeLoader = exts[".node"];
@@ -44,7 +44,7 @@ const folder = (parent: string, name: string, marker: object | null, uid?: numbe
   if (marker) writeFileSync(join(dir, METER_COPY_MARKER), JSON.stringify(marker));
   void uid; return dir;
 };
-const host = (over: Partial<CleanupHost> = {}): CleanupHost => ({ ...realCleanupHost(), ...over });
+const host = (over: Partial<CleanupHost> = {}): CleanupHost => ({ ...realCleanupHost(() => "fixture-owner"), ...over });
 const startOfLive = (pid: number): string | null => realCleanupHost().startOf(pid);
 
 it("own copy: the exit hook removes this process's murage-meter-* folder", () => {
@@ -73,6 +73,7 @@ it("own copy: the exit hook removes this process's murage-meter-* folder", () =>
 });
 it("startup: a dead process's folder in the temp directory is removed by the first load; live, wrong-prefix and linked ones stay", async () => {
   const dead = await deadPid(), live = sleeper().pid!;
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR = base;
   const root = tmpdir();
   const staleDir = folder(root, "murage-meter-" + "Dd1Zz9", { v: 1, pid: dead, start: null });
   const liveDir = folder(root, "murage-meter-" + "Ll2Yy8", { v: 1, pid: live, start: startOfLive(live) });
@@ -95,7 +96,7 @@ it("startup: a dead process's folder in the temp directory is removed by the fir
 it("guard liveness: a folder whose pid is alive is never removed", () => {
   const live = sleeper().pid!;
   const dir = folder(base, "murage-meter-Lv1Aa1", { v: 1, pid: live, start: startOfLive(live) });
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([]);
   expect(existsSync(dir)).toBe(true);
 });
 it("guard liveness: a reused pid (alive, other start time) counts as dead; an unreadable start counts as alive", () => {
@@ -110,14 +111,14 @@ it("guard marker: a folder without a valid marker is left", async () => {
   const none = folder(base, "murage-meter-Nm1Aa1", null);
   const bad = folder(base, "murage-meter-Nm2Aa2", { v: 2, pid: dead, start: null });
   const neg = folder(base, "murage-meter-Nm3Aa3", { v: 1, pid: -5, start: null });
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([]);
   for (const d of [none, bad, neg]) expect(existsSync(d)).toBe(true);
 });
 it("guard prefix: only the exact murage-meter-<6> name is removed", async () => {
   const dead = await deadPid(); const marker = { v: 1, pid: dead, start: null };
   const ok = folder(base, "murage-meter-Ok1Aa1", marker);
   const others = ["murage-metre-Ok1Aa1", "xmurage-meter-Ok1Aa1", "murage-meter-Ok1Aa1x", "murage-meter-Ok1", "murage-meter-"].map(n => folder(base, n, marker));
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([ok]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([ok]);
   for (const d of others) expect(existsSync(d), d).toBe(true);
 });
 it.skipIf(process.platform === "win32")("guard owner: another user's folder (uid differs) is left", async () => {
@@ -125,7 +126,7 @@ it.skipIf(process.platform === "win32")("guard owner: another user's folder (uid
   const dir = folder(base, "murage-meter-Ow1Aa1", { v: 1, pid: dead, start: null });
   expect(sweepStaleMeterCopies([base], null, host({ uid: process.getuid!() + 1 }))).toEqual([]);
   expect(existsSync(dir)).toBe(true);
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([dir]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([dir]);
 });
 it("guard owner (Windows form): an owner SID that is not ours leaves the folder", async () => {
   const dead = await deadPid();
@@ -146,13 +147,13 @@ it("guard symlink: a symlinked folder alias is not followed and a link inside th
   const outside = join(base, "outside.txt"); writeFileSync(outside, "keep");
   const trap = folder(base, "murage-meter-Sy2Aa2", marker);
   symlinkSync(outside, join(trap, "extra-link"));
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([]);
   expect(existsSync(join(real, METER_COPY_FILE)), "alias target untouched").toBe(true);
   expect(existsSync(join(trap, METER_COPY_FILE)), "a folder with an unexpected entry is left whole").toBe(true);
   expect(readFileSync(outside, "utf8")).toBe("keep");
   const linked = folder(base, "murage-meter-Sy3Aa3", marker);
   unlinkSync(join(linked, METER_COPY_FILE)); symlinkSync(outside, join(linked, METER_COPY_FILE));
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([linked]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([linked]);
   expect(readFileSync(outside, "utf8"), "a link named like our copy is unlinked, its target kept").toBe("keep");
 });
 it("guard symlink: a symlinked marker is not read", async () => {
@@ -161,7 +162,7 @@ it("guard symlink: a symlinked marker is not read", async () => {
   writeFileSync(join(dir, METER_COPY_FILE), "x");
   const real = join(base, "marker-elsewhere.json"); writeFileSync(real, JSON.stringify({ v: 1, pid: dead, start: null }));
   symlinkSync(real, join(dir, METER_COPY_MARKER));
-  expect(sweepStaleMeterCopies([base], null, host())).toEqual([]);
+  expect(sweepStaleMeterCopies([base], base, host())).toEqual([]);
   expect(existsSync(dir)).toBe(true);
 });
 it("own folder: never swept by this process, and removeOwnCopyDir refuses a link or a foreign name", () => {

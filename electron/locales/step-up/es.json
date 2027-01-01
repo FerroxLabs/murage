@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "cecc7d6bfe8faad54e4361538424a0b459cb6985",
   "label.cloudPairing": "Añadir un dispositivo nuevo a tu hogar en Cloud",
   "label.cloudDevicesAccount": "Cambiar los dispositivos o la cuenta de tu hogar en Cloud",
   "label.modelSigninStart": "Comenzar el proceso de inicio de sesión de un modelo en tu hogar en Cloud",
@@ -37,8 +37,10 @@
   "label.cloudComputerControl": "Controlar el ordenador en la nube de un bot",
   "label.botHostComputer": "Controlar el ordenador anfitrión de un bot",
   "label.botBrowser": "Cambiar el acceso de un bot al navegador",
+  "label.browserSetup": "Conectar mi navegador",
   "label.browserClients": "Activar o desactivar el acceso de apps externas a tu navegador, añadir una app externa (esto añade un bot) o quitar una",
   "label.linuxSandbox": "Activar el navegador del bot en este ordenador Linux",
+  "label.settingsPayerChoices": "Consultar en Ajustes quién paga por la IA",
   "label.projectBudgetChange": "Cambiar el presupuesto de un proyecto",
   "label.projectBudgetSet": "Fijar el presupuesto de un proyecto",
   "label.projectWorkRoots": "Elegir las carpetas en las que puede trabajar un proyecto",

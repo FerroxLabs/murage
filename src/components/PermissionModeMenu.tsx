@@ -17,10 +17,6 @@ export { PERMISSION_MODES } from "./PermissionModes";
 // The level table opens from a fold most menus never open, so it stays off the first paint.
 const LevelExamplesChunk = retryableLazy(() => import("@/components/approval/LevelExamples").then((module) => ({ default: module.LevelExamples })));
 
-/** An engine that brings its own tools (OpenClaw, the one driver with
- *  `ownTools`). At Ask its turn runs read-only with commands denied
- *  (server/drivers/acp/openclaw.ts); at the other levels Murage sends no
- *  directive, so the owner's own OpenClaw command settings apply. */
 const ownApprovalsNote = (engine: string) => t("permissionMenu.ownTools", { engine });
 const cannotAskNote = (engine: string) => t("permissionMenu.cannotAsk", { engine });
 

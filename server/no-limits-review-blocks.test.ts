@@ -2,9 +2,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rmSync, symlinkSync } from 'node:fs';
+import { fixturePath as join, scratch, systemDir } from './testing/no-limits-paths.ts';
 import { autoVerdict, type AutoContext } from './auto-approve.ts';
 import { noLimitsProtectedWrite } from './no-limits-protected.ts';
 
@@ -13,10 +12,10 @@ const owner: AutoContext = { fullAccessOrigin: 'owner', ownerStarted: true, comm
 const fixtures: string[] = [];
 afterEach(() => { for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function directoryLink() {
-  const cwd = mkdtempSync(join(tmpdir(), 'murage-review-link-'));
+  const cwd = scratch('murage-review-link-');
   fixtures.push(cwd);
   // Only an isolated link is created; no command or protected write is executed.
-  symlinkSync('/etc', join(cwd, 'h'));
+  symlinkSync(systemDir, join(cwd, 'h'));
   return cwd;
 }
 

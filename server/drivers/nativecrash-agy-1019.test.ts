@@ -19,6 +19,7 @@ import { k2Check, k2Verdict, type K2Lease } from '../../testing/nativecrash-k2.t
 import { buildPrompt, promptPart, noneRef } from '../memory/prompt-parts.ts';
 import { checkedOpenTurns } from '../memory/lineage-write.ts';
 import { consumingFixture } from '../testing/consuming-fixture.ts';
+import { holdWindowsStop } from '../testing/hold-windows-stop.ts';
 import { recordEvents } from '../testing/events.ts';
 import { expectDefinedRefusal, watchEscapes } from '../testing/nativecrash-harness.ts';
 import { removeTempDir } from '../testing/cleanup.ts';
@@ -162,11 +163,14 @@ it('agy mounted turn Stop is not confirmed while the child is held open', async 
   await vi.waitFor(() => expect(existsSync(`${gate}.pid`)).toBe(true), { timeout: 10_000, interval: 25 });
   const pid = Number(readFileSync(`${gate}.pid`, 'utf8'));
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const release = holdWindowsStop();
   const stopping = instance.adapter.interruptTurn('nc-agy-agk', sent.turnId);
-  const early = await Promise.race([stopping, new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1_000))]);
-  expect(alive(), 'the held child is still running one second after the Stop').toBe(true);
-  expect(early, 'Stop is not confirmed while the child runs').toBe('pending');
-  writeFileSync(gate, '');
+  try {
+    const early = await Promise.race([stopping, new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1_000))]);
+    expect(alive(), 'the held child is still running one second after the Stop').toBe(true);
+    expect(early, 'Stop is not confirmed while the child runs').toBe('pending');
+    writeFileSync(gate, '');
+  } finally { release(); }
   expect(await stopping).toEqual({ closeConfirmed: true });
   expect(alive(), 'the child is gone at the confirmation').toBe(false);
 });

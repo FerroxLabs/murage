@@ -41,14 +41,16 @@ export function Switch({
 export function Card({
   title,
   subtitle,
+  settingControl,
   children,
 }: {
   title?: string;
   subtitle?: string;
+  settingControl?: string;
   children?: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl bg-card p-4">
+    <div className="rounded-xl bg-card p-4" data-setting-control={settingControl} tabIndex={settingControl ? -1 : undefined}>
       {title && <div className="text-[15px] font-medium text-ink">{title}</div>}
       {subtitle && <div className={title ? "mt-0.5 text-[13px] leading-relaxed text-ink-secondary" : "text-[13px] leading-relaxed text-ink-secondary"}>{subtitle}</div>}
       {children && <div className={title || subtitle ? "mt-4" : undefined}>{children}</div>}

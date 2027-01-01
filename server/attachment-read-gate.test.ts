@@ -3,21 +3,15 @@
 //
 // The attachment read gate (r3 R12/R13, without any containment claim). With
 // the server program's own type checker, not a regex:
-// 1. every call whose callee resolves (through aliases, namespaces and
-//    destructuring) to a byte-read API of node:fs or node:fs/promises is
-//    listed, with its root, in attachment-read-gate.inventory.json; a new,
-//    moved or extra call fails until it is registered (a reviewed change);
-// 2. sites with root "attachments" live only in server/attachment-read.ts;
-// 3. server/attachments.ts opens files only to write them: exactly
+// Reject reads through a saved attachment or its folder outside the reader. Keep the PIP review intact.
+// The writer opens files only to write them: exactly
 //    open(partialPath, "wx", 0o600), writeFileSync(partialPath, bytes,
 //    { mode: 0o600, flag: "wx" }) and the empty Remove marker
 //    writeFileSync(markerPath, "", { mode: 0o600, flag: "wx" }) (1.0.4
 //    SL-H), nothing else;
-// 4. the folder path is reached only by the writer: attachmentsFolderForWriter
+// The folder path is reached only by the writer: attachmentsFolderForWriter
 //    is called only from server/attachments.ts, and no AttachmentsHome value
 //    is ever turned into a string (concatenation, template, String()).
-// ATTACHMENT_GATE_WRITE=1 regenerates the inventory, keeping each root and review reason (new sites get root
-// "unreviewed", which this test refuses until a person names the root).
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +86,21 @@ function writerOpenAllowed(callee: string, call: ts.CallExpression): boolean {
 
 function analyze(program: ts.Program, files: readonly ts.SourceFile[], root: string): Finding {
   const checker = program.getTypeChecker();
+  const attachmentPath = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (ts.isStringLiteralLike(node)) return /(?:^|[\\/])attachments(?:[\\/]|$)/.test(node.text);
+    if (ts.isIdentifier(node)) {
+      const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
+      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer)
+        return attachmentPath(declaration.initializer, seen);
+    }
+    if (ts.isPropertyAccessExpression(node) && node.name.text === "path") {
+      const owner = checker.getSymbolAtLocation(node.name)?.valueDeclaration?.parent;
+      if (owner && ts.isInterfaceDeclaration(owner) && owner.name.text === "SavedAttachment") return true;
+    }
+    return !!ts.forEachChild(node, child => attachmentPath(child, seen) || undefined);
+  };
   const found: Finding = { sites: [], writerViolations: [], boundaryViolations: [] };
   for (const source of files) {
     const file = relative(root, source.fileName).split(sep).join("/");
@@ -99,6 +108,8 @@ function analyze(program: ts.Program, files: readonly ts.SourceFile[], root: str
       if (ts.isCallExpression(node)) {
         const callee = fsCallee(checker, node);
         if (callee && (READ_FUNCTIONS.has(callee) || callee.startsWith("FileHandle.") && !callee.endsWith(":other"))) {
+          if (file !== "server/attachment-read.ts" && file !== "server/attachments.ts" && node.arguments[0] && attachmentPath(node.arguments[0]))
+            found.boundaryViolations.push(`${file}: attachment read outside the reader`);
           found.sites.push({ file, function: enclosingName(node), callee });
         }
         if (file === "server/attachments.ts" && callee && (WRITE_OPENS.has(callee) || READ_FUNCTIONS.has(callee) || callee.startsWith("FileHandle.") && !callee.endsWith(":other"))) {
@@ -162,7 +173,7 @@ function fixtureProgram(sources: Record<string, string>): Finding {
 }
 
 describe("attachment read gate", () => {
-  it("every fs byte-read site is registered with its root; attachment reads live only in attachment-read.ts; the writer only writes", () => {
+  it("keeps attachment reads behind the reader and the writer write-only", () => {
     const { program, files } = serverProgram();
     const found = analyze(program, files, REPO);
     const current = [...count(found.sites).values()].sort((a, b) => `${a.file}${a.function}${a.callee}`.localeCompare(`${b.file}${b.function}${b.callee}`));
@@ -215,6 +226,19 @@ describe("attachment read gate", () => {
       "server/fixture-home.ts: an AttachmentsHome in a template string",
     ]));
   }, 120_000);
+  it("rejects a read through a stored path or a reconstructed attachment folder", () => {
+    const found = fixtureProgram({
+      "server/fixture-read.ts": `import { readFileSync as read } from "node:fs";
+        import { join } from "node:path";
+        interface SavedAttachment { path: string }
+        export function copy(item: SavedAttachment) { const path = item.path; return read(path); }
+        export function direct(root: string) { return read(join(root, "attachments", "file")); }`,
+    });
+    expect(found.boundaryViolations).toEqual([
+      "server/fixture-read.ts: attachment read outside the reader",
+      "server/fixture-read.ts: attachment read outside the reader",
+    ]);
+  });
   it("P8: attachment-paths.ts reaches the attachments folder only through rebasedAttachmentPath; a direct attachmentsFolderForWriter call there fails the gate", () => {
     const found = fixtureProgram({
       "server/attachment-read.ts": `declare const homeKey: unique symbol;\nexport type AttachmentsHome = { readonly [homeKey]: true };\nexport declare function attachmentsFolderForWriter(home: AttachmentsHome): string;\nexport declare function attachmentsHomeOf(dataDir: string): AttachmentsHome;\nexport declare function rebasedAttachmentPath(root: string, name: string): string | null;\n`,

@@ -222,7 +222,7 @@ export function drainSteeredMessages<Command>(
   ) => void | Promise<unknown>,
   /** Holds a queue the thread's own busy flag cannot see, such as the bot
    * speaking in a room turn (upstream OpenMausBot #1664). */
-  isBlocked?: (botId: string, threadId: string) => boolean,
+  isBlocked?: (botId: string, threadId: string, waiting: readonly SendRow[]) => boolean,
   /** The images a held line binds to the conversation as it lands, exactly
    * as a line sent to an idle bot does (turn-images.ts promote). */
   bindAttachments?: (threadId: string, text: string) => NonNullable<Message["attachments"]>,
@@ -252,7 +252,7 @@ export function drainSteeredMessages<Command>(
       return false;
     }
     if (store.taskByThread ? store.taskByThread(bot.id, threadId)?.busy : bot.busy) return stop("the bot is working in this chat");
-    if (isBlocked?.(first.ownerId, threadId)) return stop("the bot is speaking in a room, Murage is closing, or a refusal is not written yet");
+    if (isBlocked?.(first.ownerId, threadId, waiting)) return stop("a room, closing, a pending refusal or a Forget holds this queue");
     if (starting.has(threadId)) return stop("an earlier message is being started");
     // a re-queued start goes again only once its back-off has passed (its timer tries it then)
     const retry = retries.get(threadId);
@@ -306,6 +306,22 @@ export function drainSteeredMessages<Command>(
         sendStore.settle(fromLineRow.seq, "failed", fromLine.id);
       }
       return settleStart(started, [fromLineRow], [fromLine]);
+    }
+    // Older versions put accepted messages back in line. Only a real refusal clears the steered mark.
+    for (const row of rows) {
+      if (!row.existingMessageId || row.existingMessageId !== row.messageId) continue;
+      const line = store.messageById ? store.messageById(threadId, row.existingMessageId) : store.messagesFor?.(threadId).find(m => m.id === row.existingMessageId);
+      try {
+        // An unsent follow-up can have been handed back before recovery marked its whole turn interrupted.
+        if (line && !line.steered) {
+          if (!replyHiddenFromBots(sendStore.database(), threadId, line.id)) continue;
+          // Send again can transfer a stopped line to a fresh, unsent attempt.
+          const receipt = sendStore.attemptFor(row);
+          if (receipt?.messageId === line.id && receipt.delivery === "not_submitted" && sendStore.attempts()?.isReplacement(receipt.attemptId)) continue;
+        }
+        sendStore.holdFollowUp(row, row.text);
+      } catch { return stop("a follow-up could not be checked or held"); }
+      return true;
     }
     // committed to draining: the marker is durable before anything runs
     try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return stop("the start could not be written"); }

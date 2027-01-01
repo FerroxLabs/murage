@@ -43,9 +43,33 @@ describe("1.0.8 Windows environment check reads the real envelopes", () => {
     expect(result.unknown.filter((name) => name.toUpperCase() === "PATH")).toEqual([]);
   });
 
+  it("the .CPL that PowerShell itself puts behind PATHEXT leaves the list known, as the commands get it; any other change does not", () => {
+    const sent = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+    const read = (pathExt: string, handedExt = sent) => {
+      const printed = JSON.parse(psOut) as { env: [string, string][] };
+      const at = printed.env.findIndex(([name]) => name.toUpperCase() === "PATHEXT");
+      printed.env[at] = [printed.env[at]![0], pathExt];
+      const result = comparePowerShellCheck(hand({ ...handedMap, PATHEXT: handedExt }), CWD, JSON.stringify(printed), NONCE, "win32");
+      return result.ok ? { value: result.env.PATHEXT, unknown: result.unknown.includes("PATHEXT") } : result;
+    };
+    expect(read(`${sent};.CPL`)).toEqual({ value: `${sent};.CPL`, unknown: false });
+    expect(read(`${sent};.CPL`, `${sent};`)).toEqual({ value: `${sent};.CPL`, unknown: false });
+    for (const other of [`.CPL;${sent}`, `${sent};.PS1`, `${sent};.PS1;.CPL`, ".CPL"]) expect(read(other), other).toEqual({ value: undefined, unknown: true });
+  });
+
   it("Git Bash envelope (env -0, NUL, MSYS pwd): reads on win32 with Path and PATH both in the hand", () => {
     const result = compareCheck(hand(handedMap), CWD, bashOut, "win32");
     expect(result).toMatchObject({ ok: true, cwdKnown: true });
+  });
+
+  it("recognizes the profile in a Git Bash home without making HOME a known shell value", () => {
+    const checked = compareCheck(hand(handedMap), CWD, bashOut, "win32");
+    expect(checked.ok && checked.bashHomeMatchesProfile).toBe(true);
+    if (checked.ok) expect(checked.env.HOME).toBeUndefined();
+    const changed = bashOut.replace(/\0HOME=[^\0]+/, "\0HOME=/c/other");
+    expect(changed !== bashOut).toBe(true);
+    expect(compareCheck(hand(handedMap), CWD, changed, "win32")).not.toHaveProperty("bashHomeMatchesProfile");
+    expect(compareCheck(hand({ ...handedMap, HOME: "C:\\other" }), CWD, bashOut, "win32")).not.toHaveProperty("bashHomeMatchesProfile");
   });
 
   it("a case alias in what the SHELL printed is still held", () => {

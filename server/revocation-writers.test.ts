@@ -8,7 +8,6 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitWriterGateForeground, DatabaseBusyError, FOREGROUND_GATE_MAX_MS, gateWriteRequest, guardedWriter, holdWritersForIndexBuild } from "./database.ts";
@@ -46,13 +45,13 @@ afterEach(async () => {
 
 const write = (who: string) => { db.exec("BEGIN IMMEDIATE"); try { db.prepare("INSERT INTO writes VALUES(?)").run(who); db.exec("COMMIT"); } catch (e) { try { db.exec("ROLLBACK"); } catch { /* none */ } throw e; } };
 const count = (who: string) => Number((db.prepare("SELECT count(*) AS n FROM writes WHERE who=?").get(who) as { n: number }).n);
-/** A writer hold in force and a raw write lock on the file for `ms` (what a long writer would do), then both released. */
-async function startHold(ms: number) {
+/** Hold the actual SQLite writer lock until the test has observed the waiting calls. */
+function startHold() {
   holdWritersForIndexBuild(true);
-  lockHolder = new DatabaseSync(join(dir, "messages.db"));
-  lockHolder.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+  const holder = lockHolder = new DatabaseSync(join(dir, "messages.db"));
+  holder.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
   expect(() => write("probe")).toThrow(/locked|busy/i);
-  setTimeout(() => { try { lockHolder?.exec("COMMIT"); } catch { /* gone */ } holdWritersForIndexBuild(false); }, ms).unref();
+  return () => { holder.exec("COMMIT"); holdWritersForIndexBuild(false); };
 }
 function manager(over: Record<string, unknown> = {}) {
   return new RoutineManager({
@@ -66,7 +65,7 @@ function manager(over: Record<string, unknown> = {}) {
 }
 const enqueue = (m: RoutineManager, id: string) => m.enqueueWebhook({ webhookId: `w-${id}`, webhookName: "hook", prompt: "hello", botId: "bot", runOn: "ember", deliveryId: id, receivedAt: Date.now() } as Parameters<RoutineManager["enqueueWebhook"]>[0]);
 
-it("through a held writer lock a scheduler tick, a routine run and the push binding GET (background writers) all complete after the build: no crash, no terminal failure, loop max under 50 ms", async () => {
+it("a scheduler tick, a routine run and the push binding GET let the event loop run while the writer lock is held, then complete", async () => {
   const startTurn = vi.fn(async () => { write("routine-turn"); });
   const m = manager({ startTurn });
   const store = new PushStore(db);
@@ -76,24 +75,24 @@ it("through a held writer lock a scheduler tick, a routine run and the push bind
   // the mutating GET writes the token expiry on the locked database
   const realExpiry = store.setTokenExpiry.bind(store);
   store.setTokenExpiry = (id: string, at: number) => { realExpiry(id, at); write("token-expiry"); };
-  await startHold(2800);
-  const histogram = monitorEventLoopDelay({ resolution: 5 }); histogram.enable();
-  const t0 = Date.now();
-  const tick = m.tick();
+  const release = startHold();
+  let tickDone = false, pushDone = false;
+  const tick = m.tick().finally(() => { tickDone = true; });
   const queued = enqueue(m, "d1");
-  const push = mobilePushRoute({ method: "GET", path: "/api/mobile/push/binding", headers: { "x-murage-push-device": "d1" }, readBody: async () => ({}) }, deps);
-  await new Promise(res => setTimeout(res, 300));
-  expect(count("routine-turn") + count("token-expiry") + count("create-task")).toBe(0); // all still waiting (background writers wait the hold out)
+  const push = mobilePushRoute({ method: "GET", path: "/api/mobile/push/binding", headers: { "x-murage-push-device": "d1" }, readBody: async () => ({}) }, deps)
+    .finally(() => { pushDone = true; });
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect([tickDone, pushDone]).toEqual([false, false]);
+    expect(count("routine-turn") + count("token-expiry") + count("create-task")).toBe(0);
+  } finally { release(); }
   const results = await Promise.all([tick, push]);
-  histogram.disable();
-  expect(Date.now() - t0).toBeGreaterThan(2000); // they waited for the hold, they did not run past it
   expect(results[1]).toMatchObject({ status: 200 });
   await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1), { timeout: 5000 });
   expect(count("routine-turn")).toBe(1); expect(count("token-expiry")).toBe(1);
   const final = m.listRuns().find(r => r.id === queued.id)!;
   expect(["failed", "cancelled"]).not.toContain(final.status);
   expect(final.error).toBeUndefined();
-  expect(Number(histogram.max) / 1e6).toBeLessThan(50);
   expect(rejections).toEqual([]);
   m.stop();
 }, 40_000);

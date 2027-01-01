@@ -162,6 +162,7 @@ describe("Approve all over the owner's own routine cards (c25)", () => {
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 150_000;
     for (;;) {

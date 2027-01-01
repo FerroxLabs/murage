@@ -29,9 +29,9 @@ beforeAll(async () => {
       const cli = (name) => {
         const file = join(data, name + '-fuigo.mjs');
         writeFileSync(file, [
-          '#!/usr/bin/env -S node --experimental-strip-types',
-          'Object.assign(process.env, ' + JSON.stringify({ FAKE_ACP_LOAD_NULL: '1', FAKE_ACP_UNIQUE_SESSIONS: '1', FAKE_ACP_RPC_FULL_LOG: join(data, 'sentence-rpc.jsonl') }) + ');',
-          'await import(' + JSON.stringify('file://' + ${JSON.stringify(join(root, "server/testing/"))} + 'fake-acp-cli.ts') + ');',
+          '#!' + process.execPath,
+          'Object.assign(process.env, ' + JSON.stringify({ FAKE_ACP_LOAD_NULL: '1', FAKE_ACP_UNIQUE_SESSIONS: '1', FAKE_ACP_MCP_LIST: 'all:ready', FAKE_ACP_MCP_READY: '1', FAKE_ACP_RPC_FULL_LOG: join(data, 'sentence-rpc.jsonl') }) + ');',
+          'await import(' + JSON.stringify(${JSON.stringify(new URL("./testing/fake-acp-cli.ts", import.meta.url).href)}) + ');',
         ].join('\\n'), {mode: 0o755});
         return file;
       };
@@ -39,6 +39,7 @@ beforeAll(async () => {
       writeFileSync(join(process.env.HOME, '.fuigo', 'auth.json'), '{}');
       const file = join(data, 'config.json');
       const cfg = JSON.parse(readFileSync(file, 'utf8'));
+      cfg.features = { ...cfg.features, warmAcpReuse: false };
       cfg.instances = { fuigo: { driver: 'fuigoAgent', config: { cli: cli('one') } }, other: { driver: 'fuigoAgent', config: { cli: cli('two') } } };
       writeFileSync(file, JSON.stringify(cfg));
     `,
@@ -65,19 +66,24 @@ describe("a replayed history says the bot was switched over only when the engine
     let { bot } = await api("POST", "/api/bots", {});
     await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "fuigo", model: await modelOf("fuigo") }, computer: "off", browser: false, composio: false });
     bot = (await api("GET", `/api/bots/${bot.id}`)).bot;
+    const log = join(fixture.info.dataDir, "sentence-rpc.jsonl");
+    const promptsRead = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []).map(line => JSON.parse(line) as { method: string; params: any })
+      .filter(row => row.method === "session/prompt").map(row => (row.params?.prompt as any[] ?? []).map(part => typeof part?.text === "string" ? part.text : "").join("\n"));
     const replies = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).messages as any[]).filter(m => m.role === "bot" && m.kind === "text").length;
     const send = async (text: string) => {
       const before = await replies();
+      const promptsBefore = promptsRead().length;
       await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text });
       await expect.poll(replies, { timeout: 30_000 }).toBeGreaterThan(before);
       await expect.poll(async () => (await api("GET", `/api/bots/${bot.id}`)).bot.busy === true, { timeout: 30_000 }).toBe(false);
+      const received = promptsRead().slice(promptsBefore);
+      expect(received).toHaveLength(1);
+      expect(received[0]).toContain(text);
     };
     for (const text of ["same-one", "same-two", "same-three"]) await send(text);
     await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "other", model: await modelOf("other") } });
     for (const text of ["moved-four", "moved-five"]) await send(text);
-    const log = join(fixture.info.dataDir, "sentence-rpc.jsonl");
-    const prompts = (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []).map(line => JSON.parse(line) as { method: string; params: any })
-      .filter(row => row.method === "session/prompt").map(row => (row.params?.prompt as any[] ?? []).map(part => typeof part?.text === "string" ? part.text : "").join("\n"));
+    const prompts = promptsRead();
     expect(prompts.length).toBe(5);
     // message 1 has no history; 2 and 3 replay it into a new session of the same engine
     expect(prompts[0]).not.toContain(SWITCHED);

@@ -186,6 +186,18 @@ describe("queued starts: the seven invariants", () => {
       expect(w.couldNotStart()).toEqual([]);
     });
 
+    it("keeps the next message and its sending device through a notebook retry", async () => {
+      const w = world([["bot-1", "t-1"]]);
+      w.refuse("ask-a", { status: 409, code: "memory_busy" });
+      ask("ask-a", "dev-a");
+      w.drain();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(w.attempts).toEqual(["ask-a", "ask-a"]);
+      expect(w.ran).toEqual(["ask-a"]);
+      expect(w.pushes).toEqual([["ask-a", "dev-a"]]);
+      expect(w.couldNotStart()).toEqual([]);
+    });
+
     const shapes: Array<[string, Refusal]> = [
       ...[...OCCUPIED_REFUSALS].map((code): [string, Refusal] => [code, { status: 409, code }]),
       ...[...TRANSIENT_REFUSALS].map((code): [string, Refusal] => [code, { status: code === "DATABASE_BUSY" ? 503 : 409, code }]),

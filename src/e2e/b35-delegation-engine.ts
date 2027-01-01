@@ -58,7 +58,6 @@ const REQUIRED_HELPERS = [
   "const readCredFile = ",
   "const claimDepthNow = ",
   "const out = ",
-  'import { fixtureRequested } from "',
   "const promptText = ",
   "const callPermissionPromptTool = ",
   "const finishIfDone = ",
@@ -159,6 +158,7 @@ export function b35DelegationEngineSource(source: string): string {
   const anchors = lines.flatMap((line, index) => (line.includes(B35_ANCHOR) ? [index] : []));
   if (anchors.length !== 1) throw new Error(`fake CLI insertion anchor must occur exactly once (found ${anchors.length})`);
   const missing = REQUIRED_HELPERS.filter((helper) => !source.includes(helper));
+  if (!/^import \{[^}\n]*\bfixtureRequested\b[^}\n]*\} from "[^"\n]*\/fixture-request\.ts";$/m.test(source)) missing.push("fixtureRequested import");
   if (missing.length) throw new Error(`fake CLI no longer provides ${missing.join(", ")}`);
   const fsImport = /^import \{([^}]*)\} from "node:fs";$/m.exec(source)?.[1] ?? "";
   if (!/\bappendFileSync\b/.test(fsImport) || !/\breadFileSync\b/.test(fsImport)) throw new Error("fake CLI no longer imports appendFileSync and readFileSync");

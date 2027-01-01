@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { refuseQualificationAssets } from './qualsign-release-exclusion.mjs';
@@ -34,17 +34,25 @@ function cli(dir,command,source=guard) {
  put(dir,'scripts/release-canary/real-engine-receipts.mjs',receipts);
  const asset=existsSync(join(dir,'assets'))&&readdirSync(join(dir,'assets'),{withFileTypes:true}).find(entry=>entry.isFile()&&entry.name.endsWith("-setup.exe"));
  if(asset) writeReceipts(join(dir,'real-engine-receipts'),{sha:'a'.repeat(40),packageName:asset.name,packageBytes:readFileSync(join(dir,'assets',asset.name))});
- put(dir,'bin/gh',`#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(join(dir,'network-calls'))},JSON.stringify(process.argv.slice(2))+'\\n');process.exit(1);\n`);
- chmodSync(join(dir,'bin/gh'),0o755);
+ put(dir,'gh-fixture.cjs',`
+const childProcess = require('node:child_process');
+const { appendFileSync } = require('node:fs');
+childProcess.spawnSync = (command, args) => {
+  if (command !== 'gh') throw new Error('Unexpected fixture command: ' + command);
+  appendFileSync('network-calls', JSON.stringify(args) + '\\n');
+  return { status: 1, stdout: '', stderr: '' };
+};
+require('node:module').syncBuiltinESMExports();
+`);
  const args=command==='upload'?['1.0.19','assets']:command==='publish'?['1.0.19','71','assets']:[];
- return spawnSync(process.execPath,['scripts/release-guard.mjs',command,...args],{cwd:dir,encoding:'utf8',env:{PATH:join(dir,'bin'),RUNNER_TEMP:join(dir,'temp'),VERSION:'1.0.19',RELEASE_ID:'71',SHA:'a'.repeat(40),GITHUB_REPOSITORY:'fixture/release'}});
+ return spawnSync(process.execPath,['--require','./gh-fixture.cjs','scripts/release-guard.mjs',command,...args],{cwd:dir,encoding:'utf8',env:{PATH:'',RUNNER_TEMP:join(dir,'temp'),VERSION:'1.0.19',RELEASE_ID:'71',SHA:'a'.repeat(40),GITHUB_REPOSITORY:'fixture/release'}});
 }
 const network=dir=>existsSync(join(dir,'network-calls'));
 // Past the exclusion: stage is complete (exit 0, no network); the others have made their first GitHub call.
 function expectNextGate(dir,command,result) {
  expect(result.stderr).not.toContain('qualsign-not-release-v1'); expect(result.stderr).not.toContain('SAC_PROMOTION_LOADED');
  if(command==='stage'){expect(result.status).toBe(0);expect(network(dir)).toBe(false);}
- else{expect(result.status).not.toBe(0);expect(network(dir)).toBe(true);}
+ else{expect(result.status).not.toBe(0);expect(network(dir),result.stderr).toBe(true);}
 }
 it.each(commands)('W6 clean assets pass qualification exclusion at %s',command=>fixture(dir=>{
  put(dir,'assets/Murage-setup.exe','neutral release'); put(dir,'assets/metadata.json','{"schema":"release"}');

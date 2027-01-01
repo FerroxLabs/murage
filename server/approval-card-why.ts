@@ -26,6 +26,7 @@ export type WhyKey =
   | "ux.l1.why.pay"
   | "ux.l1.why.payRoutine"
   | "ux.l1.why.askOwner"
+  | `ux.l1.why.${import("./routine-script.ts").ScriptReason}`
   | "ux.l1.why.askRoutine"
   | "ux.l1.why.askRoutineChat"
   | "ux.l1.why.askTurn"
@@ -54,6 +55,8 @@ export interface WhyInput {
   level: CardLevel;
   /** the bot's own level in this chat */
   botLevel?: CardLevel;
+  botCapsRoutine?: boolean;
+  scriptReason?: import("./routine-script.ts").ScriptReason;
   botName: string;
   /** the routine whose Ask holds the chat this card is in, by name */
   chatRoutine?: string;
@@ -81,6 +84,7 @@ const recipientOf = (hit: StopHit): string => hit.recipients?.[0] ?? hit.place ?
 export function cardWhy(input: WhyInput): CardWhy | undefined {
   const { cardClass, stopHit, level } = input;
   const bot = input.botName;
+  if (input.scriptReason) return { key: `ux.l1.why.${input.scriptReason}`, params: {} };
   switch (cardClass.reason) {
     // NOLIMITS-WIPE-WORD B: a text the reader could not follow is not said to wipe anything; it says what is true
     // #30: only a wipe asks at every level. The other always-ask rules run on the owner's own turn at Full access or No limits,
@@ -114,6 +118,7 @@ export function cardWhy(input: WhyInput): CardWhy | undefined {
     return { key: level === "ask" ? "ux.l1.why.messageNewAsk" : "ux.l1.why.messageNew", params: { bot, name } };
   }
   if (cardClass.reason === "no-grant" && level === "ask") {
+    if (input.botCapsRoutine && input.botLevel === "ask") return { key: "ux.l1.why.askOwner", params: { bot } };
     if (cardClass.routine && input.routineName) return { key: "ux.l1.why.askRoutine", params: { bot, routine: input.routineName } };
     // #52, #44: "it is on Ask" is said of the bot only when the bot is; a card judged at Ask for another reason names that
     if (input.botLevel === undefined || input.botLevel === "ask") return { key: "ux.l1.why.askOwner", params: { bot } };

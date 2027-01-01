@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 
 import { realImportFs, type ImportFs } from "../claude-code-import.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { prepareWindowsAnchorFixture } from "../testing/windows-anchor-fixture.ts";
 import { SourceCellStore, type SourcesMap } from "./source-cells.ts";
 
 /** A secret-shaped value built at run time (32+ mixed characters), so no key-like literal is committed. */
@@ -16,12 +17,39 @@ export const sentinel = (tag: string) => `Fx${tag}${"q7W".repeat(12)}`;
 
 export interface CountingFs extends ImportFs { calls: string[]; onOpen?: (path: string) => void }
 export function countingFs(base: ImportFs = realImportFs): CountingFs {
+  const opened = (path: string) => { fs.calls.push(`open ${path.replaceAll("\\", "/")}`); fs.onOpen?.(path); };
   const fs: CountingFs = {
     ...base,
     calls: [],
     realpathSync: (path) => { fs.calls.push(`realpath ${path}`); return base.realpathSync(path); },
-    readdirSync: (path) => { fs.calls.push(`readdir ${path}`); return base.readdirSync(path); },
-    openSync: (path, flags) => { fs.calls.push(`open ${path}`); fs.onOpen?.(path); return base.openSync(path, flags); },
+    readdirSync: (path, maxNames) => { fs.calls.push(`readdir ${path}`); return base.readdirSync(path, maxNames); },
+    openSync: (path, flags) => { opened(path); return base.openSync(path, flags); },
+    winAnchor() {
+      const anchor = base.winAnchor();
+      if (!anchor) return null;
+      const directories = new Map<unknown, string>();
+      return {
+        ...anchor,
+        anchorBegin(home, budgetMs) {
+          const path = home.replaceAll("\\", "/");
+          fs.calls.push(`begin ${path}`);
+          const session = anchor.anchorBegin(home, budgetMs);
+          directories.set(session, path);
+          return session;
+        },
+        anchorOpen(parent, name, kind) {
+          const path = `${directories.get(parent) ?? ""}/${name}`;
+          opened(path);
+          const entry = anchor.anchorOpen(parent, name, kind);
+          if (entry.kind === "dir") directories.set(entry.handle, path);
+          return entry;
+        },
+        anchorList(dir) {
+          fs.calls.push(`readdir ${directories.get(dir)}`);
+          return anchor.anchorList(dir);
+        },
+      };
+    },
   };
   return fs;
 }
@@ -29,6 +57,7 @@ export function countingFs(base: ImportFs = realImportFs): CountingFs {
 export const opensOf = (fs: CountingFs, ...names: string[]) => fs.calls.filter((call) => call.startsWith("open ") && names.some((name) => call.endsWith(`/${name}`))).length;
 
 export function tempHome(roots: string[]): { home: string; put(relPath: string, content: string | Uint8Array): void } {
+  prepareWindowsAnchorFixture();
   const home = mkdtempSync(join(tmpdir(), "murage-f5n-home-"));
   roots.push(home);
   return {

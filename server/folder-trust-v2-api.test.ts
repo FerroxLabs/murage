@@ -7,7 +7,7 @@ import { fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
 // Same server-spawn pattern as folder-trust-api.test.ts.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { FOLDER_TRUST_OPTIONS } from "../shared/folder-trust.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -54,7 +55,49 @@ const poolTrace = (threadId: string) => lines(join(home, ".murage", "native", `$
   .map(line => JSON.parse(line).msg)
   .filter(msg => msg?.acpPool || ["spawn_requested", "turn_settled"].includes(msg?.phase));
 const trustEvents = () => lines(trustLog).map((line) => JSON.parse(line)) as Array<{ event: string; pid: number; raw?: string; params?: any }>;
+// A process number and even the same question can recur. Match by position in one log snapshot.
+const answersTo = <T extends { event: string; pid: number }>(events: T[], asked: T): T[] => {
+  const index = events.indexOf(asked);
+  if (index < 0) throw new Error("Missing trust question");
+  const answers: T[] = [];
+  for (const entry of events.slice(index + 1)) {
+    if (entry.pid !== asked.pid) continue;
+    if (entry.event === "start" || entry.event === "request") break;
+    if (entry.event === "reply") answers.push(entry);
+  }
+  return answers;
+};
+const lastReply = (key: string) => {
+  const events = trustEvents();
+  const asked = events.filter((entry) => entry.event === "request" && entry.params.workspace === key).at(-1);
+  const reply = asked && answersTo(events, asked).at(-1);
+  return reply ? JSON.parse(reply.raw!).result : undefined;
+};
 const requestsFor = (key: string) => trustEvents().filter((entry) => entry.event === "request" && entry.params.workspace === key).length;
+it("an answer logged under a process number before this question, or after the number was given out again, is not its answer", () => {
+  const log = [
+    { event: "reply", pid: 7, raw: "earlier engine" },
+    { event: "start", pid: 7 },
+    { event: "request", pid: 7 },
+    { event: "start", pid: 7 },
+    { event: "reply", pid: 7, raw: "later engine" },
+  ];
+  expect(answersTo(log, log[2]!)).toEqual([]);
+  expect(answersTo([...log.slice(0, 3), { event: "reply", pid: 7, raw: "this engine" }], log[2]!).map((entry) => (entry as { raw?: string }).raw)).toEqual(["this engine"]);
+});
+it("matches a reply only to its own question when the process number and question repeat", () => {
+  const request = { event: "request", pid: 7 };
+  const events = [
+    { ...request },
+    { event: "reply", pid: 7, raw: "first" },
+    { event: "start", pid: 7 },
+    { ...request },
+    { event: "reply", pid: 7, raw: "second" },
+  ];
+  expect(answersTo(events, events[0]!)).toEqual([events[1]]);
+  expect(answersTo(events, events[3]!)).toEqual([events[4]]);
+  expect(answersTo([events[0]!, events[3]!, events[4]!], events[0]!)).toEqual([]);
+});
 const storeFile = () => join(home, ".murage", "folder-trust.json");
 const stored = () => (existsSync(storeFile()) ? JSON.parse(readFileSync(storeFile(), "utf8")).folders : {}) as Record<string, any>;
 
@@ -69,7 +112,7 @@ const K_AUTOPARENT = () => join(home, "d5-auto-parent");
 /** `keepStore` boots on the store the previous server left (H261 D5 W6: an upgrade boot must not rewrite it). */
 /** `storeFolders` replaces the seeded Murage store (S7 Rule 3 rows boot with no saved "no", so Rule 3's every-decline-written guard holds). */
 /** `warmDefault` boots the shipped P15 default (MAIN-RULING :35008): no MURAGE_ACP_POOL and no `features.warmAcpReuse` written, with a
- * prompt-scoped Fuigo 1.0.51 on K_SEQUENCE. Otherwise the server writes the OFF: these rows test the pool without prompt scope. */
+ * prompt-scoped Fuigo 1.0.51 on K_SEQUENCE. Windows only supports pooling prompt-scoped Fuigo. */
 async function bootServer(homeDir: string, port: number, storeFolders?: Record<string, object>, warmDefault = false, keepStore = false, serverDir = SERVER_DIR): Promise<{ child: ChildProcess; desktop: Record<string, string> }> {
   const url = `http://127.0.0.1:${port}`;
   mkdirSync(join(homeDir, ".murage"), { recursive: true });
@@ -94,12 +137,12 @@ async function bootServer(homeDir: string, port: number, storeFolders?: Record<s
     config: { cli: FAKE_ACP, fullAuto: false },
   });
   writeFileSync(join(homeDir, ".murage", "config.json"), JSON.stringify({
-    ...(warmDefault ? {} : { features: { warmAcpReuse: false } }),
+    ...(warmDefault || process.platform === "win32" ? {} : { features: { warmAcpReuse: false } }),
     defaultModel: { instanceId: "fuigo", model: "fake-acp-model" },
     instances: {
       fuigo: engine(),
       "fuigo-topology": engine({ FAKE_ACP_TRUST_WORKSPACE: K_TOPOLOGY() }),
-      "fuigo-sequence": engine({ FAKE_ACP_TRUST_WORKSPACE: K_SEQUENCE() }),
+      "fuigo-sequence": engine({ FAKE_ACP_TRUST_WORKSPACE: K_SEQUENCE(), ...(process.platform === "win32" ? { FAKE_ACP_PROMPT_SCOPE: "1" } : {}) }),
       ...(warmDefault ? {
         "fuigo-sequence-warm": engine({ FAKE_ACP_TRUST_WORKSPACE: K_SEQUENCE(), FAKE_ACP_PROMPT_SCOPE: "1" }),
         "fuigo-trust-sequence-warm": engine({ FAKE_ACP_TRUST_WORKSPACE: join(homeDir, "trust-sequence-main"), FAKE_ACP_PROMPT_SCOPE: "1" }),
@@ -110,8 +153,8 @@ async function bootServer(homeDir: string, port: number, storeFolders?: Record<s
         // H272 control: a prompt-scoped Fuigo with the shipped capabilities (not in the pool fixture's override list below)
         "fuigo-h272": engine({ FAKE_ACP_PROMPT_SCOPE: "1" }),
         // H261 D5 W7b: the W4 engine with its agents server left on; a kept process's session/load is held while `w7b-load.armed` exists, then fails (the turn replaces its process)
-        // It connects its servers as a real engine does: without that handshake the host never adopts a kept process (867b86a0bb)
-        "fuigo-w7b-warm": engine({ FAKE_ACP_PROMPT_SCOPE: "1", FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1", FAKE_ACP_LOAD_HOLD_FILE: join(homeDir, "w7b-load") }),
+        // Keep readiness tied to the actual relay lists so a late handshake cannot invalidate the parked process.
+        "fuigo-w7b-warm": engine({ FAKE_ACP_PROMPT_SCOPE: "1", FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_BATCH: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1", FAKE_ACP_LOAD_HOLD_FILE: join(homeDir, "w7b-load") }),
       } : {}),
       "fuigo-writers": engine({ FAKE_ACP_TRUST_WORKSPACE: K_WRITERS() }),
       "fuigo-sibling": engine({ FAKE_ACP_TRUST_WORKSPACE: K_SIBLING() }),
@@ -172,6 +215,7 @@ async function bootServer(homeDir: string, port: number, storeFolders?: Record<s
     windowsHide: true,
     cwd: join(serverDir, ".."),
     env: {
+      ...fixturePlatformEnv(),
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       HOME: homeDir,
       USERPROFILE: homeDir,
@@ -187,19 +231,24 @@ async function bootServer(homeDir: string, port: number, storeFolders?: Record<s
   });
   proc.stderr!.on("data", (c) => (output += c));
   proc.stdout!.on("data", (c) => { output += c; serverOutput=(serverOutput+c).slice(-20000); });
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${url}/api/health`)).ok) break;
-    } catch {
-      /* not up yet */
+  try {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      try {
+        if ((await fetch(`${url}/api/health`)).ok) break;
+      } catch {
+        /* not up yet */
+      }
+      expect(output, "the server child could not load an --import preload").not.toMatch(/ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_ESM_URL_SCHEME/);
+      if (proc.exitCode !== null || proc.signalCode !== null || Date.now() > deadline) throw new Error(`server never came up. output:\n${output}`);
+      await new Promise((r) => setTimeout(r, 150));
     }
-    expect(output, "the server child could not load an --import preload").not.toMatch(/ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_ESM_URL_SCHEME/);
-    if (Date.now() > deadline) throw new Error(`server never came up. output:\n${output}`);
-    await new Promise((r) => setTimeout(r, 150));
+    const proof = (await fetch(`${url}/api/desktop-secret`).then((r) => r.json())) as { secret: string };
+    return { child: proc, desktop: { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret } };
+  } catch (error) {
+    await waitForExit(proc, { signal: "SIGTERM" });
+    throw error;
   }
-  const proof = (await fetch(`${url}/api/desktop-secret`).then((r) => r.json())) as { secret: string };
-  return { child: proc, desktop: { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret } };
 }
 
 async function makeBot(name: string, instanceId = "fuigo") {
@@ -248,6 +297,7 @@ async function turnWithoutCard(bot: { id: string; threadId: string }, text = "go
   await noCardUntilIdle(bot);
 }
 const list = async (folder: string) => (await request("GET", `/api/folder-trust?folder=${encodeURIComponent(folder)}`)).body;
+const mentionsFolder = (toml: string, key: string) => toml.includes(key) || toml.includes(JSON.stringify(key));
 const forget = (key: string, extra = "") => request("DELETE", `/api/folder-trust?key=${encodeURIComponent(key)}${extra}`);
 
 /** (2) the r5 sequence on `instanceId`: two turns adopt one process, the list holds K, and a Forget starts a new process with no card. */
@@ -301,8 +351,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     // F15 (1.0.24): picking the folder is the owner's consent.
     await noCardUntilIdle(auto);
     expect(requestsFor(atAuto)).toBe(1);
-    const asked = trustEvents().find(entry => entry.event === "request" && entry.params.workspace === atAuto)!;
-    const reply = trustEvents().find(entry => entry.event === "reply" && entry.pid === asked.pid)!;
+    const events = trustEvents();
+    const asked = events.find(entry => entry.event === "request" && entry.params.workspace === atAuto)!;
+    const reply = answersTo(events, asked)[0]!;
     expect(JSON.parse(reply.raw!).result).toEqual({ outcome: "trust", scope: "configAndCommands", duration: "process" });
 
     const owner = await makeBot("Picked at No limits", "fuigo-1037");
@@ -313,7 +364,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await turn(owner);
     expect(requestsFor(atNoLimits)).toBe(1);
     // MAIN RULING G2: an old version cannot receive a duration-less automatic grant.
-    expect(JSON.parse(trustEvents().filter((entry) => entry.event === "reply").at(-1)!.raw!).result).toEqual({ outcome: "reject" });
+    expect(lastReply(atNoLimits)).toEqual({ outcome: "reject" });
     expect(await openCard(owner.threadId)).toBeUndefined();
     expect(stored()[atNoLimits]).toMatchObject({ decision: "trust", source: "picker" });
     expect(stored()[atNoLimits].consent).not.toBe(2);
@@ -366,8 +417,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
         await expect.poll(async () => Boolean(await openCard(owner.threadId))
           || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === owner.id)?.busy === false, { timeout: 30_000 }).toBe(true);
         expect(await openCard(owner.threadId)).toBeUndefined();
-        const asked = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === askedKey).at(-1)!;
-        const result = JSON.parse(trustEvents().filter(entry => entry.event === "reply" && entry.pid === asked.pid).at(-1)!.raw!).result;
+        const events = trustEvents();
+        const asked = events.filter(entry => entry.event === "request" && entry.params.workspace === askedKey).at(-1)!;
+        const result = JSON.parse(answersTo(events, asked).at(-1)!.raw!).result;
         expect(result).toEqual(row.loads ? { outcome: "trust", scope: "configAndCommands", duration: "process" } : { outcome: "reject" });
         await settled(owner);
         const said = JSON.stringify(await messages(owner.threadId));
@@ -381,8 +433,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
           await expect.poll(async () => Boolean(await openCard(owner.threadId))
             || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === owner.id)?.busy === false, { timeout: 30_000 }).toBe(true);
           expect(await openCard(owner.threadId)).toBeUndefined();
-          const pids = new Set(trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder).map(entry => entry.pid));
-          expect(trustEvents().filter(entry => entry.event === "reply" && pids.has(entry.pid)).map(entry => JSON.parse(entry.raw!).result.outcome)).not.toContain("reject");
+          const events = trustEvents();
+          const questions = events.filter(entry => entry.event === "request" && entry.params.workspace === folder);
+          expect(questions.flatMap(asked => answersTo(events, asked)).map(entry => JSON.parse(entry.raw!).result.outcome)).not.toContain("reject");
           await settled(owner);
           expect((await messages(owner.threadId)).filter((m: any) => JSON.stringify(m).includes(`f15-marker-${row.name}`)).length).toBeGreaterThanOrEqual(2);
         }
@@ -407,10 +460,11 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       expect((await raise(owner, "no-limits", { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
       expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
       await turn(owner);
-      const native = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder);
+      const events = trustEvents();
+      const native = events.filter(entry => entry.event === "request" && entry.params.workspace === folder);
       // MAIN RULING G2(e): the picked positive still requires a current process-only reply.
       expect(native).toHaveLength(1);
-      const reply = trustEvents().filter(entry => entry.event === "reply" && entry.pid === native[0]!.pid).at(-1)!;
+      const reply = answersTo(events, native[0]!).at(-1)!;
       expect(JSON.parse(reply.raw!).result).toEqual({ outcome: "trust", scope: "configAndCommands", duration: "process" });
       expect(JSON.stringify(await messages(owner.threadId))).toContain("fixture instructions");
       expect(await openCard(owner.threadId)).toBeUndefined();
@@ -460,7 +514,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     // the list names the engine's own trust file, so the row says what Forget leaves: the card's lasting grant wrote a line there
     const nativeLine = existsSync(join(home, ".fuigo", "trusted_folders.toml")) ? readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8") : "";
     expect(saved.body.upstreamTrustFile).toBe(join(home, ".fuigo", "trusted_folders.toml"));
-    expect(nativeLine).toContain(key);
+    expect(nativeLine).toContain(JSON.stringify(key));
     // a Forget (the Settings revoke) takes Murage's answer back: the list drops it and the store no longer holds it
     expect(await forget(key)).toMatchObject({ status: 200, body: { ok: true } });
     expect((await request("GET", "/api/folder-trust?saved=1")).body.records.some((row: any) => row.key === key)).toBe(false);
@@ -486,7 +540,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect((await request("POST", `/api/bots/${owner.id}/respond`, { requestId: first.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.trust] }] })).status).toBe(200);
     await settled(owner);
     expect(stored()[folder], "setup: the card Trust is stored").toMatchObject({ decision: "trust", source: "card", consent: 2 });
-    expect(readFileSync(ownFile, "utf8"), "setup: the engine wrote its own lasting line").toContain(folder);
+    expect(readFileSync(ownFile, "utf8"), "setup: the engine wrote its own lasting line").toContain(JSON.stringify(folder));
     expect(await forget(folder)).toMatchObject({ status: 200, body: { ok: true } });
     // ready: Murage's reading of the engine file is prepared (the status route prepares it); cold: the file changed just before the turn
     if (reading === "ready") await prepareReading(owner);
@@ -506,8 +560,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       expect((await request("POST", `/api/bots/${owner.id}/respond`, { requestId: again.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.reject] }] })).status).toBe(200);
     }
     await settled(owner);
-    const reply = trustEvents().filter((entry: any) => entry.event === "reply").at(-1) as any;
-    expect(JSON.parse(reply.raw).result.outcome, "no grant without the owner's Trust").toBe("reject");
+    expect(lastReply(folder)?.outcome, "no grant without the owner's Trust").toBe("reject");
     expect(readFileSync(ownFile).equals(ownBytes), "the owner's trusted_folders.toml is never written").toBe(true);
     await request("DELETE", `/api/bots/${owner.id}`); await forget(folder);
   }, 90_000);
@@ -532,7 +585,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     const ready = await w1Ready(name);
     await send(ready.owner); await cardOrIdleFor(ready.owner);
     await answerCard(ready.owner, ready.folder, FOLDER_TRUST_OPTIONS.trust);
-    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote its own lasting line").toContain(ready.folder);
+    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote its own lasting line").toContain(JSON.stringify(ready.folder));
     expect((by === "key" ? await forget(ready.folder) : await request("DELETE", `/api/folder-trust?folder=${encodeURIComponent(ready.folder)}&bot=${ready.owner.id}`)).status).toBe(200);
     expect(stored()[ready.folder], "setup: the Forget removed the record").toBeUndefined();
     await prepareReading(ready.owner);
@@ -544,11 +597,6 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await send(owner, text); await cardOrIdleFor(owner);
     expect((await messages(owner.threadId)).filter((m) => m.card?.folderTrust), `${text}: no new card`).toHaveLength(cards);
     await settled(owner);
-  };
-  const lastReply = (key: string) => {
-    const asked = trustEvents().filter((entry) => entry.event === "request" && entry.params.workspace === key).at(-1);
-    const reply = asked && trustEvents().filter((entry) => entry.event === "reply" && entry.pid === asked.pid).at(-1);
-    return reply ? JSON.parse(reply.raw!).result : undefined;
   };
   const lastStart = (folder: string) => trustEvents().filter((entry: any) => entry.event === "start" && entry.key === folder).at(-1) as any;
   const keyDigest = (key: string) => createHash("sha256").update(key, "utf8").digest("hex");
@@ -568,11 +616,20 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     const homes = join(home, ".murage", "run", "fuigo-turn-homes");
     mkdirSync(homes, { recursive: true });
     const starts = trustEvents().filter((entry: any) => entry.event === "start" && entry.key === folder).length;
-    chmodSync(homes, 0o500);
-    expect(() => mkdirSync(join(homes, "probe")), "setup: the private homes folder refuses writes (the runner is not root)").toThrow();
+    // Windows ignores directory write bits. Block the same path with a file for this turn.
+    if (process.platform === "win32") {
+      renameSync(homes, homes + ".saved");
+      writeFileSync(homes, "", { flag: "wx" });
+    } else chmodSync(homes, 0o500);
     try {
+      expect(() => mkdirSync(join(homes, "probe")), "setup: the private homes folder refuses writes").toThrow();
       await turnNoNewCard(owner, "no private home");
-    } finally { chmodSync(homes, 0o700); }
+    } finally {
+      if (process.platform === "win32") {
+        rmSync(homes);
+        renameSync(homes + ".saved", homes);
+      } else chmodSync(homes, 0o700);
+    }
     expect(trustEvents().filter((entry: any) => entry.event === "start" && entry.key === folder).length, "no engine started for the folder").toBe(starts);
     // control: the same bot's next turn, with the private home possible again, is asked
     const asked = requestsFor(folder);
@@ -634,7 +691,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       await send(owner, "routed full access after forget"); await cardOrIdleFor(owner);
       const start = routedStarts().at(-1);
       expect(routedStarts().length, "setup: the routed turn started an engine").toBe(starts + 1);
-      expect({ asked: requestsFor(folder) - asked, verdict: start.verdict, seeded: String(start.store ?? "").includes(folder) },
+      expect({ asked: requestsFor(folder) - asked, verdict: start.verdict, seeded: mentionsFolder(start.store ?? "", folder) },
         "W15: the routed seed holds no Trust for the forgotten folder and the engine asks").toEqual({ asked: 1, verdict: "new", seeded: false });
       expect(lastReply(folder)?.outcome, "no trust reply without the owner's answer").not.toBe("trust");
       expect((await activities(owner.threadId)).filter((name) => name.startsWith("auto-approved folder trust")), "no auto-approved folder trust line").toEqual([]);
@@ -658,7 +715,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       await send(owner, "routed full access with a new .mcp.json"); await cardOrIdleFor(owner);
       expect(routedStarts().length, "setup: the routed turn started an engine").toBe(starts + 1);
       const start = routedStarts().at(-1);
-      expect({ asked: requestsFor(folder) - asked, verdict: start.verdict, seeded: String(start.store ?? "").includes(folder), reply: lastReply(folder)?.outcome ?? null, record: stored()[folder]?.decision ?? null },
+      expect({ asked: requestsFor(folder) - asked, verdict: start.verdict, seeded: mentionsFolder(start.store ?? "", folder), reply: lastReply(folder)?.outcome ?? null, record: stored()[folder]?.decision ?? null },
         "W12 routed: no Trust seeded or saved for the forgotten folder, the engine asks, no Trust reply before the owner")
         .toEqual({ asked: 1, verdict: "new", seeded: false, reply: null, record: null });
       const open = await openCard(owner.threadId);
@@ -681,7 +738,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       await answerCard(owner, folder, FOLDER_TRUST_OPTIONS.trust);
       expect(lastStart(folder)?.home, "setup: the first turn used the owner's home").toBe(ownHome);
       expect(existsSync(session), "setup: the engine saved its session during the first turn").toBe(true);
-      expect(readFileSync(join(ownHome, "trusted_folders.toml"), "utf8"), "setup: the engine wrote its own lasting line").toContain(folder);
+      expect(readFileSync(join(ownHome, "trusted_folders.toml"), "utf8"), "setup: the engine wrote its own lasting line").toContain(JSON.stringify(folder));
       expect(await forget(folder)).toMatchObject({ status: 200, body: { ok: true } });
       expect(stored()[folder], "setup: the Forget removed the record").toBeUndefined();
       await prepareReading(owner);
@@ -814,7 +871,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await send(owner); await cardOrIdleFor(owner);
     await answerCard(owner, folder, FOLDER_TRUST_OPTIONS.trust);
     const ownFile = join(home, ".fuigo", "trusted_folders.toml");
-    expect(readFileSync(ownFile, "utf8"), "setup: the engine wrote its own lasting line").toContain(folder);
+    expect(readFileSync(ownFile, "utf8"), "setup: the engine wrote its own lasting line").toContain(JSON.stringify(folder));
     await prepareReading(owner);
     const held = trustEvents().filter((entry) => entry.event === "held").length;
     await send(owner, "__fixture_trust_gate__ held turn");
@@ -1024,7 +1081,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect(stored()[key]).toMatchObject({ decision: "trust", source: "auto", consent: 2 });
     // the engine got a process-only answer: its own trust file holds no line for the folder until a stored Trust answers a later request
     const nativeFile = join(home, ".fuigo", "trusted_folders.toml");
-    expect(existsSync(nativeFile) ? readFileSync(nativeFile, "utf8") : "", "the first turn's grant was for the process only").not.toContain(key);
+    expect(mentionsFolder(existsSync(nativeFile) ? readFileSync(nativeFile, "utf8") : "", key), "the first turn's grant was for the process only").toBe(false);
     // once per install: the next turn on the same folder is not asked
     await send(owner, "again");
     await expect.poll(async () => Boolean(await openCard(owner.threadId)) || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === owner.id)?.busy === false, { timeout: 30_000 }).toBe(true);
@@ -1074,9 +1131,10 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
     const before = readFileSync(storeFile(), "utf8");
     await turn(owner);
-    const asked = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === join(home, "e5-not-picked-key")).at(-1)!;
+    const events = trustEvents();
+    const asked = events.filter(entry => entry.event === "request" && entry.params.workspace === join(home, "e5-not-picked-key")).at(-1)!;
     expect(asked).toBeDefined();
-    expect(JSON.parse(trustEvents().filter(entry => entry.event === "reply" && entry.pid === asked.pid).at(-1)!.raw!).result).toEqual({ outcome: "reject" });
+    expect(JSON.parse(answersTo(events, asked).at(-1)!.raw!).result).toEqual({ outcome: "reject" });
     expect(JSON.stringify(await messages(owner.threadId))).toContain("agents: withheld");
     expect(JSON.stringify(await messages(owner.threadId))).not.toContain("unpicked-instruction-marker");
     expect(await openCard(owner.threadId)).toBeUndefined();
@@ -1094,9 +1152,10 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
       expect((await raise(owner, "no-limits", { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
       expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
       await turn(owner);
-      const native = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder);
+      const events = trustEvents();
+      const native = events.filter(entry => entry.event === "request" && entry.params.workspace === folder);
       expect(native).toHaveLength(1);
-      const reply = trustEvents().filter(entry => entry.event === "reply" && entry.pid === native[0]!.pid).at(-1)!;
+      const reply = answersTo(events, native[0]!).at(-1)!;
       expect(JSON.parse(reply.raw!).result).toEqual({ outcome: "trust", scope: "configAndCommands", duration: "process" });
       expect(JSON.stringify(await messages(owner.threadId))).toContain("fixture instructions");
       expect(await openCard(owner.threadId)).toBeUndefined();
@@ -1223,33 +1282,36 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect((await list(folder)).records.find((candidate: any) => candidate.key === folder)).toBeUndefined();
   }, 40_000);
 
-  it("(7) rule 2, rule 4 and skipped cards write nothing; the card, the picker, POST and the seed are the only writers", async () => {
-    // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): the reject is the seeded 1.0.23 record (was a card answer) and the
-    // two "skip" bots are no longer carded: their turns run withheld, which writes nothing either
-    expect(stored()[K_WRITERS()]).toMatchObject({ decision: "reject", consent: 2 });
-    const before = readFileSync(storeFile(), "utf8");
-    // 50 folders, one each: 46 answered by rule 2, 2 at Full access with nothing to bring in, 2 skipped
-    const rule2 = await Promise.all(Array.from({ length: 46 }, (_, index) => makeBot(`Bound rule 2 ${index}`, "fuigo-writers")));
-    const full = await Promise.all(Array.from({ length: 2 }, (_, index) => makeBot(`Bound full ${index}`, "fuigo-plain")));
-    for (const bot of full) {
-      expect((await raise(bot, "full", { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
-    }
-    const skippers = await Promise.all(Array.from({ length: 2 }, (_, index) => makeBot(`Bound skip ${index}`)));
-    for (let round = 0; round < 4; round += 1) {
-      for (const bot of [...rule2, ...full]) await turn(bot, `round ${round}`);
-      for (const bot of skippers) {
-        await turnWithoutCard(bot, `round ${round}`);
+  describe("(7) rule 2, rule 4 and skipped cards write nothing; the card, the picker, POST and the seed are the only writers", () => {
+    let before: string;
+    const ordinary: Array<Awaited<ReturnType<typeof makeBot>>> = [];
+    let skippers: typeof ordinary;
+    beforeAll(async () => {
+      expect(stored()[K_WRITERS()]).toMatchObject({ decision: "reject", consent: 2 });
+      before = readFileSync(storeFile(), "utf8");
+      // 50 folders: 46 answered by rule 2, two at Full access and two with no card.
+      ordinary.push(...await Promise.all(Array.from({ length: 46 }, (_, index) => makeBot(`Bound rule 2 ${index}`, "fuigo-writers"))));
+      const full = await Promise.all(Array.from({ length: 2 }, (_, index) => makeBot(`Bound full ${index}`, "fuigo-plain")));
+      for (const bot of full) {
+        expect((await raise(bot, "full", { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
       }
-    }
-    expect(readFileSync(storeFile(), "utf8")).toBe(before);
-    // a handler that does not write cannot write: the writers are named here
-    const source = readFileSync(join(SERVER_DIR, "index.ts"), "utf8");
-    expect(source.match(/folderTrust\.remember\(/g)).toHaveLength(4); // card, picker, POST, and the D5 Automatic once-write
-    expect(source.match(/folderTrust\.seedOnce\(/g)).toHaveLength(1);
-    const core = readFileSync(join(SERVER_DIR, "drivers", "acp", "core.ts"), "utf8");
-    expect(core).not.toMatch(/new FolderTrustStore|folderTrust\.remember\(/);
-    expect((await forget(K_WRITERS())).status).toBe(200);
-  }, 240_000);
+      ordinary.push(...full);
+      skippers = await Promise.all(Array.from({ length: 2 }, (_, index) => makeBot(`Bound skip ${index}`)));
+    });
+    it.each([0, 1, 2, 3])("round %i leaves the stored decisions intact", async (round) => {
+      for (const bot of ordinary) await turn(bot, `round ${round}`);
+      for (const bot of skippers) await turnWithoutCard(bot, `round ${round}`);
+      expect(readFileSync(storeFile(), "utf8")).toBe(before);
+    }, 240_000);
+    it("keeps the approved write sites and can Forget the stored decision", async () => {
+      const source = readFileSync(join(SERVER_DIR, "index.ts"), "utf8");
+      expect(source.match(/folderTrust\.remember\(/g)).toHaveLength(4); // card, picker, POST, and the D5 Automatic once-write
+      expect(source.match(/folderTrust\.seedOnce\(/g)).toHaveLength(1);
+      const core = readFileSync(join(SERVER_DIR, "drivers", "acp", "core.ts"), "utf8");
+      expect(core).not.toMatch(/new FolderTrustStore|folderTrust\.remember\(/);
+      expect((await forget(K_WRITERS())).status).toBe(200);
+    });
+  });
 
   it("(6) GET does not change a reply: records never reach a turn", async () => {
     const bot = await makeBot("Reads");
@@ -1281,13 +1343,6 @@ describe("S7 a stored Trust over MCP servers stays a text-only lasting grant (Ru
     writeFileSync(join(folder, "AGENTS.md"), `${marker}\n`);
     writeFileSync(join(folder, ".mcp.json"), "{}\n");
   };
-  /** Murage's reply to the engine's last request about `key`, once it is written. */
-  const replied = (key: string) => {
-    const asked = trustEvents().filter((entry) => entry.event === "request" && entry.params.workspace === key).at(-1);
-    const reply = asked && trustEvents().filter((entry) => entry.event === "reply" && entry.pid === asked.pid).at(-1);
-    return reply ? JSON.parse(reply.raw!).result : undefined;
-  };
-
   beforeAll(async () => {
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
@@ -1324,9 +1379,9 @@ describe("S7 a stored Trust over MCP servers stays a text-only lasting grant (Ru
       return threadId;
     }, { timeout: 20_000 }).not.toBe("");
     // Murage either answered the engine (Rule 3) or raised a card (Rule 5); look at which
-    await expect.poll(async () => replied(folder) !== undefined || Boolean(await openCard(threadId)), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => lastReply(folder) !== undefined || Boolean(await openCard(threadId)), { timeout: 30_000 }).toBe(true);
     expect(await openCard(threadId)).toBeUndefined();
-    expect(replied(folder)).toEqual({ outcome: "reject" });
+    expect(lastReply(folder)).toEqual({ outcome: "reject" });
     expect(nativeNow()).toBe(native);
     expect(stored()[folder]).toMatchObject({ decision: "trust", source: "card", consent: 2 });
     await request("DELETE", `/api/routines/${created.body.routine.id}`);
@@ -1341,9 +1396,9 @@ describe("S7 a stored Trust over MCP servers stays a text-only lasting grant (Ru
     expect(stored()[folder]).toMatchObject({ decision: "trust", source: "card", consent: 2 });
     const native = nativeNow();
     await send(owner);
-    await expect.poll(async () => replied(folder) !== undefined || Boolean(await openCard(owner.threadId)), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => lastReply(folder) !== undefined || Boolean(await openCard(owner.threadId)), { timeout: 30_000 }).toBe(true);
     expect(await openCard(owner.threadId)).toBeUndefined();
-    expect(replied(folder)).toEqual({ outcome: "reject" });
+    expect(lastReply(folder)).toEqual({ outcome: "reject" });
     await settled(owner);
     expect(nativeNow()).toBe(native);
     expect(stored()[folder]).toMatchObject({ decision: "trust", source: "card", consent: 2 });
@@ -1417,7 +1472,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     const parks = () => poolTrace(owner.threadId).filter((msg: any) => msg.acpPool === "park").length;
     await send(owner); await cardOrIdle();
     await answer(FOLDER_TRUST_OPTIONS.trust);
-    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote its own lasting line").toContain(folder);
+    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote its own lasting line").toContain(JSON.stringify(folder));
     // a process that answered a card is not kept; the turns after it settle the grant, then the kept process is adopted
     await noNewCard("two"); await noNewCard("three");
     const spawnsTrusted = spawnCount();
@@ -1452,7 +1507,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     const open = await openCard(owner.threadId);
     expect((await request("POST", `/api/bots/${owner.id}/respond`, { requestId: open.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.trust] }] })).status).toBe(200);
     await settled(owner);
-    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the trusted turn ended and the engine wrote its own line").toContain(folder);
+    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the trusted turn ended and the engine wrote its own line").toContain(JSON.stringify(folder));
     // a process that answered a card is not kept, so the focus below is the only thing that could start this thread's engine
     await expect.poll(() => poolTrace(owner.threadId).filter((msg: any) => msg.acpPool === "park").length, { timeout: 10_000 }).toBe(0);
     const forgetting = process.env.FT_GW4B_NO_FORGET !== "1";
@@ -1567,7 +1622,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect(a.card?.card.folderTrust.key, "setup: bot A's first turn opens a card").toBe(a.folder);
     expect((await request("POST", `/api/bots/${a.bot.id}/respond`, { requestId: a.card.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.trust] }] })).status).toBe(200);
     await settled(a.bot);
-    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote bot A's grant to its trust file").toContain(a.folder);
+    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote bot A's grant to its trust file").toContain(JSON.stringify(a.folder));
     const b = await askTurn("F2 B");
     expect(b.card?.card.folderTrust.key, "bot B's first turn on a new folder opens a card").toBe(b.folder);
     expect((await request("POST", `/api/bots/${b.bot.id}/respond`, { requestId: b.card.card.requestId, behavior: "deny" })).status).toBe(200);
@@ -1597,7 +1652,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     const cCard = await openCard(c.threadId);
     expect((await request("POST", `/api/bots/${c.id}/respond`, { requestId: cCard.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.trust] }] })).status).toBe(200);
     await settled(c);
-    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote bot C's grant to its trust file").toContain(cFolder);
+    expect(readFileSync(join(home, ".fuigo", "trusted_folders.toml"), "utf8"), "setup: the engine wrote bot C's grant to its trust file").toContain(JSON.stringify(cFolder));
     const busy = async () => (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === member.id)?.busy;
     expect((await request("POST", `/api/groups/${room.id}/messages`, { text: "room turn on a new folder" })).status).toBe(202);
     await expect.poll(async () => Boolean(await openCard(room.threadId)) || (await busy()) === false, { timeout: 30_000 }).toBe(true);
@@ -1648,7 +1703,8 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     const bot = await makeBot("H272 control", "fuigo-h272");
     await turnWithoutCard(bot, "a real owner turn");
     expect(spawnCount(), "setup: the owner turn ran on an engine").toBeGreaterThan(0);
-    await expect.poll(() => poolTrace(bot.threadId).filter((msg: any) => msg.acpPool === "park").length, { timeout: 10_000 }).toBe(0);
+    // The chat keeps its engine after the message; the focus below must leave it as it is and start nothing beside it.
+    await expect.poll(() => poolTrace(bot.threadId).filter((msg: any) => msg.acpPool === "park").length, { timeout: 10_000 }).toBe(1);
     const result = await focusOnce(bot);
     // H272: started false today; a change that warms a Fuigo bot on focus flips this row and must update it with its own ruling
     expect(result, `H272 pinned: the focus starts no engine ${JSON.stringify(poolTrace(bot.threadId).slice(-6))}`).toEqual({ status: 200, started: false, spawns: 0, asked: 0 });
@@ -1741,7 +1797,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect((await request("POST", `/api/bots/${ready.owner.id}/respond`, { requestId: open.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.trust] }] })).status).toBe(200);
     await settled(ready.owner);
     expect(stored()[ready.folder], `${name} setup: the card Trust is stored`).toMatchObject({ decision: "trust", source: "card", consent: 2 });
-    expect(readFileSync(join(ownerHome(), "trusted_folders.toml"), "utf8"), `${name} setup: the engine wrote its own lasting line`).toContain(ready.folder);
+    expect(readFileSync(join(ownerHome(), "trusted_folders.toml"), "utf8"), `${name} setup: the engine wrote its own lasting line`).toContain(JSON.stringify(ready.folder));
     return ready;
   };
   /** A forgotten key's turn: asked again, on a home without the line, and no grant without the owner (answered no if carded). */
@@ -1756,8 +1812,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     // threadId: a bot with more than one thread names the one it answers (requireDirectThreadTarget)
     if (card) expect((await request("POST", `/api/bots/${ready.owner.id}/respond`, { threadId: ready.owner.threadId, requestId: open.card.requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [FOLDER_TRUST_OPTIONS.reject] }] })).status).toBe(200);
     await settled(ready.owner);
-    const reply = trustEvents().filter((entry) => entry.event === "reply").at(-1);
-    expect(JSON.parse(reply!.raw!).result.outcome, `${label}: no grant without the owner's Trust`).toBe("reject");
+    expect(lastReply(ready.folder)?.outcome, `${label}: no grant without the owner's Trust`).toBe("reject");
   };
   /** A kept Trust's turn: not asked, no new card, the owner's home. */
   const expectTrusted = async (label: string, ready: { owner: { id: string; threadId: string }; folder: string }) => {

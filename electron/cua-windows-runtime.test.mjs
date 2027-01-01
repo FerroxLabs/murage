@@ -17,6 +17,7 @@ const { verifyExeIdentity, defaultIdentityFs } = await import("../shared/cua-dri
 const messages = await import("../shared/cua-host-messages.mjs");
 const { prepareBackedUpInstall } = await import("./preupgrade-continuation.mjs");
 const { prepareUpdaterRestart } = await import("./updater-restart.mjs");
+const { createHostGateState } = await import("../server/host-computer-gate.ts");
 
 const MEDIUM = '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192","Mandatory group, Enabled by default, Enabled group"\r\n';
 const MEDIUM_PLUS = '"Mandatory Label\\Medium Plus Mandatory Level","Label","S-1-16-8448","Mandatory group, Enabled by default, Enabled group"\r\n';
@@ -400,6 +401,22 @@ describe("W-S1 / W-S1b integrity at daemon start, fd-bound (R5)", () => {
 });
 
 describe("W-Q1 one stop barrier (R20)", () => {
+  it.each([true, false])("asks the ready driver to stop before force, graceful exit %s", async (exits) => {
+    const r = rig();
+    await r.runtime.enable();
+    const { child } = r.spawned[0];
+    child.stdin = { end: vi.fn(() => {
+      if (exits) r.clock.setTimeout(child.exit, 25);
+    }) };
+    const stopping = r.runtime.shutdown("quit");
+    await r.clock.advance(149);
+    expect(child.stdin.end).toHaveBeenCalledTimes(1);
+    expect(r.killed).toEqual([]);
+    await r.clock.advance(1);
+    expect(r.killed).toEqual(exits ? [] : [child.pid]);
+    await stopping;
+    expect(r.posted.at(-1)).toEqual(messages.retiredMessage("000000000001"));
+  });
   it("withdrawn:G is posted before taskkill, taskkill hits the exact pid, the stop settles only after exit", async () => {
     const r = rig({ exitAfterMs: 1_000 });
     await r.runtime.enable();
@@ -1293,4 +1310,50 @@ it("Windows capabilities follow the running driver through fallback and Disable"
   await r.clock.advance(1);
   await off;
   expect([primary, fallback, version()]).toEqual(["0.87.0", "0.73.7", undefined]);
+});
+
+describe("the server waits for a driver only while Murage restarts it", () => {
+  const G = "000000000001";
+  const watched = async (over = {}) => {
+    const state = createHostGateState();
+    const r = rig({ ...over, port: { postMessage: (message) => state.onHostMessage(message) } });
+    await r.runtime.enable();
+    expect(state.liveGeneration).toBe(G);
+    return { r, state };
+  };
+  it("a driver that dies on its own starts no wait, and Disable afterwards leaves none", async () => {
+    const { r, state } = await watched();
+    r.spawned[0].child.exit();
+    await flush();
+    expect(r.spawn).toHaveBeenCalledTimes(1);
+    expect([state.withdrawnCause(G), state.restart]).toEqual(["restart", undefined]);
+    await r.runtime.disable();
+    expect(state.restart).toBeUndefined();
+  });
+  it("a restart is announced from the stop until the next driver is live", async () => {
+    const { r, state } = await watched({ exitAfterMs: 1_000 });
+    r.runtime.onHarnessMessage(messages.stuckMessage(G), {});
+    await flush();
+    expect([state.withdrawnCause(G), state.restart]).toEqual(["restart", G]);
+    await r.clock.advance(1_100);
+    expect([state.liveGeneration, state.restart]).toEqual(["000000000002", undefined]);
+  });
+  it("a restart that cannot stop the driver ends the wait", async () => {
+    const { r, state } = await watched({ exitOnKill: false });
+    r.runtime.onHarnessMessage(messages.stuckMessage(G), {});
+    await flush();
+    expect(state.restart).toBe(G);
+    await r.clock.advance(5_001);
+    expect([r.runtime.getStatus().reasonCode, state.restart]).toEqual(["driver-stuck", undefined]);
+  });
+  it("Disable ends the wait while no driver runs", async () => {
+    let checks = 0;
+    const { r, state } = await watched({ handshake: () => ++checks === 1 ? Promise.resolve(true) : new Promise(() => {}), verifyExeIdentity: () => checks === 0
+      ? Promise.resolve({ ok: true, identity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } }) : new Promise(() => {}) });
+    r.runtime.onHarnessMessage(messages.stuckMessage(G), {});
+    await r.clock.advance(1);
+    expect([r.runtime.ownedPid, state.restart]).toEqual([null, G]);
+    void r.runtime.disable();
+    expect(state.restart).toBeUndefined();
+  });
 });

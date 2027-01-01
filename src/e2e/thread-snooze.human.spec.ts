@@ -98,10 +98,10 @@ test("a snoozed conversation drops out of the sidebar's attention and comes back
   await page.locator(`[data-sidebar-bot-row="${botId}"]`).hover(); // the row shows its actions on hover; hidden ones take no pointer
   await sidebar.getByRole("button", { name: "More actions for Snooze proof bot" }).click();
   await page.getByRole("menuitem", { name: "Snooze…" }).click();
-  const choices = page.getByRole("dialog", { name: "Snooze Snooze proof bot" });
+  const choices = page.getByRole("menu", { name: "Snooze Snooze proof bot", exact: true });
   await expect(choices).toBeVisible();
   await shot(page, "02-snooze-choices-1440", testInfo);
-  await choices.getByRole("button", { name: /^Snooze for 1 hour/ }).click();
+  await choices.getByRole("menuitem", { name: /^Snooze for 1 hour/ }).click();
   await expect(choices).toHaveCount(0);
   await expect(row(page)).toHaveAttribute("aria-label", /Snoozed until/);
   await expect(row(page)).not.toHaveAttribute("aria-label", /Unread/);
@@ -128,7 +128,7 @@ test("a snoozed conversation drops out of the sidebar's attention and comes back
   await page.locator(`[data-sidebar-bot-row="${botId}"]`).hover(); // the row shows its actions on hover; hidden ones take no pointer
   await page.getByRole("button", { name: "More actions for Snooze proof bot" }).click();
   await page.getByRole("menuitem", { name: "Snooze…" }).click();
-  await page.getByRole("dialog", { name: "Snooze Snooze proof bot" }).getByRole("button", { name: "Unsnooze" }).click();
+  await page.getByRole("menu", { name: "Snooze Snooze proof bot", exact: true }).getByRole("button", { name: "Unsnooze" }).click();
   await expect(row(page)).toHaveAttribute("aria-label", /Unread/);
 
   // A short snooze set through the route: quiet, then back on its own.
@@ -144,12 +144,20 @@ test("a question wakes a snoozed conversation, badges it, and the badge clears o
   test.setTimeout(120_000);
   const sidebar = await openApp(page);
   // Snooze from the bot's conversation list this time.
-  await row(page).focus(); await page.keyboard.press("Enter");
+  await expect(page.getByTestId("chat-scroll")).toBeAttached();
+  await row(page).press("Enter");
   await showChat(page);
+  await expect(page.getByRole("textbox", { name: "Message Snooze proof bot", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Chat list" }).click();
-  await page.getByRole("button", { name: "Snooze Older chat" }).click();
-  await page.getByRole("group", { name: "Snooze Older chat" }).getByRole("button", { name: /^Snooze for 1 hour/ }).click();
-  await expect(page.getByRole("button", { name: "Unsnooze Older chat" })).toBeVisible();
+  const actions = page.getByRole("button", { name: "Actions for Older chat", exact: true });
+  const snooze = page.getByRole("menuitem", { name: "Snooze Older chat", exact: true });
+  const unsnooze = page.getByRole("menuitem", { name: "Unsnooze Older chat", exact: true });
+  await actions.click();
+  await snooze.click();
+  await page.getByRole("group", { name: "Snooze Older chat" }).getByRole("menuitem", { name: /^Snooze for 1 hour/ }).click();
+  await actions.click();
+  await expect(unsnooze).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(page.locator("[data-task-snoozed]")).toContainText("Snoozed until");
   await shot(page, "07-list-snoozed-1440", testInfo);
   await page.keyboard.press("Escape");
@@ -167,8 +175,11 @@ test("a question wakes a snoozed conversation, badges it, and the badge clears o
   await showChat(page);
   await page.getByRole("button", { name: "Chat list" }).click();
   await expect(page.getByRole("img", { name: "1 question for you" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Unsnooze Older chat" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Snooze Older chat" })).toHaveCount(0);
+  await actions.click();
+  await expect(page.getByRole("menuitem", { name: "Rename Older chat", exact: true })).toBeVisible();
+  await expect(unsnooze).toHaveCount(0);
+  await expect(snooze).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await shot(page, "09-list-question-1440", testInfo);
   await page.keyboard.press("Escape");
 
@@ -185,7 +196,7 @@ test("a question wakes a snoozed conversation, badges it, and the badge clears o
   await openSidebar(page);
   await page.locator("[data-sidebar-needs-you]").click();
   await openNeedsRow(page);
-  const card = page.locator("[data-needs-row]").filter({ has: page.getByRole("heading", { name: "Which format should the report use?", exact: true }) });
+  const card = page.locator("[data-needs-row]").filter({ has: page.getByRole("radiogroup", { name: "Which format should the report use?", exact: true }) });
   await card.getByRole("radio", { name: /Summary/ }).click();
   await card.getByRole("checkbox", { name: /Intro/ }).click();
   await card.getByRole("button", { name: "Send answer" }).click();

@@ -785,6 +785,17 @@ describe("engine history off the main thread", () => {
     // fsync then waits behind that worker's writes on the same drive and stalls the loop
     const journal = join(data, "pending-deletions.json");
     const writesWhileRunning: string[] = [];
+    if (process.platform === "win32") {
+      // Other interpreters on the host can make a real Windows process survey inconclusive.
+      const source = `
+        import { exclOps } from ${JSON.stringify(new URL("./engine-fs.ts", import.meta.url).href)};
+        import idle from ${JSON.stringify(new URL("./testing/engine-exclusion-stub.cjs", import.meta.url).href)};
+        exclOps.processes = idle.processes;
+      `;
+      engineHistoryTestHooks.createWorker = worker => new Worker(worker, {
+        execArgv: [...process.execArgv, "--import", "data:text/javascript," + encodeURIComponent(source)],
+      });
+    }
     engineHistoryTestHooks.onWorker = (worker) => {
       threadId = worker.threadId;
       const atStart = atomicWriteCount(journal);

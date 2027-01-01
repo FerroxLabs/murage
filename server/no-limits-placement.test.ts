@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
 import { linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { fixturePath as join, scratch, systemFile, physicalDir as etc } from './testing/no-limits-paths.ts';
+import { fixturePath as join, diskNaming, scratch, systemFile, physicalDir as etc } from './testing/no-limits-paths.ts';
 import { lex, literalText, type Word } from './shell/lex.ts';
 import { newContext, simpleCommand } from './shell/walk.ts';
 import { effectiveDestinations } from './no-limits-placement.ts';
@@ -135,7 +135,8 @@ describe('C2b E32 effective destinations independently of taint',()=>{
   expect(placed('cp blob d',ctx).destinations[0]!.decisions.some(decision=>decision.reason==='effective-destination')).toBe(true);
  });
  it('a glob-shaped variable does not invent known child writes after --',()=>{
-  const ctx=fixture();writeFileSync(join(ctx.cwd,'*'),'fixture');writeFileSync(join(ctx.cwd,'h'),'fixture');
+  const made=fixture(),star=process.platform==='win32'?'star':'*';writeFileSync(join(made.cwd,star),'fixture');writeFileSync(join(made.cwd,'h'),'fixture');
+  const ctx={...made,disk:diskNaming({[`${made.cwd}/*`]:join(made.cwd,star)})};
   symlinkSync(systemFile,join(ctx.cwd,'d/h'));
   const walk=newContext(ctx.cwd);walk.bound.set('source',[{parts:[{kind:'glob',text:'*'}]}]);
   const args=lex('-- "$source" d').filter(token=>token.kind==='word').map(token=>(token as {kind:'word';word:Word}).word);

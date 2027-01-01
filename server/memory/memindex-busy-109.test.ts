@@ -15,6 +15,7 @@ import { afterEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { holdDatabasesUntilExit } from "../testing/left-open-databases.ts";
 import { closeMemoryIndexReader, indexScrubOwed } from "./index-reader.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
@@ -82,7 +83,8 @@ it("a lock held past the wait fails the open (the helper's start is retried) and
   const lock = await holdLock(path);
   try {
     let thrown: unknown = null;
-    try { (await openTestIndex(path)).close(); } catch (error) { thrown = error; }
+    const exited = holdDatabasesUntilExit();
+    try { (await openTestIndex(path)).close(); } catch (error) { thrown = error; } finally { exited(); }
     expect(String(thrown)).toBe("Error: MEMORY_INDEX_EXIT 1");
     expect(quarantines(data)).toEqual([]);
     expect(existsSync(path)).toBe(true);

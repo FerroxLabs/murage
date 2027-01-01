@@ -12,10 +12,11 @@
 //   W8s  a Signal link saved for the old Chief and left unchecked: the commit pauses it on disk, still on the old Chief, and the
 //        outcome lists it; a restart keeps the pause (the reader is not started again for the old Chief)
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { signalPrivateWriter, writeSignalFileAtomic } from "./channels/signal/private-writer.ts";
 
 let fixture: VerificationServer;
 let headers: Record<string, string>;
@@ -73,11 +74,13 @@ beforeAll(async () => {
   await api("PATCH", `/api/bots/${chief.id}`, { computer: "off", browser: false, composio: false, chiefOfStaff: true, chiefScope: "workspace" });
   // the Signal link the owner made with the old Chief, written as its link flow leaves it: owner-only files and a signal/auth folder (without it the boot reads a restored backup and revokes)
   const connectionId = randomUUID(), generation = 1;
-  mkdirSync(join(fixture.info.dataDir, "channels", "signal"), { recursive: true, mode: 0o700 });
-  mkdirSync(join(fixture.info.dataDir, "signal", "auth"), { recursive: true, mode: 0o700 });
-  writeFileSync(linkFile(), JSON.stringify({ version: 1, connectionId, generation, enabled: true, paused: false, revoking: false,
+  const data = fixture.info.dataDir;
+  signalPrivateWriter.protectNew([data]);
+  signalPrivateWriter.mkdirAll([join(data, "channels", "signal"), join(data, "signal", "auth")]);
+  writeSignalFileAtomic(linkFile(), JSON.stringify({ version: 1, connectionId, generation, enabled: true, paused: false, revoking: false,
     binding: { connectionId, generation, ownAci: "00000000-0000-4000-8000-000000000001", ownDeviceId: 2, linkedAt: 1_700_000_000_000, chiefBotId: chief.id },
-    account: "+15550100000" }), { mode: 0o600 });
+    account: "+15550100000" }));
+  signalPrivateWriter.release(data);
   await fixture.restart();
   await readDesktopProof();
 }, 120_000);

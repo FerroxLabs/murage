@@ -103,3 +103,58 @@ it("a queued owner batch reaches the checker in the order it reached the provide
     await api("POST", path + "/interrupt", {});
   }
 }, 180_000);
+
+it("a new routine and its reused chat run the current bot model without moving chat picks", async () => {
+  const owner = await bot("Daily report");
+  const path = `/api/bots/${owner.id}`;
+  const models = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "verification").models.options;
+  const first = { instanceId: "verification", model };
+  const second = { instanceId: "verification", model: models[1].id };
+  expect(second.model).not.toBe(first.model);
+  const pick = async (target: string, modelSelection: typeof first) => {
+    expect((await api("PATCH", target, { modelSelection, ...(target === path ? { settingsScope: "defaults" } : {}) })).status).toBe(200);
+  };
+  await pick(path, second);
+  await pick(`${path}/tasks/${owner.threadId}`, first);
+  const prompt = "Routine model fixture report";
+  const made = await routine({ botId: owner.id, name: "Report", prompt });
+  const start = async () => {
+    const started = await api("POST", `/api/routines/${made.id}/run`, {});
+    expect(started.status).toBe(201);
+    const run = async () => (await api("GET", "/api/routines")).body.runs.find((r: any) => r.id === started.body.run.id);
+    await expect.poll(async () => (await run())?.status, { timeout: 30_000 }).toBe("completed");
+    return (await run()).threadId;
+  };
+  const thread = await start();
+  // A run can report completion before the chat releases its settings.
+  await expect.poll(async () => (await api("GET", path + "/tasks/" + thread)).body.task?.busy).toBe(false);
+  await pick(`${path}/tasks/${thread}`, second);
+  await pick(path, first);
+  expect(await start()).toBe(thread);
+  const turns = readFileSync(fixture.fixtureDumpLogPath, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .filter(turn => JSON.stringify(turn.prompt).includes(prompt));
+  expect(turns.map(turn => turn.argv[turn.argv.indexOf("--model") + 1])).toEqual([second.model, first.model]);
+  const tasks = (await api("GET", path)).body.bot.tasks;
+  expect(tasks.find((t: any) => t.threadId === thread).modelSelection).toEqual(second);
+  expect(tasks.find((t: any) => t.threadId === owner.threadId).modelSelection).toEqual(first);
+}, 60_000);
+
+it("the setup preview matches the model that receives a pinned chat request", async () => {
+  const owner = await bot("Setup fixture");
+  const path = "/api/bots/" + owner.id;
+  const models = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "verification").models.options;
+  const pin = { instanceId: "verification", model: models[1].id };
+  expect(pin.model).not.toBe(model);
+  expect((await api("PATCH", path + "/tasks/" + owner.threadId, { modelSelection: pin })).status).toBe(200);
+  const preview = path + "?routineSetup=" + owner.threadId;
+  const shown = await api("GET", preview);
+  const text = "Please propose a routine to review the setup fixture";
+  expect((await api("POST", path + "/messages", { threadId: owner.threadId, text, noSteer: true, typedStop: false })).status).toBe(202);
+  await expect.poll(() => answered(owner.threadId, text), { timeout: 30_000 }).toBe(true);
+  const turn = readFileSync(fixture.fixtureDumpLogPath, "utf8").trim().split("\n").map(line => JSON.parse(line))
+    .find(entry => JSON.stringify(entry.prompt).includes(text));
+  expect(turn.argv[turn.argv.indexOf("--model") + 1]).toBe(pin.model);
+  expect(shown.body.setupModel).toEqual(pin);
+  expect((await api("GET", preview, undefined, {})).status).toBe(404);
+  expect((await api("GET", path + "?routineSetup=other")).status).toBe(404);
+});

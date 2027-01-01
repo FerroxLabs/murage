@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "fable-copyrev-0101",
+    "account": "claude-fable-5-2, independent read-only copy reader for MurageMain, 1 January 2027"
+  },
+  "author": "sol",
+  "date": "2027-01-01",
+  "base": "f89a85936ef3884b03db2b266a4bc2ff045a98ba",
+  "scope": "Synchronize the eight SR12w catalog entries with the shipped Electron notice",
+  "strings": {
+    "en:updateRecovery.lease-invalid": {
+      "text": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "shipped notice, correct and clear"
+    },
+    "de:updateRecovery.lease-invalid": {
+      "text": "Murage kann die Sperre seines Datenordners nicht lesen und kann daher nicht erkennen, ob eine andere Kopie von Murage deine Daten verwendet, deshalb startet es nicht. Deine Daten bleiben unverändert. Beende Murage überall, wo dieser Ordner verwendet wird, starte diesen Computer neu und öffne Murage wieder. Wenn diese Seite wieder erscheint, hänge .old an den Namen der Datei {lock file} an, lösche sie nicht, und öffne Murage noch einmal. Die Details stehen in {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning and step order, du form, both placeholders intact"
+    },
+    "es:updateRecovery.lease-invalid": {
+      "text": "Murage no puede leer el bloqueo de su carpeta de datos, así que no puede saber si otra copia de Murage está usando tus datos, y no se iniciará. Tus datos se conservan tal como están. Cierra Murage en todos los lugares donde se use esta carpeta, reinicia este ordenador y vuelve a abrir Murage. Si esta página vuelve a aparecer, añade .old al nombre del archivo {lock file}, no lo elimines, y abre Murage otra vez. Los detalles están en {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning and step order, tú form, both placeholders intact"
+    },
+    "fr:updateRecovery.lease-invalid": {
+      "text": "Murage ne peut pas lire le verrou de son dossier de données, il ne peut donc pas savoir si une autre copie de Murage utilise tes données, et il ne démarrera pas. Tes données sont conservées telles quelles. Quitte Murage partout où ce dossier est utilisé, redémarre cet ordinateur et rouvre Murage. Si cette page revient, ajoute .old au nom du fichier {lock file}, ne le supprime pas, et rouvre Murage encore une fois. Les détails se trouvent dans {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning and step order, tu form, both placeholders intact"
+    },
+    "hi:updateRecovery.lease-invalid": {
+      "text": "Murage अपने डेटा फ़ोल्डर का लॉक नहीं पढ़ पा रहा है, इसलिए यह नहीं बता सकता कि Murage की कोई दूसरी कॉपी आपका डेटा इस्तेमाल कर रही है या नहीं, और यह शुरू नहीं होगा। आपका डेटा जैसा है वैसा ही रखा गया है। जहाँ भी यह फ़ोल्डर इस्तेमाल हो रहा है, वहाँ Murage बंद करें, इस कंप्यूटर को रीस्टार्ट करें और Murage फिर से खोलें। अगर यह पेज फिर दिखे, तो फ़ाइल {lock file} के नाम के अंत में .old जोड़ें, उसे मिटाएँ नहीं, और Murage एक बार फिर खोलें। विवरण {log file} में हैं।",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning and step order, आप form as in the rest of Hindi, both placeholders intact"
+    },
+    "ja:updateRecovery.lease-invalid": {
+      "text": "Murage はデータフォルダーのロックを読み取れないため、Murage の別のコピーがデータを使用しているかどうかを判断できず、起動しません。データはそのまま保持されます。このフォルダーを使用しているすべての Murage を終了し、このコンピューターを再起動してから、もう一度 Murage を開いてください。このページが再び表示される場合は、ファイル {lock file} を削除せずに、名前の末尾に .old を付けてから、もう一度 Murage を開いてください。詳細は {log file} にあります。",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning; \"without deleting\" comes before \"add .old\" inside one clause, which is natural and keeps the steps; placeholders intact"
+    },
+    "pt-br:updateRecovery.lease-invalid": {
+      "text": "O Murage não consegue ler o bloqueio da sua pasta de dados, então não consegue saber se outra cópia do Murage está usando seus dados, e não vai iniciar. Seus dados são mantidos como estão. Feche o Murage em todos os lugares onde esta pasta é usada, reinicie este computador e abra o Murage novamente. Se esta página voltar, acrescente .old ao nome do arquivo {lock file}, não o exclua, e abra o Murage mais uma vez. Os detalhes estão em {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning and step order, você form, both placeholders intact"
+    },
+    "zh:updateRecovery.lease-invalid": {
+      "text": "Murage 无法读取其数据文件夹上的锁，因此无法判断是否有另一个 Murage 副本正在使用你的数据，所以不会启动。你的数据保持原样。请在所有使用此文件夹的地方退出 Murage，重启这台电脑，然后再次打开 Murage。如果此页面再次出现，请在文件 {lock file} 的名称末尾加上 .old（不要删除该文件），然后再次打开 Murage。详细信息在 {log file} 中。",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Quit Murage everywhere this folder is used, restart this computer and open Murage again. If this page comes back, add .old to the name of the file {lock file}, don't delete it, and open Murage again. The details are in {log file}.",
+      "verdict": "pass",
+      "note": "same meaning and step order, 你 form, both placeholders intact"
+    }
+  },
+  "files": {}
+}

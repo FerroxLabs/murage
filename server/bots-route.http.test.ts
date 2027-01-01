@@ -91,23 +91,25 @@ posixOnly("ENGINE-DEFAULT shutdown", () => {
       residentConfig(config, home);
       if (variant === "c") {
         config.instances["claude-y"] = { ...config.instances.claude, config: { ...config.instances.claude.config, configDir: join(home, "y") }, environment: { ...config.instances.claude.environment, FAKE_CLAUDE_SIGTERM_DELAY_MS: "800", FAKE_CLAUDE_SIGTERM_GATE: join(home, "y-term-gate") } };
-        config.instances["claude-z"] = { ...config.instances.claude, config: { ...config.instances.claude.config, configDir: join(home, "z") }, environment: { ...config.instances.claude.environment, FAKE_CLAUDE_SIGTERM_DELAY_MS: "2200" } };
+        config.instances["claude-z"] = { ...config.instances.claude, config: { ...config.instances.claude.config, configDir: join(home, "z") }, environment: { ...config.instances.claude.environment, FAKE_CLAUDE_SIGTERM_DELAY_MS: "1", FAKE_CLAUDE_SIGTERM_GATE: join(home, "z-term-gate") } };
       }
     } });
+    const direct = { ...w, headers: { ...w.headers, connection: "close" } };
     const sockets: Array<{ destroy(): void }> = [];
     try {
-      const chief = await chiefOnClaude(w);
-      if (variant !== "c") await heldTurn(w, chief);
+      const chief = await chiefOnClaude(direct);
+      if (variant !== "c") await heldTurn(direct, chief);
       else for (const id of ["claude-y", "claude-z"]) {
-        const bot = (await call(w, "POST", "/api/bots", { name: id, modelSelection: { ...chief.modelSelection, instanceId: id } })).body.bot;
-        await heldTurn(w, bot, join(w.home, id.slice("claude-".length)));
+        const bot = (await call(direct, "POST", "/api/bots", { name: id, modelSelection: { ...chief.modelSelection, instanceId: id } })).body.bot;
+        await heldTurn(direct, bot, join(w.home, id.slice("claude-".length)));
       }
       const post = await parked(w, "POST", "/api/bots", {}); sockets.push(post.socket);
       const patch = variant === "b" ? await parked(w, "PATCH", "/api/config", { language: "fr" }) : null;
       if (patch) sockets.push(patch.socket);
       let reloaded = false;
       const start = eventsOf(w).length;
-      const reload = variant === "c" ? call(w, "PATCH", "/api/instances/claude-y", { enabled: true }).then(result => { reloaded = true; appendFileSync(join(w.home, "process-events.jsonl"), JSON.stringify({ event: "patch-complete", account: join(w.home, "y") }) + "\n"); return result; }) : null;
+      const reload = variant === "c" ? call(direct, "PATCH", "/api/instances/claude-y", { enabled: true }).then(result => { reloaded = true; appendFileSync(join(w.home, "process-events.jsonl"), JSON.stringify({ event: "patch-complete", account: join(w.home, "y") }) + "\n"); return result; })
+        .catch(error => { throw new Error(`reload request failed (child exit ${w.child.exitCode ?? w.child.signalCode ?? "pending"})`, { cause: error }); }) : null;
       void reload?.catch(() => {});
       if (reload) {
         await until(() => eventsOf(w).slice(start).some(e => e.event === "term" && e.account === join(w.home, "y")), "Y reload disposal");
@@ -136,12 +138,14 @@ posixOnly("ENGINE-DEFAULT shutdown", () => {
       expect(result.body.bot).toMatchObject({ modelSelection: { instanceId: "", model: "" }, engineAutoPicked: true });
       expect(onDisk(w, result.body.bot.id)).toMatchObject({ modelSelection: { instanceId: "" }, engineAutoPicked: true });
       expect(eventsOf(w).some(e => e.event === "close" && e.pid === term.pid)).toBe(false);
+      if (variant === "c") writeFileSync(join(w.home, "z-term-gate"), "release");
       await waitForExit(w.child);
       const restarted = await boot(true, "claude", { home: w.home });
       try { expect(["", "fuigo"]).toContain(onDisk(restarted, result.body.bot.id).modelSelection.instanceId); }
       finally { await waitForExit(restarted.child, { signal: "SIGTERM" }); }
     } finally {
       for (const socket of sockets) socket.destroy();
+      if (variant === "c") for (const instance of ["y", "z"]) writeFileSync(join(w.home, `${instance}-term-gate`), "release");
       await waitForExit(w.child, { signal: "SIGTERM" }); await removeTempDir(w.home);
     }
   }, 60000);

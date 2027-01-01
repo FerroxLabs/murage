@@ -6,6 +6,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -106,6 +107,7 @@ describe.skipIf(!ADDON)("one answer to: may this chat start a turn", () => {
     dir = mkdtempSync(join(tmpdir(), "queue-jam-")); mkdirSync(join(dir, "finish")); writeFileSync(join(dir, "may-exit"), "");
     chmodSync(CLAUDE, 0o755);
     await start();
+    expect((await call(world, "POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     model = ((await call(world, "GET", "/api/instances")).body.instances as any[]).find(found => found.instanceId === "jam").models.options[0].id;
   }, 120_000);
   afterAll(async () => {
@@ -173,11 +175,13 @@ describe.skipIf(!ADDON)("one answer to: may this chat start a turn", () => {
     const chat = await seeded(`Jam beside ${name}`);
     await stop(); leaveNote(chat); const widget = card(chat, "gamma");
     const program = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", ...args], { argv0, detached: true, stdio: "ignore" });
-    strays.push(program); await pause(500);
+    strays.push(program); await once(program, "spawn");
     await start(world.home);
     waiting(chat, "shared after the start", 0, share);
-    await type(chat, "typed beside it"); await ran(chat, "typed beside it", 15_000);
-    const words = await press(chat, widget); await ran(chat, words, 15_000); await ran(chat, "shared after the start", 15_000);
+    const [, words] = await Promise.all([type(chat, "typed beside it"), press(chat, widget)]);
+    await ran(chat, "typed beside it", 15_000);
+    await ran(chat, words, 15_000);
+    await ran(chat, "shared after the start", 15_000);
     await until(() => owed(chat) === 0, "nothing is owed any more", 20_000);
     expect([program.exitCode, program.signalCode]).toEqual([null, null]);
     program.kill("SIGKILL");

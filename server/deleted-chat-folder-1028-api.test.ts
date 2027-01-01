@@ -17,6 +17,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 const signIn = async () => { const { secret } = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string }; headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret }; };
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    await import(${JSON.stringify(new URL("./testing/idle-load-preload.mjs", import.meta.url).href)});
     const fs = await import('node:fs'); const path = await import('node:path'); const { registerHooks } = await import('node:module');
     // the bot's answer repeats what it was asked, so its words are in the replies and the engine's event log too
     registerHooks({ load(url, context, next) {
@@ -84,7 +85,8 @@ async function gone(words: string[], other: string) {
 }
 const upload = async (bot: string, threadId: string, name: string, text: string) => {
   const response = await fetch(`${fixture.info.url}/api/files?name=${encodeURIComponent(name)}&botId=${bot}&threadId=${threadId}`, { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: text });
-  const body = await response.json() as any; return body;
+  expect(response.status).toBe(201);
+  return await response.json() as { path: string };
 };
 const inRoom = async (room: string, threadId: string, text: string) => { await ok("POST", `/api/groups/${room}/messages`, { threadId, text }); await idle(); await expect.poll(async () => ((await api("GET", "/api/bots?messages=0")).body.groups ?? []).some((group: any) => group.working || group.busyBotId), { timeout: 30_000, interval: 150 }).toBe(false); };
 
@@ -94,7 +96,8 @@ it("a bot's chat", { timeout: 240_000 }, async () => {
   const chat = (await ok("POST", `/api/bots/${bot.id}/tasks`, {})).task.threadId as string;
   await say(bot.id, bot.threadId, `Keep ${other} in this other chat.`);
   const file = await upload(bot.id, chat, `${named}.txt`, `The plan: ${filed}`);
-  await say(bot.id, chat, `Remember that the stand is called ${word}. ${file.path ? `@${file.path}` : ""}`);
+  expect(file.path).toBeTruthy();
+  await say(bot.id, chat, `Remember that the stand is called ${word}. @${file.path}`);
   await ok("POST", `/api/bots/${bot.id}/messages`, { threadId: chat, text: `And again: ${word} is the name.` });
   await say(bot.id, chat, `One more about ${word}, sent while the bot was busy.`);
   await ok("PATCH", `/api/bots/${bot.id}/tasks/${chat}`, { title: `${word} plans` });
@@ -102,6 +105,12 @@ it("a bot's chat", { timeout: 240_000 }, async () => {
   await ok("POST", `/api/threads/${chat}/messages/${last.id}/reactions`, { emoji: "👎" });
   await ok("GET", `/api/search?q=${word}`);
   for (const item of [word, filed]) expect(await scan(() => holding(item)), "SETUP the words are on disk before the delete").not.toEqual([]);
+  // Keep the live-delete row on the path where discovery can vouch for other chats' attachment references.
+  await expect.poll(() => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true, timeout: 5000 });
+    try { return db.prepare("SELECT done FROM transcript_index_state WHERE name='attachment_name'").get()?.done; }
+    finally { db.close(); }
+  }, { timeout: 20_000 }).toBe(1);
   await ok("DELETE", `/api/bots/${bot.id}/tasks/${chat}`);
   await gone([word, filed, named], other);
 });

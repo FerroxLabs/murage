@@ -83,8 +83,8 @@ async function scheduledWorkflow(noLimits: boolean) {
       expect(failed.status).toBe("completed");
       expect(probes).toBe(0); expect(failedCalls).toBe(1); expect(completedCalls).toBe(0);
       const messages = await waitFixtureToolReply(() => api("GET", `/api/threads/${failed.threadId}/messages?limit=100`));
-      expect(JSON.stringify(messages.body)).toContain("GitHub is disconnected; turn it on in App Settings → Connections → Connected apps.");
-      expect(messages.body.messages.filter((m: any) => m.role === "bot" && m.kind === "text").map((m: any) => m.text)).toContain("custom tool said: GitHub is disconnected; turn it on in App Settings → Connections → Connected apps.");
+      expect(JSON.stringify(messages.body)).toContain("GitHub is disconnected; turn it on in Settings → Connected apps.");
+      expect(messages.body.messages.filter((m: any) => m.role === "bot" && m.kind === "text").map((m: any) => m.text)).toContain("custom tool said: GitHub is disconnected; turn it on in Settings → Connected apps.");
       expect(messages.body.messages.filter((m: any) => m.card || m.secret || m.connector)).toHaveLength(0);
       expect(failed.error).toBeUndefined();
       evidence.push({ noLimitsRun: failed, messages: messages.body, probes, failedCalls, completedCalls });

@@ -1,3 +1,4 @@
+import { learningWaiting } from "./learning-pause.ts";
 import { checkpointDebtCount } from "./checkpoint-debt.ts";
 import { bumpMessagesVersion } from "../inbox-version.ts";
 import { partitionOfScopeKey, executionStore, homeThread, isHomePartition, threadPartition } from "../execution-audience.ts";
@@ -5,7 +6,7 @@ import { teamLabel } from "../team-identities.ts";
 import { candidateReviewReason } from "./automatic-learning.ts";
 import { learningHistory,changeLearningEvent,undoOwnsItsTransactions } from "./learning-history.ts";
 import type { LearningConnection } from "./extractor-connections.ts";
-import { humanBindingStatus, isWorkspaceOwner, linkHumanBinding, shareHumanScope, threadHumanPrincipal } from "../human-principals.ts";
+import { WORKSPACE_OWNER, humanBindingStatus, isWorkspaceOwner, linkHumanBinding, shareHumanScope, threadHumanPrincipal } from "../human-principals.ts";
 import { notifyOwnerSave } from "./jobs.ts";
 import { continuityReadSchema, deleteBotIdentity, deletePipRecord, rejectGenericForgetOfPip, identityDeleteSchema, identityReadSchema, identityWriteSchema, readBotIdentity, readContinuity, writeBotIdentity } from "./identity.ts";
 import { isPipKind } from "./pip-kinds.ts";
@@ -27,13 +28,19 @@ import { z } from "zod";
 import { DATA_DIR } from "../config.ts";
 import { diskSpaceError, freeDiskBytes } from "../disk-space.ts";
 import { FLOOR_BYTES } from "../read-only-start.ts";
+import { offerSimilar, selectedLines, missingNotebookDisk } from "./forget-similar.ts";
+import { BUMP_EPOCH_SQL } from "../memcore/note-store.ts";
+import { forgottenLineKeys, lineKeyed, phraseLineKey } from "./line-keys.ts";
+import { isDatabaseBusy } from "../db-busy.ts";
+import { closeNotebookReview, finishProjectCopy, recordEpoch, passProgress, releaseTopics, toolProgress, markNotebooks, notebookPasses, retireNotebook, stillOwed } from "./kept-passes.ts";
 import { forgetNotebookLines, workspacesDiskEmpty } from "../workspace.ts";
 import { recordLines } from "./word-sequence.ts";
-import { botLinesCleaned, holdsHeldLine, owedBotLines } from "./restore.ts";
-import { memcoreEpochsReload, memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreOwnerPhraseStep0, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
+import { keepLineForgetRequester, botLinesCleaned, holdsHeldLine, owedBotLines, requiredBotFiles } from "./restore.ts";
+import { OUTSIDE_NOTE_KIND, memcoreEpochsReload, memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreOwnerPhraseStep0, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
 import { holdUnkeyedLegacyNotes } from "../memcore/legacy-v14.ts";
-import { reportForget, removeCopyForForget, forgetHeldState, forgetIdsWithNotebook, forgetPhraseStopped, forgetWritesSettled, retryOwedForgets } from "./forget-one.ts";
-import { noteForgottenPhrases } from "./forgotten-phrases.ts";
+import { fluxDeletesOpen, fluxForgetOpen } from "../flux-memory-spaces.ts";
+import { beginNotebookRecovery, notebookStartPending, ownerAwareEdit, keepRecordTurns, registerRescue, turnInProgress, finishNoteFiles, endStaleSessions, reportForget, removeCopyForForget, forgetHeldState, forgetByIdWithNotebook, forgetIdsWithNotebook, forgetPhraseStopped, forgetWritesSettled, retryOwedForgets } from "./forget-one.ts";
+import { keptRows, noteForgottenPhrases } from "./forgotten-phrases.ts";
 /** The chat side of a phrase forget (D2): the live store, when one is serving. The owner's forget reaches every bot, so the phrase goes on
  * every bot's forgotten list, as the owner's words forget puts its words (forget-one.ts): it is not indexed again (C4d; SITES r15, W-C4S).
  * The lists are written first: a write that fails throws before any chat changes, so the forget answers not stored and its retry sweeps
@@ -49,12 +56,12 @@ import { connectionHoldCode } from "./integrity-flags.ts";
 import { holdMessage } from "./integrity-pass.ts";
 import { assertGenericMemoryTarget, assertNotForgotten, requireMemoryOwner, approveMemory, pinMemory, correctMemory, bindMemoryScope, readCorrectionTarget, rememberMemory, untilKept, rememberedStart, REDACTION } from "./authority.ts";
 import { LAM_PROVIDERS } from "../../shared/learn-about-me/parse.ts";
-import { forgetMemory, memoryDeletionStatus, MEMORY_COUNT_CAP } from "./forget.ts";
+import { markNotebookLines, forgetMemory, memoryDeletionStatus, MEMORY_COUNT_CAP } from "./forget.ts";
 import { backgroundMemoryScopes, ensureScope, type MemoryRoster } from "./policy.ts";
 import { memoryState } from "./repository.ts";
 import { memoryCaptures, memoryRecalls } from "./capture-gate.ts";
 import { previewMemoryImport, commitMemoryImport, availableMemoryNotebooks, memoryNotebookLinks, stopTrackingMemoryNotebook, migrateDetectedMemoryNotebooks } from "./import.ts";
-import { OWNER_LIST_ASSERTIONS, OWNER_LIST_KINDS, ownerLearnedToday, ownerListExtras, ownerMemoryList } from "./owner-list.ts";
+import { OWNER_LIST_ASSERTIONS, OWNER_LIST_KINDS, ownerForgottenRecords, ownerLearnedToday, ownerListExtras, ownerMemoryList } from "./owner-list.ts";
 import { CREATED_AT_MAX } from "./schema.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { pastChatsCounters } from "./past-chats-build.ts";
@@ -192,7 +199,7 @@ function getRecord(id:string,version:number){
   return forgottenRecord(id,version)?{...record(row),text:""}:record(row);
 }
 function forgottenRecord(id:string,version:number){
-  return Boolean(database().prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=?) LIMIT 1").get(id,version));
+  return ownerForgottenRecords(database(),[[id,version]]).has(`${id}:${version}`);
 }
 /** Every thread of the roster: its bots' chats and tasks, its groups' chats and tasks. */
 function rosterThreads(roster:MemoryRoster):Set<string>{
@@ -462,14 +469,15 @@ export function memoryOwnerStatus(ticket:object,roster:MemoryRoster,options:Memo
   const backlog={...figures.backlog,pending:Math.min(totalPending,MEMORY_COUNT_CAP),more:{...figures.backlog.more,...(totalPending>MEMORY_COUNT_CAP?{pending:true}:{})},oldestQueuedAt:debt?null:figures.backlog.oldestQueuedAt};
   const runtime=options.runtimeStatus?.();
   const {settings,revision,resolved,connection,ceiling}=readLearningStatus(db,options);
-  const learning={settings,revision,connection,defaultOn:options.learningDefaultOn?.()??false,ceiling};
+  const learning={settings,revision,connection,...(read(()=>learningWaiting(db,resolved?.extractor?.learningPauseConnection??resolved?.extractor?.learningConnection??connection.instanceId),false)?{waiting:true}:{}),defaultOn:options.learningDefaultOn?.()??false,ceiling};
   const hold=memoryHoldCode(),stored=read(()=>String(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode??""),"off");
   const model=modelStatus();
   // what the owner is told about capture and recall comes from the same predicates the capture path uses (capture-gate.ts); a hold switches both off
-  const forget=forgetHeldState();
+  const deletion=read(()=>memoryDeletionStatus(),null);
+  const forget=forgetHeldState(undefined,deletion===null||deletion.pending>0);
   if(read(()=>notebookPending(db),false))forget.pending.push("notebook");
   return {...memoryState(),forget,hold,held:hold!==null,capture:memoryCaptures(stored,hold)?"on":"off",recall:memoryRecalls(stored,hold)?"on":"off",storedMode:stored,holdMessage:hold?holdMessage(hold):null,learning,classificationEvolution:options.evolution?.status()??null,procedureEvolution:options.procedureEvolution?.status(ticket)??null,health:read(()=>memoryHealth(resolved?(resolved.extractor?resolved.instanceId:null):configuration().extractorInstanceId),null),retention:read(()=>memoryRetentionStatus(),null),configuration:configuration(),scopes:figures.scopeRows.map(row=>scopeAudience(roster,row)),scopesOmitted:omittedScopes,records:counts,recordsMore,backlog,model,semantic:semanticIndexStatus({nativeSupported:supportsNativeMemoryModel(),model:model.state,revision:model.revision}),extractors:options.extractors?.()??[],
-    deletion:read(()=>memoryDeletionStatus(),null),workerError:runtime?.error??null,runtime:runtime??null,sealedTurns:read(()=>sealedTurnSummary(),{threads:0,turns:0,recent:[]}),pastChats:read(()=>pastChatsCounters(db),null)};
+    deletion,workerError:runtime?.error??null,runtime:runtime??null,sealedTurns:read(()=>sealedTurnSummary(),{threads:0,turns:0,recent:[]}),pastChats:read(()=>pastChatsCounters(db),null)};
 }
 const EMPTY_FIGURES=():TableFigures=>({counts:{candidate:0,active:0,archived:0,superseded:0,deleted:0},recordsMore:{},backlog:{pending:0,leased:0,deferred:0,failed:0,oldestQueuedAt:null,more:{}},omittedScopes:0,scopeRows:[]});
 function tableFigures(db:ReturnType<typeof database>):TableFigures{
@@ -549,47 +557,113 @@ function oldActionAllowed(body:unknown):boolean{
   const offOnly=OLD_ACTIONS_OFF_ONLY.get(action);
   return offOnly?fields[offOnly[0]]===offOnly[1]:OLD_ACTIONS_WITH_CORE.has(action);
 }
-const WAITING_MOVERS=new Set(["review-keep","review-keep-all","review-later","review-drop","review-back","review-edit","review-undo","learning-keep","learning-undo","approve","remember","forget","promote","correct","archive","restore-archive"]);
+const WAITING_MOVERS=new Set(["forget-similar","review-keep","review-keep-all","review-later","review-drop","review-back","review-edit","review-undo","learning-keep","learning-undo","approve","remember","forget","promote","correct","archive","restore-archive"]);
 /** MAIN-RULING :17060 (2): a full disk would lose a bot's write made during the pass (workspace.ts saveNotebookFile copies it back after the
  *  replace), so below the server's write floor (read-only-start.ts) the Forget is refused before anything is written, with the existing disk refusal. */
 const notebookPending=(db:ReturnType<typeof database>)=>!!db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' LIMIT 1").get();
 function notebookRoom(){const free=freeDiskBytes(DATA_DIR);if(free===null||free<FLOOR_BYTES)throw diskSpaceError(free===null?"disk-unknown":"disk-full");}
 /** Committing the Forget writes the pending digests. A failed or interrupted sweep leaves them for the next press. */
-function forgetInNotebooks(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">){
-  const keys=new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending'").all().map(row=>String(row.h)));
+function forgetSelectedFiles(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">, confirmed:ReturnType<typeof selectedLines>["lines"]){
+  const keys=new Set(confirmed.map(line=>phraseLineKey(line.text)));
   if(!keys.size)return;
-  const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:recordLines(keys).edit});
+  const files=confirmed.filter(line=>"file" in line.target);
+  if(files.length && memcoreOn()){
+    const core=openMemcore(DATA_DIR);
+    try {
+      const bump=core.database.prepare(BUMP_EPOCH_SQL);
+      for(const bot of new Set(files.flatMap(({target})=>"file" in target?[target.bot]:[])))bump.run(bot);
+    } finally { memcoreEpochsReload(core); }
+  }
+  const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:(line,file)=>{
+    if(!lineKeyed(line,keys))return false;
+    return files.some(({target,text})=>"file" in target&&target.file===file&&text===line.replace(/\r$/,""));
+  }});
+  if(pass.removed!==files.length)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
   if(pass.failed!==undefined||!pass.complete||workspacesDiskEmpty())throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
   // Recovery may have no other owed rows. Record the copy check before retiring its last marker.
   reportForget({});
-  db.exec("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending'");
+  db.prepare("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending' AND content_hash IN (SELECT value FROM json_each(?))").run(JSON.stringify([...keys]));
 }
-/** FORGETNOTEKILL (MAIN-RULING r356 (1)) and FORGETTOOLKILL (a bot's own memory_forget, that bot's notebook only): a Forget cut off after its commit left its mark with the notebooks uncleaned. The start, before any turn, runs
- *  that same pass once; no mark: one read. A pass that fails keeps the mark for the next Forget or start (index.ts warns and starts). */
-export function finishNotebookForgetsAtStart(roster:Pick<MemoryRoster,"bots">):void{
-  const db=database(),owed=owedBotLines(db);
-  const pending=notebookPending(db);
-  if(!pending&&!owed.size)return;
-  notebookRoom();
-  let failed:string|undefined;
-  for(const [bot,keys] of owed){
-    const pass=forgetNotebookLines([bot],[],{match:holdsHeldLine(keys)});
-    if(pass.complete&&!workspacesDiskEmpty())transaction(tx=>botLinesCleaned(tx,bot,keys));else failed??=pass.failed??"workspaces disk empty";
+function* notebookSteps(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">,press?:number,retry=false){
+  let failed=false;
+  const matches=new Map<number,ReturnType<typeof recordLines>>();
+  // Keep the desktop sweep order across an interruption. The database index orders the JSON by bot id.
+  const order=new Map(roster.bots.map((bot,i)=>[bot.id,i]));
+  for(const pass of notebookPasses(db).sort((a,b)=>(order.get(a.bot)??order.size)-(order.get(b.bot)??order.size))){
+    if(!pass.epoch)continue;
+    if(matches.size)yield;
+    // A retry can finish this notebook and allow a newer owner save while we yield.
+    if(!stillOwed(db,pass))continue;
+    // A turn that began after the press may have read what this retry removes. Its end takes the pass over.
+    if(retry&&pass.epoch!==press&&!keptRows(db).some(row=>row.bot===pass.bot&&recordEpoch(row.pass)===pass.epoch))transaction(tx=>keepRecordTurns(tx,[pass.bot],pass.keys,"record-"+pass.epoch));
+    const writers=keptRows(db).filter(row=>row.bot===pass.bot);
+    if(pass.epoch!==press&&writers.some(row=>recordEpoch(row.pass)===pass.epoch))continue;
+    const match=matches.get(pass.epoch)??recordLines(new Set(pass.keys));
+    matches.set(pass.epoch,match);
+    if(!order.has(pass.bot)||!forgetNotebookLines([pass.bot],[],{...passProgress(db,pass),match:ownerAwareEdit(pass.bot,writers,()=>match.edit)}).complete){
+      failed=true;continue;
+    }
+    try{transaction(tx=>retireNotebook(tx,pass));}
+    catch(error){if(!isDatabaseBusy(error))throw error;failed=true;}
   }
-  if(pending)forgetInNotebooks(db,roster);
-  if(failed!==undefined)throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
+  if(failed)throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
+}
+async function forgetInNotebooks(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">,press?:number,retry=false){
+  const steps=notebookSteps(db,roster,press,retry);
+  while(!steps.next().done)await new Promise<void>(resolve=>setImmediate(resolve));
+}
+export function finishNotebookForgetsAtStart(roster:Pick<MemoryRoster,"bots">,retry=false){
+  const db=database(),owed=owedBotLines(db,true);
+  // File cleanup must still run if the separate recovery copy is locked.
+  finishProjectCopy(db,DATA_DIR,true);
+  if(!notebookPasses(db).length&&!owed.size)return;
+  notebookRoom();
+  finishNoteFiles();
+  let failed=false;
+  for(const [bot,keys] of owed){
+    if(keptRows(db).some(row=>row.bot===bot&&row.pass.includes(":tool-"))||(retry&&turnInProgress(bot)))continue;
+    if(!roster.bots.some(entry=>entry.id===bot)||!forgetNotebookLines([bot],[],{match:holdsHeldLine(keys),...toolProgress(db,bot,requiredBotFiles(keys))}).complete){failed=true;continue;}
+    try { transaction(tx=>{botLinesCleaned(tx,bot,keys);releaseTopics(tx,bot);}); }
+    catch(error){if(!isDatabaseBusy(error))throw error;failed=true;}
+  }
+  if(retry)return forgetInNotebooks(db,roster,undefined,true);
+  Array.from(notebookSteps(db,roster));
+  if(failed)throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
+}
+/** `fluxOpen` while Flux has not confirmed every delete, with any key: no screen says "Forgotten" then. `since`: the Forget the answer is about
+ *  (fluxForgetOpen); without it (the status, Try again) every open delete counts. */
+function withFluxOpen<T>(answer:T,since?:number):T{
+  let open=false;
+  try{if(since!==undefined)open=fluxForgetOpen(database(),since);else{const {current,other}=fluxDeletesOpen(database(),null);open=current+other>0;}}catch{/* the ledger cannot be read: the Flux card says so by itself */}
+  return open&&answer&&typeof answer==="object"?{...answer,fluxOpen:true}:answer;
+}
+/** When the owner first forgot this memory or message; undefined when it was not. */
+function forgottenSince(kind:unknown,id:unknown):number|undefined{
+  const at=typeof id==="string"?database().prepare("SELECT min(created_at) AS at FROM memory_tombstones WHERE target_type=? AND target_id=?").get(kind==="source"?"source":"record",id)?.at:null;
+  return at===null||at===undefined?undefined:Number(at);
 }
 export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,roster:MemoryRoster,options:MemoryOwnerOptions={}){
   const action=body&&typeof body==="object"?(body as {action?:unknown}).action:undefined;
   // H211 (b2) S4: every Settings Forget writes a fresh Forget stamp before its first delete (memory/forget-stamp.ts)
   const forgets=path==="/api/memory/action"&&typeof action==="string"&&FORGET_STAMP_ACTIONS.has(action);
   const run=()=>memoryOwnerRouteInner(path,body,ticket,roster,options);
+  const started=Date.now();
   const result=forgets?await withForgetStamp(database,run,announceForgetStamp):await run();
   if(path==="/api/memory/action"&&typeof action==="string"&&WAITING_MOVERS.has(action))bumpMessagesVersion();
-  if(path==="/api/memory/action" && (action==="notes-forget" || action==="lines-forget" || action==="forget" || action==="forget-pip")) return reportForget(result);
-  return result;
+  if(path==="/api/memory/action" && (action==="notes-forget" || action==="lines-forget" || action==="forget-similar" || action==="forget" || action==="forget-pip")) {
+    // a second press makes no new delete: what the first one left open is still this Forget's
+    const {kind,id}=body as {kind?:unknown;id?:unknown};
+    const answer=reportForget(result);
+    const {finished,pending}=forgetHeldState(answer);
+    const reported=finished?{...answer,finished}:{...answer,finished,derivedCleanup:"pending",...action==="forget"?{
+      stored:false,pending:[...new Set([...((answer as {pending?:string[]}).pending??[]),...pending])]
+    }:{}};
+    return withFluxOpen(reported,Math.min(started,forgottenSince(kind,id)??started));
+  }
+  if(action==="inspect")return (result as {record:{state:unknown}}).record.state==="deleted"?withFluxOpen(result,forgottenSince("record",(body as {id?:unknown}).id)):result;
+  return path==="/api/memory/status"||action==="forget-retry"?withFluxOpen(result):result;
 }
-const FORGET_STAMP_ACTIONS=new Set(["notes-forget","lines-forget","forget","forget-pip","forget-retry"]);
+const FORGET_STAMP_ACTIONS=new Set(["forget-similar","notes-forget","lines-forget","forget","forget-pip","forget-retry"]);
 /** M18d F3: the owner actions that still run while memory is set aside at the open. */
 const OPEN_HOLD_ACTIONS=new Set(["configure","model-download","forget","forget-pip","notes-forget","lines-forget","forget-retry"]);
 async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,roster:MemoryRoster,options:MemoryOwnerOptions={}){
@@ -618,20 +692,75 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
   // DESIGN-FORGETSTART-1026 rev 1 (d): Try again on the card runs the start's pass in this server (409 memory_busy while a forget runs)
   // N1 (MAIN-RULING n4:26298): a Settings forget or Try again sent while a forget VACUUM runs (the start's owed one) waits for it, and for the
   // scrub of its log by the start, before its first write (forget-one.ts forgetWritesSettled; a forget by id has no Stop to wait in)
-  if(coreAction==="notes-forget"||coreAction==="forget-retry")await forgetWritesSettled();
+  if(coreAction==="notes-forget"||coreAction==="forget-retry"||coreAction==="forget-similar")await forgetWritesSettled();
+  if(notebookStartPending() && coreAction!=="forget-retry" && typeof coreAction==="string" && FORGET_STAMP_ACTIONS.has(coreAction))
+    throw Object.assign(new Error("memory_busy"),{status:409});
+  if(coreAction==="forget-similar"){
+    const input=z.object({action:z.literal("forget-similar"),ids:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(10)}).strict().safeParse(body);
+    if(!input.success)throw Object.assign(new Error("INVALID_MEMORY_ARGUMENTS"),{status:400});
+    if(missingNotebookDisk())return {removed:[],diskMissing:true};
+    notebookRoom();
+    const ids=[...new Set(input.data.ids)], {lines,stillThere}=selectedLines(roster,ids);
+    if(!lines.length)return {removed:[],changed:true,stillThere};
+    const db=database(), removed=new Set<string>(), pending=new Set<string>();
+    const before=lines.map(({id,text})=>({text,gone:()=>removed.has(id)}));
+    return forgetByIdWithNotebook(()=>{
+      let stored=true, derivedCleanup="complete";
+      const notes=lines.flatMap(({id,target})=>"note" in target?[{id,note:target.note}]:[]);
+      for(let i=0;i<notes.length;i+=50){
+        const part=notes.slice(i,i+50);
+        const result=memcoreOwnerDoor({action:"notes-forget",noteIds:part.map(row=>row.note)},openMemcore(DATA_DIR),memcoreChats());
+        if(!("notes" in result)||result.notes!==part.length||!("stored" in result)||!("pending" in result)||!Array.isArray(result.pending))throw new Error("MEMORY_CHANGED");
+        for(const row of part)removed.add(row.id);
+        for(const item of result.pending)pending.add(item);
+        if(!result.stored)stored=false;
+      }
+      for(const {target,id} of lines)if("record" in target){
+        const {record,version}=target;
+        const result=forgetMemory(ticket,{kind:"record",id:record,revision:version,expectedHead:{state:"record",recordId:record,version}},"selected");
+        if(result.derivedCleanup==="pending")derivedCleanup="pending";
+        removed.add(id);
+      }
+      transaction(tx=>{
+        const extra=lines.filter(line=>!("record" in line.target)).map(line=>phraseLineKey(line.text));
+        if(extra.length){
+          const scope=ensureScope("preferences","person:"+WORKSPACE_OWNER);
+          const epoch=Number(tx.prepare("UPDATE memory_meta SET deletion_epoch=deletion_epoch+1 WHERE id=1 RETURNING deletion_epoch").get()!.deletion_epoch);
+          markNotebookLines(tx,scope,extra,epoch,true);
+        }
+        keepLineForgetRequester(tx,lines.map(line=>phraseLineKey(line.text)),"");
+        // Only 1.0.26 restore needs the normalized key. Keep it local to the selected notebook's bot.
+        for(const {target,text} of lines)if("file" in target)keepLineForgetRequester(tx,forgottenLineKeys(text),target.bot,false,true);
+      });
+      for(const line of lines)removed.add(line.id);
+      return {removed:ids.filter(id=>removed.has(id)),changed:lines.length!==ids.length,stillThere,stored,pending:[...pending],derivedCleanup};
+    },before,null,false,()=>{
+      forgetSelectedFiles(db,roster,lines);
+      return {complete:true};
+    });
+  }
   if(coreAction==="forget-retry"){
-    retryOwedForgets();
-    if(notebookPending(database())){notebookRoom();forgetInNotebooks(database(),roster);}
-    else reportForget({});
-    return {forget:forgetHeldState()};
+    if((body as {closeNotebookReview?:unknown}).closeNotebookReview===true){
+      transaction(closeNotebookReview);
+      return {forget:forgetHeldState()};
+    }
+    if(!beginNotebookRecovery())return {forget:forgetHeldState()};
+    try{await finishNotebookForgetsAtStart(roster,true);}catch(error){if((error as Error).message!=="MEMORY_NOTEBOOK_NOT_CLEANED")throw error;}
+    await endStaleSessions();
+    return {forget:retryOwedForgets()};
   }
   if(memcoreOn()&&typeof coreAction==="string"&&MEMCORE_OWNER_ACTIONS.has(coreAction)){
-    const door=()=>memcoreOwnerDoor(body,openMemcore(DATA_DIR),memcoreChats());
+    const door=(notebook?:()=>void)=>memcoreOwnerDoor(body,openMemcore(DATA_DIR),memcoreChats(),notebook);
     // a phrase sweeps every chat: every turn of every bot is stopped (confirmed) first, as a words forget does, so no running turn writes the
     // words back (Astra :13402/:13438/:13484, door.ts phrase path); a Stop that is not confirmed refuses it (409 MEMORY_FORGET_TURN_RUNNING)
     if(memcoreOwnerPhraseForget(body))return forgetPhraseStopped(door,"owner",(body as {phrase:string}).phrase,()=>memcoreOwnerPhraseStep0(body,openMemcore(DATA_DIR)));
     // The Settings Forget removes the matching lines from every bot's notebook, as well as our stored copies.
-    return coreAction==="notes-forget"?forgetIdsWithNotebook(door,openMemcore(DATA_DIR).database,body as {noteIds?:string[]},null):door();
+    if(coreAction!=="notes-forget")return door();
+    const ids=body as {noteIds?:string[]}, core=openMemcore(DATA_DIR).database;
+    const seed=Array.isArray(ids.noteIds)&&ids.noteIds.length===1&&typeof ids.noteIds[0]==="string"
+      ?core.prepare("SELECT text FROM notes WHERE id=? AND place NOT LIKE 'guest:%' AND coalesce(idem,'') NOT LIKE 'stepback:%' AND kind<>? AND record NOT LIKE 'legacy:%'").get(ids.noteIds[0],OUTSIDE_NOTE_KIND)?.text:undefined;
+    const answer=await forgetIdsWithNotebook(door,core,ids,null);
+    return offerSimilar(answer,typeof seed==="string"?seed:undefined,roster);
   }
   // D4 (lane q1025-memraw-cutover): with the switch on, no owner action makes a new or newly active record in the old store. Only the actions of
   // OLD_ACTIONS_WITH_CORE run; approving, keeping, editing, correcting, promoting, importing, undoing a learned change (it brings the replaced
@@ -803,7 +932,10 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
     // refuses a head already forgotten (MEMORY_CHANGED) before any write.
     // MAIN-RULING :32584 (Sean's sentence :16940, ":17234 (1)" withdrawn on this point): the forgotten words also leave every bot's notebook
     // files, in one pass right after the commit; a second press runs the pass again, so it also finishes what a failed or cut-short pass left
+    // A notebook failure after deletion skips the normal response.
+    registerRescue();
     if(input.kind==="record")notebookRoom();
+    let press:number|undefined;
     if(input.kind==="record"&&input.expectedHead===undefined){
       const prior=db.prepare("SELECT id,content_hash FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS ? LIMIT 1").get(input.id,input.revision??null);
       if(prior){
@@ -813,10 +945,15 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
           db.exec("UPDATE memory_meta SET deletion_epoch=deletion_epoch+1 WHERE id=1");
           db.prepare(`INSERT INTO memory_tombstones SELECT ?,'import',scope_id,NULL,?,deletion_epoch,'notebook-pending',?
             FROM memory_records,memory_meta WHERE memory_records.id=? AND version=? AND memory_meta.id=1`).run(randomUUID(),prior.content_hash,Date.now(),input.id,input.revision??null);
+          const keys=[String(prior.content_hash)], bots=roster.bots.map(bot=>bot.id);
+          const epoch=Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch);
+          press=epoch;
+          keepRecordTurns(db,bots,keys,"record-"+epoch);
+          markNotebooks(db,bots,keys,epoch);
           db.prepare("UPDATE memory_tombstones SET content_hash=NULL WHERE id=?").run(prior.id);
         });
-        forgetInNotebooks(db,roster);
-        return {status:"excluded" as const,already:true as const};
+        await forgetInNotebooks(db,roster,press,true);
+        return {status:"excluded" as const,already:true as const,derivedCleanup:"complete" as const};
       }
     }
     // FORGET-DESIGN-1222 A15 + B8 (W16): a source Forget names the records its words became, as exact (id, version) pairs (evidence on the
@@ -849,9 +986,18 @@ async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,rost
     // the legacy Forget commits, and the answer stays pending: Murage can no longer tell which of them rest on this source
     let held:number|null=null;
     if(input.kind==="source"&&memcoreOn()){const index=openMemcore(DATA_DIR);try{held=holdUnkeyedLegacyNotes(index.database);}finally{memcoreEpochsReload(index);}}
-    const forgotten=forgetMemory(ticket,input,input.kind==="record");
-    if(input.kind==="record")forgetInNotebooks(db,roster);
-    return held===null?forgotten:{...forgotten,derivedCleanup:"pending" as const,pending:["legacy-notes-held"],legacyNotesHeld:held};
+    const seed=input.kind==="record"&&input.revision&&!memoryHoldCode()
+      ?db.prepare(`SELECT text FROM memory_records r WHERE id=? AND version=? AND state<>'deleted' AND id NOT LIKE 'legacy:%'
+        AND NOT EXISTS(SELECT 1 FROM memory_evidence e LEFT JOIN memory_sources s ON s.id=e.source_id
+          WHERE e.record_id=r.id AND e.record_version=r.version AND (s.speaker IS NOT 'owner' OR s.id NOT LIKE 'message:%'))`).get(input.id,input.revision)?.text:undefined;
+    const forgotten=forgetMemory(ticket,input,input.kind==="record"&&((tx,keys,epoch)=>{
+      const bots=roster.bots.map(bot=>bot.id);
+      press=epoch;
+      keepRecordTurns(tx,bots,keys,"record-"+epoch);
+      markNotebooks(tx,bots,keys,epoch);
+    }));
+    if(input.kind==="record")await forgetInNotebooks(db,roster,press,true);
+    return held===null?offerSimilar(forgotten,typeof seed==="string"?seed:undefined,roster):{...forgotten,derivedCleanup:"pending" as const,pending:["legacy-notes-held"],legacyNotesHeld:held};
   }
   if(input.action==="forget-pip"){
     // B2 (spec r3 2.2): the screen's Forget for a continuity row, through the one version-fenced PIP delete. Read by id at any version, so a

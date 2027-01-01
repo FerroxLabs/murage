@@ -63,10 +63,12 @@ for(const sql of ['DELETE FROM fixture WHERE UID=123','DELETE FROM t WHERE id=5'
 // MAIN RULING T6: preserve every original SQL-keyword input as a scoped control.
 for(const primitive of [...DELETE_PRIMITIVES,'truncate','drop'])for(const adjacent of ['<>','|;','&(',`'"`,'abc','`$='])it(`R2 substring ${adjacent} ${primitive}`,()=>{
  const text=adjacent+primitive.toUpperCase()+adjacent;
+ // Text for the POSIX shell of the home folder it names. PowerShell reads `&(` as a call, so there the same characters do name the tool.
+ const posix={platform:'linux',dialect:'sh'} as const;
  // MAIN RULING NARROW-WIPE: the standalone fallback uses the same narrow catastrophe classes; legacy raw evidence stays separate.
- expect(visibleWipe(text,'/home/alice')!==null).toBe(false); // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: malformed separators and a bare tool word name no executable disk operation.
+ expect(visibleWipe(text,{home:'/home/alice',...posix})!==null).toBe(false); // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: malformed separators and a bare tool word name no executable disk operation.
  // MAIN RULING NARROW-WIPE: REDESIGN-WIPE-NARROW-v2 §0; SQL, opaque execution and included-file contents are outside the catastrophe list.
- expect(noLimitsWipe(text)!==null).toBe(false); // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: malformed separators and a bare tool word name no executable disk operation.
+ expect(noLimitsWipe(text,posix)!==null).toBe(false); // MAIN RULING 1114-NOLIMITS-OLD-ORACLES: malformed separators and a bare tool word name no executable disk operation.
 });
 for(const text of ['eval x','iex x','Invoke-Expression x','[scriptblock]','FromBase64String','base64 -d','base64 --decode','xxd -r','printf -v x','printf "\\x72"',"printf '\\072'","$'hi'",'source ./x','. ./x','exec x','cat <<EOF','cat <(x)','cat >(x)','atob(x)','bytes.fromhex(x)','codecs.decode(x)','exec(x)','compile(x)'])it(`R3 marker ${text}`,()=>{
  // MAIN RULING NARROW-WIPE: REDESIGN-WIPE-NARROW-v2 §0; SQL, opaque execution and included-file contents are outside the catastrophe list.

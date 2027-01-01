@@ -85,6 +85,7 @@ function desktopCapabilities({
   env = process.env,
   packaged = false,
   localConnection = null,
+  fullscreen = false,
   homeDir = require("node:os").homedir(),
 } = {}) {
   const hostPlatform = normalizedPlatform(platform);
@@ -168,7 +169,7 @@ function desktopCapabilities({
       // the sandboxed preload
       homeDir,
     },
-    windowChrome: isMac ? "mac-inset" : "native",
+    windowChrome: isMac && !fullscreen ? "mac-inset" : "native",
     screenPreview,
     dictation,
     localComputer,

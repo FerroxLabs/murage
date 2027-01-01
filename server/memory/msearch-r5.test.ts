@@ -347,8 +347,11 @@ describe("P1: coverage, paging and cursors do not depend on how many refused rec
     readable("0-kept", scope, "quiet quay notes about the boats");
     const records = [entry("0-kept", scope, "quiet quay notes about the boats")];
     const vector: Record<string, number[]> = { "0-kept": [0.6, 0.8] };
-    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `a-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
-    readable("z-last", scope, "quiet quay notes about the boats"); records.push(entry("z-last", scope, "quiet quay notes about the boats")); vector["z-last"] = [0.6, 0.8];
+    // Leave the recent window too large to finish, but put the readable continuation on the first page after the helper's cut.
+    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `${n < 64 ? "a" : "z"}-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
+    readable("kept-after-cut", scope, "quiet quay notes about the boats");
+    records.push(entry("kept-after-cut", scope, "quiet quay notes about the boats"));
+    vector["kept-after-cut"] = [0.6, 0.8];
     const index = await world(records, vector);
     blockMemoryIndexReader();
     const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
