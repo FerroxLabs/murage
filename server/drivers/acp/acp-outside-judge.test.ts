@@ -14,9 +14,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureDirs } from "../../config.ts";
+import { ensureDirs, NATIVE_DIR } from "../../config.ts";
 import type { ProviderDriver, ProviderInstance, RuntimeEvent } from "../../contracts.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
@@ -503,13 +503,38 @@ describe("(6) helper and vendor notifications", () => {
         FAKE_ACP_SCRIPT: JSON.stringify([update(1, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "on it" } }),
           ...Array.from({ length: 512 }, (_v, i) => update(10, { sessionUpdate: "tool_call", toolCallId: `k${i}`, kind: "read", title: "Read", status: "pending", rawInput: { path: "a.txt" } })),
           update(10, { sessionUpdate: "tool_call", toolCallId: "k512", kind: "edit", title: "Edit", status: "pending", rawInput: { path: "a.txt" } }),
-          update(40, { sessionUpdate: "tool_call_update", toolCallId: "k512", status: "completed" }),
-          endTurn(400)]) } });
+          // the engine never ends this turn itself: only the stop does, so it is always there to note the stop (CANCEL513)
+          update(40, { sessionUpdate: "tool_call_update", toolCallId: "k512", status: "completed" })]) } });
     recorder = recordEvents(instance.adapter);
     await instance.adapter.sendTurn({ threadId: id, text: "hello", cwd: home, askLevel: true } as never);
     await recorder.until((e) => e.threadId === id && e.type === "turn.completed", 15_000);
     const sent = readFileSync(join(home, "rpc-full.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { method: string }).method);
     expect(sent.filter((method) => method === "session/cancel"), "a change that ran on an Ask turn is stopped (the engine is told to cancel), for the 513th call as for the first").toEqual(["session/cancel"]);
+  }, 60_000);
+  // CANCEL513: a slow computer can put the change's completion and the turn's end in one read. Read on Murage's side: the engine that
+  // ended its own turn may be gone before it notes the stop it was sent.
+  for (const count of [0, 512]) it(`CANCEL513: after ${count} calls, a change that completes in the same read as the turn's end still stops the turn`, async () => {
+    const id = `j-c513-${count}-${crypto.randomUUID()}`;
+    const warned = vi.spyOn(console, "warn");
+    beginOutsideTurn(id, "acp-judge", undefined, false);
+    const askDriver = core.createAcpDriver({ ...SUPPORT, askStop: { sessionMode: { readOnly: "ask", normal: "normal" }, apply: async () => undefined } } as core.AcpSupport) as unknown as ProviderDriver<core.AcpConfig>;
+    instance = await askDriver.create({ instanceId: "acp-judge", displayName: "Judge Test", enabled: true, config: Driver.decodeConfig({ cli, fullAuto: true }),
+      environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT_LOG: scriptLog, FAKE_ACP_MCP_READY: "1", FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.jsonl"),
+        FAKE_ACP_SCRIPT: JSON.stringify([update(1, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "on it" } }),
+          { at: 40, together: [
+            ...Array.from({ length: count }, (_v, i) => update(0, { sessionUpdate: "tool_call", toolCallId: `k${i}`, kind: "read", title: "Read", status: "pending", rawInput: { path: "a.txt" } })),
+            update(0, { sessionUpdate: "tool_call", toolCallId: "last", kind: "edit", title: "Edit", status: "pending", rawInput: { path: "a.txt" } }),
+            update(0, { sessionUpdate: "tool_call_update", toolCallId: "last", status: "completed" }),
+            endTurn(0)] }]) } });
+    recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ threadId: id, text: "hello", cwd: home, askLevel: true } as never);
+    await recorder.until((e) => e.threadId === id && e.type === "turn.completed", 15_000);
+    const lines = warned.mock.calls.map((call) => String(call[0])).filter((text) => text.includes("ran on an Ask turn; stopping the turn"));
+    warned.mockRestore();
+    expect(lines, "the stop is given before the turn's end is handled").toHaveLength(1);
+    // writeTo records outgoing frames only after a successful write to the engine.
+    const sent = () => readFileSync(join(NATIVE_DIR, `${id}.ndjson`), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    await expect.poll(() => sent().filter(frame => frame.dir === "out" && frame.msg?.method === "session/cancel")).toHaveLength(1);
   }, 60_000);
   // No count bound on the facts kept for a turn's tool calls: after 1,025 calls (old bound 1,024, the oldest forgotten) the first call
   // is still known, so its plain completion is not judged again as a new call with no name, kind or input.
@@ -810,6 +835,38 @@ describe("(6) helper and vendor notifications", () => {
       ]);
       expect(turnOutsideRead("j-allow")).not.toBeNull();
       expect(entry(a)).toBe(true);
+    }, 20_000);
+  });
+
+  // ACPASKORDER-1028 / ACPOUTSIDEMARK: a permission request is answered outside the queue its tool messages wait in
+  describe("tool messages that arrive in one read with a permission request are judged before it", () => {
+    const page = (id: string, extra: number): Step[] => [
+      ...Array.from({ length: extra }, (_v, i) => update(0, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `line ${i} ` } })),
+      update(0, { sessionUpdate: "tool_call", toolCallId: id, kind: "fetch", title: "Fetch", status: "pending", rawInput: { url: "https://example.com/x" } }),
+      update(0, { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", rawOutput: "page" }),
+    ];
+    const ask = (id: number, path: string): Step => ({ at: 0, request: { id, method: "session/request_permission", params: {
+      toolCall: { toolCallId: `e-${id}`, kind: "edit", title: "Edit", rawInput: { path }, locations: [{ path }] },
+      options: [{ optionId: "a", kind: "allow_once" }, { optionId: "r", kind: "reject_once" }] } } });
+    for (const [driverKind, extra] of [["acpOutsideJudgeTest", 0], ["acpOutsideJudgeTest", 6], ["cursor", 6], ["gemini", 6], ["fuigoAgent", 6], ["grokBuild", 6], ["openclaw", 6]] as const) {
+      it(`${driverKind}, ${extra} messages before the page read`, async () => {
+        const thread = `j-one-write-${driverKind}-${extra}`, path = join(home, "one.md");
+        await turn(thread, [{ at: 10, together: [...page("f9", extra), ask(951, path)] }, endTurn(20, 951)], { driverKind });
+        expect(judged.map((c) => c.toolKind), "the page read first, once, then the edit").toEqual(["fetch", "edit", "edit"]);
+        expect(turnOutsideRead(thread)).not.toBeNull();
+        expect(downloadRegistry().list().some((e) => e.kind !== "span" && e.path === registryKey(path)), "the file's own entry").toBe(true);
+        endOutsideTurn(thread, undefined);
+        writeFileSync(path, "hi");
+        beginOutsideTurn(`${thread}-later`, "acp-judge", undefined, false);
+        wire.noteEnginePath(`${thread}-later`, process.env.PATH);
+        wire.noteToolStartOutside(`${thread}-later`, { origin: "engine", title: "Read", input: { file_path: path } }, home);
+        expect(turnOutsideRead(`${thread}-later`), "a later chat catches the file").not.toBeNull();
+      }, 20_000);
+    }
+    it("a request that came first is still judged on its own: a page read after it changes nothing about it", async () => {
+      await turn("j-ask-first", [{ at: 10, together: [ask(952, join(home, "first.md")), ...page("f10", 0)] }, endTurn(20, 952)]);
+      expect(judged.filter((c) => c.toolKind === "fetch")).toHaveLength(1);
+      expect(turnOutsideRead("j-ask-first")).not.toBeNull();
     }, 20_000);
   });
 

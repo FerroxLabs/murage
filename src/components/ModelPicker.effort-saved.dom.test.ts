@@ -7,6 +7,7 @@ import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { initialState, type Bot } from "../state/store";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
+import { RuntimeErrorCard } from "./RuntimeErrorCard";
 import { ModelPicker } from "./ModelPicker";
 
 const fixture = vi.hoisted(() => ({ state: {} as typeof initialState, dispatch: vi.fn() }));
@@ -75,5 +76,22 @@ it("E15c refresh: a catalog refresh that drops every level keeps the saved level
   catalog(bot);
   app.rerender(h(ModelPicker, { bot, threadId: bot.threadId, contained: true }));
   expect(thinking(app.container)?.value).toBe("native-a");
+  expect(fixture.dispatch).not.toHaveBeenCalled();
+});
+
+it("a refused saved model opens this chat's picker without changing the choice", async () => {
+  const bot = botWith();
+  bot.modelSelection = { ...route, model: "fixture/retired" };
+  catalog(bot);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+  const { container } = mount(h("div", null, h(ModelPicker, { bot, threadId: bot.threadId, contained: true }),
+    h(RuntimeErrorCard, { message: 'Model "fixture/retired" is unavailable.', errorKind: "model_unavailable", onOpenProviderSettings: vi.fn() })));
+  expect(container.querySelector('[role="alert"] p')?.textContent).toContain("fixture/retired");
+  const action = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="alert"] button')).find(b => b.textContent?.includes("Use another AI"));
+  expect(action).toBeDefined();
+  await act(async () => { action!.click(); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(container.querySelector("[data-model-picker-content]")?.textContent).toContain("Fixture A");
   expect(fixture.dispatch).not.toHaveBeenCalled();
 });

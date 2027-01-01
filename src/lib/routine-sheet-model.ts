@@ -83,7 +83,7 @@ export interface RoutineSheetModel {
   whenText: string;
   nextAt: number | null;
   paused: boolean;
-  /** "Paused", or "Ran once" for a once routine that has fired; null while enabled. */
+  /** The schedule is paused or its one-time run has fired. Null while enabled. */
   offLabel: string | null;
   level: { mode: PermissionMode | null; own: boolean; text: string };
   reportsTo: string;
@@ -121,11 +121,20 @@ function runsOf(routineId: string, runs: readonly RoutineRun[]): RoutineRun[] {
   return runs.filter((run) => run.routineId === routineId).sort((a, b) => (b.startedAt ?? b.scheduledFor) - (a.startedAt ?? a.scheduledFor));
 }
 
-/** Why a disabled routine is off: a "once" routine that has already fired is done, not paused (it turns itself off as it fires). Null while enabled. */
-export function routineOffLabel(routine: Routine, runs: readonly RoutineRun[]): string | null {
+/** Once schedules turn off at dispatch, before the run can be stopped. */
+export function routineOffKey(routine: Routine, runs: readonly RoutineRun[]) {
   if (routine.enabled) return null;
-  if (routine.schedule.type === "once" && runs.some((run) => run.routineId === routine.id)) return t("ux.l5b.when.ranOnce");
-  return t("ux.l5b.when.paused");
+  if (routine.schedule.type === "once") {
+    const latest = runsOf(routine.id, runs)[0];
+    if (latest?.status === "cancelled") return "ux.l5b.run.cancelled";
+    if (latest) return "ux.l5b.when.ranOnce";
+  }
+  return "ux.l5b.when.paused";
+}
+
+export function routineOffLabel(routine: Routine, runs: readonly RoutineRun[]): string | null {
+  const key = routineOffKey(routine, runs);
+  return key && t(key);
 }
 
 /** Its last settled run did not finish, or the server counts a failure streak, or a run waits on the owner. */

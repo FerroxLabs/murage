@@ -45,13 +45,19 @@ export const CLOUD_SETTINGS_CLASS: Readonly<Record<AppSettingsSection, CloudSett
   // page is read-only here (LOCKED 2.4): the engine list as a readout, every key and command-line card as the onComputer
   // stub (ModelsPage, modelsLive).
   models: "mixed",
+  subscriptions: "mixed",
+  localModels: "mixed",
+  whoPays: "mixed",
   engines: "mixed",
   images: "home",
   webSearch: "computer-only",
   voice: "computer-only",
-  // The Apps card works; the local MCP servers button (mcp-servers:*) does not.
   connections: "mixed",
+  mcp: "mixed",
   computer: "computer-only",
+  browser: "computer-only",
+  remote: "computer-only",
+  repair: "home",
   // Legacy Apps > Messaging route; the tab guards each computer action. Mixed, not home: the Slack and Discord cards still hold
   // this computer's credential-bridge path, while in the paired window they save their tokens to the home (lib/channel-credentials.ts).
   channels: "mixed",
@@ -83,8 +89,12 @@ export const CLOUD_COMPUTER_ONLY_CARDS: ReadonlySet<string> = new Set([
   "updates-heading", // About: the updater is this computer's (the Cloud window has no window.muragebox).
   "diagnostics-heading", // About: the diagnostics export is this computer's.
   "skill-recorder-heading", // Skills: the recorder runs on this computer.
-  "mcp-servers-heading", // Connected apps: this computer's MCP servers (mcp-servers:*).
-  "claude-code-import-heading", // Connected apps: copies Claude Code's files from this computer's home folder.
+  "search-keys-heading", // Web and built-in tools: this computer's provider keys.
+  "image-daily-check-heading", // Web and built-in tools: the daily check from the local search page.
+  "voice-key-heading", // Web and built-in tools: this computer's transcription key.
+  "mcp-manual-heading", // MCP servers: guidance for this computer’s controls.
+  "mcp-servers-heading", // MCP servers: this computer's MCP servers (mcp-servers:*).
+  "claude-code-import-heading", // Skills: copies Claude Code's files from this computer's home folder.
 ]);
 
 /** True when the card rendering `anchor` needs this computer and this is a Cloud window. */

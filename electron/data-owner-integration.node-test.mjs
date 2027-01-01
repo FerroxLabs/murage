@@ -88,7 +88,7 @@ function bootstrapWiring({ menu = [], selectionActive = false } = {}) {
   };
 }
 function runBootstrap(scope, prelude = "", wiring = {}) {
-  const full = { ...bootstrapWiring(wiring), ...scope };
+  const full = { stoppedStep: 0, ...bootstrapWiring(wiring), ...scope };
   full.process = { argv: [], ...full.process }; full.app = { getVersion: () => "1.0.26", ...full.app }; // the menu block asks for the earlier releases
   return new AsyncFunction(...Object.keys(full), `${shutdownCauseWiring()}${prelude}${bootstrapBody()}`)(...Object.values(full));
 }
@@ -259,7 +259,7 @@ function serverLauncher({ proc, poll, track, environment = {}, portAvailable = a
     memoryUpgradeBlocked:null,serverStartSlow:false,serverStartLowDisk:false,slog:()=>{},
     ...overrides,
   };
-  return new Function(...Object.keys(scope), `${text};return startServerOn;`)(...Object.values(scope));
+  return new Function(...Object.keys(scope), `${text};return Object.assign(startServerOn,{closing(){desktopShutdownStarted=true;}});`)(...Object.values(scope));
 }
 
 // BOOT-INDEX: a one-time index whose beat really stopped gets its own code, so the page says the step starts over and offers no backup first; a migration keeps its
@@ -691,7 +691,7 @@ test("actual canonical root resolver rejects empty override without acquiring or
   assert.equal(claims,0);
 });
 
-function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanups=[],startup=Promise.resolve(),cua=async()=>{},cuaReady=Promise.resolve(),release=()=>true,managedComposioShutdown=new AbortController(),androidStop=async()=>{},relaunchStop=null,deadlineMs=25,platform=process.platform}={}) {
+function shutdownFixture({owned,exit,host=null,stop=async()=>{},writes=[],backupOperations=[],cleanups=[],startup=Promise.resolve(),cua=async()=>{},cuaReady=Promise.resolve(),release=()=>true,managedComposioShutdown=new AbortController(),androidStop=async()=>{},relaunchStop=null,deadlineMs=25,platform=process.platform}={}) {
   const text=source.slice(source.indexOf("function cleanupDesktopForExit("));
   const messages=[],logs=[];let quit=0,backgroundQuits=0,androidStops=0,recoveryStops=0;let trigger,ownerRequest=false;
   const scope={
@@ -700,7 +700,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     startupDecisionPending:false,updateRecoveryDescriptor:null,updateRequester:false,returnAuthority:createReturnAuthority(),revokeReturn,joinExplicitQuit:options=>joinExplicitQuit({...options,setTimer:()=>{}}),finishUpdateWait:()=>{},takeBackupProgress:()=>null,messages,
     // meetgreet quit notice (main.mjs announceQuit, inside the shutdown-cause slice): the real module, default profile.
     quitAnnouncement,hasCustomUpdaterProfile:()=>false,
-    app:{on:(_event,handler)=>{trigger=handler;},quit:()=>{if(ownerRequest)trigger({preventDefault(){}});else quit++;}},
+    app:{exit,on:(_event,handler)=>{trigger=handler;},quit:()=>{if(ownerRequest)trigger({preventDefault(){}});else quit++;}},
     // The actual before-quit handler first tells the background lifecycle
     // (5b140c4f) that quit began so tray/close handling stops re-hiding the window.
     backgroundLifecycle:{beginQuit:()=>{backgroundQuits++;}},
@@ -720,7 +720,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     // attestation work is invalidated, and in-flight remote backup operations
     // are drained before the lease is released. None are private barriers of
     // these tests except backupOperations, which is exercised below.
-    stopAutomaticRemoteBackups:()=>{},backupScheduleHost:null,closedBackupRequested:false,internalBackupQuit:false,
+    stopAutomaticRemoteBackups:()=>{},backupScheduleHost:host,closedBackupRequested:false,internalBackupQuit:false,owned,
     // The Sentinel host flushes its desktop producer on exit; it is never a release barrier.
     sentinelHost:{shutdown:async()=>{}},
     notificationAuthorization:{invalidate(){}},showApprovalNotification:{dispose(){}},bannerNative:{dispose(){}},attentionMain:{stopRecovery(){recoveryStops++;}},attentionSurfaces:{dispose(){}},modelSignIn:{dispose(){}},localEngineLogin:{shutdown:async()=>{}},mcpServers:{dispose(){}},
@@ -740,7 +740,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     let desktopShutdownStarted=false,cuaCleanedUp=false,desktopCleanup=null,desktopCleanupStage="owned harness";
     const cleanupFailed=error=>messages.push(desktopCleanupStage+": "+error.message);
     let desktopDataOwner={release};const CUA_STOP_TIMEOUT_MS=deadlineMs;
-    const exitedServerChildren=[];const ownedServerChildren=new Set([{stop}]),credentialWrites=new Set(writes),backupRemoteOperations=new Set(backupOperations),companionStarts=new Set();
+    const exitedServerChildren=[];const ownedServerChildren=owned??new Set([{stop}]),credentialWrites=new Set(writes),backupRemoteOperations=new Set(backupOperations),companionStarts=new Set();
     ${text};return {ownerQuit:requestOwnerQuit,get cause(){return shutdownCause;},cleanupWithoutQuit:cleanupDesktopForExit,get cleanup(){return desktopCleanup;},get owned(){return Boolean(desktopDataOwner);}};
   `)(...Object.values(scope),stop,writes,backupOperations,release,relaunchStop,deadlineMs);
   return {state,messages,logs,recoveryStops:()=>recoveryStops,quit:()=>quit,backgroundQuits:()=>backgroundQuits,androidStops:()=>androidStops,trigger:()=>{ownerRequest=true;try{state.ownerQuit();assert.equal(state.cause,"owner");}finally{ownerRequest=false;}}};
@@ -1056,4 +1056,221 @@ test("the server child gets MURAGE_CREDENTIAL_STORE_CAUSE only while the store i
   // H41: a readable store that refuses writes (no encryption available) keeps no mailbox password either
   const cannotSave = { isAsyncEncryptionAvailable: async () => false, getSelectedStorageBackend: () => "gnome_libsecret" };
   assert.deepEqual(await envFor(false, "", cannotSave), { MURAGE_CREDENTIAL_STORE: "ok", MURAGE_MAILBOX_STORAGE: "unavailable" });
+});
+
+import { spawn as spawnWriter } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createServerChildLifecycle } from "./server-child-lifecycle.mjs";
+import { runInstallationRecoveryWorker } from "./installation-recovery-runner.mjs";
+import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
+
+function writerFolder(t) {
+  const root=mkdtempSync(path.join(tmpdir(),"murage-close-"));
+  t.after(()=>safeWipeSync(root));
+  return root;
+}
+
+function recoveryLauncher(root,data,owned,fork) {
+  const scope={path,process:{resourcesPath:root,env:process.env},withHideInherit,createServerChildLifecycle,runInstallationRecoveryWorker,
+    desktopRecoveryMode:true,desktopShutdownStarted:false,desktopDataDir:data,desktopDataOwner:{utilityServerLeaseEnvironment:()=>({})},
+    desktopStartup:Promise.resolve(),ownedServerChildren:owned,exitedServerChildren:[],credentialWrites:new Set(),companionStarts:new Set(),
+    beginCuaShutdown(){},stopDesktopCompanion:async()=>{},browserLifecycleCleanups:new Map(),browserSurface:null,browserHost:null,
+    cuaReady:Promise.resolve(),stopCua:async()=>{},awaitOwnedWork,SERVER_CHILD_STOP_TIMEOUT_MS,
+    utilityProcess:{fork},requireDesktopBackupTool:async()=>"tool"};
+  return new Function(...Object.keys(scope),`let serverProc;
+    ${between("function trackOwnedServerChild(","// The harness mints")}
+    ${between("async function runDesktopRecovery(","function approvedOrUnknown(")}
+    return runDesktopRecovery;`)(...Object.values(scope));
+}
+
+for(const action of ["quit","crash"]) test(`QUITBACKUP ${action} during ZIP output keeps the previous archive and only publishes complete files`,async t=>{
+  const root=writerFolder(t), data=path.join(root,"data"), output=path.join(root,"new.zip"), older=path.join(root,"previous.zip");
+  mkdirSync(data);
+  writeFileSync(path.join(data,"config.json"),"{}");
+  writeFileSync(path.join(data,"bots.json"),"[]");
+  const owned=new Set();
+  let child,slow=false,released=0;
+  // Hold the real writer just after it opened its private ZIP.
+  const pause=`import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+    const create=fs.createWriteStream;
+    fs.createWriteStream=(file,...args)=>{
+      const out=create(file,...args);
+      if(String(file).endsWith("backup.zip"))out.once("open",()=>{
+        process.send("writing"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,500);
+      });
+      return out;
+    };syncBuiltinESMExports();`;
+  const started=deferred();
+  const run=recoveryLauncher(root,data,owned,(_entry,args,{env})=>{
+      child=spawnWriter(process.execPath,[...(slow?["--import","data:text/javascript,"+encodeURIComponent(pause)]:[]),"scripts/installation-recovery-worker.ts",...args],
+        {env,windowsHide:true,stdio:["ignore","pipe","pipe","ipc"]});
+      child.on("message",m=>{if(m==="writing")started.resolve();});
+      return child;
+    });
+  await run("backup",{output:older});
+  const previous=readFileSync(older);
+  slow=true;
+  const result=run("backup",{output}).catch(error=>error.code);
+  await Promise.race([started.promise,result.then(value=>assert.fail(String(value)))]);
+  if(action==="crash"){
+    child.kill("SIGKILL");
+    await result;
+    assert.equal(existsSync(output),false);
+    slow=false;
+    await run("backup",{output});
+    assert.deepEqual(readdirSync(root).filter(name=>name.startsWith(".murage-archive-write-")),[]);
+  }else{
+    const f=shutdownFixture({owned,deadlineMs:5000,release(){released++;}});
+    f.trigger();f.trigger();
+    const saved=await result;
+    await f.state.cleanup;
+    assert.deepEqual([saved?.operation,existsSync(output),released],["backup",true,1]);
+  }
+  const {inspectInstallationArchive}=await import("../server/installation-archive.ts");
+  assert.equal((await inspectInstallationArchive(output,root)).manifest.format,"murage.installation");
+  assert.deepEqual(readFileSync(older),previous);
+});
+
+test("QUITWHILEBUSY the boot probe cannot interrupt an owned copy",async t=>{
+  const root=writerFolder(t), file=path.join(root,"copy");
+  const proc=spawnWriter(process.execPath,["-e",`
+    const fs=require("node:fs");
+    fs.writeFileSync(process.argv[1],"first");
+    process.on("message",m=>{if(m.type==="murage:close"){setTimeout(()=>{fs.appendFileSync(process.argv[1]," last");process.exit(0);},100);}});
+    process.send("ready");`,file],{windowsHide:true,stdio:["ignore","ignore","ignore","ipc"]});
+  t.after(()=>{if(proc.exitCode===null&&!proc.signalCode)proc.kill();});
+  await once(proc,"message");
+  proc.postMessage=m=>proc.send(m);
+  const launch=serverLauncher({proc,track:child=>createServerChildLifecycle(child,{graceMs:25}),overrides:{cancelComposioChild(){},exitCodeNote:()=>""},
+    poll:async()=>{launch.closing();return {outcome:"exited"};}});
+  await launch(8799);
+  assert.equal(readFileSync(file,"utf8"),"first last");
+});
+
+test("QUITWHILEBUSY a backup outlasting both quit deadlines keeps ownership and closes once",async t=>{
+  const file=path.join(writerFolder(t),"handoff");
+  const proc=spawnWriter(process.execPath,["-e",`
+    const fs=require("node:fs");
+    process.on("message",m=>{
+      if(m==="start"){
+        fs.writeFileSync(process.argv[1],"copy");
+        process.send({type:"murage:backup-writing",active:true});
+      }else if(m.type==="murage:close")setTimeout(()=>{
+        fs.appendFileSync(process.argv[1]," verified");
+        process.exit(0);
+      },150);
+    });`,file],{windowsHide:true,stdio:["ignore","ignore","ignore","ipc"]});
+  t.after(()=>{if(proc.exitCode===null&&!proc.signalCode)proc.kill();});
+  proc.postMessage=m=>proc.send(m);
+  const launch=serverLauncher({proc,poll:async()=>({outcome:"ready"}),overrides:{
+    trackOwnedServerChild:(child,options)=>createServerChildLifecycle(child,{...options,graceMs:15}),
+    cancelComposioChild(){},exitCodeNote:()=>"",launchIdOf:()=>"launch",
+  }});
+  const {lifecycle}=await launch(8799);
+  const active=once(proc,"message");proc.send("start");await active;
+  const releases=[];
+  const f=shutdownFixture({owned:new Set([lifecycle]),deadlineMs:50,release(){releases.push(readFileSync(file,"utf8"));}});
+  f.trigger();f.trigger();
+  await f.state.cleanup;
+  await nextTurn();
+  assert.deepEqual([releases,f.quit()],[["copy verified"],1]);
+  assert.equal(f.logs.filter(line=>line.includes("20 seconds")).length,1);
+});
+
+for (const stage of ["upgrade", "live backup", "legacy backup", "unconfirmed exit"]) test(`QUITBOUND stops a stuck ${stage} before release`, async t => {
+  const root = writerFolder(t);
+  const upgrade = stage === "upgrade", legacy = stage === "legacy backup";
+  const env = {...process.env, HOME:root, USERPROFILE:root, MURAGE_DATA_DIR:root, NODE_ENV:"test"};
+  const start = code => spawnWriter(process.execPath, ["-e", "(async()=>{" + code + "})()"], {env,windowsHide:true,stdio:["ignore","pipe","inherit","ipc"]});
+  let installation;
+  if (upgrade) {
+    const seed = start(`
+      const {database,closeDatabase} = await import("./server/database.ts");
+      const {downgradeMemorySchema} = await import("./server/memory/schema.ts");
+      const db = database();
+      db.exec("CREATE TABLE kept(value); INSERT INTO kept VALUES(42)");
+      const id = db.prepare("SELECT installation_id FROM memory_meta").get().installation_id;
+      const result = downgradeMemorySchema(db,15);
+      closeDatabase();
+      process.send([id,result.status]);`);
+    const [[id,status]] = await once(seed,"message");
+    assert.equal(status,"downgraded");
+    installation = id;
+    await once(seed,"exit");
+  }
+  // Block after the actual rename, while the migration transaction is open.
+  const stuck = upgrade ? `
+    const { DatabaseSync } = require("node:sqlite");
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      const result = exec.call(this, sql);
+      if (sql.includes("ALTER TABLE memory_meta RENAME TO memory_meta_previous") && this.isTransaction) {
+        process.send("renamed");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);
+      }
+      return result;
+    };
+    (await import("./server/database.ts")).database();` : `
+    process.on("message", m => { if(m==="start")process.send({type:"murage:backup-writing",active:true}); });
+    process.send("ready");`;
+  const proc = start(stuck);
+  const kill = proc.kill.bind(proc);
+  t.after(() => { if (proc.exitCode === null && !proc.signalCode) kill("SIGKILL"); });
+  if (stage === "unconfirmed exit") proc.kill = () => false;
+  const ready = await Promise.race([once(proc,"message"), once(proc,"exit")]);
+  assert.equal(ready[0], upgrade ? "renamed" : "ready");
+  proc.postMessage = m => proc.send(m);
+  const owned = new Set();
+  const track = (child,options) => {
+    const lifecycle = createServerChildLifecycle(child, options);
+    owned.add(lifecycle);
+    return lifecycle;
+  };
+  const probing = deferred(), cancel = deferred();
+  let startup = Promise.resolve();
+  if (legacy) {
+    const forked = deferred();
+    const run = recoveryLauncher(root,root,owned,()=>{forked.resolve();return proc;});
+    const result = run("backup-encrypted",{output:path.join(root,"archive"),recipient:"fixture",readIdentity:async()=>""}).catch(error=>error.code);
+    await Promise.race([forked.promise,result.then(value=>assert.fail(String(value)))]);
+  } else {
+    const launch = serverLauncher({proc, overrides:{trackOwnedServerChild:track,cancelComposioChild(){},exitCodeNote:()=>""},
+      poll:async () => { probing.resolve(); if (!upgrade) return {outcome:"ready"}; await cancel.promise; launch.closing(); return {outcome:"exited"}; }});
+    startup = launch(8799);
+    await probing.promise;
+    if (!upgrade) { await startup; const active = once(proc,"message"); proc.send("start"); await active; }
+  }
+  const releases = [], forced = deferred();
+  const f = shutdownFixture({owned, startup, exit:forced.resolve, deadlineMs:SERVER_CHILD_STOP_TIMEOUT_MS, release(){ releases.push(proc.exitCode !== null || !!proc.signalCode); }});
+  f.trigger(); cancel.resolve();
+  const limit = new Promise(resolve => setTimeout(resolve,21_000,false).unref());
+  if (stage === "unconfirmed exit") {
+    assert.deepEqual([await Promise.race([forced.promise,limit]),releases,f.state.owned],[0,[],true]);
+    return;
+  }
+  const ended = await Promise.race([f.state.cleanup.then(() => true),forced.promise,limit]);
+  await nextTurn();
+  assert.deepEqual([ended,releases,f.quit()],[true,[true],1]);
+  if (upgrade) {
+    const check = `
+      const {database,closeDatabase} = await import("./server/database.ts");
+      const db = database();
+      process.send([db.prepare("PRAGMA integrity_check").get().integrity_check,
+        db.prepare("SELECT installation_id,schema_version FROM memory_meta").get(), db.prepare("SELECT value FROM kept").get().value]);
+      closeDatabase();`;
+    const next = start(check);
+    const [answer] = await Promise.race([once(next,"message"),once(next,"exit")]);
+    await once(next,"exit");
+    assert.deepEqual(answer,["ok",{installation_id:installation,schema_version:16},42]);
+  }
+});
+
+test("QUITBOUND owner leaves if startup stalls before fork", async () => {
+  const forced = deferred(), releases = [];
+  const f = shutdownFixture({owned:new Set(),startup:new Promise(()=>{}),deadlineMs:SERVER_CHILD_STOP_TIMEOUT_MS,exit:forced.resolve,release(){releases.push(true);}});
+  f.trigger();
+  const limit = new Promise(resolve => setTimeout(resolve,21_000,false));
+  assert.deepEqual([await Promise.race([forced.promise,limit]),releases,f.state.owned],[0,[],true]);
 });

@@ -4,7 +4,7 @@ export type FluxDestination = "connector" | "other" | "refuse-alias" | "refuse-u
 export type EffectiveDestination = { provider: string; urls: readonly unknown[] } | { unknown: string };
 
 // Server turn errors use the existing runtime.error path, not renderer locales.
-export const FLUX_DESTINATION_ALIAS_REFUSAL = "This model's provider points at Flux Router. Switch this bot to the Flux connection in Settings → Models.";
+export const FLUX_DESTINATION_ALIAS_REFUSAL = "This model's provider points at Flux Router. Switch this bot to the Flux connection in Settings.";
 export const FLUX_DESTINATION_UNKNOWN_REFUSAL = "Murage couldn't confirm where this OpenCode model sends requests. Send it again, or check OpenCode's config.";
 
 /** Judge an effective destination, never a picker id. The caller supplies the

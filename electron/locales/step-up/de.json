@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "0937769841056414939ce182deb004b02eb48bbf",
   "label.cloudPairing": "Ein neues Gerät zu deinem Cloud-Home hinzufügen",
   "label.cloudDevicesAccount": "Die Geräte oder das Konto deines Cloud-Homes ändern",
   "label.modelSigninStart": "Eine Modell-Anmeldung auf deinem Cloud-Home starten",
@@ -37,6 +37,7 @@
   "label.cloudComputerControl": "Den Cloud-Computer eines Bots steuern",
   "label.botHostComputer": "Den Host-Computer eines Bots steuern",
   "label.botBrowser": "Den Browser-Zugriff eines Bots ändern",
+  "label.browserSetup": "Meinen Browser verbinden",
   "label.browserClients": "Browser-Zugriff externer Apps ein- oder ausschalten, externe App hinzufügen (fügt einen Bot hinzu) oder entfernen",
   "label.linuxSandbox": "Den Bot-Browser auf diesem Linux-Computer aktivieren",
   "label.projectBudgetChange": "Das Budget eines Projekts ändern",

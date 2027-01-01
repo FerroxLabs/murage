@@ -60,6 +60,7 @@ export interface EventLimitContext {
   handoffPair?: string;
   /** Does the owner's Full access already cover this run's origin? */
   fullAccess: () => boolean;
+  ownTeam?: () => boolean;
   /** Throws when the turn that asked is no longer running. */
   stillActive: () => void;
 }
@@ -103,7 +104,7 @@ export async function admitEventWithOwner(ctx: EventLimitContext): Promise<void>
     // Only a receipt already in the ledger is replayed, and that never reaches here.
     const noLimits = serviceThreadNoLimits(ctx.fromThreadId, ctx.from.id);
     if (!noLimits && ctx.routines.eventKindDeclined(ctx.eventId, ctx.kind)) refuse(notNow);
-    const verdict = ctx.routines.admitEventActionDetailed(ctx.eventId, ctx.admissionId, ctx.kind, noLimits ? { pair: ctx.handoffPair } : undefined);
+    const verdict = ctx.routines.admitEventActionDetailed(ctx.eventId, ctx.admissionId, ctx.kind, noLimits ? { pair: ctx.handoffPair } : undefined, !noLimits && ctx.ownTeam?.());
     if (verdict.ok) return;
     if (verdict.reason === "loop" || verdict.reason === "ceiling") {
       const text = verdict.reason === "loop" ? "This run stopped repeating the same hand-off between bots. Work already started can finish."
@@ -149,6 +150,7 @@ export interface EventActionSpec<R> {
   fromThreadId: string;
   targetName?: string;
   fullAccess: () => boolean;
+  ownTeam?: () => boolean;
   stillActive: () => void;
   /** After the charge (and any owner card): returns the refusal when the action can no longer go ahead, else undefined.
    * A refusal gives the charge back, because nothing ran. Runs outside event runs too. */
@@ -245,7 +247,7 @@ export async function runEventAction<R>(spec: EventActionSpec<R>, step: (handle:
         charge: async () => {
           spec.stillActive();
           await admitEventWithOwner({ routines, bus: spec.bus, eventId, kind: spec.kind, admissionId: actionId, from: spec.from, fromThreadId: spec.fromThreadId,
-            ...(spec.targetName ? { targetName: spec.targetName } : {}), ...(spec.kind === "handoff" ? { handoffPair: JSON.stringify([...spec.identity.slice(1, 3)].sort()) + ":" + createHash("sha256").update(JSON.stringify(spec.identity.slice(3))).digest("hex") } : {}), fullAccess: spec.fullAccess, stillActive: spec.stillActive });
+            ...(spec.targetName ? { targetName: spec.targetName } : {}), ...(spec.kind === "handoff" ? { handoffPair: JSON.stringify([...spec.identity.slice(1, 3)].sort()) + ":" + createHash("sha256").update(JSON.stringify(spec.identity.slice(3))).digest("hex") } : {}), ownTeam: spec.ownTeam, fullAccess: spec.fullAccess, stillActive: spec.stillActive });
           charged = true;
           let early: R | undefined;
           try { early = await spec.revalidate(); } catch (error) {

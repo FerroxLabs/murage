@@ -16,7 +16,7 @@ mkdirSync(out, { recursive: true });
 const here = dirname(fileURLToPath(import.meta.url)), temp = mkdtempSync('/tmp/gate-mutants-');
 const dir = join(temp, 'scripts/release-gate'); mkdirSync(dir, { recursive: true });
 for (const file of readdirSync(here)) copyFileSync(join(here, file), join(dir, file));
-for (const file of ['server/testing/safe-wipe.mjs', 'electron/data-dir-lease.mjs', 'electron/windows-native.mjs']) {
+for (const file of ['server/testing/safe-wipe.mjs', 'server/safe-wipe.mjs', 'electron/data-dir-lease.mjs', 'electron/windows-native.mjs']) {
   const target = join(temp, file); mkdirSync(dirname(target), { recursive: true });
   copyFileSync(new URL('../../' + file, import.meta.url), target);
 }

@@ -116,10 +116,18 @@ const marks05 = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT (SELECT c
 function turnArrivals(file: string, ms: number): Promise<{ waits: number[]; windows: Array<[number, number]> }> {
   // windows: each arrival's wait for the lock on the epoch clock (performance.timeOrigin + now(), the same clock in every thread)
   const code = `const { parentPort, workerData } = require("node:worker_threads"); const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(workerData.file); db.exec("PRAGMA busy_timeout=5000");
+    const db = new DatabaseSync(workerData.file);
+    // SQLite's busy handler can sleep across several free locks on Windows. Probe continuously on this dedicated worker.
+    db.exec("PRAGMA busy_timeout=0");
+    const begin = db.prepare("BEGIN IMMEDIATE");
     const waits = [], windows = []; const end = performance.now() + workerData.ms;
     while (performance.now() < end) { const gap = performance.now() + 4 + Math.random() * 16; while (performance.now() < gap) {}
-      const t = performance.now(); db.exec("BEGIN IMMEDIATE"); const t2 = performance.now(); waits.push(t2 - t);
+      const t = performance.now();
+      for (;;) {
+        try { begin.run(); break; }
+        catch (error) { if ((error.errcode & 255) !== 5 || performance.now() - t >= 5000) throw error; }
+      }
+      const t2 = performance.now(); waits.push(t2 - t);
       windows.push([performance.timeOrigin + t, performance.timeOrigin + t2]); db.exec("ROLLBACK"); }
     db.close(); parentPort.postMessage({ waits, windows });`;
   return new Promise((resolve, reject) => { const w = new Worker(code, { eval: true, workerData: { file, ms } }); w.once("message", resolve); w.once("error", reject); });

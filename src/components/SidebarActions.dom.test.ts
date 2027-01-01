@@ -200,7 +200,7 @@ it("the named action menu moves by arrow, adds a skill to this bot, and closes o
   expect(close).toHaveBeenCalledOnce();
   click(button("Add a skill")!);
   expect(store.dispatch.mock.calls.map(([action]) => action)).toEqual([
-    { type: "select", id: bot.id }, { type: "toggleSettings", open: true, intent: { section: "skills", addSkill: true } },
+    { type: "select", id: bot.id }, { type: "toggleSettings", open: true, botId: bot.id, intent: { section: "skills", addSkill: true } },
   ]);
 });
 

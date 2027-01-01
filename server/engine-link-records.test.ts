@@ -17,7 +17,7 @@ const ENGINE = "cap:engines.set-up-from-the-app";
 const entry = (id: string) => CAPABILITY_ENTRIES.find((candidate) => candidate.id === id)!;
 const SIGN_IN_CLAUDE = "[Sign in to Claude](murage://engine/sign-in?engine=claude)";
 const SET_UP_CLAUDE = "murage://engine/set-up?engine=claude";
-const CHANNEL = "open Murage on your computer, Settings, Models & engines, Engines";
+const CHANNEL = "On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.";
 
 const REACH: ReadonlyArray<readonly [string, string, string]> = [
   ["Hey Ember, sign into Claude", CLAUDE, SIGN_IN_CLAUDE],

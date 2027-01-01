@@ -11,11 +11,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ROOT = join(__dirname, "..", "..");
 const ANALYTICS = /posthog|i\.posthog\.com|murage-analytics|VITE_POSTHOG/i;
-// A catalog row that lets an owner connect THEIR OWN PostHog account as a tool
-// is not Murage telemetry; it names the product, it never sends to it.
+// The two catalog rows name an app the owner can connect. Keep scanning both files.
+const CATALOG_ROWS = new Map([
+  ["src/lib/app-catalog.ts", /^  build: "[a-z0-9_ ]+",$/m],
+  ["server/app-catalog.ts", /^  \{ slug: "posthog", label: "PostHog", blurb: "[^"\\\r\n]*", domain: "posthog\.com", logo: null \},$/m],
+]);
 // The upgrade clean-up names the old keys only to delete them; the last
 // witness pins that it has no network API at all.
-const NOT_TELEMETRY = new Set(["server/app-catalog.ts", "src/lib/legacy-analytics-cleanup.ts"]);
+const LEGACY_CLEANUP = "src/lib/legacy-analytics-cleanup.ts";
 
 function productionFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -34,9 +37,16 @@ describe("no usage analytics in Murage (1.0.20 re-cut)", () => {
     const hits = ["src", "server", "electron"]
       .flatMap((dir) => productionFiles(join(ROOT, dir)))
       .map((path) => relative(ROOT, path).split("\\").join("/"))
-      .filter((rel) => !NOT_TELEMETRY.has(rel) && ANALYTICS.test(readFileSync(join(ROOT, rel), "utf8")));
+      .filter((rel) => {
+        if (rel === LEGACY_CLEANUP) return false;
+        const source = readFileSync(join(ROOT, rel), "utf8");
+        const catalogRow = CATALOG_ROWS.get(rel);
+        return ANALYTICS.test(catalogRow ? source.replace(catalogRow, "") : source);
+      });
     expect(hits).toEqual([]);
-    const cleanup = readFileSync(join(ROOT, "src/lib/legacy-analytics-cleanup.ts"), "utf8");
+    // The app list in Settings names the product once, among the apps to connect, and nothing else of it.
+    expect(readFileSync(join(ROOT, "src/lib/app-catalog.ts"), "utf8").match(new RegExp(ANALYTICS.source, "gi"))).toEqual(["posthog"]);
+    const cleanup = readFileSync(join(ROOT, LEGACY_CLEANUP), "utf8");
     expect(cleanup).not.toMatch(/fetch|XMLHttpRequest|sendBeacon|WebSocket|import\(|from "/);
   });
 

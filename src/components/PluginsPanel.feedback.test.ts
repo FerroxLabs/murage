@@ -21,6 +21,7 @@ vi.mock("react", async original => ({
     return hooks.values[i] ??= { current: initial };
   },
   useCallback: (fn: unknown) => fn,
+  useMemo: (fn: () => unknown) => fn(),
   useId: () => "plugins-feedback-fixture",
   useEffect: (fn: () => unknown) => { hooks.effects.push(fn); },
 }));

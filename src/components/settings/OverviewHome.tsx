@@ -6,34 +6,46 @@
 // read is left out, never guessed. It stores nothing and changes nothing; every line leads to the page that does.
 // OverviewPage decides who gets it. In a Cloud window nothing here leads to a page or an action of this computer.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ArrowUpCircle, Bell, ChevronRight, CircleCheck, CircleHelp, Clock, DatabaseBackup, Languages, MessageCircle, Palette, Plug, Power, Send, Smartphone } from "lucide-react";
+import { ArrowUpCircle, BookOpen, CircleCheck, CircleHelp, Clock, DatabaseBackup, Globe, MessageCircle, Monitor, Plug, Server, Smartphone, TriangleAlert } from "lucide-react";
 import { cloudCardHidden, cloudSectionBlocked } from "@/lib/cloud-settings";
-import { companionBridge } from "@/lib/companion-bridge";
 import { preloadConnectedApps } from "@/lib/connected-apps-preload";
 import { localeCode, t } from "@/lib/i18n";
 import { inNativeShell } from "@/lib/native-shell";
-import { phoneAccessView } from "@/lib/phone-access-view";
 import { currentSendKey, isMacPlatform, sendKeyName, subscribeSendKey } from "@/lib/send-key";
-import { accountIsModel, accountOfBot, asTitle, usualModelLine, type SettingsAccount } from "@/lib/settings-accounts";
+import { accountIsModel, accountOfBot, type SettingsAccount } from "@/lib/settings-accounts";
+import { currentLocalEngineLogin } from "@/lib/engine-signin-surface";
+import { ownerBotPermissions, permissionModeOf } from "@/lib/permission-mode";
+import { levelName } from "@/lib/fold-words";
+import { routinesLine } from "@/lib/today-detail";
 import type { SettingsMode } from "@/lib/settings-mode";
 import { SECTION_PAGES } from "@/lib/settings-pages";
 import { settingsRoster } from "@/lib/settings-roster";
 import { settingsPageLabel } from "@/lib/settings-sections";
 import { isSimpleCard } from "@/lib/settings-simple-cards";
 import { sw } from "@/lib/settings-words";
-import { readPreference, watchSystemSkin } from "@/lib/skins";
-import { useUpdaterState } from "@/lib/updater";
+import { formatDollars, savedLimit } from "@/lib/spend-meter";
 import { localPickerModel } from "../../../shared/local-models";
-import { localeChoices } from "@/locales";
-import { api, useStore, type AppSettingsSection } from "@/state/store";
+import { api, useStore, type AppSettingsSection, type Bot } from "@/state/store";
 import { BotAvatar } from "../Avatar";
-import { phonePageDoor, type CompanionState } from "../PhoneSetupFlow";
-import { useReconnectLine } from "../ReconnectAppsBanner";
 import type { OwnerTimeZone } from "../TimeZoneSettings";
 import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { Notice } from "../ui/Notice";
+import { EngineSignInButton } from "../EngineSignInButton";
+import SubscriptionSignIn from "../SubscriptionSignIn";
+import { SettingsFlux } from "../ModelsSettings";
+import { ProviderMark } from "../ProviderIcons";
+import { SkinPicker } from "../SkinPicker";
+import { fluxWords, FluxStatus } from "./FluxCard";
+import { useMonthShow } from "../today/MonthCard";
 import { AccountMark } from "./ModelAccounts";
+import { AccountReliefAction } from "./AccountReliefAction";
 import { RowMark, SetGroup, SetRow, SetTile, SetTiles } from "./SettingRows";
-import { useAccounts } from "./use-accounts";
+import { LanguageRow } from "./rows/GeneralRows";
+import { OverviewSection } from "./overview-sections";
+import { cannotAnswer, SettingsProblemsScope, uncheckedPages, useSettingsProblems, type SettingsFactId, type SettingsProblem } from "./settings-problems";
+import { ProblemButton } from "./SettingsProblemRows";
+import "./overview-look.css";
 
 /** One answer from the computer or the server; undefined until it came, and for good when it did not. */
 function useAnswer<T>(ask: (() => Promise<T>) | null | undefined, key: string): T | undefined {
@@ -54,56 +66,74 @@ const count = (key: string, n: number): string => sw(`${key}${n === 1 ? "1" : ""
 /** "Europe/Lisbon" is Lisbon here; the page itself has the whole name. */
 const city = (zone: string): string => (zone.split("/").pop() ?? zone).replace(/_/g, " ");
 
+const refusedNamedKey = (account: SettingsAccount) => account.id.startsWith("key:") && account.connections.some(connection => connection.keyRejected);
+
 export function OverviewHome({ mode, cloud }: { mode: SettingsMode; cloud: boolean }) {
-  const { state, dispatch } = useStore();
+  return <SettingsProblemsScope enabled={!cloud}><OverviewContent mode={mode} cloud={cloud} /></SettingsProblemsScope>;
+}
+
+function OverviewContent({ mode, cloud }: { mode: SettingsMode; cloud: boolean }) {
+  const { state, dispatch, refreshInstances } = useStore();
+  const facts = useSettingsProblems()!;
+  const limitShown = useMonthShow();
+  const limit = savedLimit(state.config?.spend?.monthlyLimitUsd);
+  const [paid, setPaid] = useState<"choose" | "claude" | "chatgpt" | null>(null);
   const go = (section: AppSettingsSection, anchor?: string) => dispatch({ type: "toggleAppSettings", open: true, section, ...(anchor ? { anchor } : {}) });
+  const openAccount = (account: SettingsAccount) => {
+    const key = account.payer === "key" && account.connections.find(row => row.keyRejected && !row.signIn);
+    if (key) return go("providers", `replace-${key.id}`);
+    if (refusedNamedKey(account)) return go("providers");
+    go(account.fix?.action === "signIn" ? "subscriptions" : "models");
+  };
   // A block links only to a page this mode shows and this window may use.
   const page = (id: AppSettingsSection) => !cloudSectionBlocked(id, cloud) && (mode === "advanced" || SECTION_PAGES.some((each) => each.id === id && each.simple));
   const card = (name: string, anchor: string) => !cloudCardHidden(anchor, cloud) && (mode === "advanced" || isSimpleCard(`general.${name}`));
 
-  const { accounts, loading, settled, connections } = useAccounts(!cloud);
-  const { apps: reconnect, read: appsRead } = useReconnectLine();
+  const { accounts, connections, fluxStatus, setFlux } = facts.reading;
+  const { phone, update, empty, headline, botProblems } = facts;
+  const [again, setAgain] = useState(false);
+  useEffect(() => { if (headline !== "checking") setAgain(false); }, [headline]);
   const apps = useAnswer(() => preloadConnectedApps(), "apps");
   const computer = !cloud && typeof window !== "undefined" ? window.muragebox : undefined;
-  const bridge = companionBridge();
-  const phone = useAnswer<CompanionState>(page("companion") && !cloud && bridge ? () => bridge.state() : null, "phone");
   const startup = useAnswer(computer?.startup && card("startup", "startup-heading") ? () => computer.startup!.status() : null, "startup");
   const zone = useAnswer<OwnerTimeZone>(() => api("/api/owner/timezone"), "zone");
-  const update = useUpdaterState();
-
-  const needs = [
-    ...accounts.filter((account) => account.needsYou && !cloud).map((account) => (
-      <SetRow key={account.id} needs mark={<RowMark><AccountMark account={account} /></RowMark>} title={asTitle(account.line)} text={usualModelLine(account)}
-        actions={<Button aria-label={account.fix!.name} onClick={() => go("models")}>{account.fix!.label}</Button>} />
-    )),
-    ...(reconnect.length > 0 && page("connections") ? [
-      <SetRow key="apps" needs icon={Plug} title={reconnect.length === 1 ? sw("settings.home.appAgain", { app: reconnect[0]!.label }) : sw("settings.home.appsAgain", { n: reconnect.length })}
-        text={sw("settings.home.appsAgainText", { apps: list(reconnect.map((app) => app.label)) })} actions={<Button onClick={() => go("connections")}>{sw(reconnect.length === 1 ? "settings.home.showIt" : "settings.home.showThem")}</Button>} />,
-    ] : []),
-    ...phoneNeed(phone, () => go("companion")),
-    ...updateNeed(cloud ? null : update, () => go("about", "updates-heading")),
-  ];
-  // What is known to be fine, each only once it was really read; "Nothing needs you" only when all of it was.
-  const phoneFine = !page("companion") || !bridge || phone !== undefined;
-  const all = !cloud && settled && appsRead && phoneFine && update?.status === "idle" && !update.staleCheckSince;
+  const backups = useAnswer(computer?.backupSchedule && page("backups") ? () => computer.backupSchedule!.status() : null, "backup");
+  const needs = facts.problems.filter(problem => !cloudSectionBlocked(problem.section, cloud));
+  const updateProblem = needs.find(problem => problem.id === "update");
+  // The update has a card of its own, so the rows and their count leave it out.
+  const rows = needs.filter(problem => problem !== updateProblem);
+  const openProblem = (problem: SettingsProblem) => {
+    if (problem.account && (problem.action === "signin" || problem.anchor?.startsWith("replace-"))) return openAccount(problem.account);
+    go(problem.action === "choose" || problem.action === "relief" ? "whoPays" : problem.section, problem.anchor);
+  };
+  // What is known to be fine, each only once it was really read. What all of it adds up to is settingsHeadline's to say.
+  const good = (...ids: SettingsFactId[]) => ids.every(id => facts.facts[id].state === "good");
   const fine = [
-    !cloud && settled && sw("settings.home.accountsFine"),
-    appsRead && reconnect.length === 0 && sw("settings.home.appsFine"),
-    !cloud && update?.status === "idle" && !update.staleCheckSince && sw("settings.home.updateFine"),
+    good("accounts", "payer", "credit", "usage") && sw("settings.home.accountsFine"),
+    good("apps") && sw("settings.home.appsFine"),
+    good("update") && update?.status === "idle" && sw("settings.home.updateFine"),
   ].filter(Boolean).join(" ");
+  const status = cloud ? { title: fine || sw("settings.models.unread") }
+    : headline === "good" ? { title: sw("settings.home.nothing"), text: fine }
+    : headline === "checking" ? { title: sw("settings.models.checking") }
+    // Every reading answered; what an engine never says is no failed check and no all-clear either.
+    : headline === "untold" ? { title: fine || sw("settings.models.unread") }
+    : { title: sw("settings.home.unchecked", { what: list(uncheckedPages(facts.facts)) }), text: fine || undefined };
+  const retry = !cloud && (headline === "unknown" || again && headline === "checking");
 
   const connected = apps?.authoritative ? Object.values(apps.services).filter((app) => app.connected && !app.pending).length : undefined;
   const sendKey = useSyncExternalStore(subscribeSendKey, currentSendKey, currentSendKey);
-  const [, redraw] = useState(0);
-  useEffect(() => watchSystemSkin(() => redraw((n) => n + 1)), []);
-  const language = state.config?.language;
 
   // The bot the owner came from, then the roster in its own order.
   const roster = settingsRoster(state);
+  const working = roster.filter(bot => bot.busy || bot.activity === "working");
+  const next = state.routinesLoaded ? routinesLine(state.routines, state.routineRuns, facts.now)?.next : null;
+  const lastBackup = backups?.lastVerified?.verifiedAt;
+  const when = (at: number) => new Intl.DateTimeFormat(localeCode(), { dateStyle: "medium", timeStyle: "short" }).format(at);
   const from = roster.find((bot) => bot.id === state.selectedId);
   const tiles = [...(from ? [from] : []), ...roster.filter((bot) => bot !== from)].slice(0, 3);
   const usual = (bot: (typeof roster)[number]) => {
-    const id = cloud ? null : accountOfBot(bot.modelSelection, state.instances, connections ?? []);
+    const id = cloud || !bot.modelSelection ? null : accountOfBot(bot.modelSelection, state.instances, connections ?? []);
     const account = accounts.find((each) => each.id === id);
     if (!account) return undefined;
     if (id === "computer") {
@@ -113,102 +143,155 @@ export function OverviewHome({ mode, cloud }: { mode: SettingsMode; cloud: boole
     return sw(accountIsModel(account) ? "settings.home.usual" : "settings.home.usualOn", { name: account.name });
   };
 
+  const subscription = paid === "claude" ? state.instances.find(row => row.driverKind === "claudeAgent" || row.driverKind === "claude") : undefined;
+  const offer = !cloud && fluxStatus && (!fluxStatus.configured || fluxStatus.conflict);
+  const emptyChoice = <Button className="h-10 px-4 text-sm" onClick={() => setPaid("choose")}>{sw("settings.home.alreadyPay")}</Button>;
+  const connectFlux = () => go("models", "flux-router-heading");
+  const renew = () => { void refreshInstances?.(); window.dispatchEvent(new Event("murage:provider-connections-changed")); };
+  const botPanel = tiles.length > 0 && <Panel title={settingsPageLabel("bots")}>
+    {!empty && roster.length > 1 && <BotLevels bots={roster} allBots={state.bots} newBotLevel={state.config?.newBots?.permissionLevel} />}
+    <div data-overview-bot-shortcuts="">
+      <SetTiles>{tiles.map(bot => {
+        const problem = botProblems.get(bot.id);
+        return <SetTile key={bot.id} mark={<BotAvatar bot={bot} label="" size={28} animated={false} />} title={bot.name}
+        onOpen={() => dispatch({ type: "toggleSettings", open: true, botId: bot.id, ...(state.settingsFrame ? { intent: { section: "overview" } } : {}) })}
+        text={problem ? cannotAnswer(problem) : bot === from ? sw("settings.home.from") : bot.busy || bot.activity === "working" ? sw("settings.home.working") : usual(bot)} />;
+      })}</SetTiles>
+    </div>
+    <div className="mt-2 border-t border-hairline/40 py-2"><More label={roster.length === 1 ? t("settings.page.browseBots") : sw("settings.home.allBots", { n: roster.length })} onOpen={() => go("browseBots")} /></div>
+  </Panel>;
+  const otherShortcuts = [
+    !inNativeShell() && card("send-key", "send-key-heading") && <SetRow key="send" title={sw("settings.home.sendKey")} value={sw("settings.home.sends", { key: sendKeyName(sendKey, isMacPlatform()) })} onOpen={() => go("general", "send-key-heading")} />,
+    computer?.startup && card("startup", "startup-heading") && <SetRow key="startup" title={sw("settings.home.startup")} value={startup ? sw(startup.login.openAtLogin ? "settings.phone.on" : "settings.phone.off") : undefined} onOpen={() => go("general", "startup-heading")} />,
+    card("time-zone", "time-zone-heading") && <SetRow key="zone" title={sw("settings.home.timeZone")} value={zone?.timeZone ? city(zone.timeZone) : undefined} onOpen={() => go("general", "time-zone-heading")} />,
+  ].filter(Boolean);
   return (
-    <div data-settings-home="" className="flex min-w-0 flex-col gap-5">
-      <SetGroup title={needs.length > 0 ? sw("settings.home.needsCount", { n: needs.length }) : sw("settings.home.needs")}>
-        {needs.length > 0 ? needs
-          : !cloud && loading ? <SetRow icon={CircleCheck} title={sw("settings.models.checking")} />
-            : all ? <SetRow icon={CircleCheck} title={sw("settings.home.nothing")} text={fine || undefined} />
-              : <SetRow icon={fine ? CircleCheck : CircleHelp} title={fine || sw("settings.models.unread")} />}
-      </SetGroup>
+    <div data-settings-home="" className="settings-overview flex min-w-0 flex-col gap-5">
+      {offer && <SettingsFlux page="overview" flux={fluxStatus} setFlux={setFlux} overviewConnect={empty ? connectFlux : undefined}>{empty ? emptyChoice : undefined}</SettingsFlux>}
+      {paid && <Dialog title={paid === "choose" ? t("jobConnect.payQ") : paid === "claude" ? "Claude" : "ChatGPT"} onClose={() => setPaid(null)}>
+        {paid === "choose" ? <div className="grid grid-cols-2 gap-2">
+          <Button onClick={() => setPaid("chatgpt")}><ProviderMark driverKind="codex" size={18} />ChatGPT</Button>
+          <Button onClick={() => setPaid("claude")}><ProviderMark driverKind="claudeAgent" size={18} />Claude</Button>
+        </div> : paid === "chatgpt" && computer?.modelSignIn ? <SubscriptionSignIn only="chatgpt" startNow={{ plan: "chatgpt", press: 1 }} connections={connections ?? []} onChanged={renew} />
+          : <div className="flex flex-wrap gap-2">
+            {subscription && currentLocalEngineLogin() && <EngineSignInButton instanceId={subscription.instanceId} name="Claude" command={subscription.install?.signInCommand} onDone={renew} />}
+            <Button onClick={() => { setPaid(null); go("subscriptions", paid === "claude" ? "claude-accounts-heading" : "signin-heading"); }}>{settingsPageLabel("subscriptions")}</Button>
+          </div>}
+      </Dialog>}
+      {empty && <Notice icon={CircleCheck} title={sw("settings.home.startWithAI")} text={sw("settings.home.startWithAIHelp")} />}
+        {updateProblem && <Notice icon={ArrowUpCircle} title={updateProblem.action === "update" && update?.version ? t("updates.installerTitle", { version: update.version }) : updateProblem.title} text={updateProblem.text}
+          action={<div className="flex flex-wrap gap-2">
+            {updateProblem.action === "update" ? <>
+              <Button kind="primary" onClick={() => void computer?.updater?.install()}>{sw("settings.home.update")}</Button>
+              <Button onClick={() => go("about", "whats-new-heading")}>{t("settings.l1.card.about.whats-new")}</Button>
+            </> : <Button aria-label={sw("settings.models.openName", { name: settingsPageLabel("about") })} onClick={() => openProblem(updateProblem)}>{updateProblem.label}</Button>}
+          </div>} />}
+        {rows.length > 0 ? <div className="settings-overview-needs"><SetGroup icon={TriangleAlert} title={sw("settings.home.needsCount", { n: rows.length })}>
+          {rows.map(problem => {
+            const affected = problem.action === "relief" || problem.shared ? state.bots.filter(bot => problem.bots.includes(bot.id)) : [];
+            const name = problem.name ?? (problem.id === "phone" ? sw("settings.models.openName", { name: settingsPageLabel("companion") }) : undefined);
+            return <SetRow key={problem.id} needs mark={problem.account ? <RowMark><AccountMark account={problem.account} /></RowMark> : undefined}
+              icon={problem.id === "apps" ? Plug : problem.id === "phone" ? Smartphone : TriangleAlert}
+              title={problem.account && refusedNamedKey(problem.account) ? sw("settings.ai.overviewRefused") : problem.title} text={problem.text}
+              actions={problem.action === "computer" ? <ProblemButton problem={problem} /> : affected.length > 0 ? <AccountReliefAction bots={affected} label={problem.label} /> : <Button aria-label={name} onClick={() => openProblem(problem)}>{problem.account?.fix?.label ?? problem.label}</Button>} />;
+          })}
+        </SetGroup></div> : !updateProblem && !empty && <Notice icon={headline === "good" || (cloud || headline === "untold") && fine ? CircleCheck : CircleHelp} title={status.title} text={status.text}
+          action={retry && <Button aria-busy={headline === "checking" || undefined} onClick={() => { setAgain(true); facts.checkAgain(); }}>{t("updates.retry")}</Button>} />}
 
-      <SetGroup plain title={sw("settings.home.connected")}>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(300px,100%),1fr))] items-stretch gap-3">
-          <Panel title={sw("settings.home.accounts")} aside={<More label={settingsPageLabel("models")} onOpen={() => go("models")} />}>
+      <div className="settings-overview-grid">
+        {!empty && (working.length > 0 || next || lastBackup || page("companion")) && <Panel title={sw("settings.home.rightNow")}>
+          {working.length > 0 && <SetRow icon={MessageCircle} title={t(working.length === 1 ? "ux.l2a.today.lead.botsOne" : "ux.l2a.today.lead.bots", { n: working.length })}
+            text={list(working.map(bot => bot.name))} actions={<Button onClick={() => dispatch({ type: "showToday" })}>{t("ux.l2a.today.act.watch")}</Button>} />}
+          {next && <SetRow icon={Clock} title={next.name} text={when(next.at)} actions={<Button onClick={() => dispatch({ type: "showRoutines" })}>{t("nav.routines")}</Button>} />}
+          {page("backups") && <SetRow icon={DatabaseBackup} title={settingsPageLabel("backups")} value={lastBackup ? when(lastBackup) : undefined} onOpen={() => go("backups")} />}
+          {page("companion") && <SetRow icon={Smartphone} title={settingsPageLabel("companion")} value={phone?.enabled && !phone.error && phone.devices.length ? count("settings.home.paired", phone.devices.length) : undefined} onOpen={() => go("companion")} />}
+          {page("messaging") && <SetRow icon={MessageCircle} title={settingsPageLabel("messaging")} onOpen={() => go("messaging")} />}
+        </Panel>}
+        {!empty && <Panel title={sw("settings.home.aiAndCredit")}>
             {!cloud && accounts.filter((account) => account.id !== "computer" || account.ready).map((account) => (
               <Line key={account.id} mark={<AccountMark account={account} size={16} />} title={account.name}
                 value={account.fix && !account.ready
-                  ? <button type="button" aria-label={account.fix.name} onClick={() => go("models")} className="text-ink underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{account.fix.label}</button>
+                  ? <Button aria-label={account.fix.name} onClick={() => openAccount(account)}>{account.fix.label}</Button>
                   : payer(account)} />
             ))}
-          </Panel>
-          <Panel title={sw("settings.home.apps")}>
-            {page("connections") && <Line icon={Plug} title={settingsPageLabel("connections")} value={connected === undefined ? undefined : count("settings.home.connectedApps", connected)} onOpen={() => go("connections")} />}
-            {page("companion") && <Line icon={Smartphone} title={settingsPageLabel("companion")} value={phone?.enabled && !phone.error ? count("settings.home.paired", phone.devices.length) : undefined} onOpen={() => go("companion")} />}
-            {page("messaging") && <Line icon={MessageCircle} title={settingsPageLabel("messaging")} onOpen={() => go("messaging")} />}
-            {page("backups") && <Line icon={DatabaseBackup} title={settingsPageLabel("backups")} onOpen={() => go("backups")} />}
-          </Panel>
-        </div>
-      </SetGroup>
+            {!cloud && fluxStatus?.configured && !fluxStatus.conflict && fluxStatus.revision && <div className="py-2 text-[13px]"><FluxStatus key={fluxStatus.revision} revision={fluxStatus.revision} compact /></div>}
+            {!cloud && limitShown && <div data-murage-limit="" className="flex flex-wrap items-center justify-between gap-2 py-2 text-[13px]">
+              <div className="min-w-0">
+                <p className="text-ink [font:var(--lk-t-strong)]">{fluxWords().murageLimit}</p>
+                <p>{limit === null ? fluxWords().noMurageLimit : formatDollars(limit)}</p>
+              </div>
+              <Button onClick={() => go("usage", "spend-limit-heading")}>{t("settings.l6.usage.changeLimit")}</Button>
+            </div>}
+            <div className="flex flex-wrap gap-2 border-t border-hairline/40 pt-2">
+              {page("models") && <More label={settingsPageLabel("models")} onOpen={() => go("models")} />}
+              {page("usage") && <More label={settingsPageLabel("usage")} onOpen={() => go("usage")} />}
+              {page("whoPays") && <More label={settingsPageLabel("whoPays")} onOpen={() => go("whoPays")} />}
+            </div>
+        </Panel>}
+        {empty && botPanel}
+        <Panel title={sw("settings.home.botsCanUse")}>
+          {page("connections") && <SetRow icon={Plug} title={settingsPageLabel("connections")} value={connected ? count("settings.home.connectedApps", connected) : undefined} onOpen={() => go("connections")} />}
+          {page("skills") && <SetRow icon={BookOpen} title={settingsPageLabel("skills")} onOpen={() => go("skills")} />}
+          {page("browser") && <SetRow icon={Globe} title={settingsPageLabel("browser")} onOpen={() => go("browser")} />}
+          {page("computer") && <SetRow icon={Monitor} title={settingsPageLabel("computer")} onOpen={() => go("computer")} />}
+          {page("mcp") && <SetRow icon={Server} title={settingsPageLabel("mcp")} onOpen={() => go("mcp")} />}
+        </Panel>
 
-      <SetGroup plain title={sw("settings.home.often")}>
-        <SetTiles>
-          {card("appearance", "appearance-heading") && <SetTile icon={Palette} title={sw("settings.home.look")} text={sw(`settings.home.look.${readPreference()}`)} onOpen={() => go("general", "appearance-heading")} />}
-          {card("language", "language-heading") && <SetTile icon={Languages} title={sw("settings.home.language")} text={localeChoices.find((each) => each.code === language)?.label ?? sw("settings.home.languageSystem")} onOpen={() => go("general", "language-heading")} />}
-          {!inNativeShell() && card("send-key", "send-key-heading") && <SetTile icon={Send} title={sw("settings.home.sendKey")} text={sw("settings.home.sends", { key: sendKeyName(sendKey, isMacPlatform()) })} onOpen={() => go("general", "send-key-heading")} />}
-          {card("notifications", "notifications-heading") && <SetTile icon={Bell} title={t("settings.bot.notifications.title")} text={sw("settings.home.notificationsText")} onOpen={() => go("general", "notifications-heading")} />}
-          {computer?.startup && card("startup", "startup-heading") && <SetTile icon={Power} title={sw("settings.home.startup")} text={startup ? sw(startup.login.openAtLogin ? "settings.phone.on" : "settings.phone.off") : undefined} onOpen={() => go("general", "startup-heading")} />}
-          {card("time-zone", "time-zone-heading") && <SetTile icon={Clock} title={sw("settings.home.timeZone")} text={zone?.timeZone ? city(zone.timeZone) : undefined} onOpen={() => go("general", "time-zone-heading")} />}
-        </SetTiles>
-      </SetGroup>
-
-      {tiles.length > 0 && (
-        <SetGroup plain title={sw("settings.home.bots")} aside={<More label={roster.length === 1 ? t("settings.page.browseBots") : sw("settings.home.allBots", { n: roster.length })} onOpen={() => go("browseBots")} />}>
-          <SetTiles>
-            {tiles.map((bot) => (
-              <SetTile key={bot.id} mark={<BotAvatar bot={bot} label="" size={32} animated={false} />} title={bot.name} onOpen={() => dispatch({ type: "toggleSettings", open: true, botId: bot.id })}
-                text={bot === from ? sw("settings.home.from") : bot.busy || bot.activity === "working" ? sw("settings.home.working") : usual(bot)} />
-            ))}
-          </SetTiles>
-        </SetGroup>
-      )}
+        {!empty && botPanel}
+        {!empty && <Panel title={sw("settings.home.often")}>
+          {card("appearance", "appearance-heading") && <SetRow title={sw("settings.home.look")} actions={<SkinPicker words={{ group: sw("settings.home.look"), light: sw("settings.home.look.light"), dark: sw("settings.home.look.dark"), auto: sw("settings.home.look.auto") }} />} />}
+          {card("language", "language-heading") && <SetRow title={sw("settings.home.language")} actions={<LanguageRow compact />} />}
+          {card("notifications", "notifications-heading") && <SetRow title={t("notificationSettings.attentionLabel")} onOpen={() => go("general", "notifications-heading")} />}
+          {otherShortcuts.length > 0 && <details className="border-t border-hairline/40 py-2 text-[13px]">
+            <summary className="cursor-pointer rounded-lg border border-hairline px-2 py-1">{sw(otherShortcuts.length === 1 ? "settings.view.one" : "settings.view.more", { count: otherShortcuts.length })}</summary>
+            {otherShortcuts}
+          </details>}
+        </Panel>}
+        {!empty && <OverviewSection id="overview.changed" />}
+      </div>
     </div>
   );
+}
+
+const LEVELS = ["ask", "auto", "full", "unlimited"] as const;
+
+function BotLevels({ bots, allBots, newBotLevel }: { bots: readonly Bot[]; allBots: readonly Bot[]; newBotLevel?: string }) {
+  const counts = { ask: 0, auto: 0, full: 0, unlimited: 0 };
+  for (const bot of bots) counts[permissionModeOf(ownerBotPermissions(bot, allBots, newBotLevel))]++;
+  const used = LEVELS.filter(level => counts[level] > 0);
+  return <div className="settings-overview-levels py-2">
+    <div aria-hidden="true" className="flex h-2 gap-1">
+      {used.map(level => <span key={level} data-level={level} className="rounded" style={{ flex: counts[level] }} />)}
+    </div>
+    <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-ink-secondary">
+      {used.map(level => <li key={level} className="flex items-center gap-1.5"><span aria-hidden="true" data-level={level} className="size-2 rounded-sm" />
+        {counts[level].toLocaleString(localeCode())} {levelName(level)}</li>)}
+    </ul>
+  </div>;
 }
 
 const payer = (account: SettingsAccount): string | undefined =>
   account.payer ? sw(`settings.home.pays.${account.payer}`) : account.ready ? sw("settings.route.ready.plain") : undefined;
 
-/** Phone access is on and something about it stopped: the Phone page's own sentence. */
-function phoneNeed(phone: CompanionState | undefined, open: () => void) {
-  if (!phone?.enabled || !phone.remoteAccess) return [];
-  const view = phoneAccessView({ enabled: phone.enabled, error: phone.error, devices: phone.devices.length, browser: Boolean(phonePageDoor(phone.browser)), remote: phone.remoteAccess, wifi: phone.lanPairing?.mode === "lan", hosted: false });
-  if (!view.tone) return [];
-  return [<SetRow key="phone" needs icon={Smartphone} title={asTitle(view.title)} text={view.text} actions={<Button aria-label={sw("settings.models.openName", { name: settingsPageLabel("companion") })} onClick={open}>{sw("settings.models.open")}</Button>} />];
-}
-
-function updateNeed(update: ReturnType<typeof useUpdaterState>, open: () => void) {
-  const here = update?.status === "downloaded" && update.installMode !== "handoff";
-  if (!update || !(here || update.status === "available" || update.status === "downloaded" || update.status === "error")) return [];
-  return [
-    <SetRow key="update" icon={ArrowUpCircle} title={t(update.status === "available" ? "updates.indicatorAvailable" : update.status === "error" ? "updates.indicatorProblem" : "updates.indicatorReady")}
-      text={here ? sw("settings.help.restarts") : undefined}
-      actions={here ? <Button onClick={() => void window.muragebox?.updater?.install()}>{sw("settings.home.update")}</Button>
-        : <Button aria-label={sw("settings.models.openName", { name: settingsPageLabel("about") })} onClick={open}>{sw("settings.models.open")}</Button>} />,
-  ];
-}
-
 function More({ label, onOpen }: { label: string; onOpen: () => void }) {
-  return <button type="button" onClick={onOpen} className="flex min-h-8 items-center gap-1 rounded text-ink-secondary [font:var(--lk-t-meta)] hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{label}<ChevronRight aria-hidden="true" className="lk-ico lk-flip" /></button>;
+  return <Button className="min-h-8" onClick={onOpen}>{label}</Button>;
 }
 
-function Panel({ title, aside, children }: { title: string; aside?: React.ReactNode; children?: React.ReactNode }) {
+function Panel({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <section aria-label={title} className="lk-card min-w-0 px-4 py-2">
-      <div className="flex min-h-8 items-center justify-between gap-3"><h3 className="text-ink [font:var(--lk-t-strong)] font-semibold">{title}</h3>{aside}</div>
+      <div className="flex min-h-8 items-center"><h2 className="settings-small-label text-ink-secondary">{title}</h2></div>
       {children}
     </section>
   );
 }
 
-function Line({ icon: Icon, mark, title, value, onOpen }: { icon?: typeof Plug; mark?: React.ReactNode; title: string; value?: React.ReactNode; onOpen?: () => void }) {
+function Line({ mark, title, value }: { mark: React.ReactNode; title: string; value?: React.ReactNode }) {
   return (
-    <div className="relative flex min-h-[38px] min-w-0 items-center gap-2.5">
-      <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center overflow-hidden rounded-lg bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] text-ink-secondary">{Icon ? <Icon className="size-3.5" /> : mark}</span>
-      {onOpen ? <button type="button" dir="auto" onClick={onOpen} className="min-w-0 flex-1 break-words text-start text-ink [font:var(--lk-t-strong)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-focus">{title}</button>
-        : <span dir="auto" className="min-w-0 flex-1 break-words text-ink [font:var(--lk-t-strong)]">{title}</span>}
+    <div className="settings-home-line relative flex min-h-[38px] min-w-0 items-center gap-2.5">
+      <RowMark>{mark}</RowMark>
+      <span dir="auto" className="min-w-0 flex-1 break-words text-ink [font:var(--lk-t-strong)]">{title}</span>
       {value && <span className="shrink-0 text-ink-secondary [font:var(--lk-t-meta)]">{value}</span>}
-      {onOpen && <ChevronRight aria-hidden="true" className="lk-ico lk-flip shrink-0 text-ink-secondary" />}
     </div>
   );
 }

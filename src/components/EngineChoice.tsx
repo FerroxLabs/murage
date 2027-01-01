@@ -28,7 +28,7 @@ export function useEngineHome(enabled: boolean, id: string, users?: SignedOutEng
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    api("/api/cloud/engine-signins").then(result => { if (live) setHome(result); }).catch(() => {});
+    api("/api/cloud/engine-signins").then(result => { if (live) setHome(result); }).catch(() => { /* Not a press. Unanswered, the card offers only what needs no answer from here; every press on it says how it went. */ });
     return () => { live = false; };
   }, [enabled, id, users]);
   return home;

@@ -1,6 +1,7 @@
 // H261 D5 Forget of a Trust, Part A (_small/DESIGN-D5-FORGETTRUST-1026.md section 3, witness W22 and the store rules A1-A7): the
 // forgotten mark lives in the store file Murage already has, lands in the same atomic write as the record removal, and is cleared
 // only by an explicit card Trust. Real FolderTrustStore on a real file.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +35,12 @@ beforeEach(() => {
 });
 afterEach(() => { failWriteHolding = undefined; chmodSync(dir, 0o700); removeTempDirSync(dir); });
 
+/** The folder takes no new file. Windows ignores mode bits on a folder, so there an access rule says it. */
+const noNewFiles = (on: boolean) => {
+  if (process.platform !== "win32") return chmodSync(dir, on ? 0o500 : 0o700);
+  execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), [dir, ...(on ? ["/deny", "*S-1-1-0:(WD)"] : ["/remove:d", "*S-1-1-0"])], { windowsHide: true, stdio: "pipe" });
+};
+
 describe("H261 D5 Part A: the forgotten mark in folder-trust.json", () => {
   it("A1/A2 W22: Forget of a Trust removes the record and writes the key's digest in one file; Forget of a no marks nothing", () => {
     const yes = join(dir, "yes"), no = join(dir, "no");
@@ -57,10 +64,10 @@ describe("H261 D5 Part A: the forgotten mark in folder-trust.json", () => {
     const yes = join(dir, "yes");
     writeFileSync(file, JSON.stringify({ version: 1, folders: { [yes]: card(yes) } }));
     const store = new FolderTrustStore(file);
-    if (fault === "directory") chmodSync(dir, 0o500);
+    if (fault === "directory") noNewFiles(true);
     else failWriteHolding = digest(yes);
-    expect(() => store.forgetKey(yes)).toThrow();
-    chmodSync(dir, 0o700);
+    try { expect(() => store.forgetKey(yes)).toThrow(); }
+    finally { if (fault === "directory") noNewFiles(false); }
     const reloaded = new FolderTrustStore(file);
     expect(reloaded.decision(yes)).toBe("trust");
     expect(reloaded.forgottenFor(yes)).toBe(false);

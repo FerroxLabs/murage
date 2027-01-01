@@ -60,7 +60,8 @@ export async function loadDesktopCapabilities(): Promise<DesktopCapabilities> {
   try {
     loaded = await window.muragebox.getCapabilities();
   } catch {
-    loaded = browserCapabilities;
+    // Not kept: the next question asks the computer again.
+    return cached ?? browserCapabilities;
   }
   // An IPC push may deliver newer runtime readiness while the initial query is
   // still pending. Never let that older response replace the pushed state.

@@ -3,17 +3,16 @@
 import { expect,it } from 'vitest';
 import { noLimitsProtectedWrite } from './no-limits-protected.ts';
 import { readExecutableOwnerNl as ownerRead, readExecutable } from './no-limits-code.ts';
-import { mkdtempSync,mkdirSync,symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync,symlinkSync } from 'node:fs';
+import { fixturePath as join, scratch, systemChild } from './testing/no-limits-paths.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 // Historical baselines expose only the legacy reader. Assert the missing
 // authority as a behavioral RED rather than counting an import/runtime error.
 const readExecutableOwnerNl=(...args:Parameters<typeof ownerRead>)=>{const read=(ownerRead??readExecutable)(...args);expect(read).toHaveProperty('authority');return read as ReturnType<typeof ownerRead>;};
 it('H2 r2.1 physical PWD survives later logical cd and stack restoration',()=>{
- const cwd=mkdtempSync(join(tmpdir(),'nl-r2-cwd-'));
+ const cwd=scratch('nl-r2-cwd-');
  try{
- mkdirSync(join(cwd,'safe/deep'),{recursive:true});symlinkSync('/etc/ssl',join(cwd,'e'));symlinkSync(join(cwd,'safe/deep'),join(cwd,'o'));
+ mkdirSync(join(cwd,'safe/deep'),{recursive:true});symlinkSync(systemChild,join(cwd,'e'));symlinkSync(join(cwd,'safe/deep'),join(cwd,'o'));
  for(const [command,hold] of [
  ['cd -P e && cd .. && printf x > hosts',true],
  ['cd -L e && cd .. && printf x > hosts',false],

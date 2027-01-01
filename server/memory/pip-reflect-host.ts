@@ -1,9 +1,11 @@
+import { withFluxThread } from "../flux-page.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // PIP P2: the wiring between the reflection machine and the server's routing (design 3.3). The route is the
 // speaking route of the bot's own task, with the optional `reflectModel` on the same connection; the fingerprint
 // is computed from configuration before anything is resolved, so a throwing route is recorded under it.
+import { matchesModel } from "../../shared/model-selection.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import type { ProviderTurnRoute } from "../provider-routing.ts";
 import { binaryIdentity, preflightRoute, routeFingerprint, type PipEngine } from "./pip-transport.ts";
@@ -60,10 +62,13 @@ export function createResolveRoute(host: RouteHost) {
     // reflectModel is restricted to the speaking route's own connection: the connection never changes.
     let model = bot.options?.reflectModel ?? selection.model;
     const { instance, providerRoute: speakingRoute } = host.turnRouting(bot, threadId);
-    const offered = selection.connectionId ? host.connectionModels?.(selection.connectionId) : instance.models.options.map(m => m.id);
-    if (bot.options?.reflectModel && !offered?.includes(model)) throw new Error("Choose a reflection model from this connection.");
+    if (bot.options?.reflectModel) {
+      const offered = selection.connectionId ? host.connectionModels?.(selection.connectionId)?.includes(model)
+        : instance.models.options.some(row => matchesModel(row, model));
+      if (!offered) throw new Error("Choose a reflection model from this connection.");
+    }
     const providerRoute = speakingRoute ? { ...speakingRoute, model } : undefined;
-    const prepared = instance.adapter.prepareTextOnlyTurn?.(model, providerRoute);
+    const prepared = withFluxThread(threadId, () => instance.adapter.prepareTextOnlyTurn?.(model, providerRoute));
     if (prepared) model = prepared.model;
     const engine = CLI_ENGINE[instance.driverKind];
     const path = engine ? instance.adapter.textOnlyExecutable?.() ?? host.binaryPath(engine) : undefined;
@@ -74,12 +79,13 @@ export function createResolveRoute(host: RouteHost) {
       adapterKind: instance.driverKind, binaryIdentity: path && pre?.ok ? await cachedBinaryIdentity(path) : null, managedConfigIdentity: pre?.identity ?? null,
     });
     const adapter = instance.adapter;
-    const base = { fingerprint, engine: instance.displayName ?? instance.driverKind, driverKind: instance.driverKind, kind: (engine ? "cli" : "http") as "cli" | "http", model, providerRoute };
+    const learningConnection = providerRoute ? (providerRoute.preset === "flux" ? "@murage/flux" : "provider:" + providerRoute.connectionId) : instance.learningPauseConnection ?? instance.instanceId;
+    const base = { learningConnection, fingerprint, engine: instance.displayName ?? instance.driverKind, driverKind: instance.driverKind, kind: (engine ? "cli" : "http") as "cli" | "http", model, providerRoute };
     if (!adapter.capabilities.textOnlyTurn || !adapter.textOnlyTurn) return { ...base, unsupported: { reason: "no-text-only-turn" } };
     if (pre && !pre.ok) return { ...base, unsupported: { reason: pre.verdict.reason, detail: pre.verdict.detail } };
     return { ...base, probeRequired: Boolean(engine), textOnlyTurn: (input) => {
       const turn = { ...input, cwd: host.botFolderOf?.(bot, threadId) };
-      return prepared ? prepared.turn(turn) : adapter.textOnlyTurn!(turn);
+      return withFluxThread(threadId, () => prepared ? prepared.turn(turn) : adapter.textOnlyTurn!(turn));
     } };
   };
 }

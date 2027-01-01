@@ -70,10 +70,10 @@ describe("2 a restored done owner send is not fanned out", () => {
     expect(note(fenced)).toBe(RESTORE_FANOUT_HELD);
     expect(note(answered)).not.toBe(RESTORE_FANOUT_HELD);
     expect(note(landed)).not.toBe(RESTORE_FANOUT_HELD);
-    const lines = [{ id: "m1", role: "user", text: "words" }];
+    const lines = [{ id: "m1", role: "user", text: "words", origin: "desktop" }];
     expect(holdFencedFanouts(db, sends, () => lines)).toBe(1);
     const chip = sends.byQueueId("g", fenced);
-    expect(chip).toMatchObject({ status: "refused", restoreHeld: true, text: "words" });
+    expect(chip).toMatchObject({ status: "refused", restoreHeld: true, text: "words", origin: "desktop" });
     expect(chip?.restoreGen).toBeTruthy();
     // idempotent, and a dismissed chip is not made again
     expect(holdFencedFanouts(db, sends, () => lines)).toBe(0);

@@ -91,7 +91,7 @@ const INDEX_SOURCE = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 // declaration, so an absent trailing substring cannot pull server startup in.
 const INDEX_AST = ts.createSourceFile("index.ts", INDEX_SOURCE, ts.ScriptTarget.Latest, true);
 const FOLD_SOURCE = [...INDEX_AST.statements.filter(statement => ts.isFunctionDeclaration(statement)
-  && ["stepWithWords", "runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
+  && ["stepWithWords", "runtimeMessageId", "runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission", "ownerZoneAfter", "ownerHeadSettled", "boundHeldHandoffs", "releasePendingReplies"].includes(statement.name?.text ?? "")),
   // The actual owner stream and terminal release share these declarations with the fold.
   ...INDEX_AST.statements.filter(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name)
@@ -162,6 +162,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     wait: noop,
   });
   const scope: Record<string, unknown> = {
+    phoneJobs: { alarms: { tool: vi.fn() } },
     ...productionImports, ...decision,
     approvalAttention,
     // The fold's shell-judgement maps (index.ts module declarations): empty, as before any shell permission was prepared.
@@ -196,7 +197,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     fluxSpend: { markStale: noop }, spendGate: { endTurn: noop, onSettled: noop },
     // index.ts module declarations the terminal fold reads (1.0.23 queuedsend): the background-cap stop reason, and the line-requeue
     // step (its own witnesses are in the queuedsend lane's tests; this fixture owns no send queue).
-    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", requeueUnansweredSteers: noop,
+    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", endFollowUps: noop, confirmFollowUpStop: noop,
     // index.ts releaseDirect now also retries connector and credential cards answered while the bot was busy; this fixture holds none
     drainConnectorResumes: noop, drainSecretResumes: noop,
     drainQueuedSends: noop, finishDirectAttemptEffects: noop, retryDelegationsWaitingOn: noop, finalizeDelegationWatch: noop,

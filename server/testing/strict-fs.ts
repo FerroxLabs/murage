@@ -17,11 +17,11 @@ export const onStrictMount = (() => { try { return readFileSync("/proc/mounts", 
 export const freeBytes = () => { const s = statfsSync(STRICT); return s.bavail * s.bsize; };
 
 export interface Run { child: ChildProcess; out: () => string; exited: () => number | null | undefined }
-export function startServer(home: string, port: number, env: Record<string, string> = {}): Run {
+export function startServer(home: string, port: number, env: Record<string, string> = {}, serverDir = SERVER_DIR): Run {
   let output = "", code: number | null | undefined;
-  const child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  const child = spawn(process.execPath, [join(serverDir, "index.ts")], {
     windowsHide: true,
-    cwd: join(SERVER_DIR, ".."),
+    cwd: join(serverDir, ".."),
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", ...env },
     // Windows has no signal a server can catch: the desktop closes it over this channel, and so does signalServer below.
     stdio: process.platform === "win32" ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
@@ -103,9 +103,9 @@ export const FULL_DISK_PRELOAD = `
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 if (isMainThread && process.env.FULL_AT) {
-  const at = new RegExp(process.env.FULL_AT), check = sql => { if (at.test(sql)) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13, errstr: "database or disk is full" }); };
+  const at = new RegExp(process.env.FULL_AT), check = (db, sql) => { if (at.test(sql) && db.location()) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13, errstr: "database or disk is full" }); };
   const sqlOf = new WeakMap(), prepare = DatabaseSync.prototype.prepare, exec = DatabaseSync.prototype.exec, run = StatementSync.prototype.run;
-  DatabaseSync.prototype.prepare = function (sql, ...rest) { const st = prepare.call(this, sql, ...rest); sqlOf.set(st, String(sql)); return st; };
-  DatabaseSync.prototype.exec = function (sql, ...rest) { check(String(sql)); return exec.call(this, sql, ...rest); };
-  StatementSync.prototype.run = function (...args) { check(sqlOf.get(this) ?? ""); return run.apply(this, args); };
+  DatabaseSync.prototype.prepare = function (sql, ...rest) { const st = prepare.call(this, sql, ...rest); sqlOf.set(st, [this, String(sql)]); return st; };
+  DatabaseSync.prototype.exec = function (sql, ...rest) { check(this, String(sql)); return exec.call(this, sql, ...rest); };
+  StatementSync.prototype.run = function (...args) { const entry = sqlOf.get(this); if (entry) check(...entry); return run.apply(this, args); };
 }`;

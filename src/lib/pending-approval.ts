@@ -1,3 +1,4 @@
+import { ROUTINE_UNSAVED } from "../../shared/routine-request";
 import { PHONE_COPY } from "../../shared/phone-copy";
 import { isSkillSwitchAction, skillSwitchAllowLabel } from "../../shared/skill-request";
 // Copyright 2026 Ferrox Labs
@@ -21,6 +22,7 @@ import { spokenGrantRows } from "@/lib/routine-grant-words";
 import type { LocaleKey } from "@/locales";
 import { cardFoldRows } from "@/lib/fold-words";
 import { isQuestionCard } from "../../shared/questions";
+import { pressOnly } from "../../shared/press-only";
 
 interface ApprovalLabels {
   [tool: string]: string;
@@ -84,7 +86,7 @@ export function pendingOf(m: Message): Pending {
     allowKey: m.card!.allowKey,
     exactAllowKey: m.card!.exactAllowKey,
     detail: m.card!.subtitle,
-    held: m.card!.held,
+    held: m.card!.held === ROUTINE_UNSAVED ? t("automations.routineUnsaved") : m.card!.held,
   };
 }
 
@@ -110,6 +112,11 @@ export function callQuestions(messages: Message[]): Message[] {
  * 20,000 characters). Calls should announce the concise, visible title and
  * let the user review those details on screen instead of reading them all. */
 const UNNAMED_TOOL = "use a tool";
+/** Whether a yes said on a call is never enough: what it grants stays, or its
+ *  prompt cannot name it. (A skill says so in its own words.) */
+export function allowNeedsPress(pending: Pending): boolean {
+  return pressOnly(pending.message.card) && !isSkillApproval(pending) || !namedAloud(pending);
+}
 /** Whether the spoken prompt can say which request it is. Without a name a
  *  voice can say, only the button allows it. */
 export function namedAloud(pending: Pending): boolean {
@@ -192,6 +199,7 @@ export function spokenApprovalPrompt(pending: Pending, requester: string, firstP
     const rows = spokenGrantRows(pending.message.card?.grantRequest?.rows ?? []);
     if (rows) return firstPerson ? `Can I do this? ${rows} Yes or no.` : `${requester} would like to do this. ${rows} Yes or no?`;
     const action = spokenToolAction(pending.tool, pending.detail);
+    if (pressOnly(pending.message.card)) return `${requester} would like to ${action}. To allow that, use the button on its card in the chat. You can say no to deny it.`;
     return firstPerson ? `Can I ${action}? Yes or no.` : `${requester} would like to ${action}. Yes or no?`;
   }
   const title = pending.message.card?.title.trim() || "Confirm this routine?";
@@ -319,7 +327,10 @@ export function approvalReason(pending: Pending): { why?: string; held?: string 
   if (request?.outsideRead) {
     const source = request.outsideSource;
     const key = source && Object.hasOwn(OUTSIDE_SOURCE_KEYS, source) ? OUTSIDE_SOURCE_KEYS[source] : undefined;
-    const note = key ? t("noLimits.v1.callOutside", { source: t(key) }) : t("noLimits.v1.callOutsideUnnamed");
+    const file = request.outsideFolderFile;
+    const note = file !== undefined
+      ? file ? t("approval.folderFile", { name: file }) : t("approval.folderMarked")
+      : key ? t("noLimits.v1.callOutside", { source: t(key) }) : t("noLimits.v1.callOutsideUnnamed");
     return { held: [note, pending.held].filter(Boolean).join("\n") };
   }
   const why = isSpecialApproval(pending) ? undefined : whyLine(pending.message.card);

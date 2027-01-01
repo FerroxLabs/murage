@@ -24,7 +24,7 @@
 import type { Page } from "@playwright/test";
 
 import { clippedText } from "./clipped-text";
-import { chiefHasSpoken } from "./first-run-chief";
+import { chiefHasSpoken, prepareLegacyChecklist } from "./first-run-chief";
 import { expect, test } from "./fixtures";
 import { HARNESS_URL, desktopHeaders } from "./rig";
 
@@ -113,6 +113,7 @@ async function reachTheJobs(): Promise<void> {
 // blind to a crash on mount — the failure it most needs to see.
 test.use({
   app: async ({ page }, use) => {
+    await prepareLegacyChecklist();
     page.on("pageerror", (error) => console.error(`PAGE ERROR: ${error.message}`));
     page.on("console", (message) => {
       if (message.type() === "error") console.error(`CONSOLE ERROR: ${message.text().slice(0, 300)}`);

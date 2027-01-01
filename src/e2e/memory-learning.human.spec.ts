@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
-import { dismissFirstRunWelcome, openSidebar } from "./fixtures.ts";
+import { openAfterFirstStart, openSidebar } from "./fixtures.ts";
 let fixture: VerificationServer, vite: ViteDevServer, origin: string;
 let headers: Record<string, string>;
 async function api(path: string, body?: unknown) {
@@ -33,23 +33,31 @@ async function openSettingsPage(dialog: Locator, pageName: "General" | "Memory")
   await expect(dialog).toBeVisible();
   const selector = dialog.getByRole("combobox", { name: "Settings page", exact: true });
   if (await selector.isVisible()) {
-    await selector.selectOption({ label: pageName });
+    await selector.selectOption(pageName.toLowerCase());
     await expect(selector).toHaveValue(pageName.toLowerCase());
   } else {
-    const button = dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: pageName, exact: true });
+    const button = dialog.getByRole("navigation", { name: "Murage settings" }).getByRole("button", { name: new RegExp(`^${pageName}(?: |$)`) });
     await expect(button).toBeVisible();
     await button.click();
   }
 }
 
+test("the Memory fixture never upgrades a request without desktop proof", async ({ request }) => {
+  const response = await request.get(`${origin}/api/config`);
+  const surface = response.ok() ? (await response.json()).surface : response.status();
+  expect(["remote", 401, 403, 404]).toContain(surface);
+});
+
 test("a fresh desktop shows learning immediately and saves per-bot choices", async ({ page }, info) => {
   await page.addInitScript(() => { localStorage.setItem("murage-email-gate", "skipped"); localStorage.setItem("murage-flux-invite-dismissed", "1"); localStorage.setItem("help.seen.chat.level-chip", "1"); });
-  await page.goto(origin); await dismissFirstRunWelcome(page);
+  await openAfterFirstStart(page, origin);
   const sidebar = await openSidebar(page); await sidebar.getByRole("button", { name: "App settings", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const dialog = page.getByRole("region", { name: "Settings", exact: true });
   await openSettingsPage(dialog, "General");
-  await expect(dialog.getByRole("switch", { name: "Advanced mode", exact: true })).toBeChecked();
-  await dialog.getByRole("textbox", { name: "Search settings" }).fill("learning");
+  await expect(dialog.getByRole("switch", { name: "Advanced settings", exact: true })).toBeChecked();
+  const search = dialog.getByRole("button", { name: "Search settings", exact: true });
+  if (await search.isVisible()) await search.click();
+  await dialog.getByRole("searchbox", { name: "Search settings" }).fill("learning");
   await openSettingsPage(dialog, "Memory");
   const learning = dialog.getByRole("region", { name: "How it learns", exact: true });
   await expect(learning.getByRole("status").and(learning.getByText("Learning is on. Uses Flux Fast.", { exact: true }))).toBeVisible();
@@ -64,9 +72,17 @@ test("a fresh desktop shows learning immediately and saves per-bot choices", asy
   await expect(expandedConnection).toHaveCount(0);
   await expect(connectionSelect).toHaveValue("");
   const status = await api("/api/memory/status"); expect(status.configuration.extractorInstanceId).toBeNull(); expect(status.learning.connection).toMatchObject({ source: "default", instanceId: "@murage/flux-fast" });
+  await dialog.locator("#memory-bots-heading").getByRole("button", { name: /^\d+ bots?$/ }).click();
   const bots = dialog.getByRole("region", { name: "Your bots", exact: true }); const toggle = bots.getByRole("switch").first();
   const announcements = bots.locator('[data-action-status][aria-live="polite"]');
-  await expect(toggle).toBeChecked(); await toggle.click(); await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeChecked();
+  const saved = page.waitForResponse(response => response.url().endsWith("/api/memory/action") && response.request().postDataJSON()?.action === "learning-bot");
+  await toggle.click();
+  const browserSave = await saved;
+  expect(browserSave.ok()).toBe(true);
+  const requestHeaders = await browserSave.request().allHeaders();
+  expect(requestHeaders["x-murage-surface"] === "desktop" && requestHeaders["x-murage-surface-secret"] === headers["x-murage-surface-secret"]).toBe(true);
+  await expect(toggle).not.toBeChecked();
   await expect(announcements.filter({ hasText: / is paused\./ })).toBeVisible();
   await expect.poll(async () => (await api("/api/memory/status")).learning.settings.botsPaused.length).toBe(1);
   await expect(toggle).toBeEnabled(); await toggle.click(); await expect(toggle).toBeChecked();
@@ -80,7 +96,7 @@ test("a fresh desktop shows learning immediately and saves per-bot choices", asy
     // ALLCHATS-HUMAN-AXE-FADE: an ActionButton success line fades out over 600 ms after 3.4 s; axe read mid-fade sees a blended colour. Scan once it has gone.
     await expect(dialog.locator("[data-action-success]")).toHaveCount(0, { timeout: 10_000 });
     await page.addScriptTag({ path: fileURLToPath(new URL("../../node_modules/axe-core/axe.min.js", import.meta.url)) });
-    const audit = await page.evaluate(async () => (window as unknown as { axe: { run(element: Element | null): Promise<{ violations: Array<{ impact: string }> }> } }).axe.run(document.querySelector('[role="dialog"]')));
+    const audit = await page.evaluate(async () => (window as unknown as { axe: { run(element: Element | null): Promise<{ violations: Array<{ impact: string }> }> } }).axe.run(document.querySelector("[data-settings-frame]")));
     expect(audit.violations.filter(item => ["critical", "serious"].includes(item.impact))).toEqual([]);
     await info.attach(`memory-axe-${width}`, { body: JSON.stringify(audit), contentType: "application/json" });
     await page.screenshot({ path: info.outputPath(`memory-learning-${width}.png`), fullPage: true });
@@ -108,8 +124,9 @@ for(const mutation of ["forget","correct"] as const)test(`workspace ${mutation} 
   return route.continue();
  });
  try{
-  await page.goto(origin); await dismissFirstRunWelcome(page);const sidebar=await openSidebar(page);await sidebar.getByRole("button",{name:"App settings",exact:true}).click();
-  const dialog=page.getByRole("dialog",{name:"Settings",exact:true});await openSettingsPage(dialog,"Memory");
+  await openAfterFirstStart(page, origin);const sidebar=await openSidebar(page);await sidebar.getByRole("button",{name:"App settings",exact:true}).click();
+  const dialog=page.getByRole("region",{name:"Settings",exact:true});await openSettingsPage(dialog,"Memory");
+  await dialog.locator("#memory-learned-heading").getByRole("button", { name: "See all", exact: true }).click();
   const history=dialog.getByRole("region",{name:"What it learned",exact:true});await expect(history.getByText(record.text,{exact:true})).toBeVisible();
   const memory = dialog.getByRole("region", { name: "Memory", exact: true });
   await expect(memory.getByRole("status").filter({ hasText: /saved memor/ })).toContainText(/Capture and recall are on\.|Memory is on\./);

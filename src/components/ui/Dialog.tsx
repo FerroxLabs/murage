@@ -38,7 +38,7 @@ export function Dialog({ title, text, actions, wide, size, onClose, layerLifecyc
   useEffect(() => {
     layer.show();
     // The browser starts on the first control. In a list of choices that is the first one, not the chosen one.
-    ref.current?.querySelector<HTMLElement>("input[type=radio]:checked")?.focus();
+    ref.current?.querySelector<HTMLElement>("[data-dialog-focus], input[type=radio]:checked")?.focus();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when it opens
   // `cancel` of a file field inside bubbles up to here; only the dialog's own closes it.
   return (

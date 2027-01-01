@@ -8,7 +8,9 @@
 // own language on every device, and a pack that has not caught up falls back to
 // the English below.
 
-export const SEND_NOTICE_CODES = ["notRecorded", "lateRefused", "notConfirmed", "refused", "toolTurnRefused", "stepTurnRefused", "compactNeedsSession", "commandNeedsSession", "commandModelChanged", "savedForRestart", "forgotten"] as const;
+import { QUESTION_NOT_USED } from "./questions.ts";
+
+export const SEND_NOTICE_CODES = ["notRecorded", "lateRefused", "notConfirmed", "refused", "toolTurnRefused", "stepTurnRefused", "compactNeedsSession", "commandNeedsSession", "commandModelChanged", "savedForRestart", "forgotten", "questionsOpen", "answerNotUsed"] as const;
 export type SendNoticeCode = (typeof SEND_NOTICE_CODES)[number];
 export type NativeTurnNoticeCode = Extract<SendNoticeCode, "toolTurnRefused" | "stepTurnRefused">;
 
@@ -30,6 +32,9 @@ export const SEND_NOTICE_ENGLISH: Record<SendNoticeCode, string> = {
   // a held chip's line that a Forget rewrote (MAIN ruling W). Sent only as a chip's noticeDetail and never stored: an app that does not know
   // this code (1.0.25, an older phone app) reads the chip's `notice`, "refused" (server/send-store.ts pendingItem)
   forgotten: "Some words in this message were forgotten, so it will not be sent. Write a new message if you still want it.",
+  // typed words that do not say which question they answer: nothing was sent, and they stay in the box
+  questionsOpen: "More than one question is open. Please answer on the card.",
+  answerNotUsed: QUESTION_NOT_USED,
 };
 
 export function isSendNoticeCode(value: unknown): value is SendNoticeCode {

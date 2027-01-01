@@ -8,15 +8,15 @@
 import type { ReactNode } from "react";
 import { t } from "@/lib/i18n";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
-import { isSimpleCard } from "@/lib/settings-simple-cards";
+import { isSimpleCard, type VisibilityState } from "@/lib/settings-simple-cards";
 import { useSettingsMode } from "@/lib/settings-mode";
 import { EnginesSettings } from "../../EnginesSettings";
 import { ModelsSettings } from "../../ModelsSettings";
 import { PasteKeys } from "../../PasteKeys";
 import { Card, PartSlot, PartsHost } from "../../SettingsPrimitives";
 import { knownComputer } from "@/lib/surface";
-import { newSettingsPages, settingsPageOn } from "@/lib/settings-new-pages";
-import { ModelAccounts } from "../ModelAccounts";
+import { settingsPageOn } from "@/lib/settings-new-pages";
+import { resolveSettingsCard } from "@/lib/settings-card-registry";
 import { PageCards } from "../PageCards";
 import { NewBotEffortRow } from "../rows/BotRows";
 import { EnginesReadout } from "../EnginesReadout";
@@ -81,13 +81,19 @@ export function modelsCardsFor(mode: SettingsPageProps["mode"], input: Pick<Sett
   return [...lead("models.providers"), ...lead("models.paste-keys"), ...cards.filter((card) => card.id !== "models.providers" && card.id !== "models.paste-keys")];
 }
 
-export default function ModelsPage({ mode, desktop, cloud, anchor }: SettingsPageProps) {
-  // The redrawn page, only where the controls are live and the Settings page is on. Everybody else keeps today's page.
-  if (modelsLive({ desktop, cloud }) === true && newSettingsPages(desktop)) return <ModelAccounts mode={mode} arrival={anchor} />;
+/** One source for the landing anchor and visibility on the split pages. */
+export function aiCard(id: string, render: SettingsPageCard["render"]): SettingsPageCard {
+  const { anchor } = resolveSettingsCard(id)!;
+  return { id, anchor, simple: isSimpleCard(id), render };
+}
+
+export default function ModelsPage({ mode, desktop, cloud }: SettingsPageProps) {
+  const renderCards = (connections?: VisibilityState["connections"]) => (
+    <PageCards cards={modelsCardsFor(mode, { desktop, cloud })} mode={mode} connections={connections} />
+  );
   return (
     <PartsHost>
-      {modelsLive({ desktop, cloud }) === true && <ModelsSettings />}
-      <PageCards cards={modelsCardsFor(mode, { desktop, cloud })} mode={mode} />
+      {modelsLive({ desktop, cloud }) === true ? <ModelsSettings>{renderCards}</ModelsSettings> : renderCards()}
     </PartsHost>
   );
 }

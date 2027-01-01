@@ -9,31 +9,37 @@ import { linkMoves } from "./link-removal.ts";
  * UNKNOWN. */
 const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL", "EMLINK", "EXDEV", "EISDIR", "UNKNOWN"]);
 
-/** Uploads require atomic publication. Existing backup, export and Markdown writers
- * retain the exclusive reservation fallback on drives without hard links. */
+const collision = () => Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
+
+/** Prefer an atomic claim. On drives without either operation, reserve the
+ * name and keep the descriptor open so a replacement cannot reuse its inode. */
 export function publishNoReplace(source: string, target: string, options: { link?: typeof linkSync; afterReserve?: () => void; atomic?: boolean } = {}): void {
   try { (options.link ?? linkSync)(source, target); return; }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (!code || !NO_HARD_LINKS.has(code)) throw error;
-  }
-  if (options.atomic) {
     const moved = linkMoves.moveNoReplace(source, target);
-    if (moved === "exists") throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
-    if (moved === "unsupported") throw Object.assign(new Error("This drive can't prevent files from being replaced."), { code: "ENOTSUP" });
-    return;
+    if (moved === "exists") throw collision();
+    if (moved !== "unsupported") return;
+    if (options.atomic) throw Object.assign(new Error("This drive can't prevent files from being replaced."), { code: "ENOTSUP" });
   }
-  const reservation = openSync(target, "wx", 0o600); // EEXIST if the name is taken
-  let reserved: { dev: number; ino: number } | null;
-  try { const stat = fstatSync(reservation); reserved = { dev: stat.dev, ino: stat.ino }; } finally { closeSync(reservation); }
-  const ours = () => { try { const now = lstatSync(target); return now.isFile() && now.dev === reserved!.dev && now.ino === reserved!.ino && now.size === 0; } catch { return false; } };
+
+  const fd = openSync(target, "wx", 0o600);
+  const held = fstatSync(fd, { bigint: true });
+  let open = true;
+  const release = () => { if (open) { open = false; closeSync(fd); } };
+  const ours = () => {
+    const now = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    return now?.isFile() && now.dev === held.dev && now.ino === held.ino && now.size === 0n;
+  };
   try {
     options.afterReserve?.();
-    // Someone replaced the reservation: never rename over their file.
-    if (!ours()) throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
+    if (!ours()) throw collision();
+    // Windows refuses to rename over a name whose file is still open.
+    if (process.platform === "win32") release();
     renameSync(source, target);
-    reserved = null;
-  } finally {
-    if (reserved && ours()) try { unlinkSync(target); } catch { /* left empty; never someone else's */ }
-  }
+  } catch (error) {
+    if (ours()) unlinkSync(target);
+    throw error;
+  } finally { release(); }
 }

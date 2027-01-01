@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { RootClass, Value, Verdict, WipeEffect } from './types.ts';
 // A disk erase stands above the project folder only: Full access knows the home, drive and system cards, not that one, so it may not replace them.
-const SERIOUS:Record<RootClass|'disk',number>={'fs-root':7,'drive-root':6,home:5,'homes-parent':5,'os-dir':4,'murage-data':3,disk:2,'project-root':1};
+const SERIOUS:Record<RootClass|'disk',number>={'fs-root':7,'drive-root':6,home:5,'homes-parent':5,'os-dir':4,'murage-data':3,disk:2,'project-root':1,unknown:1};
 /** Pure decision table: the injected classifier owns all path and device IO. */
-export function decide(effects:WipeEffect[],classifier:{classify(v:Value,follow?:boolean):RootClass|undefined;isDevice(v:Value):boolean}):Verdict {
+export function decide(effects:WipeEffect[],classifier:{classify(v:Value,follow?:boolean,repository?:boolean):RootClass|undefined;isDevice(v:Value):boolean}):Verdict {
  // Every effect is read and the most serious hit is told, the first of equals: a smaller one never stands in for a larger one after it.
  let worst:Verdict={k:'run'},rank=0;
  for(const effect of effects)try{
@@ -16,7 +16,8 @@ export function decide(effects:WipeEffect[],classifier:{classify(v:Value,follow?
   const targets=effect.k==='uncertain-operands'?effect.words:effect.k==='move-away'?[effect.source]:effect.k==='sync-wipe'?[effect.dest]:effect.k==='delete'||effect.k==='git-clean'?[effect.target]:[];
   for(const target of targets){
    const follow=effect.k==='uncertain-operands'&&effect.program==='rm'&&target.k==='known'&&(target.wholeDirGlob||/[\\/]$|[\\/]\.$/.test(target.s))?true:'follow'in effect?effect.follow:undefined;
-   const root=classifier.classify(target,follow);if(!root||effect.k==='git-clean'&&root==='project-root'||root==='project-root'&&target.k==='known'&&target.dirsOnly)continue;
+   const root=classifier.classify(target,follow,effect.k==='git-clean');if(!root||effect.k==='git-clean'&&root==='project-root'||root==='project-root'&&target.k==='known'&&target.dirsOnly)continue;
+   if(root==='unknown'){if(rank<SERIOUS.unknown){rank=SERIOUS.unknown;worst={...faultVerdict(),effect,root};}continue;}
    const rule=root==='fs-root'||root==='drive-root'?'delete-root':root==='home'||root==='homes-parent'?'delete-home':'delete-system-folder';
    const description=({'fs-root':'the whole filesystem','drive-root':'a whole drive','home':'your whole home folder','homes-parent':'the home folders','os-dir':'a whole operating system folder','murage-data':'all Murage data','project-root':'your whole project folder'} as const)[root];
    if(SERIOUS[root]<=rank)continue;

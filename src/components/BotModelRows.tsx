@@ -3,6 +3,7 @@
 //
 // A bot's Model page only: the chats with a model of their own, and the engine and model that take over at a limit. Their own file,
 // so they load with that page and not with every chat's first screen (1.0.28).
+import { defaultSelectionId } from "../../shared/model-selection.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, freshAnswer, useStore, type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -25,8 +26,9 @@ export function ownModelLine(count: number): string {
 }
 
 /** Bot model section: "{n} chats use their own model" and "Switch them too". */
-export function BotFollowModelRow({ bot }: { bot: Bot }) {
-  const count = ownModelChats(bot);
+/** `own`: those chats by name with who pays for them, where Settings has read it. */
+export function BotFollowModelRow({ bot, own = "" }: { bot: Bot; own?: string }) {
+  const loaded = ownModelChats(bot), line = own || (loaded ? ownModelLine(loaded) : "");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const { state, dispatch } = useStore();
@@ -35,7 +37,7 @@ export function BotFollowModelRow({ bot }: { bot: Bot }) {
   const [connections] = usePickerConnections(bot.modelSelection.connectionId);
   const { desktop, confirmed } = useSurfaceState();
   const elsewhere = confirmed && desktop === false;
-  if (!count && !note) return null;
+  if (!line && !note) return null;
   const instances = botInstances(state.instances, bot);
   const billing = payerOf(bot.modelSelection, instances, connections);
   const payer = billing === "flux" ? t("modelPicker.fluxCredit")
@@ -58,9 +60,9 @@ export function BotFollowModelRow({ bot }: { bot: Bot }) {
   };
   return (
     <div data-follow-model-row className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-secondary">
-      {count > 0 && <span>{ownModelLine(count)}</span>}
-      {count > 0 && <button type="button" disabled={busy || saving || elsewhere} onClick={() => void run()} className="rounded-lg border border-hairline/50 px-2.5 py-1 text-[13px] text-ink hover:bg-control/60 disabled:opacity-60">{t("slik.switchThemToo")}{payer && ` · ${payer}`}</button>}
-      {count > 0 && elsewhere && <span className="w-full">{t("canTalk.desktopOnly")}</span>}
+      {line && <span className="min-w-0 break-words">{line}</span>}
+      {line && <button type="button" disabled={busy || saving || elsewhere} onClick={() => void run()} className="rounded-lg border border-hairline/50 px-2.5 py-1 text-[13px] text-ink hover:bg-control/60 disabled:opacity-60">{t("slik.switchThemToo")}{payer && ` · ${payer}`}</button>}
+      {line && elsewhere && <span className="w-full">{t("canTalk.desktopOnly")}</span>}
       {note && <span role="status" className="w-full">{note}</span>}
     </div>
   );
@@ -70,8 +72,8 @@ type BackupSelection = NonNullable<Bot["limitBackup"]>["selection"];
 
 /** The models a backup engine offers. A saved model it no longer lists stays
  *  shown (and selected) first, so opening the row never changes the backup. */
-export function backupModelOptions(instance: { models: { options: ReadonlyArray<FillableModelRow & { id: string }> } } | undefined, saved: string | undefined): Array<FillableModelRow & { id: string; older?: boolean }> {
-  const offered = orderedModelMetadata(instance?.models.options ?? []);
+export function backupModelOptions(instance: { models: { options: ReadonlyArray<FillableModelRow & { id: string; selectionId?: string }> } } | undefined, saved: string | undefined): Array<FillableModelRow & { id: string; older?: boolean }> {
+  const offered = orderedModelMetadata(instance?.models.options ?? []).map(row => row.selectionId ? { ...row, id: row.selectionId } : row);
   return saved && !offered.some((model) => model.id === saved) ? [{ id: saved, label: isRetiredFluxModel(saved) ? unavailableSelectionLabel(saved) : saved }, ...offered] : offered;
 }
 
@@ -131,7 +133,7 @@ export function LimitBackupRow({ bot }: { bot: Bot }) {
     const through = payer === "through" ? accountOf(selection, instanceOf(selection.instanceId), connections).slice(THROUGH_ACCOUNT.length) : "";
     return payer !== "through" ? `${name} · ${sw(`picker.pays.${payer}`)}` : through ? `${name} · ${sw("picker.status.through", { name: through })}` : name;
   };
-  const defaultOf = (instance: (typeof choices)[number]) => ({ instanceId: instance.instanceId, model: instance.models.default || instance.models.options[0]?.id || "" });
+  const defaultOf = (instance: (typeof choices)[number]) => ({ instanceId: instance.instanceId, model: defaultSelectionId(instance.models) });
   const looked = looking ? instanceOf(looking) : undefined;
   const instance = current ? instanceOf(current.selection.instanceId) : undefined;
   const account = connections.find(connection => connection.id === current?.selection.connectionId);

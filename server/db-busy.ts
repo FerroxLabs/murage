@@ -75,6 +75,8 @@ export function isDatabaseBusy(error: unknown): boolean {
 }
 /** A lock another writer holds (not low disk, not a read-only start): what waiting and trying again can cure. */
 export function isLockBusy(error: unknown): boolean { return isDatabaseBusy(error) && !isLowDisk(error) && !isBgDeferred(error); }
+/** The same write can finish when the lock clears or space returns. */
+export function isStorableLater(error: unknown): boolean { return isLockBusy(error) || isLowDisk(error); }
 /** The owner write line (1.0.25 S5, FRICTION P5): an owner write that meets a held lock waits here and tries again, oldest first, with the
  * event loop free between tries, until it commits or budgetMs passes (then the lock error goes out as before). While the line holds a write,
  * a new one joins behind it, so two messages never swap places. Only for writes that commit in one step or are idempotent (a send id). */
@@ -149,6 +151,8 @@ export function isWriteRequest(method: string | undefined, path?: string): boole
 export function gateWriteRequest(method: string | undefined, path?: string): Promise<void> {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return Promise.resolve();
   if (method === "POST" && path !== undefined && READ_ONLY_POSTS.has(`POST ${path}`)) return Promise.resolve();
+  // The interrupt route gates ordinary writes after parsing the requested scope.
+  if (method === "POST" && path && /^\/api\/bots\/[\w-]+\/interrupt$/.test(path)) return Promise.resolve();
   return awaitWriterGateForeground();
 }
 /** Sets the lock wait of a handle (cached, so a repeat costs nothing). Callers that lower it restore DEFAULT_BUSY_MS in a finally. */

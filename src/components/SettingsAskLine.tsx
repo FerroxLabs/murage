@@ -9,10 +9,18 @@ import { askBotTarget, askYourBot } from "@/lib/health-actions";
 import { DISCARD_SETTINGS_CHANGES, settingsDrafts } from "@/lib/settings-drafts";
 import { leaveSettingsPage } from "@/lib/settings-leave";
 import { t } from "@/lib/i18n";
+import { SettingsProblemsScope, useSettingsProblems } from "./settings/settings-problems";
 
 export function SettingsAskLine() {
   const store = useStoreIfAny();
-  const bots = store?.state.bots ?? [];
+  if (!store?.state.bots?.length) return null;
+  return <SettingsProblemsScope><AvailableSettingsAskLine /></SettingsProblemsScope>;
+}
+
+function AvailableSettingsAskLine() {
+  const store = useStoreIfAny();
+  const facts = useSettingsProblems();
+  const bots = store?.state.bots.filter(bot => facts?.answering.has(bot.id)) ?? [];
   const chief = askBotTarget(bots);
   if (!store || !chief) return null;
   const { dispatch } = store;

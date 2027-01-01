@@ -122,11 +122,11 @@ describe("setup is somewhere you go and ask for it", () => {
     // the Role control now waits for a second bot to exist, so this is the
     // only thing guaranteed to be on screen.
     expect(settings).toContain('import { BotSetupAction } from "../BotIntakeCard";');
-    const overview = settings.indexOf('<SettingsSection id="overview" active={section}>');
+    const overview = settings.indexOf('<SettingsSection id="overview" active={section} ask={false}>');
     expect(settings.indexOf("<BotSetupAction bot={bot} />", overview)).toBeGreaterThan(overview);
     expect(settings.indexOf("<BotSetupAction bot={bot} />", overview))
       .toBeLessThan(settings.indexOf("<BotRoleControl", overview));
-    expect(profileEntry).toContain("What is this bot for?");
+    expect(profileEntry).toContain('botSettingsWord("purpose", { name: bot.name })');
   });
 
   it("is offered on EVERY bot, however configured", () => {

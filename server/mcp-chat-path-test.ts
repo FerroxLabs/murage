@@ -15,6 +15,7 @@
 // target; it never decides a Test.
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
+import { ownMcpEntry } from "../shared/mount-identity.ts";
 import type { AppConfig } from "./config.ts";
 import { customIntegrations, customMountEntries } from "./custom-mcp-mounts.ts";
 import type { McpProbeResult } from "./mcp-probe.ts";
@@ -37,7 +38,7 @@ export const ENGINE_INITIALIZE = Object.freeze({
 /** Would a chat turn mount `name`? The chat's own filter, judged as if the entry were switched on: the add
  * flow saves a server off, tests it, and turns it on only when Test passed. */
 export function mountsInChats(cfg: AppConfig, name: string): boolean {
-  const raw = cfg.mcpServers?.[name];
+  const raw = ownMcpEntry(cfg.mcpServers, name);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return false;
   const only = { ...cfg, mcpServers: { [name]: { ...(raw as Record<string, unknown>), enabled: true } } } as AppConfig;
   const custom = customIntegrations(only, { execPath: "node", proxyPath: "remote-mcp-proxy", harnessUrl: "http://127.0.0.1", token: () => "" });
@@ -49,7 +50,7 @@ export function mountsInChats(cfg: AppConfig, name: string): boolean {
  * would not mount it. The Test route fills in its own capability token. */
 export function chatCommandLaunch(cfg: AppConfig, name: string, context: { execPath: string; wipeProxyPath: string; harnessUrl: string }):
   { command: string; args: string[]; env: Record<string, string> } | null {
-  const raw = cfg.mcpServers?.[name];
+  const raw = ownMcpEntry(cfg.mcpServers, name);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const only = { ...cfg, mcpServers: { [name]: { ...(raw as Record<string, unknown>), enabled: true } } } as AppConfig;
   const custom = customIntegrations(only, { ...context, proxyPath: "remote-mcp-proxy", token: () => "" });

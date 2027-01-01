@@ -36,21 +36,21 @@ beforeEach(() => {
 let turn: TurnLineage | undefined;
 afterEach(() => { if (turn) closeTurnLineage(turn); turn = undefined; closeThreadTurns(T); for (const release of releases.splice(0)) release(); });
 
-function fixture(turnId = '') {
+function fixture(turnId = '', gap = ' ') {
   const store = new Store(() => ({ instanceId: 'fixture', model: 'fixture' }));
   const producer = serviceQueueFixture(store, { persisted: true });
   const file = join(DATA_DIR, 'fixture-queue.json');
   const queue = new ProducerApprovalQueue('peer', file);
   producer.queue(queue);
   const authority = producer.authorityFor(T, 'bot', { turnId });
-  const open = (by = authority) => { const ref = randomUUID(); return queue.open({ ref, authority: by, tool: 'ask_bot', input: { targetBotId: 'target', message: `Tell them ${WORDS}` },
-    action: { requestId: ref, tool: 'ask_bot', options: ['Allow', 'Deny'] }, view: { title: 'Contact', subtitle: `About ${WORDS}` }, base: { approve: null, source: 'no-grant' } }); };
+  const open = (by = authority) => { const ref = randomUUID(); return queue.open({ ref, authority: by, tool: 'ask_bot', input: { targetBotId: 'target', message: `Tell them${gap}${WORDS}` },
+    action: { requestId: ref, tool: 'ask_bot', options: ['Allow', 'Deny'] }, view: { title: 'Contact', subtitle: `About${gap}${WORDS}` }, base: { approve: null, source: 'no-grant' } }); };
   return { store, producer, queue, open, file };
 }
 /** memory/settings.ts:39 memcoreChats for an owner phrase Forget from Settings (botId null): every bot's forgotten list, then every chat. */
-function settingsPhraseForget(store: Store, phrase: string): void {
+function settingsPhraseForget(store: Store, phrase: string) {
   for (const bot of store.bots.map(entry => entry.id).concat('bot')) noteForgottenPhrases(database(), bot, [phrase]);
-  store.forgetPhraseInChats(phrase, null);
+  return store.forgetPhraseInChats(phrase, null);
 }
 /** What the owner is shown: the approval record and the card's chat line (its stored row), read back from messages.db. */
 function shown(approvalId: string): string {
@@ -94,12 +94,12 @@ describe('a queued service card after the Settings phrase Forget of words it quo
 // action (here an ask_bot message that quotes the words) is never delivered, whether the card was presented before the Forget, after it,
 // or recovered after a restart. The owner's Allow goes through the queue's real answer path (answerNow / answer -> decision engine -> respond).
 describe('the action of a queued service card the Settings phrase Forget changed is held, never sent', () => {
-  it('a card presented after the Forget: Allow does not deliver', () => {
-    const f = fixture();
+  it.each([' ', '\\n'])('a card presented after the Forget: Allow does not deliver (%#)', gap => {
+    const f = fixture('', gap);
     const request = f.open();
     if (request.outcome.kind !== 'card') throw new Error('expected Ask approval');
     f.queue.stage(request, request.outcome.ref);
-    settingsPhraseForget(f.store, WORDS);
+    expect(settingsPhraseForget(f.store, WORDS).messagesLeft, 'words that may be part of a folder name stay and are said').toBe(gap !== ' ');
     const sent: unknown[] = [];
     const item = f.queue.presentNow(request, request.outcome.ref, (queued, answer) => { if (answer.behavior === 'allow') sent.push(queued.call.input); });
     expect(decision.readApproval(item.approvalId)?.state, 'the card is open for the owner').toBe('open');

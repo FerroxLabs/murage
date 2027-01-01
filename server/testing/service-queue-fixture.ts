@@ -88,6 +88,7 @@ function install(){
  installed=true;initializeApprovals(database());
  const hostStore={
   bot:()=>undefined,
+  botByThread:(threadId:string)=>turns.get(threadId)?.store.botByThread(threadId),
   appendMessage:(threadId:string,...args:any[])=>turns.get(threadId)!.store.appendMessage(threadId,...args),
   appendApprovalCard:(threadId:string,...args:any[])=>turns.get(threadId)!.store.appendApprovalCard(threadId,...args),
   // Service tests may tamper with their projection. Terminalizing a decision

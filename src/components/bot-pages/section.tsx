@@ -10,9 +10,9 @@ import { SettingsAskLine } from "../SettingsAskLine";
  * scroll survive switching away). Hidden tabs that were never opened cost nothing: opening bot
  * settings used to mount and fetch for all fourteen. A deep link (botSettingsIntent) just changes
  * `active`, so its target mounts on arrival. */
-export function SettingsSection({ id, active, children }: { id: BotSettingsSection; active?: BotSettingsSection; children?: React.ReactNode }) {
+export function SettingsSection({ id, active, children, ask = true }: { id: BotSettingsSection; active?: BotSettingsSection; children?: React.ReactNode; ask?: boolean }) {
   const shown = active === undefined || active === id;
   const [seen, setSeen] = useState(shown);
   if (shown && !seen) setSeen(true);
-  return <section hidden={!shown} data-settings-section={id} className="space-y-4">{seen ? <>{children}<SettingsAskLine /></> : null}</section>;
+  return <section hidden={!shown} data-settings-section={id} className="space-y-4">{seen ? <>{children}{ask && <SettingsAskLine />}</> : null}</section>;
 }

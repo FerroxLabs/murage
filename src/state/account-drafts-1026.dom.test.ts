@@ -61,6 +61,98 @@ it("D2 another tab's edit never replaces the current composer's words", async ()
 
 const queued = () => Response.json({ queued: true, threadId: "main", queueId: "waiting" });
 
+it.each(["empty", "cut"])("keeps a new chat's words when the send success body is %s", async kind => {
+  device.conversation = async () => Response.json({ bot: { id: "blue", name: "Blue", threadId: "new", messages: [] } });
+  const response = deferred<Response>();
+  device.post = () => response.promise;
+  const page = await device.open(A);
+  await page.click("New chat");
+  await page.type("Please keep these words");
+  await page.click("Send");
+  expect(device.posts).toEqual([expect.objectContaining({ text: "Please keep these words", threadId: "new" })]);
+  expect(page.text()).toBe("Please keep these words");
+  response.resolve(kind === "empty" ? Response.json({}, { status: 202 }) : new Response('{"ok":', { status: 202 }));
+  await flush(150);
+  expect(page.text()).toBe("Please keep these words");
+  device.post = async () => Response.json({ ok: true, threadId: "new" }, { status: 202 });
+  await flush(5_000);
+  expect(device.posts).toEqual([device.posts[0], device.posts[0]]);
+  expect(page.text()).toBe("");
+});
+
+it.each([
+  ["slow", "stays"], ["slow", "switches"], ["slow", "reloads"], ["slow", "double-clicks"],
+  ["refused", "stays"], ["refused", "switches"], ["refused", "reloads"], ["refused", "double-clicks"],
+])("keeps 25 messages with %s sends when the owner %s", async (answer, nav) => {
+  const botAt = (threadId: string): NonNullable<typeof device.currentBot> => ({
+    id: "blue", name: "Blue", title: "", description: "", color: "orange", notifications: false, unread: false,
+    threadId, messages: [], modelSelection: { instanceId: "engine", model: "fixture" },
+  });
+  let create = deferred<Response>();
+  const openChat = vi.fn(async (threadId?: string) => {
+    if (!threadId) return create.promise;
+    device.currentBot = botAt(threadId);
+    return Response.json({ bot: device.currentBot });
+  });
+  device.conversation = openChat;
+  let page = await device.open(A);
+  await page.type("Previous chat draft");
+  await page.click("New chat");
+  expect(page.text()).toBe("Previous chat draft");
+  if (nav === "double-clicks") await page.click("New chat");
+  expect(openChat).toHaveBeenCalledTimes(1);
+  create.resolve(Response.json({ error: "create refused" }, { status: 409 }));
+  await flush(150);
+  expect(page.text()).toBe("Previous chat draft");
+  expect(page.locked()).toBe(false);
+  expect(device.posts).toHaveLength(0);
+
+  const targets = new Map<string, { sendId: string; words: string }>();
+  for (let i = 0; i < 25; i++) {
+    const threadId = `new-${i}`, words = `Message ${i}`;
+    create = deferred<Response>();
+    await page.click("New chat");
+    expect(page.locked()).toBe(true);
+    device.currentBot = botAt(threadId);
+    create.resolve(Response.json({ bot: device.currentBot }));
+    await flush(150);
+
+    const reply = deferred<Response>();
+    device.post = () => reply.promise;
+    await page.type(words);
+    const before = device.posts.length;
+    await page.click("Send");
+    const sent = device.posts[before];
+    expect(sent).toMatchObject({ threadId, text: words });
+    targets.set(threadId, { sendId: sent.sendId, words });
+    expect(page.text()).toBe(words);
+    if (i === 0 && nav === "switches") {
+      await page.click("Previous chat");
+      expect(page.text()).toBe("Previous chat draft");
+      await act(async () => page.dispatch({ type: "switchTask", botId: "blue", threadId }));
+      await flush(150);
+      expect(page.text()).toBe(words);
+    }
+    if (i === 0 && nav === "reloads") {
+      page.close();
+      page = await device.open(A);
+      expect(page.text()).toBe(words);
+    }
+    if (answer === "slow") {
+      await flush(9_000);
+      expect(page.text()).toBe(words);
+      const message = { id: `row-${i}`, sendId: sent.sendId, role: "user", kind: "text", text: words };
+      reply.resolve(Response.json({ ok: true, threadId, message }, { status: 202 }));
+      if (i === 0 && nav === "reloads") await page.frame({ kind: "message", threadId, message });
+    } else reply.resolve(Response.json({ error: "send refused" }, { status: 409 }));
+    await flush(150);
+    expect(page.text()).toBe(answer === "slow" ? "" : words);
+    expect(page.messages()).toEqual(answer === "slow" ? [words] : []);
+  }
+  expect(new Set(device.posts.map(p => p.sendId)).size).toBe(25);
+  for (const post of device.posts) expect(targets.get(post.threadId ?? "")).toEqual({ sendId: post.sendId, words: post.text });
+});
+
 it("D3 a queued row visible to its sender disappears on account change", async () => {
   device.post = async () => queued();
   const page = await device.open(A);
@@ -326,6 +418,7 @@ const get = (key: string) => JSON.parse(localStorage.getItem(key) ?? "null");
 const put = (key: string, value: unknown) => localStorage.setItem(key, JSON.stringify(value));
 const plain = { v: 3, n: 1, text: "hidden text", mode: "chat", att: [] };
 const empty = { text: "", att: [], mode: "chat", held: false };
+const emptyOwnedView = { ...empty, calendarStarter: undefined, questionHandle: undefined };
 const notice = /older drafts.*device.*copy.*check.*chat/i;
 const atRisk = /not saved|unsaved|couldn.t save|could not save|can.t save/i;
 type Page = Awaited<ReturnType<typeof device.open>>;
@@ -702,20 +795,63 @@ it.each(["ack", "edited", "failure", "refusal", "cancelled", "later upload"])(
     }
     await page.switchTo(B);
     await page.type("other draft");
+    const otherBefore = localStorage.getItem(owned(B));
     reply.resolve(outcome === "failure" ? Response.json({ error: "not accepted" }, { status: 400 })
-      : Response.json({ cancelled: outcome === "cancelled", failure: outcome === "refusal" ? "refused" : undefined }));
+      : Response.json({ ok: true, threadId: "main", cancelled: outcome === "cancelled", failure: outcome === "refusal" ? "refused" : undefined }));
     await flush(200);
     const foreign = [page.text(), page.rows(), page.visible().includes("not accepted")];
+    const other = page.current();
     page.close();
     const back = await device.open(A);
     const remainder = back.current();
     back.close();
+    const otherBack = await device.open(B);
     const text = outcome === "edited" ? "changed elsewhere" : ["failure", "cancelled"].includes(outcome) ? "sent words" : "";
-    expect([foreign, await reloadText(B), remainder, device.posts]).toEqual([
-      ["other draft", [], false], "other draft", { ...empty, text, att: outcome === "later upload" ? [attachment] : [] }, [post],
+    const otherExpected = { ...emptyOwnedView, text: "other draft", questionHandle: "none" };
+    expect([foreign, otherBack.text(), remainder, device.posts, other, otherBack.current()]).toStrictEqual([
+      ["other draft", [], false], "other draft",
+      { ...emptyOwnedView, text, questionHandle: text ? "none" : undefined, att: outcome === "later upload" ? [attachment] : [] },
+      [post], otherExpected, otherExpected,
     ]);
+    expect(otherBefore).not.toBeNull();
+    expect(localStorage.getItem(owned(B))).toBe(otherBefore);
   },
 );
+
+it.each([true, false])("S11 a late routed send (ack %s) settles only its own persisted metadata", async ack => {
+  const otherDraft = { ...emptyOwnedView, text: "other plan", calendarStarter: true, questionHandle: "q.other" } as const;
+  const other = await device.open(B);
+  await act(async () => { other.drafts.setComposerDraftText(id, otherDraft.text, otherDraft.calendarStarter, otherDraft.questionHandle); });
+  await flush(100);
+  other.close();
+  const otherBefore = localStorage.getItem(owned(B));
+  const reply = deferred<Response>();
+  device.post = () => reply.promise;
+  const fetchCalls = vi.spyOn(globalThis, "fetch");
+  const page = await device.open(A, "bot", "full");
+  await act(async () => { page.drafts.setComposerDraftText(id, "my answer", false, "q.mine"); });
+  await flush(100);
+  expect(get(owned(A))).toMatchObject({ text: "my answer", questionHandle: "q.mine" });
+  expect(press("Enter", page.field()).defaultPrevented).toBe(true);
+  await flush(100);
+  await act(async () => { await page.drafts.appendComposerDraftAttachments(id, [attachment]); });
+  await page.switchTo(B);
+  reply.resolve(ack ? Response.json({ ok: true, threadId: "main", questionAnswered: true }) : Response.json({ error: "not accepted" }, { status: 400 }));
+  await flush(200);
+  expect([page.text(), page.current(), page.rows(), localStorage.getItem(owned(B))]).toStrictEqual([
+    otherDraft.text, otherDraft, [], otherBefore,
+  ]);
+  page.close();
+  const mine = await device.open(A);
+  const theirs = await device.open(B);
+  expect([mine.text(), mine.current(), theirs.text(), theirs.current()]).toStrictEqual([
+    ack ? "" : "my answer", { ...emptyOwnedView, text: ack ? "" : "my answer", questionHandle: ack ? undefined : "q.mine", att: [attachment] },
+    otherDraft.text, otherDraft,
+  ]);
+  const routes = fetchCalls.mock.calls.filter(([url, init]) => init?.method === "POST" && String(url).includes("/messages"));
+  expect(routes.map(([url]) => new URL(String(url), window.location.href).pathname)).toEqual(["/api/bots/blue/messages"]);
+  expect(device.posts).toEqual([expect.objectContaining({ text: "my answer", questionHandle: "q.mine", threadId: "main", sendId: expect.any(String) })]);
+});
 
 it.each(["image", "transcript", "upload", "dictation", "prefill"])(
   "I1 %s completing across a switch belongs only to its starting account", async source => {
@@ -788,11 +924,11 @@ async function starter() {
   return page;
 }
 
-it.each(["Reply", "Goal", "pending", "attachment", "held", "read error", "contention", "switch", "empty"])(
+it.each(["Reply", "Goal", "pending", "attachment", "held", "read error", "contention", "metadata contention", "switch", "empty"])(
   "T1 StarterProfiles checks %s inside the lock and never fills another account", async state => {
     const page = await starter();
     const suggestion = expect.stringContaining("organize the household");
-    const other = state === "contention" ? await device.open(A) : undefined;
+    const other = state.endsWith("contention") ? await device.open(A) : undefined;
     if (state === "Reply") await page.click("Reply");
     if (state === "Goal") await act(async () => { page.drafts.setComposerDraftMode(id, "goal"); });
     if (state === "attachment") await act(async () => { await page.drafts.appendComposerDraftAttachments(id, [attachment]); });
@@ -801,7 +937,13 @@ it.each(["Reply", "Goal", "pending", "attachment", "held", "read error", "conten
     const read = state === "read error" ? refuseRead(owned(A)) : null;
     const release = device.holdLock();
     const before = { ...localStorage };
-    if (other) await other.type("earlier");
+    if (other) {
+      if (state === "metadata contention") {
+        await act(async () => { other.drafts.setComposerDraftText(id, "earlier", true, "q.earlier"); });
+      } else {
+        await other.type("earlier");
+      }
+    }
     await page.click("Open first task");
     if (state === "pending") await page.type("pending");
     if (state === "switch") await page.switchTo(B);
@@ -814,15 +956,18 @@ it.each(["Reply", "Goal", "pending", "attachment", "held", "read error", "conten
     const foreign = await device.open(B);
     const theirs = foreign.current();
     foreign.close();
+    expect(device.posts).toEqual(state === "held" ? [expect.objectContaining({ text: "mine", questionHandle: "none", threadId: "main" })] : []);
     const mine = await device.open(A);
     const expected = {
-      ...empty, text: state === "held" ? "mine" : state === "pending" ? "pending" : state === "contention" ? "earlier"
+      ...emptyOwnedView, text: state === "held" ? "mine" : state === "pending" ? "pending" : other ? "earlier"
         : state === "empty" || state === "switch" ? suggestion : "",
       ...(state === "Reply" ? { reply: "target" } : {}), mode: state === "Goal" ? "goal" : "chat",
       att: state === "attachment" ? [attachment] : [], held: state === "held",
+      calendarStarter: state === "metadata contention" ? true : undefined,
+      questionHandle: state === "metadata contention" ? "q.earlier" : other || state === "held" || state === "pending" ? "none" : undefined,
     };
-    expect([live, mine.current(), theirs, state === "read error" && error]).toEqual([
-      state === "switch" ? empty : expected, expected, empty, state === "read error",
+    expect([live, mine.current(), theirs, state === "read error" && error]).toStrictEqual([
+      state === "switch" ? emptyOwnedView : expected, expected, emptyOwnedView, state === "read error",
     ]);
   },
 );
@@ -1292,4 +1437,398 @@ it("keeps the warning out of every paint while Send checks an earlier id for 1.5
   await flush(101);
   expect(device.posts.map(post => post.text)).toEqual(["edited words"]);
   expect(page.commits.some(commit => commit.visible.includes(unsaved))).toBe(false);
+});
+
+async function pickLevel(root: ParentNode, ...selectors: string[]) {
+  for (const selector of selectors) {
+    const button = root.querySelector<HTMLButtonElement>(selector);
+    expect(button).toBeTruthy();
+    if (selector.startsWith("[data-level-confirm")) {
+      expect(button!.disabled).toBe(true);
+      await flush(400);
+    }
+    expect(button!.disabled).toBe(false);
+    await act(async () => button!.click());
+    if (selector === "[data-routine-level]") await act(async () => { await vi.dynamicImportSettled(); });
+    await flush(50);
+  }
+}
+
+it.each(["chat", "routine"])("an unconfirmed lower level in a %s keeps Send out of a second tab and a reload", async kind => {
+  const older = await device.open(A);
+  const gate = deferred<Response>();
+  const save = device.save = vi.fn(() => gate.promise);
+  device.automatic = true;
+  device.routine = kind === "routine";
+  const page = await device.open(A, "bot", "full");
+  await page.type("keep this until confirmed");
+  if (device.routine) await pickLevel(page.root, "[data-routine-level]", '[data-level-option="ask"]');
+  else await pickLevel(page.root, '[data-level-toggle="full"]');
+  expect(save).toHaveBeenCalledOnce();
+  await page.click("Send message");
+  await older.reconnect();
+  page.close();
+  const next = await device.open(A);
+  await flush(1000);
+  expect(device.posts).toEqual([]);
+  expect(next.text()).toBe("keep this until confirmed");
+  expect(next.locked()).toBe(false);
+  gate.resolve(Response.json({}, { status: 409 }));
+  await flush(100);
+  expect(device.posts).toEqual([]);
+});
+
+const askFirst = { type: "updateTask", botId: "blue", threadId: "main", patch: { autoApprove: false, fullAccess: false } } as const;
+
+it("UI-07 a message sent before a lowered level was confirmed is not posted after a reload, only by a new press", async () => {
+  device.save = () => new Promise<Response>(() => {});
+  device.post = async () => queued();
+  const page = await device.open(A);
+  await act(async () => page.dispatch(askFirst));
+  await page.type("only under ask first");
+  await page.click("Send");
+  expect(device.posts).toEqual([]);
+  page.close();
+  const again = await device.open(A);
+  await flush(120_000);
+  await again.reconnect();
+  await flush(120_000);
+  expect(device.posts).toEqual([]);
+  expect(again.text()).toBe("only under ask first");
+  await again.click("Send");
+  expect(device.posts.map(post => post.text)).toEqual(["only under ask first"]);
+});
+
+it("UI-07 in the same window the message goes by itself once the level is confirmed, also after a lost first attempt", async () => {
+  const saved = deferred<Response>();
+  device.save = () => saved.promise;
+  let lost = true;
+  device.post = async () => { if (lost) { lost = false; throw new TypeError("network"); } return queued(); };
+  const page = await device.open(A);
+  await act(async () => page.dispatch(askFirst));
+  await page.type("goes once confirmed");
+  await page.click("Send");
+  expect(device.posts).toEqual([]);
+  await act(async () => saved.resolve(Response.json({ task: { autoApprove: false, fullAccess: false } })));
+  await flush(10_000);
+  expect(device.posts.map(post => post.text)).toEqual(["goes once confirmed", "goes once confirmed"]);
+});
+
+it.each(["edit", "send-actions"])("UI-07 %s waits for a lowered level too", async kind => {
+  const saved = deferred<Response>(), seen: string[] = [], inner = globalThis.fetch;
+  device.save = () => saved.promise;
+  const page = await device.open(A);
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0]!;
+    if (path.endsWith("/" + kind)) seen.push(path);
+    return inner(input, init);
+  });
+  await act(async () => page.dispatch(askFirst));
+  await act(async () => page.dispatch(kind === "edit"
+    ? { type: "editMessage", botId: "blue", threadId: "main", messageId: "m1", text: "changed words" }
+    : { type: "resendSend", kind: "bot", subjectId: "blue", text: "again", action: { contract: 1, sendId: "s1", threadId: "main", actionId: "a1", replacementSendId: "r1" } } as unknown as Parameters<typeof page.dispatch>[0]));
+  await flush(1_000);
+  expect(seen).toEqual([]);
+  await act(async () => saved.resolve(Response.json({ task: { autoApprove: false, fullAccess: false } })));
+  await flush(100);
+  expect(seen).toHaveLength(1);
+});
+
+it.each(["command", "kept"])("UI-07 a pending %s cannot be replayed by an older tab", async kind => {
+  const older = await device.open(A);
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  await act(async () => page.dispatch(askFirst));
+  if (kind === "command") await sendCommand(page);
+  else await act(async () => page.dispatch({ type: "send", botId: "blue", threadId: "main", text: "kept", keep: { draftId: id, text: "kept" } }));
+  await older.reconnect();
+  await flush(1500);
+  expect(device.posts).toHaveLength(0);
+  save.resolve(Response.json({ task: { autoApprove: false, fullAccess: false } }));
+  await flush(1000);
+  expect(device.posts).toHaveLength(1);
+});
+
+it("UI-07 a failed level change leaves the message editable without a reload", async () => {
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  await act(async () => page.dispatch(askFirst));
+  await page.type("keep this");
+  await page.click("Send");
+  save.resolve(Response.json({ task: { autoApprove: true, fullAccess: true } }));
+  await flush(1000);
+  expect(device.posts).toHaveLength(0);
+  expect(page.text()).toBe("keep this");
+  expect(page.locked()).toBe(false);
+});
+
+const lowerSaved = () => Response.json({ task: { autoApprove: false, fullAccess: false } });
+
+it.each(["draft", "direct", "edit", "send-actions"])("level delivery checks Forget after a delayed %s", async kind => {
+  const page = await device.open(A);
+  const saved = deferred<Response>(), inner = globalThis.fetch;
+  device.save = () => saved.promise;
+  device.post = async () => queued();
+  const posted: string[] = [];
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST" && /\/(messages|edit|send-actions)(\?|$)/.test(String(input))) posted.push(String(input));
+    return inner(input, init);
+  });
+  await act(async () => page.dispatch(askFirst));
+  if (kind === "draft") {
+    await page.type("keep in the box");
+    await page.click("Send");
+  } else await act(async () => page.dispatch(kind === "direct"
+    ? { type: "send", botId: "blue", threadId: "main", text: "direct" }
+    : kind === "edit" ? { type: "editMessage", botId: "blue", threadId: "main", messageId: "m1", text: "changed" }
+    : { type: "resendSend", kind: "bot", subjectId: "blue", text: "again", action: { contract: 1, sendId: "s1", threadId: "main", actionId: "a1", replacementSendId: "r1" } } as unknown as Parameters<typeof page.dispatch>[0]));
+  await flush(kind === "edit" ? 1_000 : 46_000);
+  expect(posted).toEqual([]);
+  device.forgetStamp = "changed";
+  saved.resolve(lowerSaved());
+  await flush(65_000);
+  expect(posted).toEqual([]);
+  if (kind === "draft") expect([page.text(), page.locked()]).toEqual(["keep in the box", false]);
+});
+
+it("level delivery gives back the draft at ten minutes and explains the failure", async () => {
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  await act(async () => page.dispatch(askFirst));
+  await page.type("still mine");
+  await page.click("Send");
+  await flush(600_000);
+  expect([page.locked(), page.text(), page.visible()]).toEqual([false, "still mine", expect.stringContaining("Your words are still here")]);
+  await page.type("changed");
+  save.resolve(lowerSaved());
+  await flush(65_000);
+  expect([page.text(), device.posts]).toEqual(["changed", []]);
+});
+
+it.each([{ fullAccess: true }, { autoApprove: true, fullAccess: false }, { noLimits: true }])("level delivery sends immediately when raising to %j", async patch => {
+  const page = await device.open(A);
+  device.save = () => new Promise<Response>(() => {});
+  device.post = async () => queued();
+  await act(async () => page.dispatch({ ...askFirst, patch }));
+  await page.type("send now");
+  await page.click("Send");
+  expect(device.posts.map(p => p.text)).toEqual(["send now"]);
+});
+
+it("level delivery releases the selected command after a changed Forget stamp", async () => {
+  const page = await device.open(A, "bot", "full");
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  await act(async () => page.dispatch(askFirst));
+  await page.type("/run");
+  await page.click("/run");
+  await page.type("/run first");
+  await page.click("Send message");
+  expect(page.locked()).toBe(true);
+  device.forgetStamp = "changed";
+  await page.reconnect();
+  save.resolve(lowerSaved());
+  await flush(1000);
+  expect([page.locked(), page.text(), device.posts]).toEqual([false, "/run first", []]);
+});
+
+it.each(["new press", "reload"])("level delivery recovers routine access after reconnect for a %s", async kind => {
+  device.automatic = device.routine = true;
+  device.post = async () => queued();
+  const page = await device.open(A, "bot", "full");
+  const inner = globalThis.fetch;
+  let offline = true, reads = 0;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/api/routines")) {
+      reads++;
+      if (offline) return Promise.resolve(Response.json({}, { status: 503 }));
+    }
+    return inner(input, init);
+  });
+  device.save = async () => Response.json({}, { status: 400 });
+  await pickLevel(page.root, "[data-routine-level]", '[data-level-option="ask"]');
+  expect(reads).toBe(1);
+  await page.type("routine words");
+  if (kind === "reload") {
+    await page.click("Send message");
+    page.close();
+    offline = false;
+    const again = await device.open(A);
+    await flush(5000);
+    expect([device.posts, again.text(), again.locked()]).toEqual([[], "routine words", false]);
+    return;
+  }
+  offline = false;
+  await page.reconnect();
+  expect(reads).toBeGreaterThan(1);
+  await page.click("Send message");
+  await flush(1000);
+  expect(device.posts.map(p => p.text)).toEqual(["routine words"]);
+});
+
+it("level delivery keeps a failed lowering ahead of an unrelated task write", async () => {
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = vi.fn().mockReturnValueOnce(save.promise).mockResolvedValueOnce(Response.json({ task: { title: "Work" } }));
+  await act(async () => {
+    page.dispatch(askFirst);
+    page.dispatch({ ...askFirst, patch: { title: "Work" } });
+  });
+  await page.type("pending changes");
+  await page.click("Send");
+  save.resolve(Response.json({}, { status: 400 }));
+  await flush(1000);
+  expect([device.posts, page.locked(), page.text()]).toEqual([[], false, "pending changes"]);
+});
+
+it("level delivery sends immediately when raising a routine", async () => {
+  device.automatic = true;
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/api/routines")
+      ? Promise.resolve(Response.json({ routines: [{ id: "daily", name: "Daily", botId: "blue", threadId: "main", permissionMode: "ask" }], runs: [] }))
+      : inner(input, init));
+  const page = await device.open(A, "bot", "full");
+  const save = device.save = vi.fn(() => new Promise<Response>(() => {}));
+  await pickLevel(page.root, "[data-routine-level]", '[data-level-option="auto"]');
+  expect(save).toHaveBeenCalledOnce();
+  await page.type("send at once");
+  await page.click("Send message");
+  expect(device.posts.map(p => p.text)).toEqual(["send at once"]);
+});
+
+it.each(["draft", "command", "direct"])("level delivery never releases a %s into a different account", async kind => {
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  await act(async () => page.dispatch(askFirst));
+  if (kind === "draft") {
+    await page.type("original owner");
+    await page.click("Send");
+  } else if (kind === "command") await sendCommand(page);
+  else await act(async () => page.dispatch({ type: "send", botId: "blue", threadId: "main", text: "original owner" }));
+  await page.switchTo(B);
+  save.resolve(lowerSaved());
+  await flush(65_000);
+  expect([device.posts, page.text()]).toEqual([[], ""]);
+});
+
+it.each(["chat", "routine"])("level delivery waits for both choices in a %s", async kind => {
+  const first = deferred<Response>(), second = deferred<Response>();
+  const save = device.save = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  device.post = async () => queued();
+  const routine = { id: "daily", name: "Daily", botId: "blue", threadId: "main", permissionMode: "ask" };
+  if (kind === "routine") {
+    device.automatic = true;
+    device.surface = "desktop";
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/api/routines") ? Promise.resolve(Response.json({ routines: [routine], runs: [] })) : inner(input, init));
+  }
+  const page = await device.open(A, "bot", "full");
+  if (kind === "routine") {
+    await import("../components/approval/LevelConfirmCard");
+    await pickLevel(document, "[data-routine-level]", '[data-level-option="full"]', '[data-level-confirm="full"] button:not([data-layer-keep])',
+      "[data-routine-level]", '[data-level-option="auto"]');
+  } else await act(async () => {
+    page.dispatch({ ...askFirst, patch: { fullAccess: true } });
+    page.dispatch({ ...askFirst, patch: { autoApprove: true, fullAccess: false } });
+  });
+  await page.type("only at the final level");
+  await page.click("Send message");
+  expect(save).toHaveBeenCalledOnce();
+  const before = device.posts.length;
+  first.resolve(Response.json({ task: { fullAccess: true, noLimits: false }, routine: { ...routine, permissionMode: "full" } }));
+  await flush(100);
+  expect(save).toHaveBeenCalledTimes(2);
+  const between = device.posts.length;
+  second.resolve(Response.json({ task: { autoApprove: true, fullAccess: false }, routine: { ...routine, permissionMode: "auto" } }));
+  await flush(500);
+  expect([before, between, device.posts.map(p => p.text), device.retries]).toEqual([0, 0, ["only at the final level"], [device.forgetStamp]]);
+});
+
+it.each(["Auto", "Full"])("level delivery refuses a higher level when the second choice of %s fails", async choice => {
+  const page = await device.open(A);
+  const first = deferred<Response>(), second = deferred<Response>();
+  device.save = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const full = { fullAccess: true };
+  await act(async () => {
+    page.dispatch({ ...askFirst, patch: choice === "Auto" ? full : { noLimits: true } });
+    page.dispatch({ ...askFirst, patch: choice === "Auto" ? { autoApprove: true, fullAccess: false } : full });
+  });
+  const task = { fullAccess: true, noLimits: choice === "Full" };
+  first.resolve(Response.json({ task }));
+  await flush(100);
+  await page.type("never at the higher level");
+  await page.click("Send");
+  second.resolve(choice === "Auto" ? Response.json({}, { status: 409 }) : Response.json({ task }));
+  await flush(500);
+  expect([device.posts, page.locked(), page.text()]).toEqual([[], false, "never at the higher level"]);
+});
+
+it("level delivery answers desktop setup immediately and never again on a late receipt", async () => {
+  device.surface = "desktop";
+  const page = await device.open(A);
+  const save = deferred<Response>(), receipt = deferred<Response>();
+  device.save = () => save.promise;
+  device.post = () => receipt.promise;
+  await act(async () => page.dispatch(askFirst));
+  await page.type("my setup answer");
+  await page.click("Send");
+  expect([device.posts, device.intake]).toEqual([[], ["my setup answer"]]);
+  save.resolve(lowerSaved());
+  await flush(500);
+  expect([device.posts.map(p => p.text), device.retries]).toEqual([["my setup answer"], [device.forgetStamp]]);
+  device.forgetStamp = "changed";
+  receipt.resolve(queued());
+  await flush(500);
+  expect([device.posts.map(p => p.text), device.intake]).toEqual([["my setup answer"], ["my setup answer"]]);
+});
+
+it("level delivery does not post words edited by another tab while waiting", async () => {
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  await act(async () => page.dispatch(askFirst));
+  await page.type("before edit");
+  await page.click("Send");
+  const other = await device.open(A);
+  await other.type("after edit");
+  save.resolve(lowerSaved());
+  await flush(500);
+  expect([device.posts, other.text()]).toEqual([[], "after edit"]);
+});
+
+it("level delivery gives back a draft even if storage fills during the wait", async () => {
+  const page = await device.open(A);
+  device.save = () => new Promise<Response>(() => {});
+  await act(async () => page.dispatch(askFirst));
+  await page.type("still editable");
+  await page.click("Send");
+  const set = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key.startsWith(page.drafts.DRAFT_RECORD_PREFIX)) throw new DOMException("full", "QuotaExceededError");
+    set.call(this, key, value);
+  });
+  await flush(600_000);
+  expect([device.posts, page.locked(), page.text()]).toEqual([[], false, "still editable"]);
+});
+
+it("level delivery checks the original stamp on success without Web Locks", async () => {
+  Reflect.deleteProperty(navigator, "locks");
+  const page = await device.open(A);
+  const save = deferred<Response>();
+  device.save = () => save.promise;
+  device.post = async () => queued();
+  await act(async () => page.dispatch(askFirst));
+  await page.type("confirmed");
+  await page.click("Send");
+  await flush(46_000);
+  expect(device.posts).toHaveLength(0);
+  save.resolve(lowerSaved());
+  await flush(65_000);
+  expect([device.retries, page.locked(), page.text()]).toEqual([[device.forgetStamp], false, ""]);
 });

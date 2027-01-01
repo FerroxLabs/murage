@@ -13,8 +13,11 @@ import { useFrameDraft } from "@/lib/settings-drafts";
 import { settingsCover } from "@/lib/settings-frame";
 import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Phone } from "lucide-react";
-import { Card, Switch } from "./SettingsPrimitives";
+import { KeyRound, Phone } from "lucide-react";
+import { Switch } from "./SettingsPrimitives";
+import { SetFold, SetGroup, SetRow } from "./settings/SettingRows";
+import { Button } from "./ui/Button";
+import { sw } from "@/lib/settings-words";
 import { api, useStore } from "@/state/store";
 import { localeCode, languageCode, t } from "@/lib/i18n";
 import { prefillBotChat } from "@/lib/compose-link";
@@ -34,7 +37,7 @@ const VAPI_HELP = "https://docs.vapi.ai";
 const button = "min-h-9 rounded-lg px-3 text-[13px] font-medium disabled:opacity-60";
 const primary = `${button} bg-accent text-white`;
 const secondary = `${button} bg-control text-ink`;
-const input = "min-h-11 w-full min-w-0 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink focus-visible:ring-2 focus-visible:ring-accent-border disabled:opacity-50";
+const input = "min-h-11 w-full min-w-0 rounded-lg border border-ink-secondary bg-card px-3 py-2 text-[13px] text-ink focus-visible:ring-2 focus-visible:ring-accent-border disabled:opacity-50";
 const note = "text-[12px] leading-relaxed text-ink-secondary";
 const link = "text-[13px] text-accent underline-offset-2 hover:underline";
 
@@ -69,24 +72,24 @@ export default function PhoneCallsSettings() {
   if (!phoneCallsCardShown(load, bridge)) {
     if (!phoneCallsAvailable(status, bridge)) return null;
     return (
-      <details className="px-1 text-[13px] text-ink">
-        <summary className="min-h-9 cursor-pointer py-2 font-medium">{copy("phoneCalls.title")}</summary>
-        <p className={note}>{copy("phoneCalls.step.key")}</p>
-        <a className={link} href={VAPI_HOME} target="_blank" rel="noreferrer">{copy("phoneCalls.link.vapi")}</a>
-        <KeyBox copy={copy} keyPresent={false} onChanged={refresh} />
-      </details>
+      <SetGroup title={copy("phoneCalls.title")}>
+        <details className="px-4 text-[13px] text-ink">
+          <summary className="min-h-12 cursor-pointer py-3 font-medium">{copy("phoneCalls.key.label")}</summary>
+          <p className={note}>{copy("phoneCalls.step.key")}</p>
+          <a className={link} href={VAPI_HOME} target="_blank" rel="noreferrer">{copy("phoneCalls.link.vapi")}</a>
+          <KeyBox copy={copy} keyPresent={false} onChanged={refresh} />
+        </details>
+      </SetGroup>
     );
   }
   return (
-    <Card>
-      <div data-setting-control="phone-calls-heading" tabIndex={-1} className="flex items-center gap-2 text-[15px] font-medium text-ink outline-none"><Phone className="h-4 w-4" aria-hidden />{copy("phoneCalls.title")}</div>
-      <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{copy("phoneCalls.intro")}</p>
-      {status.storeUnavailable && <p role="alert" className="mt-2 text-[13px] text-danger">{copy("phoneCalls.error.store")}</p>}
-      {status.paused && <p role="alert" className="mt-2 text-[13px] text-danger">{copy("phoneCalls.error.upgrade")}</p>}
-      <div className="mt-4 space-y-4">
+    <div data-setting-control="phone-calls-heading" tabIndex={-1} className="outline-none">
+      <SetGroup title={copy("phoneCalls.title")}>
+        {status.storeUnavailable && <p role="alert" className="px-4 py-3 text-[13px] text-danger">{copy("phoneCalls.error.store")}</p>}
+        {status.paused && <p role="alert" className="px-4 py-3 text-[13px] text-danger">{copy("phoneCalls.error.upgrade")}</p>}
         <Setup copy={copy} status={status} onChanged={refresh} />
-      </div>
-    </Card>
+      </SetGroup>
+    </div>
   );
 }
 
@@ -104,36 +107,30 @@ function Setup({ copy, status, onChanged }: { copy: PhoneCopy; status: PhoneStat
   const history = !status.storeUnavailable;
   if (!status.keyPresent) return (
     <>
-      <div>
-        <div className="text-[13px] text-ink">{copy("phoneCalls.step.key")}</div>
+      <SetRow icon={KeyRound} title={copy("phoneCalls.key.label")} text={copy("phoneCalls.step.key")}>
         <a className={link} href={VAPI_HOME} target="_blank" rel="noreferrer">{copy("phoneCalls.link.vapi")}</a>
         <KeyBox copy={copy} keyPresent={false} onChanged={onChanged} />
-      </div>
+      </SetRow>
       {history && <OwnerHistory copy={copy} status={status} onChanged={onChanged} />}
     </>
   );
   return (
     <>
-      {chief && <button type="button" className={secondary} onClick={askBot}>{copy("phoneCalls.askBot")}</button>}
-      <ol className="list-decimal space-y-4 pl-5 text-[13px] text-ink">
-        <li>
-          <div>{copy("phoneCalls.step.account")}</div>
-          <div className="mt-1 flex gap-3"><a className={link} href={VAPI_HOME} target="_blank" rel="noreferrer">{copy("phoneCalls.link.vapi")}</a></div>
-        </li>
-        <li>
-          <div>{copy("phoneCalls.step.number")}</div>
-          <p className={note}>{copy("phoneCalls.step.numberHow")}</p>
-          <a className={link} href={VAPI_HELP} target="_blank" rel="noreferrer">{copy("phoneCalls.link.help")}</a>
-        </li>
-        <li>
-          <div>{copy("phoneCalls.step.key")}</div>
-          <KeyBox copy={copy} keyPresent={status.keyPresent} onChanged={onChanged} />
-        </li>
-        <SettingsSteps copy={copy} status={status} ownerName={state.config?.profile?.name ?? ""} onChanged={onChanged} />
-      </ol>
-      <p className={note}>{copy("phoneCalls.mcpNote")}</p>
-      <p className={note}>{copy("phoneCalls.askNote")}</p>
+      <SettingsSteps copy={copy} status={status} ownerName={state.config?.profile?.name ?? ""} onChanged={onChanged} />
       {history && <OwnerHistory copy={copy} status={status} onChanged={onChanged} />}
+      <SetRow icon={KeyRound} title={copy("phoneCalls.key.label")}>
+        <KeyBox copy={copy} keyPresent={status.keyPresent} onChanged={onChanged} />
+      </SetRow>
+      <SetFold title={sw("settings.howThisWorks")}>
+        <div className="space-y-2 text-[13px] text-ink-secondary">
+          <p>{copy("phoneCalls.intro")}</p>
+          <p>{copy("phoneCalls.step.account")} <a className={link} href={VAPI_HOME} target="_blank" rel="noreferrer">{copy("phoneCalls.link.vapi")}</a></p>
+          <p>{copy("phoneCalls.step.number")} {copy("phoneCalls.step.numberHow")} <a className={link} href={VAPI_HELP} target="_blank" rel="noreferrer">{copy("phoneCalls.link.help")}</a></p>
+          <p>{copy("phoneCalls.mcpNote")}</p>
+          <p>{copy("phoneCalls.askNote")}</p>
+          {chief && <Button onClick={askBot}>{copy("phoneCalls.askBot")}</Button>}
+        </div>
+      </SetFold>
     </>
   );
 }
@@ -142,10 +139,12 @@ function Setup({ copy, status, onChanged }: { copy: PhoneCopy; status: PhoneStat
 function OwnerHistory({ copy, status, onChanged }: { copy: PhoneCopy; status: PhoneStatus; onChanged: () => Promise<void> }) {
   return (
     <>
-      <OlderScheduled copy={copy} status={status} onChanged={onChanged} />
-      <BotSwitches copy={copy} />
       <RetentionPicker copy={copy} />
-      <RecentCalls copy={copy} keyPresent={status.keyPresent} />
+      <BotSwitches copy={copy} />
+      <div className="space-y-3 px-4 py-3">
+        <OlderScheduled copy={copy} status={status} onChanged={onChanged} />
+        <RecentCalls copy={copy} keyPresent={status.keyPresent} />
+      </div>
     </>
   );
 }
@@ -175,9 +174,10 @@ function KeyBox({ copy, keyPresent, onChanged }: { copy: PhoneCopy; keyPresent: 
   return (
     <div className="mt-2 space-y-2">
       {keyPresent ? (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span data-testid="phone-key-saved" className="text-[13px] text-ink">{copy("phoneCalls.key.saved")}</span>
-          <button type="button" className={secondary} disabled={busy} onClick={() => void act("remove")}>{copy("phoneCalls.key.remove")}</button>
+          <button type="button" aria-describedby="phone-remove-warning" className={secondary} disabled={busy} onClick={() => void act("remove")}>{copy("phoneCalls.key.remove")}</button>
+          <p id="phone-remove-warning" className={`w-full ${note}`}>{copy("phoneCalls.removeWarning")}</p>
         </div>
       ) : (
         <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void act("save"); }}>
@@ -224,9 +224,8 @@ export function SettingsSteps({ copy, status, ownerName, onChanged }: { copy: Ph
 
   return (
     <>
-      <li>
-        <p className={note}>{copy("phoneCalls.numbers.pick")}</p>
-        <button type="button" className={`${secondary} mt-2`} disabled={finding} onClick={() => void find()}>{copy("phoneCalls.numbers.find")}</button>
+      <SetRow icon={Phone} title={sw("settings.calls.yourNumber")} text={copy("phoneCalls.numbers.pick")}
+        actions={<Button disabled={finding} onClick={() => void find()}>{copy("phoneCalls.numbers.find")}</Button>}>
         {numbers && numbers.length === 0 && <p className={`${note} mt-2`}>{copy("phoneCalls.numbers.none")}</p>}
         {numbers && numbers.length > 0 && (
           <div role="radiogroup" className="mt-2 space-y-1">
@@ -239,10 +238,9 @@ export function SettingsSteps({ copy, status, ownerName, onChanged }: { copy: Ph
           </div>
         )}
         {picked && <p data-testid="phone-ready" className="mt-2 text-[13px] text-ink">{copy("phoneCalls.ready", { number: picked.number })}</p>}
-      </li>
-      <li>
-        <div className="font-medium">{copy("phoneCalls.form.title")}</div>
-        <div className="mt-2 space-y-3">
+      </SetRow>
+      <SetFold title={copy("phoneCalls.form.title")}>
+        <div className="space-y-3 text-[13px] text-ink">
           <LineField copy={copy} label={copy("phoneCalls.form.aiLine")} line={form.aiLine} language={language} onChange={(aiLine) => set({ aiLine })}>
             <p className={note}>{copy("phoneCalls.form.aiLaw")}</p>
           </LineField>
@@ -268,14 +266,14 @@ export function SettingsSteps({ copy, status, ownerName, onChanged }: { copy: Ph
               <div>{copy("phoneCalls.form.recordAudio")}</div>
               <p className={note}>{copy("phoneCalls.form.recordAudioNote")}</p>
             </div>
-            <Switch checked={form.recordAudio} aria-label={copy("phoneCalls.form.recordAudio")} onClick={() => set({ recordAudio: !form.recordAudio })} />
+            <Switch className="settings-switch" checked={form.recordAudio} aria-label={copy("phoneCalls.form.recordAudio")} onClick={() => set({ recordAudio: !form.recordAudio })} />
           </div>
           {form.recordAudio && !form.notice.on && <p role="note" data-testid="phone-recording-warning" className={note}>{copy("phoneCalls.settings.recordingNoNotice")}</p>}
           <button type="button" className={primary} disabled={saving || !form.phoneNumberId} onClick={() => void save()}>{copy("phoneCalls.form.save")}</button>
           {saved !== null && <p role="status" className="text-[13px] text-ink">{copy("phoneCalls.form.saved")}</p>}
-          {error && <p role="alert" className="text-[12px] text-danger">{copy(error)}</p>}
         </div>
-      </li>
+      </SetFold>
+      {error && <p role="alert" className="px-4 py-2 text-[12px] text-danger">{copy(error)}</p>}
     </>
   );
 }
@@ -358,13 +356,13 @@ function RetentionPicker({ copy }: { copy: PhoneCopy }) {
     try { setDays(await setRetention(api, value === "30" ? 30 : value === "90" ? 90 : null)); } catch (e) { setError(phoneErrorKey(e)); }
   };
   return (
-    <label className="block space-y-1">
-      <span className={note}>{copy("phoneCalls.settings.keepTranscripts")}</span>
-      <select data-testid="phone-retention" className={input} value={days === null ? "forever" : String(days)} onChange={(event) => void change(event.target.value)}>
+    <SetRow title={copy("phoneCalls.settings.keepTranscripts")} actions={
+      <select data-testid="phone-retention" aria-label={copy("phoneCalls.settings.keepTranscripts")} className={input} value={days === null ? "forever" : String(days)} onChange={(event) => void change(event.target.value)}>
         {PAGE_KEEP.map((o) => <option key={String(o.days)} value={o.days === null ? "forever" : String(o.days)}>{copy(o.key)}</option>)}
       </select>
+    }>
       {error && <p role="alert" className="text-[12px] text-danger">{copy(error)}</p>}
-    </label>
+    </SetRow>
   );
 }
 
@@ -400,16 +398,17 @@ function BotSwitches({ copy }: { copy: PhoneCopy }) {
     }
   };
   return (
-    <div data-testid="phone-bots" className="space-y-1">
-      <div className="text-[13px] font-medium text-ink">{copy("phoneCalls.settings.whichBots")}</div>
+    <div data-testid="phone-bots">
+      <SetFold title={copy("phoneCalls.settings.whichBots")} open={Boolean(error)}>
       {bots.map((bot) => (
         <div key={bot.id} className="flex items-center justify-between gap-3 text-[13px] text-ink">
           <span>{bot.name}</span>
-          <Switch checked={bot.allowed} aria-label={copy("phoneCalls.settings.botAria", { bot: bot.name })} onClick={() => void flip(bot)} />
+          <Switch className="settings-switch" checked={bot.allowed} aria-label={copy("phoneCalls.settings.botAria", { bot: bot.name })} onClick={() => void flip(bot)} />
         </div>
       ))}
       {next && <button type="button" className={secondary} disabled={paging} onClick={() => { if (!paging) void load(next); }}>{copy("phoneCalls.settings.showMore")}</button>}
       {error && <p role="alert" className="text-[12px] text-danger">{copy(error)}</p>}
+      </SetFold>
     </div>
   );
 }
@@ -431,8 +430,8 @@ export function ResultCard({ copy, card: initialCard, keyPresent = true, onRefre
   const [open, setOpen] = useState(false);
   const [shareLine, setShareLine] = useState<PhoneCopyKey | null>(null);
   const locale = localeCode();
-  const outcome = card.outcome && OUTCOME_KEYS[card.outcome];
-  const statusKey = STATUS_KEYS[card.status];
+  const titleKey = card.state === "held" ? "phoneCalls.status.held"
+    : (card.outcome && OUTCOME_KEYS[card.outcome]) || STATUS_KEYS[card.status];
   const length = lengthText(card.length_seconds);
   const cost = costText(card.cost, locale);
   const dashboard = dashboardLink(card);
@@ -494,7 +493,7 @@ export function ResultCard({ copy, card: initialCard, keyPresent = true, onRefre
   return (
     <div data-testid="phone-result-card" data-call-id={card.id} className="rounded-lg border border-hairline/40 p-3 text-[13px] text-ink">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-medium">{outcome ? copy(outcome) : statusKey ? copy(statusKey) : card.status}</span>
+        <span className="font-medium">{titleKey ? copy(titleKey) : card.status}</span>
         <span className="text-ink-secondary">{copy("phoneCalls.calls.to", { number: card.to })}</span>
         {card.status === "scheduled" && card.when && <span className="text-ink-secondary">{copy("phoneCalls.calls.when", { time: timeText(card.when, locale) ?? card.when })}</span>}
       </div>

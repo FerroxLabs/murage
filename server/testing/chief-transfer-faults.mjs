@@ -5,8 +5,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { BotTurnState } from "../bot-turn-state.ts";
+import { dataDirLeasePaths } from "../../electron/data-dir-lease.mjs";
 
-const dir = process.env.MURAGE_DATA_DIR;
+const dir = dataDirLeasePaths(process.env.MURAGE_DATA_DIR).canonicalDataDir;
 const postCommitFault = join(dir, "roster-post-commit-fault");
 const journalFault = join(dir, "transfer-journal-fault");
 const slackSaveFault = join(dir, "slack-transfer-write-fault");

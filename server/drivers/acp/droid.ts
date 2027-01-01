@@ -19,12 +19,13 @@ import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 // why both live in configureSession() below and NOT in spawnArgs.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "../../counted-fs.ts";
+import { loginFileThere } from "../../engine-account-env.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
-import { isPlainObject, keepNativeConfigPrivate, readNativeJsonConfig, writeNativeConfigPrivate } from "../native-config-file.ts";
+import { decodeInjectId, hostApiKey, localEntries, LOCAL_HOSTS, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { displayConfigPath, NativeConfigRefusal, isPlainObject, keepNativeConfigPrivate, readNativeJsonConfig, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import type { SendTurnInput } from "../../contracts.ts";
 import { pathExists, readText } from "../isolation-cache.ts";
@@ -46,8 +47,7 @@ import { engineReach } from "../../flux-engine-reach.ts";
 const AUTH_FILES = ["auth.v2.file", "auth.v2.loginkeychain", "auth.v2.keyring"];
 
 function authFilePaths(env: Record<string, string | undefined>) {
-  const home = env.FACTORY_HOME_OVERRIDE || env.HOME || homedir();
-  return AUTH_FILES.map((name) => join(home, ".factory", name));
+  return AUTH_FILES.map((name) => join(factoryHome(env), ".factory", name));
 }
 
 // droid's real catalog is half user-local: `custom:` providers (Azure, a
@@ -77,18 +77,6 @@ export function droidInjectId(host: string, model: string): string {
   return `${INJECT_ID_PREFIX}${safe}`;
 }
 
-// 1.0.27 also put its id on hand-written rows. Only its generated model name and shape identify its own row after a rename.
-function droidRow(row: FactoryCustomModel, host: LocalHost): boolean {
-  if (typeof row.model !== "string" || typeof row.id !== "string" || row.provider !== "generic-chat-completion-api" || typeof row.apiKey !== "string"
-    || typeof row.displayName !== "string" || !row.displayName.startsWith(`${row.model} (`) || !row.displayName.endsWith(")")) return false;
-  const id = droidInjectId(host.id, row.model);
-  return row.id === id || row.id === droidInjectId(`managed-${host.id}`, row.model)
-    || (row.id.startsWith(`${id}-`) && /^\d+$/.test(row.id.slice(id.length + 1)));
-}
-
-// A private CLI home can outlive an address change. Only follow the row at the address we actually wrote there.
-const writtenAddress = new Map<string, string>();
-
 function factoryHome(env: Record<string, string | undefined>): string {
   return env.FACTORY_HOME_OVERRIDE || env.HOME || env.USERPROFILE || homedir();
 }
@@ -109,17 +97,21 @@ export function ensureDroidInjectModel(
   const path = join(dir, "settings.json");
   const home = env.HOME || env.USERPROFILE || homedir();
   const settings: FactorySettings & Record<string, unknown> = readNativeJsonConfig(path, home)?.value ?? {};
+  if (settings.customModels !== undefined && !Array.isArray(settings.customModels)) throw new NativeConfigRefusal(displayConfigPath(path, home), "unexpected-shape", "customModels");
   const custom = Array.isArray(settings.customModels) ? [...settings.customModels] : [];
-  const added = host.source === "added";
+  const entries = localEntries(path);
   const apiKey = hostApiKey(host, env);
-  const match = custom.find(row => row?.model === inject.model && droidRow(row, host)
-    && (row.baseUrl === host.baseUrl || typeof row.baseUrl === "string" && row.baseUrl === writtenAddress.get(path + "\0" + row.id)))
-    ?? custom.find(row => row?.model === inject.model && row.baseUrl === host.baseUrl && (row.id || !added));
-  if (match) {
-    if (!match.id) match.id = id;
-    else if (added && droidRow(match, host) && (match.baseUrl !== host.baseUrl || match.apiKey !== apiKey)) {
-      Object.assign(match, { baseUrl: host.baseUrl, apiKey });
-    } else {
+  const match = custom.find(row => {
+    const id = row?.id;
+    if (!id || row.model !== inject.model || custom.some(other => other !== row && other?.id === id)) return false;
+    if (entries.owns(host.id, id, row)) return true;
+    // A detected server gains a new host id when the owner saves a key.
+    return host.source === "added" && row.baseUrl === host.baseUrl && LOCAL_HOSTS.some(
+      original => original.baseUrl === host.baseUrl && entries.owns(original.id, id, row),
+    );
+  });
+  if (match?.id) {
+    if (match.baseUrl === host.baseUrl && match.apiKey === apiKey) {
       keepNativeConfigPrivate(path);
       return match.id;
     }
@@ -127,14 +119,16 @@ export function ensureDroidInjectModel(
   } else {
     const base = id;
     for (let n = 2; custom.some(row => row?.id === id); n++) id = `${base}-${n}`;
-    custom.push({
-      id, model: inject.model, displayName: `${inject.model} (${host.label})`,
-      baseUrl: host.baseUrl, apiKey, provider: "generic-chat-completion-api",
-    });
   }
+  const row = {
+    id, model: inject.model, displayName: `${inject.model} (${host.label})`,
+    baseUrl: host.baseUrl, apiKey, provider: "generic-chat-completion-api",
+  };
+  if (match) custom[custom.indexOf(match)] = row;
+  else custom.push(row);
   settings.customModels = custom;
   writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
-  if (added) writtenAddress.set(path + "\0" + id, host.baseUrl);
+  entries.record(host.id, id, row);
   return id;
 }
 
@@ -148,9 +142,17 @@ export function removeDroidLocalHost(
   if (!existing) return "absent";
   const rows = existing.value.customModels;
   if (!Array.isArray(rows)) return "absent";
-  const kept = rows.filter((row) => !(isPlainObject(row) && row.baseUrl === host.baseUrl && droidRow(row, host)));
-  if (kept.length === rows.length) return "absent";
+  const entries = localEntries(path);
+  const removed: string[] = [];
+  const kept = rows.filter(row => {
+    if (!isPlainObject(row) || typeof row.id !== "string" || row.baseUrl !== host.baseUrl
+      || !entries.owns(host.id, row.id, row) || rows.some(other => other !== row && other?.id === row.id)) return true;
+    removed.push(row.id);
+    return false;
+  });
+  if (!removed.length) return "absent";
   writeNativeConfigPrivate(path, `${JSON.stringify({ ...existing.value, customModels: kept }, null, 2)}\n`, env.HOME || env.USERPROFILE || homedir());
+  entries.forget(removed);
   return "removed";
 }
 
@@ -465,6 +467,10 @@ export const droidSupport: AcpSupport = {
   displayName: "Droid",
   models: MODELS,
   defaultCli: "droid",
+  catalogArgs: (env, version) => {
+    scopeDroidHome(env, version);
+    return ["exec", "-o", "acp"];
+  },
   nativeSource: "droid.acp",
   loginNote: "Droid CLI is not signed in: run `droid` once and log in, or set FACTORY_API_KEY",
 
@@ -500,7 +506,9 @@ export const droidSupport: AcpSupport = {
   // The signed-in CLI is the primary source; FACTORY_API_KEY is the fallback
   // droid itself advertises, and it is checked last so an ambient key can
   // never be what makes an otherwise logged-out instance look ready.
-  isAuthenticated: (env) => authFilePaths(env).some(existsSync) || Boolean(env.FACTORY_API_KEY),
+  accountRoot: { name: "FACTORY_HOME_OVERRIDE", of: factoryHome },
+  isAuthenticated: (env) => authFilePaths(env).some(loginFileThere) || Boolean(env.FACTORY_API_KEY),
+  loginFiles: authFilePaths,
   resolveModels,
   resolveTurnModel: (model, env) => (model ? ensureDroidInjectModel(model, env) : model),
   applyTurnEnv: (env, { requestedModel }) => {

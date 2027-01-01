@@ -26,7 +26,7 @@ export declare class DataDirLeaseError extends Error {
 }
 /** Use canonicalDataDir consistently for subsequent I/O when accepting raw
  * aliases; do not lexically re-normalize a symlink/../ path afterward. */
-export declare function dataDirLeasePaths(dataDir: string): Readonly<{
+export declare function dataDirLeasePaths(dataDir: string, missingCode?: "RESTORE_DATA_FOLDER_MISSING"): Readonly<{
   canonicalDataDir: string;
   leasePath: string;
   childLeasePath: string;

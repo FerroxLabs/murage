@@ -182,7 +182,10 @@ fail-closed on Wayland. XWayland's `DISPLAY` never bypasses the Wayland safety g
 
 ## Enable local control
 
-Installed `.deb` and AppImage builds include the certified **Cua Driver 0.84.1** CLI and cursor-theme sidecar.
+Installed `.deb` and AppImage builds use **Cua Driver 0.87.0** with Murage’s drag changes on X11.
+Actions that require the older tool set, including zoom, switch to the bundled 0.73.7 driver
+for the rest of the run. The switch waits for the current driver to stop. If another turn still
+uses that desktop, try again when it finishes.
 On GNOME Xorg, open Settings, choose **Enable local control (Beta)**, wait for **Ready**, then explicitly assign a bot
 to **This computer**. No driver download, terminal command, `chmod`, or daemon setup is required. The owned daemon
 starts with `--no-overlay`, so Cua's decorative full-screen X11 cursor surface is never created.
@@ -202,7 +205,11 @@ file permissions. Sign out and choose **Ubuntu on Xorg** from the login-screen s
 preview-only capture, Cloud, or Local VM. Wayland re-enablement requires its own real-seat evidence and will not be
 controlled by an environment override.
 
-The upstream release has no signature or GitHub artifact attestation and is not immutable, so the build uses an
+The X11 files live in `resources/cua-x11-x64`. Their SHA-256 pins are in
+`electron/cua-linux-bundle.cjs`. The modified build and previous release have separate
+notices and inventories under `resources/licenses`.
+
+The retained 0.84.1 upstream release has no signature or GitHub artifact attestation and is not immutable, so the build uses an
 explicit reviewed digest as its trust anchor:
 
 - source commit: `7146d0d8ae3869bc5ddff8738603231f3a50bcbc`;
@@ -214,8 +221,7 @@ Packaging verifies the exact archive size, checksum, member names/types/sizes, a
 only those two executables. The app performs no runtime driver download or self-update. Cua's MIT license, the
 embedded Inter font's SIL OFL 1.1 notice, full dependency license texts, MPL source locations, and a CycloneDX
 inventory ship beside the binary; the reviewed source records live in [`third_party/cua-driver`](../third_party/cua-driver/).
-The reviewed native runtime adds roughly 11–13 MiB to a compressed Ubuntu artifact. The ELF
-requires glibc 2.30 or newer plus the standard Ubuntu X11/XInput/xkbcommon libraries already present on the supported
+The Linux driver requires glibc 2.30 or newer plus the standard Ubuntu X11/XInput/xkbcommon libraries already present on the supported
 Ubuntu 24.04 desktop; the package verifier executes the exact binary from every artifact layout.
 
 AppImage's pinned SquashFS toolchain can emit root-owned directories as `0755` or `0775`; the package verifier
@@ -237,9 +243,9 @@ defenses remain necessary, but none substitutes for the real-seat acceptance evi
 pnpm typecheck
 pnpm test
 pnpm check:electron
-pnpm build:cua:linux          # networked, checksum-pinned staging
+pnpm build:cua:linux          # fetches and verifies the modified and upstream archives
 dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'  # cua-driver 0.55.0+ needs a window manager
-pnpm package:linux:offline    # CUA staging is offline; builder caches must already be available
+pnpm package:linux:offline    # rechecks the staged X11 drivers, cursor and notices without fetching Cua
 node scripts/verify-linux-package.mjs
 pnpm smoke:linux-package
 ```

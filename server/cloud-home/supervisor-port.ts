@@ -224,7 +224,7 @@ export function createSupervisorPort(options: {
   });
   let admissionPort = createComposioAdmissionHost({ authority: () => authority, send: options.send, isCurrent: () => !disposed });
   const refuse = (message: RecordValue, text: string) => options.send({ type: "murage:cloud-refused", requestId: message.requestId, operation: message.type, error: text });
-  const remint = async (force: boolean, retryRecovery = false) => {
+  const remint = async (force: boolean, retryRecovery = false, rejectedTokenFingerprint?: string) => {
     if (disposed) return;
     // Coalesce rejection storms at the producer. Every admitted attempt still
     // goes through the authority, including configure and credential writes.
@@ -236,7 +236,7 @@ export function createSupervisorPort(options: {
     }
     const beforeKey = options.store.getAll().fluxApiKey;
     const previousPublication = credentialPublications;
-    await authority.request({ operation: force ? "reconnect" : "refresh", force, retryRecovery });
+    await authority.request({ operation: force ? "reconnect" : "refresh", force, retryRecovery, rejectedTokenFingerprint });
     if (disposed || options.store.getAll().fluxApiKey !== beforeKey) return;
     if (credentialPublications === previousPublication) publishConnectedApps();
   };
@@ -467,7 +467,7 @@ export function createSupervisorPort(options: {
         return;
       }
       case "murage:flux-composio-token-rejected":
-        try { await remint(true); } catch { refuse(message, cloudHomeCopy.connectedAppsCouldNotReconnectTryAgain); }
+        try { await remint(true, false, typeof message.tokenFingerprint === "string" ? message.tokenFingerprint : undefined); } catch { refuse(message, cloudHomeCopy.connectedAppsCouldNotReconnectTryAgain); }
         return;
       case "murage:browser-bot-deleted":
         if (typeof message.botId !== "string" || !/^[\w-]+$/.test(message.botId)) {

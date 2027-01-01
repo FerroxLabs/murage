@@ -6,8 +6,8 @@
 // window (one Add button). A skill that needs a look is switched on only
 // after its findings are shown and the owner says "Use it anyway"; a
 // Blocked skill has no switch and no Add button at all.
-import { ChevronDown, ChevronLeft, ChevronRight, Copy, Pencil, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -15,6 +15,8 @@ import { ChatMarkdown } from "../ChatMarkdown";
 import { MarkdownImage } from "../ImageMedia";
 import { MessageExternalLink } from "../ThreadLinkMenu";
 import { Switch } from "../SettingsPrimitives";
+import { Button } from "../ui/Button";
+import { QuietLine } from "../ui/Notice";
 import { BUILT_IN_COPY_NOTE, SkillEditor } from "./SkillEditor";
 import { VerdictBadge } from "./VerdictBadge";
 import { t } from "@/lib/i18n";
@@ -51,6 +53,7 @@ export interface SkillReaderViewProps {
   notice?: string;
   /** The library supplies its own header, tabs, and bot controls. Always read the full instructions. */
   instructionsOnly?: boolean;
+  focusBots?: boolean;
 }
 
 const LINK = "-ml-1.5 flex items-center gap-1 rounded px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-control hover:text-ink";
@@ -60,6 +63,12 @@ const SMALL = "inline-flex items-center gap-1 rounded-md bg-control px-2 py-1 te
 export function SkillReaderView(props: SkillReaderViewProps) {
   const { skill, mode, busy, pending } = props;
   const [evidence, setEvidence] = useState(false);
+  const botControls = useRef<HTMLDivElement>(null);
+  const botControlsTitle = useId();
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (props.focusBots !== undefined) (props.focusBots ? botControls : title).current?.focus();
+  }, [props.focusBots, skill.ref]);
   const findings = findingLines(skill.scan);
   const blocked = skill.verdict === "blocked";
   const inBot = mode.kind === "bot" ? skill.bots.find((bot) => bot.botId === mode.botId) : undefined;
@@ -86,7 +95,7 @@ export function SkillReaderView(props: SkillReaderViewProps) {
 
       <div className="mt-2 flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[15px] font-medium text-ink">{skill.name}</h3>
+          <h3 ref={title} tabIndex={-1} className="truncate text-[15px] font-medium text-ink">{skill.name}</h3>
           <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary">{skill.description}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
             <VerdictBadge verdict={skill.verdict} builtIn={skill.kind !== "collection"} />
@@ -174,7 +183,8 @@ export function SkillReaderView(props: SkillReaderViewProps) {
       {props.error && <div role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{props.error}</div>}
 
       {mode.kind === "settings" && (
-        <div className="mt-4">
+        <div ref={botControls} tabIndex={-1} role="group" aria-labelledby={botControlsTitle} className="mt-4 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+          <div id={botControlsTitle} className="mb-2 text-[12px] font-medium text-ink">Use with</div>
           {skill.kind !== "builtin" && (!blocked || skill.everyBot) && (
             <div className="mb-3 flex items-center gap-3">
               <div className="min-w-0 flex-1">
@@ -189,7 +199,6 @@ export function SkillReaderView(props: SkillReaderViewProps) {
               />
             </div>
           )}
-          <div className="text-[12px] font-medium text-ink">Use with</div>
           {skill.bots.length === 0 ? (
             <p className="mt-1 text-[12px] text-ink-secondary">{skill.kind === "builtin" ? "Only your Chief of Staff uses this, and you don't have one yet." : "You have no bots yet."}</p>
           ) : (
@@ -242,7 +251,11 @@ export function SkillReaderView(props: SkillReaderViewProps) {
 /** The reader with its requests: loads the skill, switches it per bot
  *  (asking first when it needs a look), deletes imported skills, and makes
  *  copies and edits. A built-in skill is edited as the owner's own copy. */
-export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: string; mode: ReaderMode; onBack(): void; onChanged?(): void }) {
+export function SkillReader({ skillRef, mode, onBack, onChanged, focusBots, leaveEditor, membershipRevision }: {
+  skillRef: string; mode: ReaderMode; onBack(): void; onChanged?(): void; focusBots?: boolean;
+  leaveEditor?(operation: () => void): void;
+  membershipRevision?: number;
+}) {
   const [ref, setRef] = useState(skillRef);
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -266,18 +279,22 @@ export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: s
       setSkill(read);
       setLoadError("");
     } catch (cause) {
-      if (stale()) return;
-      setLoadError(refusalOf(cause).message || "This skill couldn't be read.");
+      if (!stale()) setLoadError(refusalOf(cause).message || "This skill couldn't be read.");
     }
   }, [ref]);
   useEffect(() => {
     shown.current.ref = ref;
     setSkill(null);
+    setLoadError("");
     setPending(null);
     setError("");
     setShowAll(false);
+    return () => { shown.current.ref = ""; };
+  }, [ref]);
+  useEffect(() => {
     void load();
-  }, [load, ref]);
+    return () => { ++shown.current.asked; };
+  }, [load, membershipRevision]);
 
   /** `leaving`: the work ends on another screen (a delete), so nothing here
    *  is reloaded. */
@@ -288,7 +305,10 @@ export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: s
     try {
       await work();
       onChanged?.();
-      if (leaving) return onBack();
+      if (leaving) {
+        if (shown.current.ref === ref) onBack();
+        return;
+      }
       await load();
     } catch (cause) {
       const refusal = refusalOf(cause);
@@ -318,7 +338,8 @@ export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: s
     }
   };
 
-  if (loadError) {
+  // The error page is only for a skill that never loaded: a failed refresh keeps the reader, or the editor and its draft, on the page.
+  if (loadError && !skill) {
     return (
       <div className="mt-1">
         <button type="button" onClick={onBack} className={LINK}><ChevronLeft size={14} aria-hidden="true" />All skills</button>
@@ -328,27 +349,35 @@ export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: s
   }
   if (!skill) return <p className="mt-3 text-[12px] text-ink-secondary">Loading…</p>;
 
+  const refreshLine = loadError ? (
+    <div role="status"><QuietLine icon={RefreshCw} action={<Button onClick={() => void load()}>{t("gatewayBusy.tryAgain")}</Button>}>{t("skills.refreshFailed")}</QuietLine></div>
+  ) : null;
+
   if (editing && skill.kind === "collection") {
-    return (
+    return (<>
+      {refreshLine}
       <SkillEditor
         key={skill.ref}
         skill={skill}
         note={editing.note}
-        onCancel={() => setEditing(null)}
-        onSaved={({ needsLook }) => {
+        onCancel={() => (leaveEditor ? leaveEditor(() => setEditing(null)) : setEditing(null))}
+        onSaved={({ skill: saved, needsLook }) => {
+          setSkill((now) => (now?.ref === skill.ref ? { ...now, ...saved } : now));
           setEditing(null);
           onChanged?.();
           setNotice(needsLook.length ? `Saved. Switched off on ${needsLook.join(", ")} until you confirm it.` : "Saved.");
           void load();
         }}
       />
-    );
+    </>);
   }
 
-  return (
+  return (<>
+    {refreshLine}
     <SkillReaderView
       skill={skill}
       mode={mode}
+      focusBots={focusBots}
       busy={busy}
       pending={pending}
       error={error}
@@ -371,5 +400,5 @@ export function SkillReader({ skillRef, mode, onBack, onChanged }: { skillRef: s
       onCancel={() => setPending(null)}
       onDelete={() => void run(() => deleteCollectionSkill(collectionSlug(skill.ref)), true)}
     />
-  );
+  </>);
 }

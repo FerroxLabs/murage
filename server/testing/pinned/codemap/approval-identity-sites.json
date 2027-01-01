@@ -1821,7 +1821,7 @@
     {
       "tag": "P1",
       "file": "server/drivers/acp/core.ts",
-      "line": 91,
+      "line": 128,
       "source": "import { resolveToolIdentity, resolveToolLabel, toolFailureText } from \"../../../shared/tool-activity.ts\";",
       "hash": "319f57e429c09c39a90aedacc55d67f1f96e74248e2cc5df139b2090621b83fe",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -1829,7 +1829,7 @@
     {
       "tag": "P1",
       "file": "server/drivers/acp/core.ts",
-      "line": 308,
+      "line": 381,
       "source": "  const title = resolveToolIdentity(fields.title, fields.rawInput);",
       "hash": "99d6aae61c8d5a9eea1c4b7b75c31552aa4277d886e5cfb01143c35f64aac071",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -1837,7 +1837,7 @@
     {
       "tag": "P1",
       "file": "server/drivers/acp/core.ts",
-      "line": 3176,
+      "line": 4347,
       "source": "          const identity = resolveToolIdentity(facts.title, facts.rawInput) ??",
       "hash": "b55028772be5929877a2246f912e03756420927fd4d8ebde3849d825a82adcc9",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -1845,7 +1845,7 @@
     {
       "tag": "P1",
       "file": "server/drivers/acp/core.ts",
-      "line": 4240,
+      "line": 5981,
       "source": "                if (!hermes) retireAllow = toolAllows.record(id, execution?.identity ?? resolveToolIdentity(facts.title, facts.rawInput), execution ? execution.input : facts.rawInput, s",
       "hash": "79430b716c46a27758a869fd55718346b97abfe4c9a2d4e1fd0de4c67381bf7b",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -1853,7 +1853,7 @@
     {
       "tag": "P1",
       "file": "server/drivers/acp/core.ts",
-      "line": 5144,
+      "line": 7038,
       "source": "              const identity = resolveToolIdentity(u.title, u.rawInput);",
       "hash": "1cb1a8637dcdac1978150f6af4968086f226e9f37e92a77bf96301cc3f0745e2",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -1949,7 +1949,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/codex.ts",
-      "line": 1804,
+      "line": 2189,
       "source": "            type: \"request.opened\",",
       "hash": "070788e4e6b2e671120db278b2dc5ea878f645988c5383c3aa39bc905ad23edd",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -1957,7 +1957,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/codex.ts",
-      "line": 2067,
+      "line": 2493,
       "source": "          type: \"request.opened\",",
       "hash": "1e5a253e2b060d35ff5e89a575d712f974bb6ed0887cf36d0b99d74ebc8f05e2",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -1965,7 +1965,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/acp/core.ts",
-      "line": 3772,
+      "line": 5332,
       "source": "            type: \"request.opened\",",
       "hash": "b679d85360ff3443c92188f910ce707d2eeb2987db2a079a2d6120ba9698f4e7",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -1973,7 +1973,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/acp/core.ts",
-      "line": 3843,
+      "line": 5440,
       "source": "            type: \"request.opened\",",
       "hash": "b679d85360ff3443c92188f910ce707d2eeb2987db2a079a2d6120ba9698f4e7",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -1981,7 +1981,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/acp/core.ts",
-      "line": 4542,
+      "line": 6323,
       "source": "            type: \"request.opened\",",
       "hash": "b679d85360ff3443c92188f910ce707d2eeb2987db2a079a2d6120ba9698f4e7",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -1989,7 +1989,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/acp/core.ts",
-      "line": 5807,
+      "line": 7909,
       "source": "            type: \"request.opened\",",
       "hash": "b679d85360ff3443c92188f910ce707d2eeb2987db2a079a2d6120ba9698f4e7",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2005,7 +2005,7 @@
     {
       "tag": "P3",
       "file": "server/drivers/acp/core.ts",
-      "line": 4548,
+      "line": 6329,
       "source": "            requestType: \"permission\",",
       "hash": "8e10ba3292f0ba2f5395b9a62a678d575e77278b7b438b4dc7ec4007e7982336",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2013,7 +2013,7 @@
     {
       "tag": "P3",
       "file": "server/drivers/acp/core.ts",
-      "line": 5809,
+      "line": 7911,
       "source": "            requestType: \"permission\",",
       "hash": "8e10ba3292f0ba2f5395b9a62a678d575e77278b7b438b4dc7ec4007e7982336",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2037,7 +2037,7 @@
     {
       "tag": "P3",
       "file": "server/drivers/codex.ts",
-      "line": 1812,
+      "line": 2199,
       "source": "            requestType: \"permission\",",
       "hash": "1d3ba062afb7e019da9e14c089e5dfc358d4a5b5038655bcbef9ee07ccb43d25",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2197,7 +2197,7 @@
     {
       "tag": "P4",
       "file": "server/drivers/codex.ts",
-      "line": 2287,
+      "line": 2736,
       "source": "              toolIdentity: item.type === \"commandExecution\" ? { name: \"shell\" }",
       "hash": "0c86df0d8c0dd28927c3319364131c9061e34fa639a21f11a509865c746d340f",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2205,7 +2205,7 @@
     {
       "tag": "P4",
       "file": "server/drivers/acp/core.ts",
-      "line": 327,
+      "line": 400,
       "source": "    ...(stamp && stamp.namespace && stamp.name ? { toolIdentity: stamp } : {}),",
       "hash": "8028b67bf103f142838e8a28e52b88bdf0f23c44910be211267348ae4e9ace6d",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2213,7 +2213,7 @@
     {
       "tag": "P4",
       "file": "server/drivers/acp/core.ts",
-      "line": 4561,
+      "line": 6342,
       "source": "            toolIdentity: reportedIdentity,",
       "hash": "581cccc67b7e8c5612a02666bb668a734b7d24cb8b6cb53a8b6337b3c903c6db",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2221,7 +2221,7 @@
     {
       "tag": "P4",
       "file": "server/drivers/acp/core.ts",
-      "line": 5184,
+      "line": 7067,
       "source": "                    ? { toolIdentity: { namespace: stamp.namespace, name: stamp.name, ...(typeof stamp.kind === \"string\" ? { kind: stamp.kind } : {}) } }",
       "hash": "41223bf46a27b3caf19a6acfeebcac26ab03650fd269f7f2d8d55f0c13de1933",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2229,7 +2229,7 @@
     {
       "tag": "P4",
       "file": "server/drivers/acp/core.ts",
-      "line": 5815,
+      "line": 7917,
       "source": "            toolIdentity: { namespace: \"mcp\", name: `computer__${call.name}` },",
       "hash": "543333c163970ab0734327646eed1a35673d2aed65ce58dc6d7c0d2ea9b75669",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -2237,7 +2237,7 @@
     {
       "tag": "P5",
       "file": "server/drivers/acp/core.ts",
-      "line": 3179,
+      "line": 4350,
       "source": "          if (!toolIncident && typeof reportedSession === \"string\" && reportedSession === sessionId && toolAllows.accepts(u.toolCallId, identity, facts.rawInput, reportedSession)) retur",
       "hash": "d8fae928533b50f8712270f0d238be29176a11a1b6fdcf3c09b6d5d7559214a8",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2245,7 +2245,7 @@
     {
       "tag": "P5",
       "file": "server/drivers/acp/core.ts",
-      "line": 4240,
+      "line": 5981,
       "source": "                if (!hermes) retireAllow = toolAllows.record(id, execution?.identity ?? resolveToolIdentity(facts.title, facts.rawInput), execution ? execution.input : facts.rawInput, s",
       "hash": "d55ad0e70672ca7c20781a833063cfef33193d2ebdb2249ac9bc8654f5977be4",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2317,7 +2317,7 @@
     {
       "tag": "P6",
       "file": "server/auto-approve.ts",
-      "line": 1109,
+      "line": 1414,
       "source": "  const resolvedCall = resolveCall(context?.call);",
       "hash": "3e9b941b88a650523c010a32cb94b1bd6939e4bdf7e22ff99f46d744f43b3ffc",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
@@ -2325,7 +2325,7 @@
     {
       "tag": "P6",
       "file": "server/auto-approve.ts",
-      "line": 1275,
+      "line": 1532,
       "source": "  const own = fullAccessCovers(bot, fullAccessOriginOf(context)) ? undefined : ownAlwaysAskOf(tool, resolveCall(context?.call), context?.call);",
       "hash": "db5e433d09dc36fe88c5baf2bfa992394bc55946f189596620c31b357932c741",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
@@ -2333,7 +2333,7 @@
     {
       "tag": "P6",
       "file": "server/auto-approve.ts",
-      "line": 1512,
+      "line": 1789,
       "source": "  const resolved = resolveCall(context?.call);",
       "hash": "0a7dc97baf6834ab7637388f9bfe37ccd2d6585688ba998b6dc114d177308885",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
@@ -2365,7 +2365,7 @@
     {
       "tag": "P7",
       "file": "server/auto-approve.ts",
-      "line": 1897,
+      "line": 2828,
       "source": "export function finalizeNoLimits(bot: AutoApprover, tool: string, summary: string, context: AutoContext | undefined, verdict: AutoVerdict, _prior: readonly import(\"../shared/no-limits-decis",
       "hash": "bb77615627b21048cf7f8b4784daea8e5004ccc54b210efbb0a3dfbf9eff2368",
       "disposition": "S4 reader/finalizer migration: terminal-twin verdict parity."
@@ -2397,7 +2397,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 12,
+      "line": 26,
       "source": "import { ToolTripwire, HermesCorrelation, type HermesTraceContext } from \"./tool-tripwire.ts\";",
       "hash": "f2b6029f7deed34591b5b2e025d19f07b149b982c8bb038d0966ff4dc0a345f3",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2405,7 +2405,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 1223,
+      "line": 1723,
       "source": "  toolTripwire?: boolean;",
       "hash": "ce103263fbb18559257357c54a3ac75f1e962d070fc542c3f94226e35c7535c8",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2413,7 +2413,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 1227,
+      "line": 1727,
       "source": "  toolTripwireMatcher?(turn: SendTurnInput): string;",
       "hash": "016a29085ee52a8023ef986604d5d267bb53592d5b82f4af19a44fee6e930e10",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2421,7 +2421,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 3024,
+      "line": 4140,
       "source": "          if (!support.toolTripwire) return true;",
       "hash": "4935f99060c9b7a733d3efb0881d6cf53e3d9de0d14892ab912172a621c740b0",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2429,7 +2429,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 3162,
+      "line": 4332,
       "source": "        const toolMatcher = support.toolTripwireMatcher ? new RegExp(`^(?:${support.toolTripwireMatcher(turn)})$`) : null;",
       "hash": "0697b5f8e63fd00d8d8efee03e3f790ae172238c5d88113703743ff9668df7db",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2437,7 +2437,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 3166,
+      "line": 4336,
       "source": "          if (!support.toolTripwire || toolIncident || state.settled) return;",
       "hash": "d91fee9ccd32dc741440122c23a17916ea4c892680fac31dad1689e5a60c71f4",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2445,7 +2445,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 3173,
+      "line": 4344,
       "source": "          if ((turn.permissionNow?.() ?? turn).noLimits === true || hermes || !support.toolTripwire || ![\"in_progress\", \"completed\", \"failed\"].includes(u.status)) return true;",
       "hash": "cf1fc9687421b4ce23713d1cfffbc768d0288b8c88a09b35b648ec0477f012f5",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2453,7 +2453,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 4218,
+      "line": 5956,
       "source": "            toolIdentity(support.toolTripwire ? \"hermes\" : DRIVER_KIND, sentToolCall, identityContext), null);",
       "hash": "59bf9ee1f5a86b885790b52d5d8cb6710d01f3e058be2c5b0c634ccbc062cf8a",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2461,7 +2461,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 4228,
+      "line": 5969,
       "source": "            if (support.toolTripwire && (option?.kind === \"allow_once\" || option?.kind === \"allow_session\" || option?.kind === \"allow_always\")) {",
       "hash": "93c831c3f6e31bd9d65d38da7693a0ba4946fb4f615fb3d3c8e03e7653ab203f",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2469,7 +2469,7 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 5026,
+      "line": 6912,
       "source": "            if (support.toolTripwire) return;",
       "hash": "5ff157ea17dc5aa7436718f7260257db73c61334ab7618a7a81b9aed3563cd02",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2477,15 +2477,15 @@
     {
       "tag": "P8",
       "file": "server/drivers/acp/core.ts",
-      "line": 5156,
-      "source": "                const prior = id !== undefined && (askedFirst || support.toolTripwire) ? callFacts.get(id) : undefined;",
-      "hash": "91d45dd9000ce717866c494d0709e38ea13200c19e1f74c5c5b0a59967bf51bb",
+      "line": 4382,
+      "source": "            const prior = id !== undefined && (askedFirst || support.toolTripwire) ? callFacts.get(id) : undefined;",
+      "hash": "da3f12219c44b83e260b992d025d21d918d121d7627048894f7982ed27a1dff1",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
     },
     {
       "tag": "P9",
       "file": "server/drivers/acp/core.ts",
-      "line": 307,
+      "line": 380,
       "source": "export function acpOutsideCall(fields: { title?: unknown; rawInput?: unknown; kind?: unknown; _meta?: unknown; locations?: unknown }, callKey?: string): AcpOutsideCall {",
       "hash": "3e09cf81909129d59a75bad97c73f64d5dfc060f187c9fccdb58293bebce16bf",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2493,7 +2493,7 @@
     {
       "tag": "P9",
       "file": "server/drivers/acp/core.ts",
-      "line": 3196,
+      "line": 4368,
       "source": "          try { hooks.judge(threadId, acpOutsideCall(fields ?? {}, callKey), register); } catch {",
       "hash": "a2b24eb04e234dd5b6a90a855ea5d42e33d921882fa4e10b62e743db8a7fb05f",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2501,7 +2501,7 @@
     {
       "tag": "P9",
       "file": "server/drivers/acp/core.ts",
-      "line": 4316,
+      "line": 6082,
       "source": "            if (!recordOutsideInstallChange(threadId, { ...acpOutsideCall(merged, askId), origin: \"engine\" }, cwd, { acpRaw: true })) {",
       "hash": "8e43cae28e44a96f1502617cd76ba2c667abd4b70f4f3d0ceafb4882dc889cdf",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -2981,7 +2981,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/acp/core.ts",
-      "line": 234,
+      "line": 302,
       "source": "    text(input?.tool_name),",
       "hash": "1e8eedcf004620468d3cccb3748f8d896de697b0312b40a16701cd0c4d69ff05",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -2989,7 +2989,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/acp/core.ts",
-      "line": 240,
+      "line": 308,
       "source": "  if (identity?.name === \"use_tool\" && text(input?.tool_name)) return false;",
       "hash": "b9e7814f2bf745b4a4225b68a5cd2f49240849f9c14c406cd3f94fe02ebccb21",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -2997,7 +2997,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/acp/core.ts",
-      "line": 247,
+      "line": 315,
       "source": "  return !/^[\\w.-]+__[\\w.-]+$/.test(text(input?.tool_name));",
       "hash": "43e741e0dd72604d2c5ffa38781222ae4096bdd0899976ebd563ce648523cddc",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -3005,7 +3005,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/acp/core.ts",
-      "line": 311,
+      "line": 384,
       "source": "  const inner = input?.tool_name ?? input?.toolName;",
       "hash": "6fdbfd9949722cb7d5b090e7dea84a02c064a1fd8164c1fe84b20092b7138b93",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -3117,7 +3117,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/codex.ts",
-      "line": 1776,
+      "line": 2153,
       "source": "        const toolInput = delivery.tool_input !== null && typeof delivery.tool_input === \"object\" && route.tool !== \"shell\" && route.tool !== \"edit\" ? boundedToolInput(delivery.tool_input",
       "hash": "e1996f347f2f4e1c5f425e624b609c9d0d1d5e9168a9b074edc2bcb35aae371c",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -3125,7 +3125,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/codex.ts",
-      "line": 1829,
+      "line": 2219,
       "source": "        const name = typeof delivery.tool_name === \"string\" ? delivery.tool_name : undefined;",
       "hash": "f9728d3b5ef216547f01c4ce3c7f46040b1454d7af9d8c403200c0da070b34d2",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -3133,7 +3133,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/codex.ts",
-      "line": 1918,
+      "line": 2327,
       "source": "        const structuredTool = isMcpElicitation && typeof params?._meta?.tool_name === \"string\" && params._meta.tool_name !== \"\"",
       "hash": "d837018af60e6c672f449177c6540d9ba37b448835744ef68a2268f02d912f14",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -3141,7 +3141,7 @@
     {
       "tag": "P10",
       "file": "server/drivers/codex.ts",
-      "line": 1919,
+      "line": 2328,
       "source": "          ? (params._meta.tool_name as string)",
       "hash": "1fbfb9dc7fe1d53e10dd3e7c4b924010ae287d04ee3cd87227c675cef33d2f5c",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
@@ -3229,7 +3229,7 @@
     {
       "tag": "P11",
       "file": "server/auto-approve.ts",
-      "line": 963,
+      "line": 1107,
       "source": "  const inner = executable?safe(() => commandArgument(call?.toolCall?.input)):undefined;",
       "hash": "9ef38b20ccfded0cba24b04e148472aee32a2fe2e766fd884b78a8f27e7692ce",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
@@ -3237,7 +3237,7 @@
     {
       "tag": "P11",
       "file": "server/auto-approve.ts",
-      "line": 1459,
+      "line": 1668,
       "source": "  if (commandArgument(input) !== undefined) return false;",
       "hash": "96d39615e1c222c36a646c513f7fc44a60ff089e9666b4a8070cf3c0e3da1f2e",
       "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
@@ -3245,10 +3245,10 @@
     {
       "tag": "P11",
       "file": "server/auto-approve.ts",
-      "line": 1513,
-      "source": "  const innerCommand = commandArgument(resolved.kind === \"engine\" || resolved.kind === \"mcp\" ? resolved.input : context?.call?.toolCall?.input);",
-      "hash": "0c77c86d98a296050d235be9853d3aa12946e3d7364352bb8c62ae7c3c6c57c7",
-      "disposition": "S5 policy migration: parsed identity and executable payload; unrelated call lifecycle methods retain their existing role."
+      "line": 1791,
+      "source": "  const innerCommand = commandArgument(commandInput);",
+      "hash": "6b227b48a1a898c70adc4d0575c684c19727b31d28000b9edf597159cddae4f9",
+      "disposition": "Inspect the command argument of the resolved call input, including a wrapped command."
     },
     {
       "tag": "P11",
@@ -3445,7 +3445,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 1265,
+      "line": 1771,
       "source": "  /** Never send `session/set_mode` (Fuigo 1.0.32: it advertises no modes, and set_mode resolves any id, \"default\"",
       "hash": "a361e02162f7115f386ae65b67051580659ade9cfb73885daea270092a6e6d32",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3453,7 +3453,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 3387,
+      "line": 4790,
       "source": "                if (method === \"session/set_mode\") hermes.mode = (params as { modeId?: unknown })?.modeId;",
       "hash": "486c8d8c06bda202e93bbce4ec597c600c232f44dd44afd37d85969173dab0a8",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3461,7 +3461,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 3388,
+      "line": 4791,
       "source": "                else if ((method === \"session/new\" || method === \"session/load\") && value?.modes) hermes.mode = value.modes.currentModeId;",
       "hash": "7311594794cb62cca9678f0f3618c917e59a78709eb5387a68a7a2326623c22e",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3469,7 +3469,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 4068,
+      "line": 5769,
       "source": "        let postureModes: { currentModeId?: unknown; availableModes?: Array<{ id?: unknown }> } | undefined;",
       "hash": "e574195f2c85599c04da05d78ab7e48ba175aaa4241236eb363800bce817a68d",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3477,7 +3477,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 4108,
+      "line": 5811,
       "source": "                  } else if (appliedPosture === true || askStopModeSessions.has(id) || postureModes?.currentModeId === mode.readOnly) {",
       "hash": "e90258b13ce8d4ef1d47f6383b423df20ff356caced1018f1b3e58732cfc52a4",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3485,7 +3485,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 4111,
+      "line": 5814,
       "source": "                    postureModes = { ...postureModes, currentModeId: mode.normal };",
       "hash": "9528674aab2bd4102864c0f80162993fab960e682396a994aa1b50afba8fbf67",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3493,7 +3493,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 4117,
+      "line": 5820,
       "source": "                if (mode) recordPostureAck(DRIVER_KIND, instanceId, threadId, turnId, appliedPermission, 'session/set_mode');",
       "hash": "7c7537c35179fffd12094295ba0744494ecac8807912f8fcc2f1657ac9416e68",
       "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
@@ -3573,14 +3573,6 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/hermes.ts",
-      "line": 963,
-      "source": "   * sends no `session/set_model` and hermes takes `model.default` out of this",
-      "hash": "c95b2fe42b504ef8d4c5ec2816e3b32b428a8e4074fbf46624d17f79de0db1fe",
-      "disposition": "S2/S3 integration: consume shared identity and driver-held correlation state; protocol/display-only hits retain their existing role."
-    },
-    {
-      "tag": "P15",
-      "file": "server/drivers/acp/hermes.ts",
       "line": 1049,
       "source": "    // named custom provider + session/set_model is the real route.",
       "hash": "7706f4cab254724ee381bae4963c68977baf33a415a6d3683e9ce97a976bd7ca",
@@ -3629,7 +3621,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2269,
+      "line": 2713,
       "source": "              item.type === \"commandExecution\"",
       "hash": "d6d8f8c4e8e99b899111cc79593861c00a927f50d365fec9b077351abd3f9ff9",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3637,7 +3629,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2271,
+      "line": 2715,
       "source": "                : item.type === \"fileChange\"",
       "hash": "a7670da2a6170bfad354fd13278fe10bad6402ec1005871e0706626fa4183254",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3645,7 +3637,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2273,
+      "line": 2717,
       "source": "                  : item.type === \"mcpToolCall\"",
       "hash": "86fc10650e3b14ce700f41a3f87f90c6e0ac43f2e416c952882cdad8d0f37296",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3653,7 +3645,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2278,
+      "line": 2722,
       "source": "            if (item.type === \"fileChange\" && item.id && Array.isArray(item.changes)) {",
       "hash": "f44ee9f5267b17773cdceae9d29807fae847d4eccd35537914af4843535392ba",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3661,7 +3653,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2287,
+      "line": 2736,
       "source": "              toolIdentity: item.type === \"commandExecution\" ? { name: \"shell\" }",
       "hash": "c5940adb47a40332ef80fb5dffccb3e9b9bacfe6bc748faa11f0a19986a7030c",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3669,7 +3661,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2288,
+      "line": 2737,
       "source": "                : item.type === \"mcpToolCall\" && typeof item.server === \"string\" && item.server ? { namespace: item.server, name: String(title) }",
       "hash": "036603fceb9484dda481d048f1964aa6848388b29bcfdcedf5ac241d57f65e42",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3677,7 +3669,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2290,
+      "line": 2739,
       "source": "              input: item.type === \"commandExecution\" ? { command: item.command, ...(typeof item.cwd === \"string\" ? { cwd: item.cwd } : {}) }",
       "hash": "b0c8e4fc10fd00d7ab2e0f3bbaf911c6df8853a0b4d58c9f4fe96b14ac825584",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3685,7 +3677,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2291,
+      "line": 2740,
       "source": "                : item.type === \"fileChange\" ? { changes: item.changes }",
       "hash": "ca276bb74e75132945e7692ace9685a5b0d42ab9b4845afefb8cc71d5f901c8c",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3693,7 +3685,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2356,
+      "line": 2826,
       "source": "                result: item.type === \"commandExecution\" ? { exitCode: item.exitCode } : item.result,",
       "hash": "74e72d100ad16e6cdbc6afbf2405261503c30ceefea9504f41b8769f0b9e4e62",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3701,7 +3693,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2363,
+      "line": 2837,
       "source": "              if (item.type === \"mcpToolCall\") {",
       "hash": "56e0797f51905552ab7f2622459e6ccd7fd7814ee8661e1c926998d180fa78f6",
       "disposition": "S1 ACP ask evidence; S5 migrates remaining native emitters/consumers; question-only emitters carry no permission identity."
@@ -3717,7 +3709,7 @@
     {
       "tag": "P6",
       "file": "server/auto-approve.ts",
-      "line": 1110,
+      "line": 1367,
       "source": "  const carried = resolveCall(context?.call);",
       "hash": "3686db3b3eaaabfe1ebdeab2d8841d90d2273744f4bd73144aa7843280d0355e",
       "disposition": "S3/S4: consume driver-carried call identity and command arguments for the bounded command-reader gate; no display name grants authority."
@@ -3725,7 +3717,7 @@
     {
       "tag": "P11",
       "file": "server/auto-approve.ts",
-      "line": 1111,
+      "line": 1368,
       "source": "  const carriedCommand = commandArgument(carried.kind === \"engine\" || carried.kind === \"mcp\" ? carried.input : context?.call?.toolCall?.input);",
       "hash": "90ed29308f64bca37896958f09e30b5d3b6e509092b4736d8cb72afe1f1ed362",
       "disposition": "S3/S4: consume driver-carried call identity and command arguments for the bounded command-reader gate; no display name grants authority."
@@ -3821,7 +3813,7 @@
     {
       "tag": "P6",
       "file": "server/auto-approve.ts",
-      "line": 1102,
+      "line": 1160,
       "source": "  if (call && (resolveCall(call).kind === \"unproven\" || !(call.toolKind === \"execute\" || isCommandTool(call.toolCall?.name ?? \"\")))) return false;",
       "hash": "e0be84cba537ae960f36133bab05c92abe44eebf87b48177b9b0f3cf88199968",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Full-access \"unreadable runs\" lift refuses when resolveCall is unproven or the tool isn't a proven command tool. Only narrows (returns false, so the card stays). The lift also needs fullAccessCovers(bot, fullAccessOriginOf(context)) and a stored origin (auto-approve.ts:1104-1105)"
@@ -3829,7 +3821,7 @@
     {
       "tag": "P7",
       "file": "server/auto-approve.ts",
-      "line": 1062,
+      "line": 1120,
       "source": "   if(typeof code==='string'){const found=noLimitsWipe(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,",
       "hash": "d8378b5f15ea631d934c831e32d9df07d61436e9648f9256c037341b3dca14c7",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): No limits wipe check on execute_code/python/node code/script. Adds an always-ask card only. Reached only after G-NL (auto-approve.ts:1243/1254, finalizeNoLimits 2649)"
@@ -3837,7 +3829,7 @@
     {
       "tag": "P7",
       "file": "server/auto-approve.ts",
-      "line": 1073,
+      "line": 1131,
       "source": "    const wipe = noLimitsWipe(text, wipeContext);",
       "hash": "6221719f61ca51529f5b44f579dc110fd0287c5f23288ad7784bf0e7d0b8987a",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): No limits wipe check over command/inner/argv/summary texts. Card-only. G-NL at auto-approve.ts:1243"
@@ -3845,7 +3837,7 @@
     {
       "tag": "P11",
       "file": "server/auto-approve.ts",
-      "line": 1374,
+      "line": 1435,
       "source": "    const innerCommand = commandArgument(resolvedCall.kind === \"engine\" || resolvedCall.kind === \"mcp\" ? resolvedCall.input : context?.call?.toolCall?.input);",
       "hash": "a21de3daf998ecd50bcb24c2348b99c28884cefb468b8af58962c936075e392e",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): reads the inner command of a wrapper/MCP call for the always-ask reader. Can only replace a null/unseen/unreadable hit with an inner hit (catastrophe = inner), never clear one"
@@ -3893,7 +3885,7 @@
     {
       "tag": "P2",
       "file": "server/drivers/acp/core.ts",
-      "line": 7799,
+      "line": 8460,
       "source": "            emit({ ...base(threadId, turnId), type: \"request.opened\", requestId, requestType: \"question\", tool: \"mcp_approval\", ambient: true,",
       "hash": "e836fd347295042a5961ea6471e5c74b7830a5fc5e5d78f8ed5fbc40f75c8b2a",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): emits the Fuigo \"MCP server changed: Approve\" question card, now ambient. Approve only on source===\"user\" with \"Approve\" selected (core.ts:7772). The toggle is bound to the shown digest (7776-7779). Answering needs G-ANS (mayApprove index.ts:12911; channel channelHumanIsOwner 23704). ambient only skips the human-wait hold"
@@ -3901,7 +3893,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 721,
+      "line": 758,
       "source": " *  session/set_model for option `model`, the Fuigo row's own model pin). */",
       "hash": "0a234076104c2f9c3b8776ba8185d1e087abb78c9d4682e402ec493e9f9120e5",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): doc comment: set_model counts as Murage's own config echo. Comment only"
@@ -3909,7 +3901,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 2833,
+      "line": 3070,
       "source": "         *  session/set_model as option `model`: the Fuigo row pins its model with set_model, fuigo.ts configureSession) */",
       "hash": "3be00ccc9bf358373e02bde7357ec2cdf8614700f94aae093e94d0275bc02bd5",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): doc comment on configSent. Comment only"
@@ -3917,7 +3909,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 2963,
+      "line": 3213,
       "source": "          : out?.method === \"session/set_model\" ? { configId: \"model\", value: out.params?.modelId, rpcId: out.id } : null;",
       "hash": "e443f5fba2f7b285360ff8835ca28799ebb4c41acd8ffefab8a52c2d55f68d9e",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): records Murage's own outgoing set_model as a config set (for echo classification). Only prompt-scope classification of a promptless config_option_update as status. Built from Murage's outgoing frame, not from engine text. No approval path"
@@ -3925,7 +3917,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 5331,
+      "line": 5809,
       "source": "                    await NotModelRequest(\"ACP session mode selection changes tool posture before requests resume.\", request(\"session/set_mode\", { sessionId: id, modeId: mode.readOnly ",
       "hash": "04d874372943cbeefce192443cb54b7c957b433a3063fd4945dfeec34efdafbc",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): set_mode to read-only on ask-stop posture. Posture tightening, no approval identity"
@@ -3933,7 +3925,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 5334,
+      "line": 5812,
       "source": "                    await NotModelRequest(\"ACP session mode selection changes tool posture before requests resume.\", request(\"session/set_mode\", { sessionId: id, modeId: mode.normal },",
       "hash": "5e037f3a7d356837813f07894779fe3c9aeabf7cd9a489addab9540579e5a7e6",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): set_mode back to normal when ask-stop lifts. Normal = engine asks again. No approval identity"
@@ -3941,7 +3933,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 6371,
+      "line": 6886,
       "source": "          if (updateKind === \"current_mode_update\" && p._meta?.isReplay !== true && !(loadIssued && !loadAnswered) && sessionId && p.sessionId === sessionId && typeof p.update?.current",
       "hash": "0d07b521baaff24fd418dccd62a1622d95c8333e31d68f291a812f987f9107da",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): accepts the engine's live current_mode_update (also after load reply). A forged mode can only trigger failPosture (6374) or a set_mode→normal (5333). It cannot approve a call"
@@ -3949,7 +3941,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 6372,
+      "line": 6887,
       "source": "            postureModes = { ...postureModes, currentModeId: p.update.currentModeId };",
       "hash": "35032bf88318fa04162f5920857d169fe8fe74648769414d5d8a4502b272e810",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): tracks engine-reported current mode. Same as #16"
@@ -3957,7 +3949,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 6374,
+      "line": 6889,
       "source": "            if (readOnly && askStop() && askStopModeSessions.has(sessionId) && p.update.currentModeId !== readOnly) failPosture(\"acp-mode-changed\");",
       "hash": "4cb1159ba4e6aaa682a4ea8e0f126b9747c38fc5256716fbb7e9376751d17cd9",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): read-only turn whose engine left read-only fails the posture. Fail-closed check"
@@ -3965,7 +3957,7 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 8288,
+      "line": 9020,
       "source": "                recordModelPin: (fields) => lifecycle.record(\"model_pin\", { method: \"session/set_model\", ...fields }),",
       "hash": "0a2cdad8ce39ab667c6f35dfbbc034491875ca0e0fe245cdba80bd75c00800df",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): lifecycle log of the model pin. Logging only"
@@ -3973,10 +3965,18 @@
     {
       "tag": "P15",
       "file": "server/drivers/acp/core.ts",
-      "line": 8394,
-      "source": "                      pick && method === \"session/set_model\" ? () => { changeAtReply = pick.modelChange; } : undefined)),",
-      "hash": "732455074f1bf1c9a2130efa78af2b8584d51418641ed1b3059ca3027ff7489f",
-      "disposition": "Borrow audit q1026-gg3 (no non-owner use of an owner approval): notes the picked model change when its own set_model is answered (dd37217e7a5). Model selection, no tool identity or approval"
+      "line": 9000,
+      "source": "                      method === \"session/set_model\" ? answer => {",
+      "hash": "8c494733c523ec13fe5963142443c4fa0aaac8038ecc8f2e8a7d9ffcd10894b5",
+      "disposition": "ENGINEOTHERS-1029 (no non-owner use of an owner approval): reads whether set_model took the picked model, and notes a model change. Model selection, no tool identity or approval"
+    },
+    {
+      "tag": "P15",
+      "file": "server/drivers/acp/core.ts",
+      "line": 2425,
+      "source": "  await NotModelRequest(\"ACP session model selection; no prompt is submitted\", request(\"session/set_model\", { sessionId, modelId: turn.model }));",
+      "hash": "ba13fe1222d08223e0b7777977ca0e9bfd2be6b3f23096b7021a9488e4b0a1e6",
+      "disposition": "ENGINEOTHERS-1029 (no non-owner use of an owner approval): sets the model the owner picked before a prompt is sent. Model selection, no tool identity or approval"
     },
     {
       "tag": "P15",
@@ -4029,7 +4029,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2591,
+      "line": 2809,
       "source": "              const sandboxSetup = item.type === \"commandExecution\" && item.status === \"failed\" ? windowsSandboxSetupFailure(item.aggregatedOutput) : null;",
       "hash": "e873c8269c1a7559b993bf496079c028e5e27c685dc88761c00626f9b5ac3ddf",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): names a failed Windows sandbox setup on a failed commandExecution. Error notice only, after the command ran/failed. No approval"
@@ -4197,7 +4197,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 171,
+      "line": 170,
       "source": "const codexStepKind = (item: any) => item.type === \"commandExecution\" ? commandKind(item.commandActions) : item.type === \"webSearch\" ? \"search\" as const : undefined;",
       "hash": "4f7639f578c5c50e5e1752edc6261f2b726a937e3932795b5392c82a0782fdc5",
       "disposition": "Choose a display kind for the step from the reported command or search."
@@ -4205,7 +4205,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2603,
+      "line": 2730,
       "source": "            stepCalled({ threadId, turnId, itemId: item.id }, item.type === \"commandExecution\" ? { tool: \"shell\", input: { command: item.command, cwd: item.cwd } }",
       "hash": "b6df2fd12373320e55bab8f804f90f1e71e344638d3a31c899804af37f608f81",
       "disposition": "Capture the reported command and working directory for step detail only."
@@ -4213,7 +4213,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2604,
+      "line": 2731,
       "source": "              : item.type === \"fileChange\" ? { tool: \"edit\", input: { changes: item.changes } }",
       "hash": "af0d0788046b484f09a5eebabfb5408738b4818a52a139d128bff744aa3b37cd",
       "disposition": "Capture reported edits for step detail only."
@@ -4221,7 +4221,7 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2606,
+      "line": 2733,
       "source": "                  : item.type === \"mcpToolCall\" && typeof item.server === \"string\" && item.server ? { tool: `${item.server}__${item.tool ?? item.name}`, input: item.arguments } : undefine",
       "hash": "9af74bcc68c49cf5602a561cc60597f0b74604fd158e63a13c82be679fc354c0",
       "disposition": "Name the reported MCP call for step detail only. This name confers no authority."
@@ -4229,10 +4229,42 @@
     {
       "tag": "P16",
       "file": "server/drivers/codex.ts",
-      "line": 2686,
+      "line": 2819,
       "source": "              stepReturned({ threadId, turnId, itemId: item.id }, item.type === \"commandExecution\" ? item.aggregatedOutput : item.result);",
       "hash": "8d118a9c45a74af887d2bed3ffbc264aabd721622a3ba3a88322fef638b1439c",
       "disposition": "Choose the reported command output or tool result for the completed step detail only."
+    },
+    {
+      "tag": "P1",
+      "file": "server/drivers/acp/core.ts",
+      "line": 7123,
+      "source": "                const identity = resolveToolIdentity(facts?.title, facts?.rawInput);",
+      "hash": "0e5ad2f5dfb8d56c7f548f1ab74b87d75c1ffa9afad6dca0e9dfb28d52b53823",
+      "disposition": "Resolve stored call facts before extracting images. Unknown tools and screen tools cannot supply an image here."
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/codex.ts",
+      "line": 2169,
+      "source": "                  connectorCalls.set(delivery.tool_use_id, { input: rewritten ?? delivery.tool_input, state: \"approved\" });",
+      "hash": "ec45df20e02a83dfbc3e1f6910246650c9a25302e5f36429b2059e8d37d5fd7f",
+      "disposition": "Remember the approved connector input, including any rewrite, under the delivered tool id."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2707,
+      "source": "              if (call?.state === \"approved\" && item.type === \"mcpToolCall\" && item.server === \"murage_connectors\" &&",
+      "hash": "de2aa17ed3e7556ef21bbe22a419954c7ebc97a492b24bd5ae6fb6084ea85a92",
+      "disposition": "Accept a started connector call only on the matching server, tool and approved argument value."
+    },
+    {
+      "tag": "P16",
+      "file": "server/drivers/codex.ts",
+      "line": 2692,
+      "source": "              if (item.type === \"fileChange\" && matched.entry.ownProjectFiles) {",
+      "hash": "50d66331c5b37febbb88526069f07899e314b265cf8b55b69b99d5951591f67b",
+      "disposition": "Use the matched approval entry to check newly created project files."
     }
   ]
 }

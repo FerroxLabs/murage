@@ -10,7 +10,7 @@
 // Setup as roomsend6c-late-steer-accept-api.test.ts (real server, POST /api/bots/:id/messages, fake ACP engine as Grok behind a wrapper that
 // answers each interject "queued" 12.5 s late, a real second node:sqlite process holding messages.db's write lock at the steer's close),
 // then a crash (SIGKILL) and a real restart of the same server and data folder (VerificationServer.restart) while the owner turn is still held at the prompt gate,
-// so the engine has written no text after the steer. Expected: the row stays delivered with its one line and no prompt carries the steer.
+// so the engine has written no text after the steer. Expected: one line that says the bot may not have got it, and no prompt carries the steer.
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -155,7 +155,9 @@ posixOnly("steerlate5 r4: a late-accepted line-less steer is never sent again by
     await sleep(1_500);
     const outcome = { reply: steered.status, before, final: sendRow(steerSend)?.status, prompts: prompts(steerText), lines: await steerLines() };
     console.log(`SL5-R4-RESTART ${JSON.stringify(outcome)}`);
-    expect(outcome, `${JSON.stringify(steered.body)}\n${await dump(bot.threadId)}`).toEqual({ reply: 202, before: { final: "delivered", lines: 1 }, final: "delivered", prompts: 0, lines: 1 });
+    expect(outcome, `${JSON.stringify(steered.body)}\n${await dump(bot.threadId)}`).toEqual({ reply: 202, before: { final: "delivered", lines: 1 }, final: "unconfirmed", prompts: 0, lines: 1 });
+    // the turn that took it died with Murage: whether it was answered is not known, so the line says that the bot may not have got it (1.0.29)
+    expect((await messages(bot.threadId)).filter((m) => m.role === "user" && m.text === steerText).map((m) => m.steerUnconfirmed)).toEqual([true]);
     expect(lineBinding(bot.threadId, steerSend)).toEqual(ownerBinding);
     expect(sendRow(steerSend)?.turnId).toBe(ownerBinding[0]!.turnId);
   }, 240_000);

@@ -1,3 +1,4 @@
+import { prepareWindowsAnchorFixture } from "../testing/windows-anchor-fixture.ts";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +57,7 @@ it.each(["linux", "darwin", "win32"] as const)("T-S2-QUAL-DEFAULT: even pinned-l
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 it("T-S2-QUAL-BUILD: digest distinguishes rebuilt artifacts with the same version and refuses opaque launchers", async () => {
+  prepareWindowsAnchorFixture();
   const root = mkdtempSync(join(tmpdir(), "s2-build-")); roots.push(root);
   const file = join(root, "claude");
   const bytes = Buffer.from("\x7fELFisolated-native-fixture"); writeFileSync(file, bytes);

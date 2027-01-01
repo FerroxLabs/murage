@@ -9,7 +9,7 @@ export async function prepareBackedUpInstall(candidate,{backup,prepareNormal,wit
       !(error?.backupFailed||["BACKUP_TOOL_UNAVAILABLE","BACKUP_BUSY"].includes(error?.message)))throw error;
     return {status:"backup-failed",revision:state.revision,jobId:state.job?.id};
   }
-  if(result?.status==="deferred"||result?.status==="stopped")return result;
+  if(result?.status==="deferred"||result?.status==="stopped"||result?.status==="backup-failed")return result;
   if(result?.status!=="continue")throw Error("BACKUP_UPGRADE_REVIEW_REQUIRED");
   await prepareNormal();
   return {status:"continue"};

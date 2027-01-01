@@ -2,7 +2,20 @@ import { settleDesktopStartup, terminalDesktopStartup } from './startup-settle.m
 import { startupRecoveryReason } from './installation-recovery-controller.mjs';
 import assert from "node:assert/strict";
 import path from "node:path";
-import { readFileSync } from "node:fs";
+import fs, { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { openInstallationRecoveryWindow } from "./installation-recovery-window.mjs";
+import { resolveInstallationSelection } from "./installation-selection.mjs";
+import { closedControlDirectory } from "./backup-closed-controller.mjs";
+import { BackupCoordinator } from "../server/backup-coordinator.ts";
+import { createBackupScheduleHost, forgetAttemptOfOlderVersion } from "./backup-schedule-host.mjs";
+import { backupStartupDispatch } from "./backup-startup.mjs";
+import { BACKUP_MODE_ARGUMENT } from "./backup-mode.mjs";
+import { dataDirLeasePaths, acquireDataDirLease } from "./data-dir-lease.mjs";
+import { runInstallationRecoveryWorker } from "./installation-recovery-runner.mjs";
+import { createServerChildLifecycle } from "./server-child-lifecycle.mjs";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 const rawSource = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
@@ -64,21 +77,22 @@ test("encrypted separate restore waits for actual worker completion before touch
   stopped.resolve();await pending;assert.equal(f.events.filter(x=>x==="merge").length,1);
 });
 
-function fixture({ writes = [], stop = async () => {}, mode = true, owned = true, separateAvailable = false } = {}) {
+function fixture({ writes = [], stop = async () => {}, mode = true, owned = true, separateAvailable = false, startup = "", overrides } = {}) {
   let forks = 0, releases = 0, captured;
   const scope = {
     desktopRecoveryMode: mode, desktopShutdownStarted: false, desktopDataDir: "/owned/installation",
     desktopDataOwner: owned ? { release: () => { releases++; }, utilityServerLeaseEnvironment: () => ({ MURAGE_INTERNAL_DATA_DIR_LEASE: "private-owned-capability" }) } : null,
-    canRestoreSeparateInstallation: () => separateAvailable,
+    canRestoreSeparateInstallation: () => separateAvailable, dataDirLeasePaths,
     desktopStartup: Promise.resolve(), ownedServerChildren: new Set([{ stop }]), credentialWrites: new Set(writes), companionStarts: new Set(),
     browserLifecycleCleanups: new Map(), browserSurface: null, browserHost: null, cuaReady: Promise.resolve(),
     awaitOwnedWork: promise => promise, SERVER_CHILD_STOP_TIMEOUT_MS: 20_000, stopDesktopCompanion: async () => {}, stopCua: async () => {}, beginCuaShutdown() {},
     process: { resourcesPath: "/package", env: { PATH: "/runtime", HOME: "/fixture", FLUX_API_KEY: "private-provider-canary", MURAGE_INTERNAL_DATA_DIR_LEASE: "forged-ambient" } }, path,
     utilityProcess: { fork() {} }, trackOwnedServerChild() {},
     runInstallationRecoveryWorker: async options => { forks++; captured = options; return { ok: true }; },
+    ...overrides,
   };
-  const body = between("async function runDesktopRecovery(", "function initializeBackgroundLifecycle()");
-  const run = new Function(...Object.keys(scope), "let serverProc = {}; " + body + "; return runDesktopRecovery;")(...Object.values(scope));
+  const body = between("async function runDesktopRecovery(", "\nfunction ");
+  const run = new Function(...Object.keys(scope), "let serverProc = {}, desktopSetupOwner = null; " + startup + body + "; return runDesktopRecovery;")(...Object.values(scope));
   return { run, forks: () => forks, releases: () => releases, captured: () => captured };
 }
 test("actual recovery supervisor waits for admitted writers and retains primary ownership", async () => {
@@ -101,7 +115,7 @@ test("foreign ownership permits only archive planning or a separately supplied o
   await f.run("restore", { archive: "/chosen/backup.zip", sha256: "a".repeat(64) }, {
     dataDirectory: "/new-owned/data", owner: { utilityServerLeaseEnvironment: () => ({ MURAGE_INTERNAL_DATA_DIR_LEASE: "new-target-only" }) },
   });
-  assert.deepEqual(f.captured().args, ["restore", "--data-dir", "/new-owned/data", "--archive", "/chosen/backup.zip", "--sha256", "a".repeat(64)]);
+  assert.deepEqual(f.captured().args, ["restore", "--data-dir", "/new-owned/data", "--archive", "/chosen/backup.zip", "--sha256", "a".repeat(64), "--target", "new"]);
   assert.equal(f.captured().env.MURAGE_INTERNAL_DATA_DIR_LEASE, "new-target-only");
   assert.equal(f.captured().env.FLUX_API_KEY, undefined);
 });
@@ -387,17 +401,18 @@ test("SE08 an unnamed startup failure shows its code and the log path, and no re
 // ASTRA db88cf7b1a High (SE08): the sentence was fixed but the page around it still led with "Restore or recover Murage" and its restore
 // sections. The context main hands the recovery window is rendered by the page's own index.html, messages.js and renderer.js.
 import { JSDOM } from "jsdom";
-async function renderRecoveryPage(context) {
+async function renderRecoveryPage(context, answer = {}) {
   const read = name => readFileSync(new URL(`./recovery/${name}`, import.meta.url), "utf8");
   const dom = new JSDOM(read("index.html"), { runScripts: "outside-only" });
-  const state = { available: true, encryptedAvailable: true, separateAvailable: true, captureAvailable: true, context };
+  const state = { available: true, encryptedAvailable: true, separateAvailable: true, captureAvailable: true, context, ...answer };
   dom.window.murageRecovery = { action: async () => state };
   dom.window.eval(read("messages.js"));
   dom.window.eval(read("renderer.js"));
   await pause();
   const { document } = dom.window;
   const visible = [...document.querySelectorAll("button[data-action]")].filter(button => !button.closest("[hidden]")).map(button => button.dataset.action);
-  const page = { heading: document.getElementById("page-heading").textContent, reason: document.getElementById("reason").textContent, visible };
+  const error = document.getElementById("error");
+  const page = { status: document.getElementById("status").textContent, error: error.hidden ? null : error.textContent, heading: document.getElementById("page-heading").textContent, reason: document.getElementById("reason").textContent, visible };
   dom.window.close();
   return page;
 }
@@ -445,4 +460,173 @@ test("SE08 producers: a startup error code handed to startup-settle's hook reach
     vm.runInContext(`(${hook})`, scope)({ code: "LEASE_IO", ioCause: { errno: "EROFS" } });
   }, { startupRecoveryReason });
   assert.match(lease.reason, /\(code LEASE_IO\)/);
+});
+
+for (const when of ["confirmation", "fork", "normal restore"]) test(`in-place restore keeps the chosen folder through ${when}`, async t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "restore-selection-"));
+  const data = path.join(root, "data"), archive = path.join(root, "copy.zip"), away = data + "-away";
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, "bots.json"), "[]");
+  const owner = acquireDataDirLease(data);
+  t.after(() => { owner.release(); fs.rmSync(root, { recursive: true, force: true }); });
+  const replace = () => {
+    fs.renameSync(data, away);
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(data, "other"), "untouched");
+  };
+  const worker = fileURLToPath(new URL("../scripts/installation-recovery-worker.ts", import.meta.url));
+  const { run } = fixture({ overrides: {
+    desktopDataDir: data, desktopDataOwner: owner, fs, process: { resourcesPath: root, env: process.env },
+    runInstallationRecoveryWorker, trackOwnedServerChild: createServerChildLifecycle, withHideInherit: options => options,
+    utilityProcess: { fork: (_entry, args, options) => {
+      if (when === "fork" && args[0] === "restore") replace();
+      return spawn(process.execPath, [worker, ...args], { ...options, windowsHide: true });
+    } },
+  } });
+  await run("backup", { output: archive });
+  const controller = recoveryController.createInstallationRecoveryController({
+    isTrustedSender: () => true, isAvailable: () => true, run,
+    chooseBackup: () => ({ path: archive, name: "copy.zip" }),
+    confirm: () => { if (when === "confirmation") replace(); return true; },
+  });
+  const { selection } = await controller.handle(null, { action: "choose-backup" });
+  assert.ok(selection?.sha256);
+  assert.equal(selection.originalIdentity, undefined);
+  const answer = await controller.handle(null, { action: "restore", selectionId: selection.id });
+  if (when === "normal restore") {
+    assert.equal(answer.result?.status, "restored-review-required");
+    assert.equal(readFileSync(path.join(answer.result.previousDataDir, "bots.json"), "utf8"), "[]");
+    return;
+  }
+  assert.equal((await renderRecoveryPage({}, answer)).error, "Murage can't find your data folder. Reconnect the drive and try again.");
+  assert.equal(readFileSync(path.join(data, "other"), "utf8"), "untouched");
+  assert.equal(readFileSync(path.join(away, "bots.json"), "utf8"), "[]");
+  assert.equal(fs.readdirSync(root).some(name => name.includes(".restore")), false);
+});
+
+test("Backup mode explains a dangling data folder at startup", t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "zip-start-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.symlinkSync(path.join(root, "away"), path.join(root, ".murage"), "junction");
+  const page = startupPageFrom((show, scope) => {
+    scope.showDesktopRecovery = show;
+    const hook = between("  showRecovery: error =>", "\n").trim().replace(/^showRecovery: /, "").replace(/,$/, "");
+    vm.runInContext(`(() => {
+      ${between("function acquireDesktopDataOwner()", "function ownedDesktopDataDir()")}
+      try { acquireDesktopDataOwner(); } catch (error) { (${hook})(error); }
+    })()`, scope);
+  }, { startupRecoveryReason, dataDirLeasePaths, assertDesktopStartupActive() {},
+    process: { env: {}, argv: [BACKUP_MODE_ARGUMENT] }, app: { isPackaged: true, getPath: () => root, getLocale: () => "en" } });
+  assert.equal(page.reason, updateRecoveryWords("en").RESTORE_DATA_FOLDER_MISSING);
+});
+
+for (const state of ["first setup", "cancel", "cancel and reopen", "prior backup", "prior launch", "dangling before picker", "gone on reopen", "gone during acquisition", "gone before picker", "interrupted", "appeared during confirmation"]) test(`older ZIP in Backup mode: ${state}`, async t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), "zip-recovery-"));
+  const data = path.join(root, ".murage"), userData = path.join(root, "profile"), original = path.join(root, "source");
+  const archive = path.join(root, "older.zip"), dialogs = [];
+  let owner, handle;
+  t.after(() => { owner?.release(); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.mkdirSync(userData);
+  fs.mkdirSync(original);
+  fs.writeFileSync(path.join(original, "bots.json"), "[]");
+  const { writeInstallationArchive } = await import("../server/installation-archive.ts");
+  const { sha256 } = await writeInstallationArchive(original, archive);
+  if (state === "prior launch") fs.writeFileSync(path.join(userData, "last-started-version"), "1.0.27\n");
+  const installation = dataDirLeasePaths(data).canonicalDataDir;
+  const control = closedControlDirectory(installation);
+  if (state === "prior backup") new BackupCoordinator({ stateDirectory: control }).configure(0, {});
+  if (state.startsWith("gone ") || state === "interrupted") fs.mkdirSync(data);
+  if (state === "interrupted") {
+    const { restoreInstallation } = await import("../server/installation-restore.ts");
+    await assert.rejects(restoreInstallation(data, archive, sha256, { checkpoint(phase) {
+      if (phase === "original-renamed") throw Error("interrupted");
+    } }), { code: "RESTORE_INTERRUPTED_REQUIRES_ROLLBACK" });
+  }
+  const worker = fileURLToPath(new URL("../scripts/installation-recovery-worker.ts", import.meta.url));
+  class Window extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), { mainFrame: {}, setWindowOpenHandler() {} });
+    isDestroyed() { return false; }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href; }
+  }
+  function launch(cancel) {
+    const { run } = fixture({ owned: false, startup: `
+      let desktopRequestedDataDir, desktopSelectionActive;
+      ${between("function acquireDesktopDataOwner()", "function ownedDesktopDataDir()")}
+      acquireDesktopDataOwner();
+    `, overrides: {
+      app: { isPackaged: true, getPath: key => key === "home" ? root : userData },
+      process: { resourcesPath: root, env: { PATH: process.env.PATH, HOME: root }, argv: [BACKUP_MODE_ARGUMENT] },
+      assertDesktopStartupActive() {}, fs, BACKUP_MODE_ARGUMENT, closedControlDirectory, resolveInstallationSelection,
+      acquireDataDirLease: dir => {
+        if (state === "gone during acquisition") fs.renameSync(data, data + "-away");
+        return owner = acquireDataDirLease(dir);
+      },
+      runInstallationRecoveryWorker, trackOwnedServerChild: createServerChildLifecycle, withHideInherit: options => options,
+      utilityProcess: { fork: (_entry, args, options) => spawn(process.execPath, [worker, ...args], { ...options, windowsHide: true }) },
+    } });
+    const coordinator = new BackupCoordinator({ stateDirectory: control });
+    forgetAttemptOfOlderVersion(coordinator, { userData, appVersion: "1.0.29" });
+    const host = createBackupScheduleHost({ coordinator, installation: () => installation });
+    const dispatch = backupStartupDispatch({ host, backupMode: true, publish: () => host.publishCommitted() });
+    assert.equal(dispatch.route, "recovery");
+    assert.equal(dispatch.blocked, false);
+    const { window } = openInstallationRecoveryWindow({
+      BrowserWindow: Window, ipcMain: { removeHandler() {}, handle: (_, fn) => { handle = fn; } }, baseDir: path.resolve("electron"),
+      context: { dataDirectory: data, backupMode: true, updateMessages: updateRecoveryWords("en") }, isAvailable: () => !!owner, run,
+      dialog: { showOpenDialog: () => ({ filePaths: [archive] }), showMessageBox: (_, dialog) => {
+        dialogs.push(dialog);
+        if (state === "appeared during confirmation") fs.mkdirSync(data);
+        return { response: cancel ? 0 : 1 };
+      } },
+    });
+    const action = input => handle({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, input);
+    return { action, quit() { window.emit("closed"); owner.release(); owner = null; } };
+  }
+  if (state === "cancel and reopen" || state === "gone on reopen") {
+    const first = launch(true);
+    if (state === "cancel and reopen") {
+      const picked = await first.action({ action: "choose-backup" });
+      assert.equal(picked.selection?.sha256, sha256);
+      const cancelled = await first.action({ action: "restore", selectionId: picked.selection.id });
+      assert.equal(cancelled.result, null);
+      assert.equal(dialogs.length, 1);
+      assert.equal(dialogs.pop().defaultId, 0);
+      assert.equal(fs.existsSync(data), false);
+    }
+    first.quit();
+    assert.deepEqual(fs.readdirSync(control), []);
+    if (state === "gone on reopen") fs.renameSync(data, data + "-away");
+  }
+  const { action } = launch(state === "cancel");
+  if (state === "gone before picker") fs.renameSync(data, data + "-away");
+  if (state === "dangling before picker") fs.symlinkSync(data + "-away", data, "junction");
+  const preview = await action({ action: "choose-backup" });
+  if (["prior backup", "prior launch", "dangling before picker", "gone on reopen", "gone during acquisition", "gone before picker", "interrupted"].includes(state)) {
+    const page = await renderRecoveryPage(preview.context, preview);
+    assert.match(page.error ?? "", state === "interrupted" ? /Choose Undo a restore/ : /Reconnect the drive.*new computer/);
+    assert.equal(preview.selection, null);
+    assert.equal(fs.existsSync(data), false);
+    assert.equal(dialogs.length, 0);
+    return;
+  }
+  assert.equal(preview.selection?.sha256, sha256);
+  assert.equal(fs.existsSync(data), false);
+  const answer = await action({ action: "restore", selectionId: preview.selection.id });
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual(dialogs[0].buttons, ["Cancel", "Set up this computer from the backup"]);
+  assert.equal(dialogs[0].defaultId, 0);
+  assert.match(dialogs[0].detail, /forgot/);
+  if (state === "cancel") {
+    assert.equal(fs.existsSync(data), false);
+    assert.equal(answer.result, null);
+  } else if (state === "appeared during confirmation") {
+    assert.ok(answer.error);
+    assert.deepEqual(fs.readdirSync(data), []);
+  } else {
+    assert.equal(answer.result?.status, "restored-review-required");
+    assert.equal(answer.result.previousDataDir, null);
+    assert.equal(answer.result.activationAvailable, false);
+    assert.equal(readFileSync(path.join(data, "bots.json"), "utf8"), "[]\n");
+    assert.equal((await renderRecoveryPage(answer.context, answer)).status, "Restored. Review the restored copy before opening it.");
+  }
 });

@@ -33,7 +33,7 @@ function saved() {
     // q1026-askphone: the resend carries the device its line came from. This fixture's line is the owner's own on this computer: no phone
     // named, and the asker known (index.ts sentDeviceOf, unknownSentAsker).
     sentDeviceOf: () => undefined, unknownSentAsker: () => false,
-    limitState: { get: () => ({ resetsAt: 100, at: 0 }) }, engineKey: () => 'fixture',
+    limitState: { get: () => ({ resetsAt: 100, at: 0 }) }, engineKey: () => 'fixture', limitAccount: () => undefined,
     store: { bot: () => ({ id: 'bot', limitBackup: { selection: backup } }), taskByThread: () => task,
       messageById: () => ({ role: 'user', text: 'fixture source', origin: 'owner' }),
       patchTask: (_b: string, _t: string, patch: object) => { Object.assign(task, patch); return task; }, appendMessage() {} },

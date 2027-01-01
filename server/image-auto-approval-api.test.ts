@@ -49,6 +49,8 @@ beforeAll(async () => {
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.newBots={...cfg.newBots,permissionLevel:'ask'};
     cfg.instances.imager={driver:'grokAgent',displayName:'Image fixture',environment:{FAKE_ACP_MODE:'project-image',FAKE_ACP_MCP_TIMEOUT_MS:'4000',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
+    cfg.instances.unprovenImager = structuredClone(cfg.instances.imager);
+    cfg.instances.unprovenImager.environment.FAKE_ACP_DUMP = path.join(process.env.MURAGE_DATA_DIR, 'unproven-imager');
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
@@ -68,9 +70,9 @@ afterEach(async () => {
   createdBots.clear();
 });
 
-async function makeBot(name: string, patch: Record<string, unknown> = {}) {
-  const instance = (await api("GET", "/api/instances")).body.instances.find((entry: any) => entry.instanceId === "imager");
-  const made = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "imager", model: instance.models.options[0]?.id || instance.models.default || "fixture-model" } });
+async function makeBot(name: string, patch: Record<string, unknown> = {}, instanceId = "imager") {
+  const instance = (await api("GET", "/api/instances")).body.instances.find((entry: any) => entry.instanceId === instanceId);
+  const made = await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: instance.models.options[0]?.id || instance.models.default || "fixture-model" } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   const bot = made.body.bot;
   createdBots.add(bot.id);
@@ -187,19 +189,18 @@ describe("images made without asking, on a real server", () => {
   }, 60000);
 
   it("an unproven author cannot reach image tools even on Full access with the override on", async () => {
-    const bot = await makeBot("Unproven words", { ...FULL, imageApproval: "allow" });
+    const bot = await makeBot("Unproven words", { ...FULL, imageApproval: "allow" }, "unprovenImager");
     const before = imageRequests().length;
     const events = await openSse(fixture.info.url + "/api/events");
     try {
       const sent = await ask(bot, {});
       expect([200, 202], JSON.stringify(sent.body)).toContain(sent.status);
-      await events.until(frame => frame.kind === "runtime" &&
+      const completed = await events.until(frame => frame.kind === "runtime" &&
         frame.event?.threadId === bot.threadId && frame.event.type === "turn.completed", 30_000);
-      // a5058e5e42 limits the agents mount to owner audience; this HTTP send has no owner proof.
-      const gate = readFileSync(fixture.info.logPath, "utf8").split("\n")
-        .find(line => line.startsWith(`acp mcp gate thread=${bot.threadId} `));
-      expect(gate).toBeDefined();
-      expect(gate).not.toContain("agents:");
+      expect(completed.event.ok).toBe(true);
+      // Read the mounts handed to this engine even when the healthy gate has nothing to log.
+      const mounts: Array<{ name: string }> = JSON.parse(readFileSync(join(fixture.info.dataDir, "unproven-imager.mcp.json"), "utf8"));
+      expect(mounts.map(mount => mount.name).filter(name => name === "agents" || name.startsWith("murage-agents-"))).toEqual([]);
       expect(await card(bot.threadId)).toBeUndefined();
       expect(await record(bot.threadId)).toBeUndefined();
       expect(imageRequests()).toHaveLength(before);

@@ -17,17 +17,18 @@ import { indexNoteSentence, workerSentence } from "@/lib/memory-words";
 import { groupRows, isGrouped, learningLine, marked, panelState, PLAIN, readDetails, rowMeta, rowText, whenWords, writeDetails, type PanelFilters } from "@/lib/memory-panel";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
-import { notePlace, type CoreNote } from "@/lib/memory-notes";
+import { forgetHeldHere, forgetLeft, notePlace, type CoreNote } from "@/lib/memory-notes";
 import type { MemoryListRow } from "../../../shared/memory";
 import type { MemoryAudience, MemoryInspection } from "../MemoryReview";
 import { BotAvatar } from "../Avatar";
 import { openHelp } from "../help/HelpHost";
-import { ForgetHeldCard, type MemoryStatus } from "../MemorySettings";
+import { ForgetHeldCard, MemoryDeletionNotice, type MemoryStatus } from "../MemorySettings";
 import { MemoryUpgradeDetail } from "../MemoryUpgradeDetail";
 import { forgotten, memoryChanged, memoryRevision, shownDraft, startDraft, useMemoryDrafts, useMemoryRows } from "@/lib/memory-rows";
 import { forgetChecks, inspectMemory, isForgotten, markForget, newestMemory, refusedBy } from "./ask-memory";
 import { SavedNote, type Also } from "./SavedNote";
 import { useSavedNotes } from "./use-saved-notes";
+import { useSimilarForget } from "../ForgetSimilar";
 import { MemoryDetail, type Notice } from "./MemoryDetail";
 import { DetailSelects, MemoryFilter } from "./MemoryFilter";
 import { MemoryWaiting } from "./MemoryWaiting";
@@ -76,6 +77,7 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
   const [unavailable, setUnavailable] = useMemoryRows<string | null>(null);
   const [allWaiting, setAllWaiting] = useState(false);
   const [openedNote, setOpenedNote] = useMemoryRows<(CoreNote & { also?: Also }) | null>(null);
+  const similar = useSimilarForget(change => { if (openedNote?.also) setOpenedNote(openedNote, change); });
   const selection = useRef<{ id: string; version: number } | null>(null);
   const [line, setLine] = useState<Notice | null>(null), [busy, setBusy] = useState(false);
   const [notebook, setNotebook] = useState(false);
@@ -94,7 +96,7 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
   const statusRead = useRef(0);
   const loadStatus = useCallback(async () => {
     const read = ++statusRead.current;
-    try { const next = await api("/api/memory/status") as MemoryStatus; if (live.current && read === statusRead.current) { setStatus(next); setRefused(false); if (next.forget) setNotebook(false); } }
+    try { const next = await api("/api/memory/status") as MemoryStatus; if (live.current && read === statusRead.current) { setStatus(next); setRefused(false); if (next.forget) setNotebook(false); return next; } }
     catch (error) { if (live.current && read === statusRead.current && refusedHere(error)) setRefused(true); }
   }, []);
   useEffect(() => { if (active) void loadStatus(); }, [active, loadStatus]);
@@ -184,10 +186,18 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
     const timer = setInterval(() => void loadStatus(), CLEARING_LOOK_MS);
     return () => clearInterval(timer);
   }, [active, line, loadStatus]);
-  const clearing = useRef<MemoryStatus | null>(null);
+  const clearing = useRef<MemoryStatus | null>(null), shown = useRef(line);
+  shown.current = line;
   useEffect(() => {
     if (!line?.clearing) { clearing.current = status; return; }
-    if (status && status !== clearing.current && !status.deletion?.pending && !status.forget?.bots.length && !status.forget?.pending?.length) say({ text: t("memoryPanel.forget.done") });
+    if (!status || status === clearing.current || forgetHeldHere(status)) return;
+    const { about } = line;
+    // the clean-up here is over: the memory itself says whether its own copy at Flux is. No answer: asked again at the next look
+    void (about ? inspectMemory(about.id, about.version) : Promise.resolve(status)).then(now => {
+      if (!live.current || shown.current !== line) return;
+      const left = forgetLeft(now, line.text);
+      say(left ? { text: left, stay: true } : { text: t("memoryPanel.forget.done") });
+    }, () => undefined);
   }, [line, say, status]);
   const checkAgain = async ({ id, version } = unanswered[0]!, lost = false, cause?: unknown) => {
     const changed = memoryChanged(cause), refused = changed || refusedBy(cause);
@@ -201,7 +211,7 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
       markForget(botId, { id, version }, false);
       if (!refused && isForgotten(answer)) {
         forgotten(id);
-        if (live.current) say({ text: t("memoryPanel.forget.pending", { name }), clearing: true });
+        if (live.current) say({ text: t("memoryPanel.forget.pending", { name }), clearing: true, about: { id, version } });
         return;
       }
       if (!live.current || before !== memoryRevision()) return;
@@ -217,15 +227,16 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
       else if (refused || !lost) say({ text: t(changed ? "memoryPanel.forget.changed" : "memoryPanel.forget.unsureTitle"), alert: true });
     } finally { if (live.current) setBusy(false); }
   };
-  const retryForget = async () => {
+  const retryForget = async (closeNotebookReview = false) => {
     setBusy(true);
     try {
-      const answer = await ask({ action: "forget-retry" }) as Pick<MemoryStatus, "forget">;
-      if (live.current && answer.forget) {
-        setNotebook(false);
-        if (!answer.forget.bots.length && !answer.forget.pending?.length) say({ text: t("memorySettings.forgetHeld.finished") });
-      }
-      await loadStatus();
+      const answer = await ask({ action: "forget-retry", closeNotebookReview }) as Pick<MemoryStatus, "forget" | "fluxOpen">;
+      const current = await loadStatus();
+      if (!live.current || !current?.forget) return;
+      if (closeNotebookReview && !current.forget.pending?.includes("notebook-review")) return say({ text: t("memorySettings.forgetHeld.closed") });
+      if (answer.forget?.finished !== true || current.forget.finished !== true || forgetHeldHere(current)) return;
+      const left = forgetLeft(answer) ?? forgetLeft(current);
+      say(left ? { text: left, stay: true } : { text: t("memorySettings.forgetHeld.finished") });
     } catch { if (live.current) { void loadStatus(); say({ text: t("memorySettings.forgetHeld.title"), alert: true, stay: true }); } }
     finally { if (live.current) setBusy(false); }
   };
@@ -358,8 +369,8 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
     <p role="alert">{t("memoryReview.error.generic")}</p>
     <textarea readOnly aria-label={t("memoryPanel.change.title", { name })} value={held.text} dir="auto" className="w-full rounded-xl bg-card p-3" />
     <button type="button" className={lineButton} onClick={() => void restore()}>{t("memoryPanel.tryAgain")}</button>
-  </div> : openedNote ? <SavedNote key={openedNote.noteId} note={openedNote} onAlso={(also, change) => setOpenedNote({ ...openedNote, text: "", also }, change)} place={notePlace(openedNote, state)} onResult={notice => { if (live.current && back.current === openedNote.noteId) say(notice); }} name={openedNote.botId ? nameOf(openedNote.botId) : name} onLeave={notice => { close(); say(notice ?? null); }} />
-    : opened && <MemoryDetail listedBot={rows.find(row => row.id === opened.record.id && row.version === opened.record.version)?.bot?.id} onSettings={botSettings} botId={botId} key={opened.record.id + ":" + opened.record.version} core={core} onCore={moved} inspection={opened} name={everyBot ? openedBot ?? t("memorySettings.yourBot") : name} audiences={audiences} onShow={(next, notice) => { selection.current = { id: next.record.id, version: next.record.version }; setOpened(next); say(notice ?? null); }} onChanged={reload}
+  </div> : openedNote?.also && similar.dialog ? null : openedNote ? <SavedNote onSimilar={similar.present} key={openedNote.noteId} note={openedNote} onAlso={(also, change) => setOpenedNote({ ...openedNote, text: "", also }, change)} place={notePlace(openedNote, state)} onResult={notice => { if (live.current && back.current === openedNote.noteId) say(notice); }} name={openedNote.botId ? nameOf(openedNote.botId) : name} onLeave={notice => { close(); say(notice ?? null); }} />
+    : opened && <MemoryDetail onSimilar={similar.present} listedBot={rows.find(row => row.id === opened.record.id && row.version === opened.record.version)?.bot?.id} onSettings={botSettings} botId={botId} key={opened.record.id + ":" + opened.record.version} core={core} onCore={moved} inspection={opened} name={everyBot ? openedBot ?? t("memorySettings.yourBot") : name} audiences={audiences} onShow={(next, notice) => { selection.current = { id: next.record.id, version: next.record.version }; setOpened(next); say(notice ?? null); }} onChanged={reload}
     copies={copies(opened.record.id)} draft={draft?.text ?? opened.record.text} conflict={draft?.conflict} version={draft?.version ?? opened.record.version}
     type={(text, conflict) => write(opened.record.id, text === undefined ? undefined : { ...(draft ?? startDraft(opened.record)), text, conflict })}
     onLostForget={cause => checkAgain(opened.record, true, cause)} onLeave={notice => { close(); say(notice ?? null); }} onShowPinned={() => { close(); if (!isGrouped(list.filters)) change(PLAIN, ""); }} />;
@@ -402,11 +413,14 @@ function MemoryView({ hidden, botId, threadId, frame, onNavigate, everyBot, setE
           <MemoryFilter filters={filters} audiences={mine} name={name} chat={!!threadId} onChange={change} />
         </div>}
         <div ref={body} className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto px-3", alone ? "pb-3" : "pb-8 [mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]")} data-testid="memory-panel-body">
-          {(!split || !detail) && said}
+          {similar.dialog}
+          {similar.result}
+          {(!split || !detail) && (!similar.result || line?.stay || line?.clearing || line?.alert) && said}
           <MemoryUpgradeDetail />
+          <MemoryDeletionNotice onChanged={() => { void loadStatus(); }} />
           {!detail && unanswered.length > 0 && <NoteCard alert title={t("memoryPanel.forget.unsureTitle")} actions={<button type="button" className={strongButton} disabled={busy} onClick={() => void checkAgain()}>{t("memoryPanel.forget.checkAgain")}</button>}>{t("memoryPanel.forget.unsureText")}</NoteCard>}
           {notebook && !status?.forget?.pending?.includes("notebook") && <NoteCard alert title={t("memorySettings.forgetHeld.title")} actions={<button type="button" className={lineButton} disabled={busy} onClick={() => void retryForget()}>{t("memorySettings.forgetHeld.retry")}</button>}>{t("memoryNotebook.requestFailed")}</NoteCard>}
-          {status?.forget && (status.forget.bots.length > 0 || !!status.forget.pending?.length) && <ForgetHeldCard held={status.forget} busy={busy} onRetry={() => void retryForget()} />}
+          {status?.forget && forgetHeldHere(status) && <ForgetHeldCard held={status.forget} busy={busy} onRetry={close => void retryForget(close)} />}
           {alone && detail}
           {!alone && <>
             {status?.mode === "off" && (status.held || saved.core === undefined

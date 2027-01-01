@@ -299,7 +299,7 @@ it.each([0, 1])("T-WRITE-CHAIN / Codex setup + late refusal: site %s retains sup
   const rebuild = shippedFunction("rebuildRefusedDirectTurn", { settleRevokesForTurn: async () => true, settleRefusedFence: async () => true, database, directRuns: runs,
     memoryRefusalCauses: new MemoryRefusalCauses(), markLastResort: (id: string) => marked.push(id), lastResortMessages: new Set(), freeThreadAfterRebuild: () => {}, DirectRebuildCancelled: Error });
   const literal = redispatchLiterals()[site].arguments[2].getText(ast);
-  const next = (opts: any, packRefusedHere: boolean, attempt: number) => evaluate(`return (${literal});`, { recallReadiness: {}, heldRecall: false, retrySteer: "edge", opts, packRefusedHere, attempt, threadId: "destination", userMessage: { id: "input" }, rebuildOf: held.generation,
+  const next = (opts: any, packRefusedHere: boolean, attempt: number) => evaluate(`return (${literal});`, { wakeInitiator: undefined, recallReadiness: {}, heldRecall: false, retrySteer: "edge", opts, packRefusedHere, attempt, threadId: "destination", userMessage: { id: "input" }, rebuildOf: held.generation,
     // 1.0.20 T1: the setup-failure rebuild literal reads the rebuild it runs for (a memory rebuild here: no setupRetry)
     rebuild: { attempt, lastResort: false } });
   put("source", "fork", "Off branch"); setActiveLeaf("source", "fork");
@@ -317,7 +317,7 @@ it.each([0, 1])("T-WRITE-CHAIN / Codex setup + late refusal: site %s retains sup
 
 it("T-WRITE-THREE / T-WRITE-CAP: every replay pack stays suppressed across 600 settled inputs; fresh inputs stay eligible", () => {
   const r = rig(); const literal = redispatchLiterals()[0].arguments[2].getText(ast);
-  const next = evaluate(`return (opts, packRefusedHere) => (${literal});`, { recallReadiness: {}, heldRecall: false, retrySteer: "edge", threadId: "destination", userMessage: { id: "input" }, attempt: 3, rebuildOf: "g",
+  const next = evaluate(`return (opts, packRefusedHere) => (${literal});`, { wakeInitiator: undefined, recallReadiness: {}, heldRecall: false, retrySteer: "edge", threadId: "destination", userMessage: { id: "input" }, attempt: 3, rebuildOf: "g",
     // 1.0.22 heldrest C: the literal reads the rebuild it runs for (an ordinary memory rebuild here: no message-only floor)
     rebuild: { attempt: 3, lastResort: true } });
   const original = next({}, true);
@@ -398,6 +398,7 @@ it.each([["claude", false, false], ["claude", true, false], ["codex", false, fal
     // this direct turn runs no hand-off: no watch entry, so the late ticket finalizes none (lateRebuildWatches stays empty)
     delegationWatch: new Map(), lateRebuildWatches: new Map(), finalizeDelegationWatch: vi.fn(),
     confirmedStopTurns: new Set(), stopTurnKey: (_thread: string, turnId: string) => turnId,
+    wakeInitiator: undefined, endFollowUps: vi.fn(),
     boundHeldHandoffs: () => [], retrySteerFor: () => ({ retrySteer: "owner" }), ownerTurn: true,
     registerLateTicket: (id: string, ticket: unknown) => tickets.set(id, ticket), refusalNoted: false, engineChangeStoppedRuns: new WeakSet() /* fd5101fb59: no engine change stopped this run */,
     recallReadiness: { renewAfterContextChange: vi.fn() }, sealDirectAttempts: vi.fn(),
@@ -415,9 +416,11 @@ it.each([["claude", false, false], ["claude", true, false], ["codex", false, fal
   if (driverKind === "codex") { try { r.write(); } catch { /* Codex settles submission_refused instead of rethrowing. */ } }
   else expect(r.write).toThrow("MEMORY_CONTEXT_REVOKED");
   expect(() => r.boundary.assertNotRefused()).toThrow("MEMORY_CONTEXT_REVOKED"); expect(r.bytes).toEqual([]);
+  const retry = nodes(n => ts.isVariableDeclaration(n) && n.name.getText(ast) === "retryUnsubmitted")[0]!;
   const release = nodes(n => ts.isVariableDeclaration(n) && n.name.getText(ast) === "releaseDirect")[0] as ts.VariableDeclaration;
-  const releaseDirect = evaluate(`return (${release.initializer!.getText(ast)});`, { replacementOwnsThread: false, decideOwedNone: () => {},
+  const releaseDirect = evaluate(`const ${retry.getText(ast)}; return (${release.initializer!.getText(ast)});`, { replacementOwnsThread: false, decideOwedNone: () => {},
     turnSucceeded, turnWorkWhole, successfulDecisionGenerations: new Set(), finishDirectAttemptEffects: vi.fn(),
+    confirmFollowUpStop: vi.fn(), projectTurnLeases: { complete: vi.fn() },
     directRun: held, directRuns: runs, lateRedispatch: tickets.get("provider"), toolStartedThisTurn: toolStarted,
     replySpeakerTurns: { ended: () => {} }, event: { threadId: "destination", ok: false, stopReason: "submission_refused" }, releasedStop: false, bot,
     store: { taskByThread: () => ({ activity: "working" }), setTaskActivity: () => {} }, retryDelegationsWaitingOn: () => {}, drainQueuedSends: () => {},
@@ -446,6 +449,7 @@ it.each([[true, "lost", true], [false, "lost", false], [true, "denied", false], 
     refusalKind: () => "before-submission", submissionBoundary: r.boundary, memoryRefusalCauses: new MemoryRefusalCauses(), recordMemoryRefusal: (error: unknown) => recorded.push(error),
     refusalCauseNote: () => "", console: { warn: () => {} }, registerLateTicket: (id: string, ticket: unknown) => tickets.set(id, ticket), refusalNoted: false, engineChangeStoppedRuns: new WeakSet() /* fd5101fb59: no engine change stopped this run */,
     confirmedStopTurns: new Set(), stopTurnKey: (_thread: string, turnId: string) => turnId,
+    wakeInitiator: undefined, endFollowUps: vi.fn(),
     boundHeldHandoffs: () => [], retrySteerFor: () => ({ retrySteer: "edge" }), ownerTurn: false,
     recallReadiness: { renewAfterContextChange: vi.fn() }, sealDirectAttempts: vi.fn(), run: held, admitted: { rejectionOwner: { current: () => true } }, directRuns: runs,
     rebuildRefusedDirectTurn: async (_held: unknown, _owner: unknown, _id: string, rebuild: unknown, start: (g: string, attempt: number) => unknown) => { rebuilt.push(rebuild); await start(held.generation, 1); return { kind: "started" }; },

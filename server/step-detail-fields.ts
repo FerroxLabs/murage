@@ -11,6 +11,7 @@ import { ENGINE_OWN_NAMESPACES } from "./outside-wire.ts";
 import { redactText, redactToolErrorText, scanTurnText } from "./redact.ts";
 import { connectedAppNames } from "../shared/connected-app-calls.ts";
 import { canonicalConnectedAppToolName } from "../shared/connected-app-names.ts";
+import { stampedToolCall } from "../shared/app-action-grant.ts";
 import type { StepDetail, StepDetailKind, StepDetailLabel, StepText } from "../shared/step-detail.ts";
 
 /** Longer than this is not checked, so it is not kept. */
@@ -64,10 +65,14 @@ export const knownTool = (tool: string): boolean => kindOf(tool) !== undefined |
 
 /** An ACP call by its engine's own stamp (`fuigo/tool`; Grok Build's is read as that one). A wrapper is named by the tool it runs, and what
  * it hands that tool is the call. ACP itself carries no tool name, only a title and a kind, so an engine without a stamp gives nothing. */
-export function acpStepCall(stamp: unknown, rawInput: unknown): StepCall | undefined {
+export function acpStepCall(stamp: unknown, rawInput: unknown, toolKind?: string): StepCall | undefined {
   const { version, namespace, name } = plain(stamp) ?? {};
   if (version !== 1 || typeof namespace !== "string" || typeof name !== "string") return undefined;
-  if (!ENGINE_OWN_NAMESPACES.has(namespace)) return { tool: `${namespace}__${name}`, input: rawInput };
+  if (!ENGINE_OWN_NAMESPACES.has(namespace)) {
+    // Engine presets can carry a vendor stamp; the exact name and ACP kind must agree.
+    const builtin = stampedToolCall({ engine: "acp", toolKind, toolIdentity: { namespace, name }, toolCall: { name, input: rawInput } });
+    return { tool: builtin?.name ?? `${namespace}__${name}`, input: rawInput };
+  }
   if (name !== "use_tool") return { tool: name, input: rawInput };
   const wrapped = plain(rawInput);
   return typeof wrapped?.tool_name === "string" ? { tool: wrapped.tool_name, input: wrapped.tool_input } : undefined;
@@ -78,7 +83,8 @@ function pageOf(url: string): string | undefined {
   try { const page = new URL(url); return /^https?:$/.test(page.protocol) ? `${page.origin}${page.pathname}` : undefined; } catch { return undefined; }
 }
 
-function fieldsOf(kind: Exclude<StepDetailKind, "app">, input: unknown): Array<{ label: StepDetailLabel; text: string }> | undefined {
+type RequestField = { label: StepDetailLabel; text: string; commandString?: true };
+function fieldsOf(kind: Exclude<StepDetailKind, "app">, input: unknown): RequestField[] | undefined {
   const args = plain(input);
   if (!args) return undefined;
   // Codex names an edit by its changes: each file with its own diff
@@ -88,12 +94,12 @@ function fieldsOf(kind: Exclude<StepDetailKind, "app">, input: unknown): Array<{
     const diff = changes.map((change) => change.diff).filter((text): text is string => typeof text === "string" && text !== "").join("\n");
     return [{ label: "file", text: changes.map((change) => change.path).join("\n") }, ...(diff ? [{ label: "change" as const, text: diff }] : [])];
   }
-  const out: Array<{ label: StepDetailLabel; text: string }> = [];
+  const out: RequestField[] = [];
   for (const { label, keys, required } of FIELDS[kind]) {
     const value = keys.map((key) => own(args, key)).find((candidate) => candidate !== undefined);
     const words = Array.isArray(value) && label === "command" && value.every((word) => typeof word === "string") ? value.join(" ") : value;
     const text = typeof words !== "string" ? undefined : label === "page" ? pageOf(words) : words;
-    if (text?.trim()) out.push({ label, text });
+    if (text?.trim()) out.push({ label, text, ...(label === "command" && typeof value === "string" ? { commandString: true } : {}) });
     else if (required) return undefined;
   }
   return out.length ? out : undefined;
@@ -150,7 +156,16 @@ export function detailOfCall({ tool, input }: StepCall): StepDetail | undefined 
   const args = plain(input), known = kindOf(tool), kind = known === "webSearch" && args && typeof own(args, "url") === "string" && !own(args, "query") ? "webPage" : known;
   const fields = kind && fieldsOf(kind, input);
   if (!kind || !fields || !untouched(tool) || !fields.every((field) => untouched(field.text))) return undefined;
-  return { kind, tool, request: fields.map(({ label, text }) => ({ label, value: cut(text, REQUEST_KEPT, 0) })) };
+  const description = kind === "command" && args && own(args, "description");
+  let purpose: string | undefined;
+  if (typeof description === "string") {
+    const line = description.split(/[\r\n\u0085\u2028\u2029]/, 1)[0]!;
+    if (!untouched(line)) return undefined;
+    const clean = line.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
+    purpose = [...clean].slice(0, 200).join("");
+    if (!untouched(clean) || !untouched(purpose)) return undefined;
+  }
+  return { kind, tool, ...(purpose ? { purpose } : {}), request: fields.map(({ text, ...field }) => ({ ...field, value: cut(text, REQUEST_KEPT, 0) })) };
 }
 
 /** The words of a result in the shapes the engines send: a text, text blocks, or an object that names its output. */
@@ -187,7 +202,7 @@ export function withResult(detail: StepDetail, result: unknown): StepDetail | un
 }
 
 /** Every text of a detail, the tool's name with them. */
-export const textsOf = (detail: StepDetail): string[] => [...(detail.tool ? [detail.tool] : []), ...[...detail.request.map((field) => field.value), ...(detail.result ? [detail.result] : [])]
+export const textsOf = (detail: StepDetail): string[] => [...(detail.purpose ? [detail.purpose] : []), ...(detail.tool ? [detail.tool] : []), ...[...detail.request.map((field) => field.value), ...(detail.result ? [detail.result] : [])]
   .flatMap((value) => [value.text, ...(value.tail ? [value.tail] : [])])];
 /** `detail` when each of its texts is one no rule would touch. */
 const checked = (detail: StepDetail): StepDetail | undefined => (textsOf(detail).every(untouched) ? detail : undefined);

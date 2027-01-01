@@ -10,6 +10,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const dated = vi.hoisted(() => {
+  const keys = ["b", "c"].map(letter => "routine-script-mail-v1:" + JSON.stringify(["local", "/project", "python3 intake/desk.py start", "1:2", letter.repeat(64)]));
+  return { id: "desk", name: "Reports", botId: "reports", alwaysAllow: keys,
+    scriptApprovedAt: { [keys[0]!]: Date.UTC(2026, 9, 3, 10), [keys[1]!]: Date.UTC(2026, 9, 3, 11) } };
+});
 const surface = vi.hoisted(() => ({ native: false }));
 vi.mock("@/lib/native-shell", () => ({ inNativeShell: () => surface.native }));
 vi.mock("@/state/store", async (importOriginal) => {
@@ -17,7 +22,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   const store = {
     state: {
       bots: [], instances: [],
-      routines: [
+      routines: [dated,
         { id: "r1", botId: "b1", name: "Morning brief", alwaysAllow: ["app-action:GMAIL_FETCH_EMAILS", "stop:pay:stripe:Brightline"] },
         { id: "r2", botId: "other", name: "Not this bot", alwaysAllow: ["Read"] },
       ],
@@ -28,6 +33,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import { RememberedApprovals, listedGrants } from "@/components/RememberedApprovals";
+import { RoutineGrants } from "@/components/RoutineApprovals";
 import { PermissionModeMenu } from "@/components/PermissionModeMenu";
 import { LevelExamples } from "./LevelExamples";
 import { setLocale } from "@/lib/i18n";
@@ -185,4 +191,24 @@ describe("the Full access claims say what the level does", () => {
       }
     }
   });
+});
+
+it.each(Object.keys(withoutAsking))("distinguishes script versions in both removal lists in %s", async code => {
+  try {
+    await setLocale(code);
+    const approved = { en: "Approved", de: "Genehmigt", es: "Aprobado", fr: "Approuvé", hi: "मंज़ूर", ja: "承認しました", "pt-br": "Aprovado", zh: "已批准" };
+    const dates = Object.values(dated.scriptApprovedAt).map(at => new Date(at).toLocaleString(code, { dateStyle: "medium", timeStyle: "medium" }));
+    const editor = renderToStaticMarkup(createElement(RoutineGrants, { routine: dated }));
+    const settings = renderToStaticMarkup(createElement(RememberedApprovals, { bot: { id: "reports", name: "Fern" }, desktop: true }));
+    for (const html of [editor, settings]) {
+      const rows = html.split("<li ").slice(1);
+      expect(rows).toHaveLength(2);
+      for (const [i, row] of rows.entries()) {
+        expect(row.split("<button")[0]).toContain(approved[code as keyof typeof approved]);
+        expect(row.split("<button")[0]).toContain(dates[i]);
+        expect(row.match(/aria-label="([^"]+)"/)?.[1]).toContain(dates[i]);
+        expect(row).not.toContain(dated.alwaysAllow[i]!.slice(-40, -2));
+      }
+    }
+  } finally { await setLocale("en"); }
 });

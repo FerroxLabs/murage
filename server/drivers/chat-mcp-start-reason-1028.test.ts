@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import { engineJob, spawnCli } from "../procs.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -53,6 +54,9 @@ const wrapped = (command: string, args: string[]) => ({
 });
 const reasonOf = async (server: Record<string, unknown>, startupMs?: number, ownerTurn = true) => {
   const opened = await openChatMcpServers(fixtureMcpServers({ notes: server }), {
+    // A routine can start a contained wrapper now. Without its IPC channel the real launcher still refuses it.
+    spawn: ownerTurn ? undefined : (command, args, env, cwd) =>
+      spawnCli(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }, engineJob({ ownerTurn }), { serverTool: "mcp" }),
     cwd: fixtureBotFolder(), ownerTurn, ...(startupMs ? { startupMs } : {}), onSpawn: (_name, teardown) => { teardowns.push(teardown); },
   });
   expect(opened.failed).toEqual(["notes"]);

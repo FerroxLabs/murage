@@ -608,6 +608,7 @@ describe("harness HTTP API", () => {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     type IsolatedApiBody =
       | { modelSelection: { instanceId: string; model: string }; requireAvailableModel: boolean }
@@ -728,6 +729,7 @@ describe("harness HTTP API", () => {
       },
     );
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -809,6 +811,7 @@ describe("harness HTTP API", () => {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {
@@ -942,6 +945,7 @@ describe("harness HTTP API", () => {
     });
     let createdBotId = "";
     const isolatedDesktopHeaders = privateDesktopHeaders(isolatedChild);
+    isolatedChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     isolatedChild.stderr!.on("data", (chunk) => (isolatedStderr += chunk));
     const isolatedApi = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
       const response = await fetch(`http://127.0.0.1:${isolatedPort}${path}`, {

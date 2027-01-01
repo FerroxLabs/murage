@@ -1,4 +1,4 @@
-import { test, expect } from "./page-error-guard";
+import { test, expect, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import tailwindcss from "./scoped-tailwind";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,25 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); safeWipeSync(cache); });
 
+async function openDiagnostics(page: Page, runtime: boolean) {
+  const settings = page.getByRole("button", { name: "Open Settings", exact: true });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  const actions = runtime ? [retry, settings] : [settings, retry];
+  for (const control of [...actions, page.getByText("Technical details", { exact: true })]) {
+    await page.keyboard.press("Tab");
+    await expect(control).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  if (runtime) {
+    await page.keyboard.press("Tab");
+    await expect(page.locator("pre")).toBeFocused();
+    const copy = page.getByRole("button", { name: "Copy", exact: true });
+    await expect(copy).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(copy).toBeFocused();
+  }
+}
+
 test("selected incident export is explicit, bound and safe on success cancellation and failure",async({page},info)=>{
   const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
   await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -43,7 +62,7 @@ test("selected incident export is explicit, bound and safe on success cancellati
   for(const runtime of [false,true])for(const width of [390,820,1440]){
     await page.setViewportSize({width,height:900});await page.goto(origin+"/__provider?kind=payment&status=402&skin=dark&tracking=valid&incident=saved"+(runtime?"&runtime=1":""));await page.waitForLoadState("networkidle");
     expect(await page.evaluate(()=>(window as any).exportCalls)).toEqual([]);
-    await page.keyboard.press("Tab");await page.keyboard.press("Tab");await page.keyboard.press("Tab");await expect(page.getByText("Technical details",{exact:true})).toBeFocused();await page.keyboard.press("Enter");
+    await openDiagnostics(page, runtime);
     await page.keyboard.press("Tab");await expect(page.getByRole("button",{name:"Copy diagnostic ID",exact:true})).toBeFocused();await page.keyboard.press("Tab");const button=page.getByRole("button",{name:"Export this incident",exact:true});await expect(button).toBeFocused();
     expect(await button.evaluate(node=>{const s=getComputedStyle(node);return s.outlineStyle!=="none"&&parseFloat(s.outlineWidth)>0||s.boxShadow!=="none";})).toBe(true);
     await page.keyboard.press("Enter");await expect(page.getByText("Incident diagnostics saved.",{exact:true})).toBeVisible();
@@ -72,8 +91,7 @@ test("bound diagnostic tracking copies only its ID and rejects private or legacy
   for(const runtime of [false,true])for(const width of [390,820,1440]){
     await page.setViewportSize({width,height:900});await page.goto(origin+"/__provider?kind=payment&status=402&skin=dark&tracking=valid"+(runtime?"&runtime=1":""));await page.waitForLoadState("networkidle");
     expect(await page.evaluate(()=>[(window as any).retryCalls,(window as any).settingsCalls])).toEqual([0,0]);
-    for(const control of [page.getByRole("button",{name:"Models & engines",exact:true}),page.getByRole("button",{name:"Retry",exact:true}),page.getByText("Technical details",{exact:true})]){await page.keyboard.press("Tab");await expect(control).toBeFocused();}
-    await page.keyboard.press("Enter");
+    await openDiagnostics(page, runtime);
     const facts=page.getByLabel("Diagnostic tracking facts");await expect(facts).toContainText("Terminal error kind");await expect(facts).toContainText("Observed error kind (not terminal)");await expect(facts).toContainText("session/prompt");await expect(facts).not.toContainText("Process generation");
     await page.keyboard.press("Tab");const copy=page.getByRole("button",{name:"Copy diagnostic ID",exact:true});await expect(copy).toBeFocused();
     expect(await copy.evaluate(node=>{const s=getComputedStyle(node);return s.outlineStyle!=="none"&&parseFloat(s.outlineWidth)>0||s.boxShadow!=="none";})).toBe(true);
@@ -108,7 +126,7 @@ test("HTTP402 payment guidance is generic, translated and manual at three widths
     await expect(alert).toContainText("the model you picked"); await expect(alert).toContainText("your own key"); await expect(alert).not.toContainText("BYOK");
     await expect(page.getByRole("link")).toHaveCount(0); await expect(alert).not.toContainText("Flux Router");
     expect(await page.evaluate(() => [(window as any).retryCalls, (window as any).settingsCalls])).toEqual([0, 0]);
-    const controls = [page.getByRole("button", { name: "Models & engines", exact: true }), page.getByRole("button", { name: "Retry", exact: true }), page.getByText("Technical details", { exact: true })];
+    const controls = [page.getByRole("button", { name: "Open Settings", exact: true }), page.getByRole("button", { name: "Retry", exact: true }), page.getByText("Technical details", { exact: true })];
     for (const control of controls) {
       await page.keyboard.press("Tab"); await expect(control).toBeFocused();
       expect(await control.evaluate(node => { const style = getComputedStyle(node); return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 || style.boxShadow !== "none"; })).toBe(true);
@@ -177,14 +195,14 @@ test("Flux credits render a billing action, useful recovery details and keyboard
   const alert = page.getByRole("alert");
   await expect(alert).toBeVisible();
   await expect(page.getByRole("heading", { name: "Flux Router needs credits" })).toBeVisible();
-  await expect(alert).toContainText("How to continue");
+  await expect(alert).toContainText("If you just added credit, try again in a moment. You can also pick another AI in Settings.");
   const billing = page.getByRole("link", { name: "Add Flux credits" });
   await expect(billing).toHaveAttribute("href", "https://fluxrouter.ai/auth/sign-in?return_to=%2Fhome%2Fbilling");
   await expect(billing).toHaveAttribute("rel", "noopener noreferrer");
   expect(await page.evaluate(() => (window as any).retryCalls)).toBe(0);
   await billing.focus();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "Models & engines" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Open Settings" })).toBeFocused();
   await page.keyboard.press("Enter");
   expect(await page.evaluate(() => (window as any).settingsCalls)).toBe(1);
   await page.keyboard.press("Tab");
@@ -202,7 +220,7 @@ for (const skin of ["light", "dark"]) test("provider recovery card fits mobile i
   await page.goto(origin + "/__provider?provider=flux-router&kind=credits&status=402&skin=" + skin);
   await expect(page.getByRole("alert")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  for (const label of ["Models & engines", "Retry"]) {
+  for (const label of ["Open Settings", "Retry"]) {
     const bounds = await page.getByRole("button", { name: label, exact: true }).boundingBox();
     expect(bounds?.height).toBeGreaterThanOrEqual(44);
   }
@@ -211,11 +229,11 @@ for (const skin of ["light", "dark"]) test("provider recovery card fits mobile i
 
 test("other provider failures use fixed recovery categories and never gain a billing link", async ({ page }) => {
   const scenarios = [
-    { kind: "credits", status: 402, title: /needs credits/, resolution: /pick another AI in Models & engines/ },
+    { kind: "credits", status: 402, title: /needs credits/, resolution: /pick another AI in Settings/ },
     // A reached ceiling, not a spent balance: the one 402 that must never
     // offer a way to buy past it.
     { kind: "spend-cap", status: 402, title: /monthly spending limit/, resolution: /adding credit will not lift it/ },
-    { kind: "authentication", status: 401, title: /did not accept the sign-in/, resolution: /Check the sign-in or key in Models & engines/ },
+    { kind: "authentication", status: 401, title: /did not accept the sign-in/, resolution: /Check the sign-in or key in Settings/ },
     { kind: "permission", status: 403, title: /denied access/, resolution: /your account can use the model you picked/ },
     { kind: "rate-limit", status: 429, title: /request limit reached/, resolution: /limit and when it resets/ },
     { kind: "unavailable", status: 503, title: /temporarily unavailable/, resolution: /Wait a moment, then try again/ },
@@ -242,7 +260,7 @@ for (const width of [390, 1000]) test(`runtime errors explain missing context an
   await expect(page.locator("pre")).toContainText("Engine error code: -32603");
   await expect(page.locator("pre")).toContainText("<script>");
   expect(await page.evaluate(() => (window as any).injected)).toBeUndefined();
-  await page.getByRole("button", { name: "Models & engines", exact: true }).click();
+  await page.getByRole("button", { name: "Open Settings", exact: true }).click();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   expect(await page.evaluate(() => [(window as any).settingsCalls, (window as any).retryCalls])).toEqual([1, 1]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -254,10 +272,10 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1000]) test(`loc
   await page.setViewportSize({ width, height: 900 });
   await page.goto(origin + "/__provider?runtime=1&skin=" + skin + "&message=" + encodeURIComponent(BUSY));
   const alert = page.getByRole("alert");
-  await expect(page.getByRole("heading", { name: "Another thread is using this computer", exact: true })).toBeVisible();
-  await expect(alert).toContainText("Wait for the other thread to finish, or stop it, then retry.");
+  await expect(page.getByRole("heading", { name: "Waiting on another chat using this computer", exact: true })).toBeVisible();
+  await expect(alert).toContainText("Wait for the other chat to finish, or stop it, then retry.");
   await expect(alert).not.toContainText(/provider|account|sign-in|API key|credits|configured model|hit a problem/i);
-  await expect(page.getByRole("button", { name: "Models & engines" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open Settings" })).toHaveCount(0);
   await expect(page.getByRole("link")).toHaveCount(0);
   await expect(alert.getByRole("button")).toHaveCount(1);
   const retry = page.getByRole("button", { name: "Retry", exact: true });
@@ -286,5 +304,23 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1000]) test(`loc
 test("an ordinary runtime error whose details repeat the busy copy keeps the diagnostic card", async ({ page }) => {
   await page.goto(origin + "/__provider?runtime=1&detail=1&message=" + encodeURIComponent(BUSY));
   await expect(page.getByRole("heading", { name: "This request hit a problem" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Models & engines", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open Settings", exact: true })).toBeVisible();
 });
+
+for (const kind of ["runtime", "provider"]) {
+  test(`Retry keeps a visible gap after its icon on the ${kind} error card`, async ({ page }) => {
+    await page.goto(origin + "/__provider?kind=payment&status=402" + (kind === "runtime" ? "&runtime=1" : ""));
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    const gap = await retry.evaluate(button => {
+      const text = button.lastChild!;
+      const range = document.createRange();
+      range.setStart(text, text.textContent!.indexOf("Retry"));
+      range.setEnd(text, text.textContent!.length);
+      return range.getBoundingClientRect().left - button.querySelector("svg")!.getBoundingClientRect().right;
+    });
+    expect(gap).toBeGreaterThanOrEqual(5);
+    await retry.click();
+    expect(await page.evaluate(() => (window as any).retryCalls)).toBe(1);
+  });
+}

@@ -1,4 +1,5 @@
 import "../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "./mcp-tool-schema.ts";
 import {exitEntryWithChildIoReceipt} from "./io-child-receipts.ts";
 import { learnProxyOwnerTurn, onProxyReleaseClose, proxyInputClosed, sendProxyFrame, proxyOwnerTurn, proxyTransportLost, reserveProxyUpstream, processProxyRelease } from "./proxy-turn-release.ts";
 import { OVERSIZE_PERMISSION_ANSWER_LINE, OVERSIZE_PERMISSION_ASK_LINE, OWNER_ENVELOPE_MAX, OWNER_ITEM_MAX, SNIFF_BYTES, itemCap } from "./owner-turn-caps.ts";
@@ -208,6 +209,8 @@ export async function handle(msg: any) {
   if (msg.method === "tools/list") return send({ jsonrpc: "2.0", id: msg.id, result: { tools: TOOLS } });
   if (msg.method === "tools/call") {
     const name = msg.params?.name;
+    const problem = toolArgumentProblem(msg.params?.arguments, TOOLS.find(t => t.name === name)?.inputSchema);
+    if (problem) return send({ jsonrpc: "2.0", id: msg.id, result: { isError: true, content: [{ type: "text", text: problem }] } });
     const args = msg.params?.arguments ?? {};
     const askId = randomUUID();
     const isQuestion = name === "ask_user";

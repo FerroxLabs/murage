@@ -9,5 +9,6 @@ export const useBotSettingsNavigation = () => useContext(BotSettingsNavigationCo
 /** Only state flags cross this boundary, never draft text or credentials. */
 export function useBotSettingsDraft(key: string, dirty: boolean, saving = false) {
   const update = useContext(BotSettingsDraftContext);
+  // A shortcut immediately after typing must see the latest draft flags.
   useLayoutEffect(() => { update(key, { dirty, saving }); return () => update(key, null); }, [key, dirty, saving, update]);
 }

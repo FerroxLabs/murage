@@ -73,13 +73,18 @@ async function waitForDecision(pred: (r: DecisionRow) => boolean, ms = 30_000): 
 async function waitForBotCard(botId: string, ms = 30_000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    const { body } = await api("GET", "/api/bots");
+    const { body } = await desktopApi("GET", "/api/bots");
     const bot = (body.bots ?? []).find((b: { id: string }) => b.id === botId);
     const card = bot?.messages?.find(
       (m: { kind: string; card?: { requestId?: string; answered?: string } }) =>
         m.kind === "options" && m.card?.requestId && !m.card.answered,
     );
-    if (card) return card;
+    if (card) {
+      const unsigned = await api("GET", "/api/bots");
+      expect(unsigned.status).toBe(200);
+      expect(unsigned.body.bots.find((b: { id: string }) => b.id === botId)?.messages?.some((m: { id: string }) => m.id === card.id)).toBe(false);
+      return card;
+    }
     await new Promise((r) => setTimeout(r, 250));
   }
   return null;

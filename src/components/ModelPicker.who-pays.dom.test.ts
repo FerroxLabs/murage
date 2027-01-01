@@ -88,6 +88,10 @@ it.each([
   mount(h(BotFollowModelRow, { bot: botOn({ instanceId: "pi", model }, { tasks: [{ id: "x", followsBotModel: false }] }) }));
   expect($("[data-follow-model-row] button")!.textContent).toBe(`Switch them too · ${payer}`);
 });
+it("keeps the known Ollama cloud disclosure when its model is unlisted", async () => {
+  await open(botOn({ instanceId: "pi", model: "ollama::kimi-k3:cloud" }), [fuigo, { ...pi, models: { default: "", options: [] } }]);
+  expect($("[data-chip-payer]")?.textContent).toBe(" · runs on ollama.com");
+});
 it("one Ollama is up to three accounts: what runs here, what runs on ollama.com, and what nobody can say", async () => {
   await open(botOn({ instanceId: "pi", model: "ollama::qwen3" }));
   for (const [id, label, models] of [["local", "On this computer", ["qwen3"]], ["ollama-cloud", "Through Ollama (ollama.com)", ["helper", "kimi-k3:cloud"]], ["through:Ollama", "Through Ollama", ["fresh"]]] as const) {
@@ -205,6 +209,13 @@ it("used up is said once with its time, and the button says it too", async () =>
   const app = await open(botOn({ instanceId: "claude", model: "claude-opus-5-5" }));
   expect(app.container.querySelector('[aria-haspopup="dialog"]')!.textContent).toMatch(/Used up until \w+ \d\d:\d\d/);
   expect(($("[data-model-picker-content]")!.textContent!.match(/Used up until/g) ?? [])).toHaveLength(1);
+});
+it.each([["another bot's, under this bot's name", "other", 0], ["this bot's, under its old name", undefined, 1]] as const)("used up is said for the bot the report is about: %s", async (_why, id, times) => {
+  const bot = botOn({ instanceId: "claude", model: "claude-opus-5-5" });
+  fixture.usage = [{ id: "x", engine: "Claude", instanceId: "claude", bot: id ? bot.name : "Old name", botId: id ?? bot.id, status: "current", checkedAt: NOW, freshUntil: NOW + 60_000, refreshing: false, windows: [{ label: "Claude", usedPercent: 100, resetsAt: Date.now() + 4 * 86_400_000, windowSeconds: 604_800, limitReached: true }] }];
+  const app = await open(bot);
+  expect(app.container.querySelector('[aria-haspopup="dialog"]')!.textContent!.match(/Used up until/g) ?? []).toHaveLength(times);
+  expect($("[data-model-picker-content]")!.textContent!.match(/Used up until/g) ?? []).toHaveLength(times);
 });
 it("nothing to refresh by hand: opening reads the lists past their time again, and managing accounts is under Add another", async () => {
   const model = (id: string, label: string) => ({ id, label, connectionId: "key-1", preset: "anthropic", enabled: true, chatEligible: true, capabilities: { chat: true }, outputModalities: ["text"] });

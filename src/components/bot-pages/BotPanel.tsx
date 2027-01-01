@@ -3,6 +3,7 @@
 //
 // Settings v10 B0: moved out of SettingsPanel.tsx verbatim (behaviour unchanged).
 import { ChevronLeft, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { LocalComputerAutoWarning } from "../LocalComputerAutoWarning";
@@ -26,7 +27,7 @@ import { useBotPanel } from "./context";
 import type { Bot } from "@/state/store";
 import type { BotSettingsSection } from "../bot-settings-sections";
 
-export function BotPanel({ bot, section, embedded = false }: { bot: Bot; section?: BotSettingsSection; embedded?: boolean }) {
+export function BotPanel({ bot, section, embedded = false, footer }: { bot: Bot; section?: BotSettingsSection; embedded?: boolean; footer?: ReactNode }) {
   const ctx = useBotPanel(bot, section);
   const { dispatch, state, patch, levelChange, localAutoWarning, setLocalAutoWarning, fullAccessWarning, setFullAccessWarning, reviewingTerms, setReviewingTerms, acceptTerms, engine } = ctx;
   return (
@@ -107,6 +108,7 @@ export function BotPanel({ bot, section, embedded = false }: { bot: Bot; section
           <RoutinesPart ctx={ctx} />
           <TeamsPart ctx={ctx} />
           <HistoryPart ctx={ctx} />
+          {footer}
         </div>
       </div>
     </aside>

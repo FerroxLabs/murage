@@ -129,23 +129,31 @@ const pendingAllows = new Map<string, Promise<DecisionResult>>();
  * outcome. A Face ID cancel is not an error (the card stays pending); every
  * other failure is shown and handed to the caller with its code. */
 /** The server's codes for an answer that was not delivered (1021): the card can no longer be answered, or it can be retried. */
-export type DeliveryCode = "delivery_failed_terminal" | "delivery_retry";
+export type DeliveryCode = "script_changed" | "script_once" | "delivery_failed_terminal" | "delivery_retry";
 /** A fresh-auth code to speak or show, never a delivery code (a call has no line for those: it says its plain fallback). */
 export const freshAuthCodeOf = (code?: FreshAuthCode | DeliveryCode): FreshAuthCode | undefined =>
-  code === "delivery_failed_terminal" || code === "delivery_retry" ? undefined : code;
+  code === "script_changed" || code === "script_once" || code === "delivery_failed_terminal" || code === "delivery_retry" ? undefined : code;
 const deliveryCode = (error: unknown): DeliveryCode | undefined => {
   const code = ((error ?? {}) as { status?: number; body?: { code?: unknown } }).body?.code;
+  if ((error as { status?: number })?.status === 409 && code === "script_changed") return code;
   return (error as { status?: number })?.status === 503 && (code === "delivery_failed_terminal" || code === "delivery_retry") ? code : undefined;
 };
 
 export async function decideWithFreshAuth(
   post: (extra?: Record<string, unknown>) => Promise<unknown>,
   context: DecideContext,
-  report: { onError?: (message: string, code?: FreshAuthCode | DeliveryCode) => void; /** The answer was posted (after a signed retry too). */ onSuccess?: (body: unknown) => void; showError: (error: unknown) => void },
+  report: { onReply?: (body: unknown) => void; onError?: (message: string, code?: FreshAuthCode | DeliveryCode) => void; /** The answer was posted (after a signed retry too). */ onSuccess?: (body: unknown) => void; showError: (error: unknown) => void },
 ): Promise<void> {
   const key = context.decision ? `${context.threadId}\n${context.requestId}` : "";
   const sort = (error: unknown, shown: boolean) => {
     if (error instanceof FreshAuthError && error.code === "cancelled") { report.onError?.("", "cancelled"); return; }
+    if (deliveryCode(error) === "script_changed") {
+      const reason = (error as { body: { reason: string } }).body.reason;
+      const key = `ux.l1.why.${reason}` as import("@/locales").LocaleKey;
+      if (reason === "scriptOutside" || reason === "scriptBot" || reason === "scriptRoutine") report.onError?.(t(key), "script_once");
+      else report.onError?.(t(key) + " " + t("ux.l1.why.scriptAgain"), "script_changed");
+      return;
+    }
     if (!shown) {
       if (error instanceof FreshAuthError && error.code === "computerOnly") markComputerOnly(context.threadId, context.requestId);
       report.showError(error);
@@ -166,5 +174,8 @@ export async function decideWithFreshAuth(
   if (key && !joined) pendingAllows.set(key, run);
   const outcome = await run;
   if (outcome.failed) sort(outcome.error, Boolean(joined));
-  else report.onSuccess?.(outcome.body);
+  else if (report.onReply) report.onReply(outcome.body);
+  else if (context.decision && (outcome.body as { outcome?: unknown } | null)?.outcome === "rejected") {
+    sort(new Error(t("approveAll.review.result.rejected")), Boolean(joined));
+  } else report.onSuccess?.(outcome.body);
 }

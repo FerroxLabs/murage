@@ -9,8 +9,11 @@ import { openSidebar } from "./fixtures.ts";
 // Runtime URL import keeps the Node-only control tool out of app compilation.
 interface VerificationServer { info: { url: string; dataDir: string }; close(): Promise<void> }
 type LaunchVerificationServer = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?: { instrumentationSource?: string }) => Promise<VerificationServer>;
-async function openNeedsRow(page: Page, id?: string) { // UX L2B: a Needs you row is one line; Open expands its card in place
-  const button = page.locator(id ? `[data-needs-open="${id}"]` : "[data-needs-open]").first();
+const question = "Which format should the report use?";
+async function openNeedsRow(page: Page, id: string) {
+  // Pointing at a placeholder holds it still, even after its question arrives.
+  await expect(page.locator(`[id="needs-row-line-${id}"]`)).toHaveText(question);
+  const button = page.locator(`[data-needs-open="${id}"]`);
   await expect(button).toBeVisible();
   if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
 }
@@ -81,11 +84,14 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
     await expect(needsYou).toContainText("1");
     await expect(sidebar.getByRole("menuitem", { name: /Pending approvals/ })).toHaveCount(0);
     await needsYou.focus(); await page.keyboard.press("Enter");
-    // The card is headed with what the bot actually asked, not a category.
-    await openNeedsRow(page);
-    await expect(page.getByRole("heading", { name: "Which format should the report use?", exact: true })).toBeVisible();
-    // UX L7: on a phone the card rises as a sheet named by that same heading, drawn once.
-    if (width === 390) await expect(page.getByRole("dialog", { name: "Which format should the report use?" })).toBeVisible();
+    await openNeedsRow(page, pending.id);
+    await expect(page.getByRole("radiogroup", { name: question, exact: true })).toBeVisible();
+    if (width === 390) {
+      const sheet = page.getByRole("dialog", { name: question, exact: true });
+      await expect(sheet.getByRole("heading", { name: question, exact: true })).toBeVisible();
+    } else {
+      await expect(page.locator("[data-needs-row]").getByText(question, { exact: true }).first()).toBeVisible();
+    }
     await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).toHaveAttribute("aria-pressed", "true");
     // ONE LOOK (1.0.27): the chosen list is the raised chip; orange is kept for the one primary button.
     await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -127,7 +133,7 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   await foreground();
   await expect(needsYouRow).not.toHaveAttribute("aria-label", /out of date/, { timeout: 12000 });
   await needsYouRow.click();
-  await openNeedsRow(page);
+  await openNeedsRow(page, pending.id);
   await page.getByRole("button", { name: "Open request", exact: true }).click();
   await expect(page.locator(`[data-mid="${pending.link.messageId}"]`)).toBeVisible();
   expect((await api("/api/inbox?view=questions")).total).toBe(1);
@@ -136,8 +142,8 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   // route — no walk to the thread, and no second answering path.
   sidebar = await openSidebar(page);
   await sidebar.locator("[data-sidebar-needs-you]").click();
-  await openNeedsRow(page);
-  const inboxCard = page.locator("[data-needs-row]").filter({ has: page.getByRole("heading", { name: "Which format should the report use?", exact: true }) });
+  await openNeedsRow(page, pending.id);
+  const inboxCard = page.locator("[data-needs-row]").filter({ has: page.getByRole("radiogroup", { name: question, exact: true }) });
   await expect(inboxCard).toHaveCount(1);
   await expect(inboxCard.getByText("Which sections should it include?")).toBeVisible();
   await inboxCard.getByRole("radio", { name: /Summary/ }).click();
@@ -154,7 +160,10 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
   const card = thread.messages.find((message: any) => message.id === pending.link.messageId)?.card;
   expect(card).toMatchObject({ answered: "answer" });
   // H103/H125: the display transcript keeps raw native answers off the wire.
-  expect(card?.answers).toBeUndefined();
+  expect(card?.answers).toEqual([
+    { questionHandle: "q.0", optionHandles: ["o.0.0"] },
+    { questionHandle: "q.1", optionHandles: ["o.1.0"] },
+  ]);
   await expect.poll(async () => {
     const { messages } = await api(threadPath);
     return messages.find((message: any) => message.role === "bot" && message.text?.startsWith("AskUserQuestion result:"))?.text;

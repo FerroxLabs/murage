@@ -157,7 +157,7 @@ export function slimApp(raw: unknown): CatalogApp | null {
   const label = fullLabel.replace(/\s+/g, " ").replace(/\s*—\s*/g, " - ").trim().slice(0, 80) || slug;
   // the connection service's own toolkit is plumbing, not an app
   if (SERVICE_NAME.test(slug) || SERVICE_NAME.test(label)) return null;
-  const fullDescription = String(t.description ?? meta.description ?? t.blurb ?? "");
+  const fullDescription = String(t.description ?? meta.description ?? t.blurbFull ?? t.blurb ?? "");
   const duplicateKey = typeof t.duplicateKey === "string" && /^[a-f0-9]{64}$/.test(t.duplicateKey)
     ? t.duplicateKey : createHash("sha256").update(JSON.stringify([catalogWords(fullLabel), catalogWords(fullDescription)])).digest("hex");
   const active = t.active ?? t.is_active ?? meta.active ?? meta.is_active;
@@ -696,7 +696,7 @@ function score(app: CatalogApp, q: string): number {
   if (label.startsWith(q) || app.slug.startsWith(q.replace(/\s+/g, ""))) return 1;
   if (label.split(/[\s()/-]+/).some((word) => word.startsWith(q))) return 2;
   if (label.includes(q) || app.slug.includes(q.replace(/\s+/g, ""))) return 3;
-  if (app.blurb.toLowerCase().includes(q)) return 4;
+  if ((app.blurbFull ?? app.blurb).toLowerCase().includes(q)) return 4;
   return -1;
 }
 

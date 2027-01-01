@@ -8,7 +8,7 @@
 // one POST /respond, the open card's own bodies. A card that keeps Open only draws nothing.
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { Message, OptionCardData } from "@/state/store";
-import { InboxQuickAnswer, isOwnWriteCard, readRequestCard, requestSummary } from "@/components/InboxRequest";
+import { InboxQuickAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestSummary } from "@/components/InboxRequest";
 import { OwnWriteCard } from "@/components/LazyChatCards";
 import type { NeedsRequest } from "@/lib/today-needs";
 import { rowLine, wantsOf } from "@/lib/approval-row";
@@ -36,6 +36,7 @@ function ApprovalDetails({ request, card, onSaid }: Pick<TodayQuickAnswerProps, 
   const line = wants && !title.toLowerCase().endsWith(wants.toLowerCase()) ? `${title} · ${wants}` : title;
   useLayoutEffect(() => { onSaid(line); }, [line]);
   useLayoutEffect(() => coverRequests([`${threadId}:${messageId}`]), [threadId, messageId]);
+  if (request.review) return null;
   const reason = approvalReason(p);
   return <div className="t-approval lk-meta">
     {(reason.why ?? reason.held) && <p>{reason.why ?? reason.held}</p>}
@@ -60,10 +61,17 @@ export function TodayQuickAnswer({ request, labelledBy, onSettled, onSaid }: Tod
     return () => controller.abort();
     // `version` changes when the card does; onSaid is a fresh closure each render, so it is not a dependency.
   }, [threadId, messageId, version]);
+  const reviewApproval = request.review && inlineAnswerKind(card) === "approval";
+  // Ordinary approvals register with their heading. Other Review cards register when read.
+  useLayoutEffect(() => {
+    if (card && request.review && !reviewApproval) return coverRequests([`${threadId}:${messageId}`]);
+  }, [card, messageId, request.review, reviewApproval, threadId]);
   // The row's own Review opens the whole request; here it only says what is asked.
-  if (!card || request.review) return null;
+  if (!card) return null;
+  const approvalDetails = <ApprovalDetails request={request} card={card} onSaid={onSaid} />;
+  if (request.review) return reviewApproval ? approvalDetails : null;
   // q1026-carried-b H58: a bot's own-settings change shows its writer card (fields, Allow / Don't allow), never a one-click answer.
   if (isOwnWriteCard(card)) return <OwnWriteCard threadId={threadId} message={{ id: messageId, card } as Message} onSettled={onSettled} />;
   return <InboxQuickAnswer threadId={threadId} card={card} botName={request.botName} labelledBy={labelledBy} onSettled={onSettled}
-    approvalDetails={<ApprovalDetails request={request} card={card} onSaid={onSaid} />} />;
+    approvalDetails={approvalDetails} />;
 }

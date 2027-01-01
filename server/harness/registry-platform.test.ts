@@ -1,8 +1,9 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { withServerPlatform } from "./registry.ts";
+import { CodexDriver } from "../drivers/codex.ts";
+import { ProviderRegistry, withServerPlatform } from "./registry.ts";
 
 describe("the install descriptor names the server's OS (item 167)", () => {
   const install = { command: { darwin: "brew install x", win32: "winget install x" }, docsUrl: "https://example.com" };
@@ -18,4 +19,21 @@ describe("the install descriptor names the server's OS (item 167)", () => {
     withServerPlatform(install, "darwin");
     expect(install).not.toHaveProperty("platform");
   });
+});
+
+it.each([
+  ["home", "codex login --device-auth"],
+  [undefined, "codex login"],
+])("offers ChatGPT sign-in for Codex with cloud role %s", async (role, command) => {
+  vi.stubEnv("MURAGE_CLOUD_ROLE", role);
+  const registry = new ProviderRegistry([CodexDriver]);
+  try {
+    await registry.load({ codex: { driver: "codex" }, disabled: { driver: "codex", enabled: false } });
+    const [active, disabled] = await registry.describe();
+    expect(registry.get("codex")).not.toBeNull();
+    expect(active.enabled).toBe(true);
+    expect(active.access).toBe("subscription");
+    expect(active.install?.signInCommand).toBe(command);
+    expect(disabled.install?.signInCommand).toBe(command);
+  } finally { vi.unstubAllEnvs(); await registry.disposeAll(); }
 });

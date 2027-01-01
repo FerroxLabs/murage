@@ -13,7 +13,7 @@ vi.mock('@/state/store', async original => ({ ...(await original<typeof import('
   api: vi.fn(async () => ({})),
 }));
 vi.mock('@/lib/use-surface', async original => ({ ...(await original<any>()), useDesktopSurface: () => true }));
-vi.mock('@/lib/bot-email', () => ({ useEmailStatus: () => ({ kind: 'off' }) }));
+vi.mock('@/lib/bot-email', async (original) => ({ ...(await original<object>()), useEmailStatus: () => ({ kind: 'off' }) }));
 vi.mock('@/lib/learning-counts', async original => ({ ...(await original<any>()), useLearningBadge: () => 0 }));
 vi.mock('./SettingsPanel', () => ({ SettingsPanel: () => null }));
 const bot: any = { id: 'bot', name: 'Nova', threadId: 'thread', modelSelection: { instanceId: 'fixture', model: 'fixture' } };

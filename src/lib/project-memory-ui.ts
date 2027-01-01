@@ -13,7 +13,7 @@ import { editConflict, forgotten, memoryChanged, recordTarget, useMemoryRows } f
 import { useMemoryRefresh } from "./use-memory-waiting";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
-import { rescueNotice } from "@/lib/memory-notes";
+import { forgetLeft } from "@/lib/memory-notes";
 import { errorSentence } from "@/lib/memory-review";
 import type { MemoryListRow } from "../../shared/memory";
 
@@ -75,7 +75,7 @@ export function useProjectMemories(groupId: string, query = "", enabled = true) 
       const answer = await api("/api/memory/action", { method: "POST", body: JSON.stringify(body) });
       if (body.action === "forget" && body.id) forgotten(body.id);
       else await currentReload.current();
-      const notice = rescueNotice(answer);
+      const notice = forgetLeft(answer);
       if (notice && alive.current) setError(notice);
       return !notice;
     }

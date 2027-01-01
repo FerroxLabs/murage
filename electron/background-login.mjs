@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
 import { requestedRootOfCopy } from "./installation-selection.mjs";
 
@@ -59,8 +59,8 @@ export function createBackgroundLogin({platform,app,installed,primaryProfile,pro
   const marker=`X-Murage-Profile=${identity}`;
   const unavailable=reason=>({supported:false,openAtLogin:false,reason});
   const linuxText=()=>{
-    if(!file||!existsSync(file))return null;
-    const stat=lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>32768)throw new Error("Sign-in entry is not a regular Murage-owned file.");
+    const stat=lstatSync(file,{throwIfNoEntry:false});if(!stat)return null;
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>32768)throw new Error("Sign-in entry is not a regular Murage-owned file.");
     const text=readFileSync(file,"utf8");if(!text.split(/\r?\n/).includes(marker))throw new Error("A different sign-in entry occupies this profile's startup location.");return text;
   };
   const read=()=>{
@@ -70,20 +70,19 @@ export function createBackgroundLogin({platform,app,installed,primaryProfile,pro
       if(!file||!isAbsolute(executable)||executable.includes("="))return unavailable("This installation has no stable sign-in launch path.");
       const text=linuxText();
       // Two user-data folders can share one data folder, and so this file: the entry is this one's only when it opens this one.
-      return {supported:true,openAtLogin:text!==null&&text.includes(["--murage-user-data",userDataDir].map(desktopExecArgument).join(" "))&&!/^Hidden=true$/m.test(text),wasOpenedAtLogin:false};
+      return {supported:true,entryExists:text!==null,openAtLogin:text!==null&&text.includes(["--murage-user-data",userDataDir].map(desktopExecArgument).join(" "))&&!/^(?:Hidden\s*=\s*true|X-GNOME-Autostart-enabled\s*=\s*false)\s*$/mi.test(text),wasOpenedAtLogin:false};
     }
     if(platform!=="darwin"&&platform!=="win32")return unavailable("Sign-in startup is unavailable on this platform.");
     if(platform==="win32"){
       if(!windowsExecutableIdentity(executable)||args.some(arg=>typeof arg!=="string"))return unavailable("This installation has no stable sign-in launch path.");
       const value=app.getLoginItemSettings(windowsReadOptions);
-      // Legacy openAtLogin names the app ID; executableWillLaunchAtLogin aggregates
-      // other profiles. Neither confirms this exact user-owned registration.
-      return {supported:true,openAtLogin:namedWindowsLoginEnabled(value,windowsName,executable,args),wasOpenedAtLogin:value?.wasOpenedAtLogin===true,requiresApproval:false};
+      // Any existing launch item rules out first use. Only the exact enabled command confirms this profile.
+      return {supported:true,entryExists:!Array.isArray(value?.launchItems)||value.launchItems.length!==0||value.openAtLogin===true,openAtLogin:namedWindowsLoginEnabled(value,windowsName,executable,args),wasOpenedAtLogin:value?.wasOpenedAtLogin===true,requiresApproval:false};
     }
     const value=app.getLoginItemSettings();
     // Electron 43 always emits executableWillLaunchAtLogin, false off Windows
     // (login_item_settings_converter.cc), so macOS trusts SMAppService status alone.
-    return {supported:true,openAtLogin:value.openAtLogin===true,wasOpenedAtLogin:value.wasOpenedAtLogin===true,requiresApproval:value.status==="requires-approval"};
+    return {supported:true,entryExists:value.openAtLogin===true||value.status!=="not-registered",openAtLogin:value.openAtLogin===true,wasOpenedAtLogin:value.wasOpenedAtLogin===true,requiresApproval:value.status==="requires-approval"};
   };
   const api={read,
     async reconcile(){
@@ -111,17 +110,18 @@ export function createBackgroundLogin({platform,app,installed,primaryProfile,pro
         }
       }
     },
-    async write(enabled){
+    async write(enabled,automatic=false){
       if(typeof enabled!=="boolean")throw new Error("Sign-in startup must be on or off.");
       const state=read();if(!state.supported)throw new Error(state.reason);
+      if(automatic&&state.entryExists)return false;
       if(platform==="linux"){
-        const current=linuxText();
-        if(!enabled){if(current!==null)unlinkSync(file);return;}
+        if(!enabled){if(state.entryExists)unlinkSync(file);return;}
         mkdirSync(autostartDir,{recursive:true,mode:0o700});
         const text=linuxEntry(executable,args,marker);
         const temporary=`${file}.${process.pid}.tmp`;
         writeFileSync(temporary,text,{mode:0o600,flag:"wx"});
-        try{renameSync(temporary,file);}catch(error){unlinkSync(temporary);throw error;}
+        if(automatic){try{linkSync(temporary,file);}finally{unlinkSync(temporary);}}
+        else try{renameSync(temporary,file);}catch(error){unlinkSync(temporary);throw error;}
       }else app.setLoginItemSettings({openAtLogin:enabled,...(platform==="win32"?{...windowsOptions,name:windowsName,enabled}:{})});
     },
     launchedAtLogin:()=>{if(process.argv.includes(LOGIN_FLAG))return true;try{return read().wasOpenedAtLogin===true;}catch{return false;}},

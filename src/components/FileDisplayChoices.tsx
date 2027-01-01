@@ -2,6 +2,9 @@ import { useId, useState } from "react";
 import { FileText } from "lucide-react";
 import { api, markFileDisplaySave, nextFileDisplaySeq, useStore, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
+import { landing, SetRow } from "./settings/SettingRows";
+import { Select } from "./ui/Field";
 import { FILE_DISPLAYS, type BotFileDisplay, type FileDisplay } from "../../shared/file-display";
 
 export function FileDisplayChoices(props: {
@@ -32,10 +35,12 @@ export function FileDisplayChoices(props: {
   </fieldset>;
 }
 
-export function AllBotsFileDisplay() {
+export function AllBotsFileDisplay({ row = false }: { row?: boolean } = {}) {
   const { state, dispatch } = useStore();
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const description = useId();
+  const value = state.config?.features?.fileDisplay ?? "summary";
   async function choose(fileDisplay: FileDisplay) {
     const fileDisplaySeq = nextFileDisplaySeq();
     markFileDisplaySave();
@@ -47,8 +52,17 @@ export function AllBotsFileDisplay() {
     } catch { setFailed(true); }
     finally { markFileDisplaySave(); setSaving(false); }
   }
+  if (row) return <SetRow title={sw("settings.lookc.rules.files")} text={<>
+    <p id={description}>{t(`fileDisplay.${value}Description`)}</p>
+    <p>{t("fileDisplay.hint")}</p>
+  </>} actions={
+    <Select {...landing("file-display-heading")} label={sw("settings.lookc.rules.files")} aria-describedby={description} value={value}
+      disabled={saving || !state.config} onChange={event => void choose(event.target.value as FileDisplay)}>
+      {FILE_DISPLAYS.map(choice => <option key={choice} value={choice}>{t(`fileDisplay.${choice}`)}</option>)}
+    </Select>
+  }>{failed && <p role="alert" className="text-[12px] text-danger">{t("projects.autonomy.saveFailed")}</p>}</SetRow>;
   return <div data-setting-control="file-display-heading">
-    <FileDisplayChoices value={state.config?.features?.fileDisplay ?? "summary"} disabled={saving || !state.config} onChoose={choose} />
+    <FileDisplayChoices value={value} disabled={saving || !state.config} onChoose={choose} />
     <p className="mt-2 text-[12px] text-ink-secondary">{t("fileDisplay.hint")}</p>
     {failed && <p role="alert" className="mt-2 text-[12px] text-danger">{t("projects.autonomy.saveFailed")}</p>}
   </div>;

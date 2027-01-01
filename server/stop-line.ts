@@ -261,6 +261,12 @@ function within(root: string, target: string): boolean {
   return t.startsWith(r === "/" ? "/" : `${r}/`) && t !== r;
 }
 
+/** A scratch root above the profile cannot authorize deleting the profile or its contents. */
+function insideRoot(root: string, path: string, home: string, glob = false): boolean {
+  if (within(root, home) && (same(path) === same(home) || within(home, path) || within(path, home))) return false;
+  return within(root, path) || (glob && root === path);
+}
+
 function tildeOf(path: string, home: string): string {
   const h = clean(home);
   return same(path) === same(h) ? "~" : same(path).startsWith(`${same(h)}/`) ? `~${path.slice(h.length)}` : path;
@@ -1046,6 +1052,23 @@ function psPaths(args: Word[]): Word[] {
   return out;
 }
 
+/** A positive proof needs one literal command. The broader stop reader also follows scripts and computed targets. */
+export function literalPowerShellPaths(line: string, action: "read" | "delete"): string[] | undefined {
+  if (!/^[\p{L}\p{M}\p{N}_.: /\\~,'"\t-]+$/u.test(line)) return;
+  const { commands, complex } = splitPowerShell(line);
+  if (complex || commands.length !== 1) return;
+  const [head, ...args] = commands[0]!.words;
+  const name = head!.text.toLowerCase();
+  if (action === "delete" ? !PS_DELETE.has(name) : !/^(get-content|gc|cat|type)$/.test(name)) return;
+  for (const { text } of args) {
+    if (!text.startsWith("-") || PS_PATH_PARAMS.test(text)) continue;
+    if (action === "delete" ? !/^-(r|recurse|fo|force)$/i.test(text) : !/^-raw$/i.test(text)) return;
+  }
+  const paths = psPaths(args).map(word => word.text);
+  if (!paths.length || paths.some(path => !path || path.startsWith("-") || /:/.test(path.replace(/^[a-z]:[\\/]/i, "")))) return;
+  return paths;
+}
+
 function psValue(args: Word[], names: RegExp): Word[] {
   const out: Word[] = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -1647,10 +1670,10 @@ function deleteHit(found: Collected, place: StopLinePlace, line?: string): StopH
   const tooBroad = (path: string) => isTooBroad(path, place.home) || (realHome !== null && isTooBroad(path, realHome));
   const roots = realHome === null ? [] : place.roots.filter((root) => root).map(clean).filter((root) => root.startsWith("/") && !root.split("/").includes("..") && !tooBroad(root));
   const inside = (t: Target) => {
-    if (!t.path) return false;
+    if (!t.path || realHome === null) return false;
     const p = real(t.path);
     if (p === null) return false;
-    return roots.some((root) => within(root, p) || (t.glob === true && clean(root) === p));
+    return roots.some((root) => insideRoot(root, p, realHome, t.glob));
   };
   const outside = found.deletes.filter((t) => !inside(t));
   // a target the reader could not resolve (an unknown variable) is not a
@@ -1944,18 +1967,29 @@ function appHit(call: ToolCall, place: StopLinePlace): StopHit | null {
  * `rm` in the text as a command (not inside a string, or handed to ssh or
  * another shell), and placed each target strictly inside one of `roots` (a
  * root itself, or a glob over one, is not inside it). False whenever anything
- * is unsure: a target it cannot place, any other delete verb, or a Windows
- * home, whose commands are read as PowerShell. */
-export function deletesPlacedInside(command: string, given: StopLinePlace): boolean {
+ * is unsure. PowerShell needs its own positive proof from the engine's dialect. */
+export function deletesPlacedInside(command: string, given: StopLinePlace, powershell = false): boolean {
   const place = canonPlace(given);
   // ISSUE-PERMS-1010 G3: a command that names the patch helper deletes what its patch says, which this reader never places
-  if (WIN_CANON.test(place.home) || APPLY_PATCH_WORD.test(command)) return false;
+  if ((!powershell && WIN_CANON.test(place.home)) || APPLY_PATCH_WORD.test(command)) return false;
   const real = (path: string) => realIn(place, path);
   const realHome = real(clean(place.home));
   if (realHome === null) return false;
   const tooBroad = (path: string) => isTooBroad(path, place.home) || isTooBroad(path, realHome);
   const roots = place.roots.filter((root) => root).map(clean).filter((root) => root.startsWith("/") && !root.split("/").includes("..") && !tooBroad(root));
   if (!roots.length) return false;
+  const inside = (target: Target) => {
+    const placed = target.path === undefined ? null : real(target.path);
+    return placed !== null && roots.some((root) => insideRoot(root, placed, realHome));
+  };
+  if (powershell) {
+    const paths = literalPowerShellPaths(command, "delete");
+    return paths !== undefined && paths.every(text => {
+      if (/^[\\/]{2}|(?:^|[\\/])\.\.(?:[\\/]|$)|[. ](?:[\\/]|$)/.test(text.replace(/^\.[\\/]/, ""))) return false;
+      if (!WIN_CANON.test(place.home) && WIN_ABS.test(text)) return false;
+      return inside(resolveWord({ text: text.replace(/\\/g, "/"), dynamic: false }, place.cwd, place.home));
+    });
+  }
   const { commands } = splitShell(command);
   const vars = new Map<string, string>([["HOME", place.home]]);
   let cwd = place.cwd;
@@ -1981,10 +2015,7 @@ export function deletesPlacedInside(command: string, given: StopLinePlace): bool
     for (const word of ops) targets.push(resolveWord(word, cwd, place.home));
   }
   if (!seen || seen !== (command.match(/\brm\b/g) ?? []).length) return false;
-  return targets.every((target) => {
-    const placed = target.path === undefined ? null : real(target.path);
-    return placed !== null && roots.some((root) => within(root, placed));
-  });
+  return targets.every(inside);
 }
 
 /** ISSUE-PERMS-1010 G3: the patch helper, in any spelling an engine runs (`apply_patch`, `applypatch`, any case). */
