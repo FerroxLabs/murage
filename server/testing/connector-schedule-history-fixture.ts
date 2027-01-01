@@ -47,10 +47,13 @@ export async function expectBoundedVisits(count: number, scheduled: boolean): Pr
   const start = source.indexOf("        // Actions get an operation identity");
   const end = source.indexOf("        authorize();", start);
   const { stripTypeScriptTypes } = await import("node:module");
-  const js = stripTypeScriptTypes(source.slice(start, end), { mode: "strip" });
+  const relayStart = source.lastIndexOf("        const relayNoLimits =", start);
+  const relay = source.slice(relayStart, source.indexOf("        const relayInventory =", relayStart));
+  const js = stripTypeScriptTypes(relay + source.slice(start, end), { mode: "strip" });
   // Vitest keeps every spy, and with it the object it was put on, until the process ends. On the manager that would be its whole
   // history (about 3.7 GB at 100,000 runs), so the spies go on the class and drop their recorded calls below.
   const list = vi.spyOn(RoutineManager.prototype, "listRoutines");
+  const ready = vi.spyOn(RoutineManager.prototype, "readyRun");
   const lookup = vi.spyOn(RoutineManager.prototype, "routineRunForThread");
   const threadId = scheduled ? "execution-thread" : "ordinary-thread";
   try {
@@ -65,8 +68,9 @@ export async function expectBoundedVisits(count: number, scheduled: boolean): Pr
     expect(options.routineId).toBe(threadId === "execution-thread" ? definition.id : undefined);
     expect(options.routineRevision).toBe(threadId === "execution-thread" ? definition.updatedAt : undefined);
     expect(list).not.toHaveBeenCalled();
+    expect(ready).toHaveBeenCalledExactlyOnceWith(threadId);
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(visited.size).toBeLessThanOrEqual(1);
     expect(visits).toBeLessThanOrEqual(6);
-  } finally { list.mockReset(); lookup.mockReset(); }
+  } finally { ready.mockReset(); list.mockReset(); lookup.mockReset(); }
 }

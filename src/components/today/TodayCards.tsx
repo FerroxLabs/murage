@@ -61,7 +61,7 @@ export function DoneTodayCard({ rows, onOpen, onOpenResults, limit = 5, detailFo
 }) {
   const shown = Number.isFinite(limit) ? rows.slice(0, Math.max(0, Math.floor(limit))) : rows;
   return (
-    <TodayCard id="today-done" title={t(last ? "ux.l2a.today.done.last" : "ux.l2a.today.done.title")} count={last ? undefined : rows.length} flush
+    <TodayCard id="today-done" title={t(last ? "ux.l2a.today.done.last" : rows.some(row => row.status !== "completed") ? "learningScreen.results.heading" : "ux.l2a.today.done.title")} count={last ? undefined : rows.length} flush
       arrowLabel={t("ux.l2a.today.openResults")} onArrow={onOpenResults}>
       <Rows>
         {shown.map((row) => (

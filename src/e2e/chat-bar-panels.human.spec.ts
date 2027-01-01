@@ -56,7 +56,7 @@ test("under 1000 px for both, a panel lies over the chat and the chat keeps its 
   await page.screenshot({ path: info.outputPath("settings-over.png") });
   await settingsPanel(page).getByRole("button", { name: "Close", exact: true }).click();
   await bar(page).getByRole("button", { name: "Bot's computer", exact: true }).click();
-  await expect(computerPanel(page)).toHaveAttribute("data-over", "");
+  await expect(computerPanel(page)).toHaveAttribute("data-over", "true");
   expect((await chat(page).boundingBox())!.width).toBe(before.width);
   await computerPanel(page).getByRole("button", { name: "Close", exact: false }).first().focus();
   await page.keyboard.press("Escape");
@@ -79,14 +79,23 @@ test("one panel at a time, and the bar shows which", async ({ app: page }, info)
   await page.screenshot({ path: info.outputPath("computer.png") });
   const browser = bar(page).getByRole("button", { name: `${NAME}'s browser`, exact: true });
   if (await browser.count()) {
-    await browser.click();
-    await expect(page.getByRole("complementary", { name: `${NAME}'s browser`, exact: true })).toBeVisible();
+    await computerPanel(page).getByRole("button", { name: "Browser", exact: true }).click();
+    const browserPanel = page.getByRole("complementary", { name: `${NAME}'s browser`, exact: true });
+    await expect(browserPanel).toBeVisible();
     await expect(browser).toHaveAttribute("aria-pressed", "true");
     await expect(computer).toHaveAttribute("aria-pressed", "false");
     await page.waitForTimeout(500);
     await page.screenshot({ path: info.outputPath("browser.png") });
+    await browserPanel.getByRole("button", { name: "Close the Computer panel" }).click();
+  } else await computerPanel(page).getByRole("button", { name: "Close the Computer panel" }).click();
+  await expect(settingsPanel(page)).toBeVisible();
+  await settingsButton(page).click();
+  await expect(settingsPanel(page)).toHaveCount(0);
+  if (await browser.count()) {
     await browser.click();
-  } else await computer.click();
+    await expect(page.getByRole("complementary", { name: `${NAME}'s browser`, exact: true })).toBeVisible();
+    await browser.click();
+  }
   await expect(page.getByRole("complementary", { name: /'s (computer|browser)$/ })).toHaveCount(0);
   await settingsButton(page).click();
   await settingsPanel(page).getByRole("button", { name: `What ${NAME} may do`, exact: true }).click();
@@ -98,7 +107,8 @@ test("on a phone the menu holds the bot's settings and the tools", async ({ app:
   await openChat(page);
   await bar(page).getByRole("button", { name: "More actions", exact: true }).click();
   const menu = page.getByRole("menu", { name: "More header actions" });
-  for (const name of [/^Bot settings/, /^Model/, /^New chat with/, /^Memory/, /^Usage/]) await expect(menu.getByRole("menuitem", { name })).toBeVisible();
+  for (const name of [/^Bot settings/, /^Model/, /^New chat with/, /^Usage/]) await expect(menu.getByRole("menuitem", { name })).toBeVisible();
+  await expect(menu.getByRole("menuitemcheckbox", { name: /^Memory/ })).toBeVisible();
   await still(page);
   await page.screenshot({ path: info.outputPath("phone-menu.png") });
 });

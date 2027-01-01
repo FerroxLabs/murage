@@ -74,9 +74,12 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
   } : {};
   // fpfixA r8 (b726e01f0e, 5eb090256c): the Stop joins only an owned refusal (ownedRefusalOf); after its interrupt answers it closes a refusal its
   // own interrupt raised (closeStopRaisedRefusal, a0643e9823). Both are production functions the Stop calls; unextracted, every Stop threw.
-  const g = wiring(["admitLedgerLease", "interruptDirectThread", "stopDirectThreadForOwner", "refusedTurnOf", "ownedRefusalOf", "closeStopRaisedRefusal", "joinRefusedStop", "keptCloseConfirmed", "endKeptPasses"], {
+  const g = wiring(["admitLedgerLease", "rememberStopInterrupt", "interruptDirectThread", "stopDirectThreadForOwner", "stopDirectThread", "stopThenRelease", "holdPresses", "waitingSends", "refusedTurnOf", "ownedRefusalOf", "closeStopRaisedRefusal", "joinRefusedStop", "keptCloseConfirmed", "endKeptPasses"], {
     // Sean 12-12 (gateway-busy-resend.ts): Stop first cancels a pending busy resend; these Stop schedules have none
-    cancelBusyResend: noop,
+    cancelBusyResend: noop, followUpStops: new Map(),
+    // the Stop holds what waits in the chat until its close is known; nothing waits in this fixture
+    handOvers: { stop: (_threads: unknown, steps: () => Promise<void>) => steps() },
+    pendingRoomHolds: new Map(), waitingPresses: new Set(), sendStore: { pending: () => [] }, closeStoppedReceipts: noop, stopStillOpen: () => false, setImmediate,
     recordStopForThread, dropAskerWakes: noop, markSendsStopped: noop, botCalls: { cancel: noop }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: noop, routines: { activeBotRunForThread: () => undefined },
     // index.ts:81 imports trustCaptureStop (q1025-trustemit 21dc547dbc); the real one, off while trust capture is not installed
@@ -84,7 +87,7 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     bus, broadcast, windowRuntimeEvent: (e: unknown) => e, createLedgerLease, LEDGER_REFUSAL_LINE, stopCloseConfirmed,
     database: () => ({}), persistLedgerRefusal: (_db: unknown, work: () => void) => { work(); return Promise.resolve(); },
     transaction: (fn: (db: unknown) => void) => fn({}), captureSource: noop, memoryDispatches: new Map(),
-    store: { markTurnToolsUnrecorded: noop, appendMessage, setTaskActivity: noop }, watchdog: { settle: noop, settleSetup: noop },
+    store: { groupByThread: () => undefined, markTurnToolsUnrecorded: noop, appendMessage, setTaskActivity: noop }, watchdog: { settle: noop, settleSetup: noop },
     refusedLeases, admittedLedgerLeases: new Map(), ledgerCompletionSources: new WeakMap(), ledgerLeasesByAdmission: new WeakMap(),
     // N5: the lease reads the engine-command marks the direct dispatch writes; none here, so the refusal path is the ordinary one
     dispatchedEngineCommands: new WeakMap(),
@@ -96,7 +99,7 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     drainConnectorResumes: noop, drainSecretResumes: noop,
     // STOP-CHIP (2b9c9831d5): the real owner-stop terminal tracker (index.ts:1916); its one line goes through this harness's store
     stopWithoutEngineTurn: createOwnerStopTerminals({ hostStopNoted: () => false, writeLine: threadId => { appendMessage(threadId, { text: "stopped" }); }, warn: noop }),
-    projectTurnLeases: { abandon: noop, markStopAsked: noop, releaseClosed: noop, markStopRequested: noop }, trackStopAskedInterrupt: noop, closeTurnLineage: noop, directRuns,
+    projectTurnLeases: { abandon: noop, markStopAsked: noop, releaseClosed: noop, markStopRequested: noop }, trackStopAskedInterrupt: noop, holdFollowUps: noop, confirmFollowUpStop: noop, followUpStopFailed: noop, closeTurnLineage: noop, directRuns,
     replySpeakerTurns: { ended: noop }, retryDelegationsWaitingOn: noop, drainQueuedSends: noop,
     botForDirectThread: () => ({ modelSelection: { instanceId: "inst-1" } }), ownerLimitContinuations: { cancel: noop },
     noteStopPressed: noop, limitApplications: { cancel: noop }, sealDirectAttempts: noop, settleDirectAttempts: noop, finishDirectAttemptEffects: noop,

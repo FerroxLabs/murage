@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { deleteCollectionSkill, findingLines, importSkill, listSkills, readSkill, refusalOf, pairLine, setSkillForBot, verdictLabel } from "./skills-api";
+import { deleteCollectionSkill, findingLines, importSkill, listSkills, readSkill, refusalOf, pairLine, setSkillForBot, skillBody, verdictLabel, withSkillBody } from "./skills-api";
 
 describe("skill verdicts in plain words", () => {
   it("names each verdict", () => {
@@ -10,6 +10,18 @@ describe("skill verdicts in plain words", () => {
   });
   it("lists each finding once, in order", () => {
     expect(findingLines({ findings: [{ message: "B" }, { message: "A" }, { message: "B" }] as never })).toEqual(["B", "A"]);
+  });
+});
+
+describe("instructions under a header", () => {
+  it.each([["ends without a line break", ""], ["ends with a line break", "\n"], ["ends with a Windows line break", "\r\n"]])("reads back what was saved when a header-only file %s", (_name, end) => {
+    const header = `---\nname: invoice-chaser\ndescription: Chases invoices\n---${end}`;
+    const saved = withSkillBody(header, "Ask first, then send.");
+    expect(skillBody(saved)).toBe("Ask first, then send.");
+    expect(saved.startsWith(header)).toBe(true);
+  });
+  it("leaves text without a header as it was typed", () => {
+    expect(withSkillBody("Old text", "New text")).toBe("New text");
   });
 });
 

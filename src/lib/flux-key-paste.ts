@@ -235,6 +235,25 @@ export async function readFluxStatus(
   return { configured: Boolean(body?.configured), revision: String(body?.revision ?? "") };
 }
 
+/** The connection as it was when a key field or sign-in button was shown, so its press cannot replace one made elsewhere
+ *  since. Without that reading nobody can tell, so the press goes on only where nothing is connected. */
+export function fluxAtOpen(request: NonNullable<FluxKeySaveOptions["request"]>) {
+  const seen = readFluxStatus(request).catch(() => undefined);
+  return async () => {
+    const opened = await seen;
+    if (opened) return opened;
+    const now = await readFluxStatus(request);
+    if (now.configured) throw new Error();
+    return now;
+  };
+}
+
+/** A catalogue reply belongs only to the credential that was saved for this job. */
+export async function currentFluxKey(request: NonNullable<FluxKeySaveOptions["request"]>, revision?: string) {
+  const status = await readFluxStatus(request);
+  return !!revision && status.configured && status.revision === revision;
+}
+
 /** The bridge as the renderer finds it, or null in a browser build. */
 export function fluxBridge(): ((change: FluxConnectionMutation) => Promise<FluxConnectionStatus>) | null {
   const box = (globalThis as { muragebox?: { mutateFluxConnection?: (change: FluxConnectionMutation) => Promise<FluxConnectionStatus> } }).muragebox;

@@ -148,11 +148,15 @@ export function showHealthPage(frame: HealthPageNotification, onOpen: () => void
 export function isDiskNotice(notification: unknown): notification is { kind: "disk-low"; id: "disk.read-only-start" } {
   return typeof notification === "object" && notification !== null && (notification as { kind?: unknown }).kind === "disk-low";
 }
-export function showDiskNotice(words: { title: string; body: string }, onOpen: () => void): boolean {
+export function showComputerNotice(words: { title: string; body: string }, tag: string, onOpen: () => void): boolean {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
-  const notification = new Notification(words.title, { body: words.body, tag: "murage:disk-low", ...(notificationSoundsEnabled() ? {} : { silent: true }) });
+  const notification = new Notification(words.title, { body: words.body, tag, ...(notificationSoundsEnabled() ? {} : { silent: true }) });
   notification.onclick = () => { window.focus(); onOpen(); };
   return true;
+}
+
+export function showDiskNotice(words: { title: string; body: string }, onOpen: () => void): boolean {
+  return showComputerNotice(words, "murage:disk-low", onOpen);
 }
 
 /** A Needs you row the owner snoozed came back (UX L2B), while the app is open. Like a Health page, the banner says

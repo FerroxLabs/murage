@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync,copyFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,statSync,truncateSync,writeFileSync } from "node:fs";
+import { appendFileSync,copyFileSync,linkSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,statSync,truncateSync,writeFileSync } from "node:fs";
 import { createRequire,syncBuiltinESMExports } from "node:module";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -51,6 +51,85 @@ function fixture(overrides={}){
     async arm(){await this.enable();now=Date.parse("2026-09-13T09:01:00Z");await controller.tick();},
     cleanup(){controller.stopPolling();safeWipeSync(root);}};
 }
+for (const action of ["daily", "prepared", "runNow", "requestUpgrade", "selectReferences", "setUpBackups", "resumeOffline", "verifyUpgrade", "configure", "runClosedDue"]) {
+  test(`tool readiness on ${action} waits for verification before proceeding`, async () => {
+    const f = fixture();
+    try {
+      const candidate = updateCandidate();
+      if (action === "resumeOffline") await f.arm();
+      else if (action === "verifyUpgrade") {
+        await f.enable(true);
+        await f.controller.requestUpgrade(candidate);
+        await f.create().resumeOffline();
+      } else if (action === "configure") await f.controller.selectReferences();
+      else if (!["selectReferences", "setUpBackups"].includes(action)) {
+        await f.enable(action === "requestUpgrade", action === "runClosedDue");
+        f.setNow(Date.parse("2026-09-13T09:01:00Z"));
+      }
+      const gate = Promise.withResolvers();
+      let ready = action === "prepared";
+      const host = f.create({
+        supported: () => ready, checking: () => !ready,
+        ...(action === "prepared" && { prepare: async () => { ready = false; return async () => {}; } }), assertClosedStartup: async () => {},
+        verifyEncrypted: async () => { await gate.promise; ready = true; },
+      });
+      const status = await host.status();
+      const run = {
+        daily: () => host.tick(), prepared: () => host.tick(), runNow: () => host.runNow(status.revision),
+        requestUpgrade: () => host.requestUpgrade(candidate), verifyUpgrade: () => host.verifyUpgrade(candidate),
+        selectReferences: () => host.selectReferences(), setUpBackups: () => host.setUpBackups({ existingKey: true }),
+        resumeOffline: () => host.resumeOffline(), runClosedDue: () => host.runClosedDue(),
+        configure: () => host.configure(0, { ...choices, preUpgrade: true, allowIdleRestart: true,
+          ...Object.fromEntries(["installationRef", "destinationRef", "recoveryRef"].map(key => [key, status.refs[key]])) }),
+      };
+      const before = f.calls.slice();
+      let settled = false;
+      const result = run[action]().catch(error => ({ error: error.message })).finally(() => { settled = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual({ settled, calls: f.calls }, { settled: false, calls: before });
+      gate.resolve();
+      const answer = await result;
+      host.stopPolling();
+      assert.equal(answer?.error ?? null, null);
+      if (["daily", "prepared", "runNow", "requestUpgrade"].includes(action)) assert.equal(f.coordinator().status().phase, "handoff-armed");
+      else if (action === "verifyUpgrade") assert.equal(answer.candidate.candidateId, candidate.candidateId);
+      else if (["resumeOffline", "runClosedDue"].includes(action)) assert.ok(f.coordinator().status().lastVerified);
+      else if (action === "configure") assert.equal(answer.enabled, true);
+      else assert.ok(answer.refs);
+    } finally { f.cleanup(); }
+  });
+}
+
+test("failed readiness stays closed and a fresh runNow can try again", async () => {
+  const f = fixture();
+  try {
+    await f.enable();
+    let attempts = 0, ready = false;
+    const host = f.create({ supported: () => ready, verifyEncrypted: async () => {
+      if (++attempts === 1) throw Error("BACKUP_UNAVAILABLE");
+      ready = true;
+    } });
+    const status = await host.status();
+    assert.equal(attempts, 0);
+    await assert.rejects(host.runNow(status.revision), /BACKUP_UNAVAILABLE/);
+    assert.deepEqual({ attempts, calls: f.calls }, { attempts: 1, calls: [] });
+    await host.runNow(status.revision);
+    assert.deepEqual(f.calls, ["prepare", "cleanup", "backup"]);
+  } finally { f.cleanup(); }
+});
+
+test("Stop during tool readiness keeps the armed backup from starting capture", async () => {
+  const f = fixture();
+  try {
+    await f.arm();
+    f.calls.length = 0;
+    let ready = false;
+    const host = f.create({ supported: () => ready, verifyEncrypted: async () => { host.noteStop(); ready = true; } });
+    await host.resumeOffline().catch(() => {});
+    assert.deepEqual({ ready, captured: f.calls.includes("capture"), verified: !!host.internalStatus().lastVerified }, { ready: true, captured: false, verified: false });
+  } finally { f.cleanup(); }
+});
+
 test("destination permission failure keeps its named code through the host and coordinator",async()=>{
   const f=fixture();try{
     await f.arm();
@@ -754,7 +833,7 @@ test("back up now with active work stays idle and its request never runs later o
 test("back up now is serialized with other backup work and refuses unresolved backups",async()=>{
   const waits=[],proceed=()=>{for(const resume of waits.splice(0))resume();};const f=fixture({prepare:async()=>{await new Promise(resolve=>{waits.push(resolve);});return async()=>{};}});try{
     await f.enable();const s=await f.controller.status();const first=f.controller.runNow(s.revision);
-    for(let attempt=0;attempt<100&&!waits.length;attempt++)await new Promise(resolve=>setImmediate(resolve));assert.equal(waits.length,1);
+    for(let attempt=0;attempt<100&&!waits.length;attempt++)await new Promise(resolve=>setTimeout(resolve,1));assert.equal(waits.length,1);
     const second=f.controller.runNow(s.revision);second.catch(()=>{});
     for(let attempt=0;attempt<100;attempt++)await new Promise(resolve=>setImmediate(resolve));assert.equal(waits.length,1,"one workspace close at a time");
     proceed();await assert.rejects(second,/BACKUP_BUSY/);await f.controller.tick();await assert.rejects(f.controller.selectReferences(),/BACKUP_BUSY/);
@@ -1800,7 +1879,7 @@ for(const entry of ['upgrade','scheduled','manual'])for(const ending of ['stop',
   if(entry==='scheduled')f.setNow(Date.parse('2026-09-13T09:01:00Z'));
   const run=entry==='upgrade'?prepareBackedUpInstall(updateCandidate(),{backup:host,prepareNormal:()=>assert.fail('no native admission')}):entry==='manual'?host.runNow((await host.status()).revision):host.tick();
   const observed=run.catch(error=>({error}));
-  for(let i=0;i<100&&cleanups===0;i++)await nextTurn();assert.equal(cleanups,1);
+  for(let i=0;i<100&&cleanups===0;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.equal(cleanups,1);
   const joined=p.returning();assert.equal(joined,p.authority.attempt.promise);joined.catch(()=>{});
   let quit;if(ending==='stop')quit=joinExplicitQuit({authority:p.authority,app:p.scope.app,takeProgress:p.scope.takeBackupProgress,cleanup:()=>held,setTimer(){}});
   if(ending==='reject')fail(Error('cleanup rejected'));else finish();const result=await observed;if(quit)await quit;
@@ -2165,6 +2244,94 @@ test("BACKUPCHANGEDFILE stops on persistent change, deadline or changed key with
       assert.deepEqual(readdirSync(f.destination),[]);
     }finally{f.cleanup();}
   }
+});
+
+test("first large workspace reaches the worker with its own time included",async()=>{
+  const {f,seen,longCapture,argv}=budgetFixture({bytes:0});
+  try{
+    const folder=path.join(f.installation,"workspaces","project");
+    mkdirSync(folder,{recursive:true});
+    const file=path.join(folder,"movie.bin");
+    writeFileSync(file,"");truncateSync(file,9*1024**3);
+    await f.arm();
+    await f.create({capture:longCapture,argv}).resumeOffline();
+    assert.equal(seen.request.maxDurationMs,82*MIN);
+  }finally{f.cleanup();}
+});
+
+test("first large workspace whose list cannot fit pauses with useful advice",async()=>{
+  const f=fixture();
+  try{
+    await f.arm();
+    const host=f.create({capture:async()=>{throw Object.assign(Error("limit"),{code:"BACKUP_MANIFEST_TOO_LARGE"});}});
+    await assert.rejects(host.resumeOffline(),/BACKUP_SCHEDULE_REVIEW_REQUIRED/);
+    const failure=f.coordinator().status().captureFailure;
+    assert.match(captureFailureSentence(failure),/contents list.*shorten/i);
+    assert.equal(f.coordinator().status().phase,"needs-review");
+  }finally{f.cleanup();}
+});
+
+for(const entry of ["daily","manual","upgrade","closed"])test("Windows gives advance warning before preparing a 20 GiB workspace: "+entry,async()=>{
+  const warnings=[];
+  const f=fixture({platform:"win32",reportOutcome:line=>{
+    if(line.startsWith("backup size warning "))warnings.push({calls:[...f.calls],code:line.split(" ").at(-1)});
+  }});
+  try{
+    const dir=path.join(f.installation,"workspaces");
+    mkdirSync(dir);
+    const file=path.join(dir,"movie.bin");
+    writeFileSync(file,"");truncateSync(file,20*1024**3);
+    await f.enable(entry==="upgrade",entry==="closed");
+    f.setNow(Date.parse("2026-09-13T09:01:00Z"));
+    const start=entry==="daily"?f.controller.tick():entry==="manual"?f.controller.runNow(1):
+      entry==="upgrade"?f.controller.requestUpgrade(updateCandidate()):f.create({assertClosedStartup:async()=>{}}).runClosedDue();
+    await start.catch(error=>error);
+    const status=await f.controller.status();
+    assert.equal(status.phase,entry==="closed"?"returned":"handoff-armed");
+    assert.deepEqual(warnings,[{calls:[],code:"BACKUP_WINDOWS_SIZE_LIMIT"}]);
+    assert.ok(!status.error&&!status.captureFailure);
+  }finally{f.cleanup();}
+});
+
+test("Windows backs up work beside a tagged 21 GiB cache",async()=>{
+  const {writeEncryptedInstallationBackup,inspectEncryptedInstallationBackup}=await import("../server/installation-encrypted-backup.ts");
+  const data=backupFixture(),keys=testAgeKeys();data.db.close();
+  const lines=[],f=fixture({installation:()=>data.data,platform:"win32",reportOutcome:line=>lines.push(line)});
+  try{
+    writeFileSync(f.keyFile,keys.identity);
+    const dir=path.join(data.data,"workspaces","bot","target");
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(path.join(dir,"CACHEDIR.TAG"),"Signature: 8a477f597d28d172789f06886806bc55\n");
+    const file=path.join(dir,"cache.bin");
+    writeFileSync(file,"");truncateSync(file,21*1024**3);
+    await f.arm();
+    assert.equal(f.coordinator().status().phase,"handoff-armed");
+    assert.ok(!lines.some(line=>line.includes("BACKUP_WINDOWS_SIZE_LIMIT")));
+    const next=f.create({capture:async request=>({ok:true,operation:"backup-encrypted",
+      ...await writeEncryptedInstallationBackup(data.data,request.output,{...keys,identity:await request.readIdentity(),selection:choices.selection})})});
+    assert.deepEqual(await next.resumeOffline(),{verified:true});
+    const archive=path.join(f.destination,f.coordinator().status().job.id+".age");
+    const view=await inspectEncryptedInstallationBackup(archive,data.parent,keys);
+    assert.deepEqual(view.manifest.recovery.skipped,[{path:"workspaces/bot/target",reason:"rebuildable"}]);
+    assert.equal(readFileSync(path.join(view.stateDirectory,"recovery","workspaces","report.md"),"utf8"),"# Saved output\n");
+  }finally{f.cleanup();safeWipeSync(data.parent);}
+});
+
+test("Windows counts hard links once and excludes only unmodified installed files",async()=>{
+  let budget;
+  const f=fixture({platform:"win32",relaunch:async(_mode,arg)=>{budget=Number(arg.split(":").at(-1));}});
+  try{
+    const env=path.join(f.installation,"workspaces","bot","tools"),site=path.join(env,"lib","site-packages");
+    mkdirSync(path.join(site,"pkg.dist-info"),{recursive:true});
+    writeFileSync(path.join(env,"pyvenv.cfg"),"");
+    const original=Buffer.alloc(1024**2),sum=createHash("sha256").update(original).digest("base64url");
+    writeFileSync(path.join(site,"pkg.dist-info","RECORD"),["same","edited"].map(name=>name+",sha256="+sum+","+original.length).join("\n"));
+    writeFileSync(path.join(site,"same"),original);
+    writeFileSync(path.join(site,"edited"),Buffer.alloc(original.length,1));
+    linkSync(path.join(site,"edited"),path.join(env,"copy"));
+    await f.arm();
+    assert.equal(budget,Math.ceil(10*MIN+8*MIN/1024));
+  }finally{f.cleanup();}
 });
 
 // Exercise the desktop callbacks and copy IPC with native dialogs answered here.
@@ -3083,4 +3250,69 @@ test("a closed wake leaves a timed-out update backup for the owner's choice",asy
     await f.create({assertClosedStartup:async()=>{}}).runClosedDue();
     assert.equal(route(),"upgrade-failed");
   }finally{f.cleanup();}
+});
+
+test("QUITWHILEBUSY an encrypted backup in flight commits its receipt without reopening",async()=>{
+  const {writeEncryptedInstallationBackup}=await import("../server/installation-encrypted-backup.ts");
+  const data=backupFixture(),keys=testAgeKeys();data.db.close();
+  const f=fixture({installation:()=>data.data});
+  try{
+    writeFileSync(f.keyFile,keys.identity);
+    await f.arm();
+    let closing=false;
+    const host=f.create({shutdownStarted:()=>closing,capture:async request=>{
+      const result=await writeEncryptedInstallationBackup(data.data,request.output,{...keys,identity:await request.readIdentity(),selection:choices.selection,
+        onProgress:step=>{if(step==="inventory"){closing=true;host.noteStop({quit:true});}}});
+      return {ok:true,operation:"backup-encrypted",...result};
+    }});
+    await host.resumeOffline().catch(()=>{});
+    const state=f.coordinator().status();
+    assert.equal(closing,true);
+    const archive=readFileSync(path.join(f.destination,state.job.id+".age"));
+    assert.deepEqual([state.phase,state.lastVerified?.sha256,f.calls.includes("normal")],["return-pending",digest(archive),false]);
+  }finally{f.cleanup();safeWipeSync(data.parent);}
+});
+
+test("QUITBOUND Quit can interrupt legacy artifact readback before receipt",async()=>{
+  const f=fixture();
+  try{
+    await f.arm();
+    let phase;
+    const host=f.create({reportProgress(step){
+      if(step==="artifact-readback")setImmediate(()=>{
+        phase=f.coordinator().status().phase;
+        host.noteStop({quit:true});
+      });
+    }});
+    await host.resumeOffline().catch(()=>{});
+    await new Promise(resolve=>setImmediate(resolve));
+    const state=f.coordinator().status();
+    assert.deepEqual([phase,!!state.lastVerified,f.calls.includes("normal")],["capturing",false,false]);
+  }finally{f.cleanup();}
+});
+
+test("QUITBOUND desktop upgrade refuses a truncated receipt artifact",async()=>{
+  const f=fixture(),candidate=updateCandidate();
+  try{
+    await f.enable(true);
+    await f.controller.requestUpgrade(candidate);
+    await f.create().resumeOffline();
+    const next=f.create(),file=path.join(f.destination,f.coordinator().status().job.id+".age");
+    await next.verifyUpgrade(candidate);
+    truncateSync(file);
+    await assert.rejects(next.verifyUpgrade(candidate),/BACKUP_RECEIPT_MISMATCH/);
+  }finally{f.cleanup();}
+});
+
+test("desktop off-site selection checks the binding without reading the whole archive",async()=>{
+ const f=fixture(),fs=createRequire(import.meta.url)("node:fs"),open=fs.openSync;
+ try{
+  await f.arm();const resumed=f.create();await resumed.resumeOffline();resumed.completeReturn();
+  const expected=await resumed.latestVerifiedArtifact();
+  const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+  const select=new Function("backupScheduleHost","return ({"+source.slice(source.indexOf("latestVerified:()=>backupScheduleHost"),source.indexOf("latestReceipt:()=>backupScheduleHost"))+"}).latestVerified")(resumed);
+  let opens=0;fs.openSync=(file,...args)=>{if(file===expected.archivePath)opens++;return open(file,...args);};syncBuiltinESMExports();
+  assert.deepEqual(await select(),expected);
+  assert.equal(opens,0);
+ }finally{fs.openSync=open;syncBuiltinESMExports();f.cleanup();}
 });

@@ -472,7 +472,7 @@ function handle(cmd: any) {
         send({ type: "response", command: "set_model", success: false, error: `Model not found: ${cmd.provider}/${cmd.modelId}` });
         return;
       }
-      send({ type: "response", command: "set_model", success: true, data: { id: cmd.modelId, provider: cmd.provider } });
+      send({ type: "response", command: "set_model", success: true, data: { id: process.env.FAKE_PI_SET_MODEL === "different" ? "other" : cmd.modelId, provider: cmd.provider } });
       return;
     }
     case "set_thinking_level":

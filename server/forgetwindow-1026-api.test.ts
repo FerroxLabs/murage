@@ -40,7 +40,7 @@ beforeAll(async () => {
     const seams = {
       '/server/index.ts': [['if (forgetGateState(botId) !== "open") await forgetGateWait(botId);', pause('drain-pause', 'fs.writeFileSync(p + "-gate", forgetGateState(botId));')],
         // and a start waits before startTurn's own Forget gate check (after it read the words it carries) while start-pause exists
-        ['if (forgetGateState(bot.id) !== "open") await forgetGateWait(bot.id);', pause('start-pause', '')]],
+        ['if (forgetGateState(bot.id) !== "open") await forgetGateWait(bot.id, rebuildOf !== undefined);', pause('start-pause', '')]],
       '/server/memory/forget-one.ts': [['    let scrubbed = false;', pause('word-gate', '')]],
     };
     registerHooks({ load(url, context, next) {
@@ -355,7 +355,7 @@ it("P3 a start a phrase Forget crossed whose words do not hold the phrase is sen
 
 // P3's other side: a start holding the phrase where only one side of the phrase forget finds it is still refused. In another case, the chat
 // side's folded whole-word row finds it (forgotten-phrases.ts noteForgottenPhrases); inside a longer word, only the door's instr does.
-for (const [arm, line] of [["folded", "keep SAFFRON Lanterns close"], ["door", "ask the saffron lanternsmith"]] as const) {
+for (const [arm, line] of [["folded", "keep SAFFRON Lanterns close"], ["folded pasted", "keep\\nSAFFRON Lanterns close"], ["door", "ask the saffron lanternsmith"]] as const) {
   it(`P4 ${arm}: a start holding the phrase a crossing phrase Forget forgot is refused, never sent`, async () => {
     const bot = await fluxBot(`Holding window fixture ${arm}`);
     const before = turns().length;
@@ -539,7 +539,8 @@ it("N a delayed question answer stays held after Forget while a clean answer sti
   const before = turns().length, parked = held();
   rmSync(at("turn-held"), { force: true });
   writeFileSync(at("spend-hold"), "1");
-  const first = api("POST", route, { text: "Check deliveries hold-this-turn", threadId: bot.threadId });
+  // two cards are open: words from the message box would be refused (ruling r1792), a call's line names itself as chat
+  const first = api("POST", route, { text: "Check deliveries hold-this-turn", threadId: bot.threadId, questionHandle: "chat" });
   await expect.poll(held, { timeout: 15_000 }).toBeGreaterThan(parked);
   const press = ({ card }: typeof affected, other: string) =>
     api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: card.requestHandle, action: "answer",
@@ -657,6 +658,14 @@ it("D dismissing a rewritten send while admission waits keeps it dismissed", asy
   expect(promptsSince(before)).not.toContain("by the stair");
 }, 120_000);
 
+// The original row can already display this same chip while the parked retry is still starting.
+async function expectRetryRefusal(threadId: string, sendId: string, rewritten: string) {
+  await expect.poll(async () => ({
+    retry: (await sendRows(threadId)).filter(row => row.send_id !== sendId).map(row => row.status),
+    chips: (await chips(threadId)).map(chip => [chip.state, chip.text]),
+  }), { timeout: 30_000 }).toEqual({ retry: ["refused"], chips: expect.arrayContaining([["refused", rewritten]]) });
+}
+
 it("F a from-line retry (H201 limit failover) whose line a Forget rewrote while its start was parked is held, never sent", async () => {
   const made = await api("POST", "/api/bots", { name: "From-line fixture", modelSelection: { instanceId: "fw-src", model: "ask-1" } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
@@ -668,7 +677,7 @@ it("F a from-line retry (H201 limit failover) whose line a Forget rewrote while 
   // the source turn meets its limit; the failover's retry of the stopped line (its own row) parks in the backup's spend check
   let first: SendRowView | undefined; const before = await forgetWhileParked(bot, async () => { expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: said, sendId, threadId: bot.threadId })).status).toBe(202); await expect.poll(async () => (await sendRows(bot.threadId)).filter(row => row.send_id !== sendId).map(row => row.status), { timeout: 30_000 }).toEqual(["started"]); first = (await sendRows(bot.threadId)).find(row => row.send_id === sendId); });
   const rewritten = "Pack [forgotten] by the door";
-  await expect.poll(async () => (await chips(bot.threadId)).map(chip => [chip.state, chip.text]), { timeout: 30_000 }).toContainEqual(["refused", rewritten]);
+  await expectRetryRefusal(bot.threadId, sendId, rewritten);
   await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(at("messages.db"), { readOnly: true });
@@ -713,7 +722,7 @@ it("G a phone-carried limit failover (direct start of its line) whose line a For
     const sourceTurns = readFileSync(at("ask/dump.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(row => row.threadId === bot.threadId && !row.steer);
     expect(sourceTurns.map(row => row.phoneJobs !== undefined)).toEqual([true]);
     const rewritten = "Wrap [forgotten] by the gate";
-    await expect.poll(async () => (await chips(bot.threadId)).map(chip => [chip.state, chip.text]), { timeout: 30_000 }).toContainEqual(["refused", rewritten]);
+    await expectRetryRefusal(bot.threadId, sendId, rewritten);
     await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
     const after = await sendRows(bot.threadId);
     expect(after.filter(row => row.send_id !== sendId).map(row => row.status), JSON.stringify(after.map(row => [row.send_id, row.status]))).toEqual(["refused"]);
@@ -755,7 +764,7 @@ it("H a from-line retry whose drain start waits at the Forget gate while a word 
   await expect.poll(() => existsSync(at("forget-result.json")), { timeout: 60_000 }).toBe(true);
   expect(JSON.parse(readFileSync(at("forget-result.json"), "utf8")).status).toBe(200);
   const rewritten = "Fold [forgotten] by the stove";
-  await expect.poll(async () => (await chips(bot.threadId)).map(chip => [chip.state, chip.text]), { timeout: 30_000 }).toContainEqual(["refused", rewritten]);
+  await expectRetryRefusal(bot.threadId, sendId, rewritten);
   await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
   const after = await sendRows(bot.threadId);
   expect(after.filter(row => row.send_id !== sendId).map(row => row.status), JSON.stringify(after.map(row => [row.send_id, row.status]))).toEqual(["refused"]);
@@ -794,7 +803,7 @@ const lateTurns = (threadId: string) => existsSync(at("late-dump.jsonl"))
   ? readFileSync(at("late-dump.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { threadId?: string; steer?: boolean }).filter(row => row.threadId === threadId && !row.steer) : [];
 /** After the Forget: the resume is the held chip with the rewritten words, its own row refused, the engine got nothing more, the first row unchanged. */
 async function resumeHeld(bot: { id: string; threadId: string }, sendId: string, rewritten: string, attempts: number, first: SendRowView | undefined) {
-  await expect.poll(async () => (await chips(bot.threadId)).map(chip => [chip.state, chip.text]), { timeout: 30_000 }).toContainEqual(["refused", rewritten]);
+  await expectRetryRefusal(bot.threadId, sendId, rewritten);
   await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
   const after = await sendRows(bot.threadId);
   expect(after.filter(row => row.send_id !== sendId).map(row => row.status), JSON.stringify(after.map(row => [row.send_id, row.status]))).toEqual(["refused"]);

@@ -42,3 +42,13 @@ describe("Astra audit2 route resolution", () => {
     await expect(createResolveRoute(deps)({ ...bot, options: { reflect: true, reflectModel: "foreign" } }, "thread")).rejects.toThrow("connection");
   });
 });
+
+it("recognizes the advertised native reflection model on its own engine", async () => {
+  const { deps } = host("claudeAgent");
+  const { instance } = deps.turnRouting(bot, "thread");
+  instance.models.options.push({ id: "opus", selectionId: "claude@opus", label: "Opus" });
+  deps.modelSelectionOf = () => ({ instanceId: "instance", model: "speaking" });
+  deps.turnRouting = () => ({ instance, providerRoute: undefined });
+  await expect(createResolveRoute(deps)({ ...bot, options: { reflect: true, reflectModel: "claude@opus" } }, "thread"))
+    .resolves.toMatchObject({ model: "claude@opus", providerRoute: undefined });
+});

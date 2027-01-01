@@ -38,7 +38,7 @@ export function StateBlock({ tone, icon, title, text, remedy, toggle, primary, s
     <div
       data-state-block={checking ? "checking" : tone ?? "plain"}
       aria-busy={checking || undefined}
-      className={`min-w-0 [&>.lk-answer]:flex-wrap [&>.lk-answer]:items-start [&>.lk-answer]:p-5 [&_.lk-answer-title]:text-[18px] [&_.lk-answer-title]:leading-6 [&_.lk-answer-title]:font-bold [&_.lk-answer-main]:min-w-[min(260px,100%)] [&_.lk-answer-main]:basis-0 ${checking ? "[&_.lk-mark>svg]:animate-spin" : ""} ${tone === "warn" ? "[&>.lk-answer]:border-accent/50 [&>.lk-answer]:bg-[color-mix(in_srgb,var(--color-accent)_12%,var(--color-app))] [&_.lk-answer-text]:text-ink [&_.lk-mark]:text-ink" : tone === "bad" ? "[&>.lk-answer]:border-danger/60" : ""}`}
+      className={`min-w-0 [&>.lk-answer]:flex-wrap [&>.lk-answer]:items-start [&>.lk-answer]:p-5 [&_.lk-answer-title]:text-[18px] [&_.lk-answer-title]:leading-6 [&_.lk-answer-title]:font-bold [&_.lk-answer-main]:min-w-[min(260px,100%)] [&_.lk-answer-main]:basis-0 ${checking ? "[&_.lk-mark>svg]:animate-spin" : ""} ${tone === "warn" ? "[&>.lk-answer]:border-warning/45 [&>.lk-answer]:bg-warning-soft [&_.lk-answer-text]:text-ink" : tone === "ok" ? "[&>.lk-answer]:border-success/45 [&>.lk-answer]:bg-success-soft [&_.lk-answer-text]:text-ink" : tone === "bad" ? "[&>.lk-answer]:border-danger/45 [&>.lk-answer]:bg-danger-soft [&_.lk-answer-text]:text-ink" : ""}`}
     >
       <Answer
         tone={checking ? undefined : tone}

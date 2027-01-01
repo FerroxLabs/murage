@@ -22,7 +22,7 @@ export const FOOTPRINT_MISS_KINDS: readonly FootprintMissKind[] = ["APPENDED-cha
 /** F(turn): the mint inputs (never the MemoryAccess object: it carries a claim), the access stamp, the skip identity, the projection,
  * the replay options and the resumed cursor. Same shape as the r14 test surface's R14Footprint. */
 export interface LineageFootprint {
-  botId: string; threadId: string; accessStamp: string;
+  botId: string; instanceId?: string; threadId: string; accessStamp: string;
   userKind?: UserKind; userMessageId?: string; exclude: string[]; projectCardRun?: boolean;
   routeHasTools: boolean; externalUpdates: string; maxBytes: number; minLines?: number; maxLines?: number;
   cursor: { instanceId: string; nativeSession: string; incarnation: number } | null;

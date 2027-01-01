@@ -4,7 +4,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { APPROVE_ALL_THREAD, approvalBatchDigest, approvalDigest } from "../../shared/approval-digest";
-import en from "../locales/en.json";
+import { en } from "../locales";
+import { setLocale, t } from "./i18n";
 
 const native = vi.hoisted(() => ({ available: true, calls: [] as unknown[], reply: { signature: "sig" } as unknown }));
 vi.mock("./native-shell", () => ({
@@ -20,6 +21,20 @@ const card = (requestId: string, botId: string, kind: EligibleCard["kindLine"], 
   ({ threadId, requestId, botId, kindLine: kind, digest: "", card: { tool: "Bash", title: "Approval needed", subtitle: "npm test", summary: `run ${requestId}` } });
 
 describe("Approve all copy (APPROVE-ALL-1016 batch B)", () => {
+  it.each(["de", "fr", "ja"])("reports a sent approval for one or more requests in %s", async locale => {
+    const sent = { threadId: "t", requestId: "a", result: "approved" } as const;
+    try {
+      await setLocale(locale);
+      const words = locale === "de" ? "Freigabe" : "Approbation envoyée";
+      for (const results of [[sent], [sent, { ...sent, requestId: "b" }]]) {
+        const n = results.length;
+        const line = resultLine(results, () => "Nova");
+        if (locale === "ja") expect.soft(line).toBe(`${n}件のリクエストに対する承認を送信しました。取り消せません。ボットを止めるには、そのチャットを開いて「停止」を押してください。`);
+        else expect.soft(line).toContain(`${words} ${locale === "de" ? "für" : "pour"} ${n}`);
+      }
+      if (locale !== "ja") expect(t(lib.reviewResultKey(sent).key)).toBe(locale === "de" ? "Freigabe gesendet" : words);
+    } finally { await setLocale("en"); }
+  });
   it("every reason the server can send has its own English line, and an unknown one never reads as blank", () => {
     const server = readFileSync(new URL("../../server/approve-all.ts", import.meta.url), "utf8");
     const declared = server.match(/export type BulkReasonKey =([^;]+);/)?.[1].match(/"([a-z-]+)"/g)?.map((key) => key.slice(1, -1)).sort();
@@ -55,7 +70,7 @@ describe("Approve all copy (APPROVE-ALL-1016 batch B)", () => {
   it("the result line says it cannot be undone, and names the bot that stopped waiting", () => {
     const name = (threadId: string) => (threadId === "t-kessler" ? "Kessler" : "Finch");
     expect(resultLine([{ threadId: "t-finch", requestId: "a", result: "approved" }, { threadId: "t-finch", requestId: "b", result: "approved" }], name))
-      .toBe("Approved 2. They are running now and can't be undone. To stop a bot, open its chat and press Stop.");
+      .toBe("Approval sent for 2 requests. It can't be undone. To stop a bot, open its chat and press Stop.");
     expect(resultLine([{ threadId: "t-finch", requestId: "a", result: "approved" }, { threadId: "t-kessler", requestId: "b", result: "skipped", reason: "not-open" }], name))
       .toBe("Approved 1. 1 was not approved because Kessler had stopped waiting. It is still in your Inbox.");
     expect(resultLine([{ threadId: "t-finch", requestId: "a", result: "approved" }, { threadId: "t-finch", requestId: "b", result: "not-applied", reason: "batch-changed" }], name))
@@ -344,4 +359,12 @@ describe("the preview reads the page on screen (APPROVALS-SIMPLE Medium, RESIDUA
     const built = inbox.slice(inbox.indexOf("const approveAllAfter"), inbox.indexOf("const approveAllScreen") + 200);
     for (const field of ["view", "query", "page", "pageSize: 25", "includeSnoozed", "cursors[page]"]) expect(built, field).toContain(field);
   });
+});
+
+it("Approve all distinguishes delivery from starting a command and names a rejected step", () => {
+  const ok = { threadId: "t", requestId: "a", result: "approved" as const };
+  const failed = { ...ok, requestId: "b", result: "skipped" as const, reason: "rejected" };
+  expect.soft(resultLine([ok], () => "Finch")).toBe("Approval sent for 1 request. It can't be undone. To stop a bot, open its chat and press Stop.");
+  expect.soft(resultLine([ok, failed], () => "Finch")).toContain("Murage couldn't start it");
+  expect(en[lib.reviewResultKey(failed).key]).toContain("Murage couldn't start it");
 });

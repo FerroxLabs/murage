@@ -194,6 +194,7 @@ describe.each([["warm", { launch: "same process" }], ["cold", { launch: "new pro
 });
 
 describe("P04/P09 project folder at dispatch", () => {
+  const folders: string[] = [];
   beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, turnLog: { replies: [] }, instrumentationSource: `
       const fs=await import('node:fs');const path=await import('node:path');
@@ -219,12 +220,16 @@ describe("P04/P09 project folder at dispatch", () => {
     ` });
     await signIn();
   }, 30000);
-  afterAll(async () => { await fixture?.close(); });
+  afterAll(async () => {
+    await fixture?.close();
+    for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  });
 
   it.each(["fresh", "queued", "during setup"])("FOLDER-TURN %s uses the selected folder and keeps the separate work root", async (timing) => {
     const original = realpathSync(mkdtempSync(join(tmpdir(), "project-original-")));
     const picked = realpathSync(mkdtempSync(join(tmpdir(), "project-picked-")));
-    onTestFinished(() => { for (const dir of [original, picked]) rmSync(dir, { recursive: true, force: true }); });
+    // A retained Windows engine can still hold either folder as its working directory.
+    folders.push(original, picked);
     const model = (await api("GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "verification").models.options[0].id;
     const created = await api("POST", "/api/bots", { name: "Folder fixture " + timing, modelSelection: { instanceId: "verification", model } });
     expect(created.status).toBe(201);

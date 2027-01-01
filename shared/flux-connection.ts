@@ -1,4 +1,8 @@
+export type FluxLimitReading =
+  | { state: "ok"; maxBudget: number | null; spend: number | null; validUntil: number }
+  | { state: "refused" | "blocked" | "unknown" | "old" };
 export interface FluxConnectionStatus {
+  reading?: FluxLimitReading;
   configured: boolean; revision: string; conflict: boolean;
   choices: { id: string; label: string; enabled: boolean }[];
   /** The desktop found no unlocked keyring at launch (LINUX-NOKEYRING-ENV-KEY): no key can be saved, the panel says why. A reason, never a key. */

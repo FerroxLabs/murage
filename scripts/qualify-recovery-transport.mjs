@@ -67,7 +67,7 @@ const desktop = join(root, "desktop"); mkdirSync(desktop);
 const plan = allocateSeparateInstallation(planSeparateInstallation(desktop, source, source));
 const restoredOwner = acquireDataDirLease(plan.dataDirectory);
 try {
-  const restored = run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", saved.sha256], restoredOwner.utilityServerLeaseEnvironment());
+  const restored = run(["restore", "--data-dir", plan.dataDirectory, "--target", "new", "--archive", archive, "--sha256", saved.sha256], restoredOwner.utilityServerLeaseEnvironment());
   publishInstallationSelection(plan, restored);
 } finally { restoredOwner.release(); }
 const selected = resolveInstallationSelection(desktop, source); assert.equal(selected.dataDirectory, plan.dataDirectory);

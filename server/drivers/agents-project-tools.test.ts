@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { runBoundBridge } from "../testing/bound-proxy-fixture.ts";
+import type { ChatMcpToolDef } from "./chat-mcp-client.ts";
 import { expect, it } from "vitest";
 import { PROJECT_TOOL_ROLES } from "../project-tool-routing.ts";
 
@@ -56,7 +57,7 @@ it("lists all routed tools for the lead, member tools for members and none witho
 });
 
 it("maps each exposed project tool to its registered route without a socket", async () => {
-  const args = { card_id: "card", reviewer_bot_id: "rev", source_message_ids: ["source"], cards: [{ key: "a", assignee: "jax", title: "Work" }] };
+  const args = { action: "retry", detail: "Waiting", verdict: "pass", bot_id: "member", why: "Help", text: "Progress", card_id: "card", reviewer_bot_id: "rev", source_message_ids: ["source"], cards: [{ key: "a", assignee: "jax", title: "Work" }] };
   for (const route of Object.keys(PROJECT_TOOL_ROLES)) {
     const response = await rpc("lead", "tools/call", { name: `project_${route.replaceAll("-", "_")}`, arguments: args });
     const result = JSON.parse(response.result.content[0].text);
@@ -65,6 +66,13 @@ it("maps each exposed project tool to its registered route without a socket", as
     // the server names what it does not expect, so the proxy forwards it all
     if (route === "assign") expect(result.body).toEqual(args);
   }
+});
+
+it("forwards a single assignment without a cards list or generated key", async () => {
+  const card = { assignee: "member", title: "Work" };
+  const response = await rpc("lead", "tools/call", { name: "project_assign", arguments: card });
+  expect(response.result.isError).not.toBe(true);
+  expect(JSON.parse(response.result.content[0].text).body).toEqual(card);
 });
 
 it("forwards a guessed single-card shape to the server so it can name what it expects", async () => {
@@ -101,10 +109,34 @@ it("R6 a proposal turn lists only project_propose, and no other role lists it", 
     expect((await rpc("proposal", "tools/call", { name, arguments: {} })).error.message).toBe(`Unknown tool: ${name}`);
 });
 
-it("R6 project_propose posts the proposal to its internal route; a missing lead is sent as no lead", async () => {
-  const args = { members: ["a"], mode: "bots", brief: { summary: "s", doneMeans: "d", rules: "r" }, budget: { minutes: 120, tokens: 3000000 }, planOutline: ["x"] };
+it.each([{}, { leadBotId: null }])("R6 project_propose posts the proposal to its internal route with no lead %j", async lead => {
+  const args = { ...lead, members: ["a"], mode: "bots", brief: { summary: "s", doneMeans: "d", rules: "r" }, budget: { minutes: 120, tokens: 3000000 }, planOutline: ["x"] };
   const response = await rpc("proposal", "tools/call", { name: "project_propose", arguments: args });
+  expect(response.result.isError).not.toBe(true);
   const result = JSON.parse(response.result.content[0].text);
   expect(result.url).toBe("http://127.0.0.1:1/api/internal/project/propose");
   expect(result.body).toEqual({ ...args, leadBotId: null });
+});
+
+it.each(["lead", "member", "proposal"])("lists flat input schemas for a %s turn", async role => {
+  const tools: ChatMcpToolDef[] = (await rpc(role)).result.tools;
+  expect(tools.length).toBeGreaterThan(0);
+  const unsupported = tools.flatMap(({ name, inputSchema }) =>
+    ["oneOf", "allOf", "anyOf", "not"].filter(key => Object.hasOwn(inputSchema, key)).map(key => [name, key]));
+  expect(unsupported).toEqual([]);
+  if (role === "lead") {
+    const schema = tools.find(tool => tool.name === "project_assign")!.inputSchema;
+    expect(schema.required ?? []).toEqual([]);
+    expect(schema).toMatchObject({ type: "object", properties: {
+      assignee: { type: "string" }, title: { type: "string" },
+      cards: { type: "array", items: { required: expect.arrayContaining(["key", "assignee", "title"]) } },
+    } });
+  }
+});
+
+it.each([{}, { arguments: null }, { arguments: {} }])("refuses an empty assignment %j before dispatch", async extra => {
+  const response = await rpc("lead", "tools/call", { name: "project_assign", ...extra },
+    "globalThis.fetch = () => process.exit(1);");
+  expect(response.result.isError).toBe(true);
+  expect(response.result.content[0].text).toMatch(/JSON object|cards or a single assignment with assignee and title/);
 });

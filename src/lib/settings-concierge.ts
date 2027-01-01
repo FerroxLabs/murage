@@ -11,6 +11,7 @@ import { t } from "./i18n";
 import { settingsAddressFor } from "./settings-address";
 import { SETTINGS_INDEX, type SettingsIndexEntry } from "./settings-index";
 import { settingsPageLabel } from "./settings-sections";
+import "./settings-copy";
 
 export const CONCIERGE_PAGE_FILE = "apps/docs/content/docs/features/every-setting.mdx";
 

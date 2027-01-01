@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // L5a slice 3B: actual serialized exits. No redactor mock or test-side masking.
-import { readdirSync, readFileSync, mkdtempSync } from "node:fs";
+import { readdirSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, relative } from "node:path";
@@ -26,6 +26,7 @@ import { hostPowerDeps, recordNoLimitsMacPowerRefusal } from './host-power.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 import { insertMemoryRecord } from "./memory/record-write.ts";
 import { draftCheck } from "./outbound-secret.ts";
+import { launchVerificationServer } from "../scripts/control-murage.ts";
 
 const SECRET = "hunter2\nTAILSECRET";
 const LABEL = `**password**: ${SECRET}`;
@@ -115,6 +116,8 @@ const VARIANTS = {
 } satisfies Record<RuntimeEvent["type"], true>;
 
 const localSinkWitnesses:Record<string,()=>unknown>={
+  "server/routine-sources.ts": routineSourceWitness,
+  "server/memory/forget-similar.ts": forgetSimilarWitness,
 "server/outbound-secret.ts": () => {
   const draft = { subject: "Fixture report", text: "The report is attached.", attachments: [] };
   expect(draftCheck(draft)).toEqual({ secret: false, unread: false });
@@ -318,6 +321,33 @@ it("serialized.model-tool-result", localSinkWitnesses["server/tool-results.ts"])
 
 it("serialized.memory-record-write", localSinkWitnesses["server/memory/record-write.ts"]);
 
+async function routineSourceWitness() {
+  const apps = await import("./composio.ts");
+  const { collectRoutineSources } = await import("./routine-sources.ts");
+  const gmail = { connected: true, accounts: [{ id: "active", status: "ACTIVE", alias: LABEL }] };
+  const inventory = vi.spyOn(apps, "connectedPanelInventory").mockResolvedValue({
+    kind: "ok", read: { complete: true, inventoryIdentity: "fixture", services: { gmail } },
+  } as never);
+  const relay = vi.spyOn(apps, "relayConnectedAppCall").mockImplementation(async (_, request) => {
+    const data = { messages: [{ id: "one", subject: LABEL, sender: LABEL }] };
+    const results = [{ tool_slug: "GMAIL_FETCH_EMAILS", response: { successful: true, data, error: null } }];
+    const content = [{ type: "text", text: JSON.stringify({ data: { results } }) }];
+    const bytes = Buffer.from(JSON.stringify({ id: (request as { id: string }).id, result: { content } }));
+    return { status: 200, contentType: "application/json", bytes };
+  });
+  try {
+    const facts = await collectRoutineSources({} as never, { botId: "bot", manual: true }, () => ({ id: "bot" } as never),
+      () => {}, {}, [{ app: "gmail", accountId: "active" }, { app: "gmail", accountId: "absent", alias: LABEL }]);
+    expect(facts.records).toHaveLength(1);
+    expect(facts.gaps).toHaveLength(1);
+    const [record] = facts.records;
+    for (const field of [record!.source, record!.title, record!.sender, facts.gaps[0]]) expect(field).toContain("redacted");
+    safe(JSON.stringify(facts));
+  } finally { relay.mockRestore(); inventory.mockRestore(); }
+}
+
+it("S03 routine records and gaps mask account aliases and message fields", routineSourceWitness);
+
 // Inventory is a review guard, not a substitute for any named output fixture.
 const ROOT = new URL("..", import.meta.url);
 const repoPath = (path: string) => relative(fileURLToPath(ROOT), path).replaceAll("\\", "/");
@@ -393,6 +423,38 @@ it.each(['prepare','effect'] as const)('serialized.own-write %s refusal masks th
 });
 it('serialized.host-power fallback diagnostic masks poisoned refusal',localSinkWitnesses["server/host-power.ts"]);
 
+async function forgetSimilarWitness() {
+  const fixture = await launchVerificationServer(process.env, undefined, {
+    instrumentationSource: 'process.env.MURAGE_MEMCORE = "0";',
+  });
+  try {
+    const door = await fetch(fixture.info.url + "/api/desktop-secret");
+    expect(door.status).toBe(200);
+    const { secret } = await door.json() as { secret: string };
+    const post = async (path: string, body: object, status = 200) => {
+      const response = await fetch(fixture.info.url + path, { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret } });
+      expect(response.status).toBe(status);
+      return await response.json() as { bot?: { id: string }; record?: { id: string }; similar?: { text: string }[] };
+    };
+    await post("/api/memory/action", { action: "configure", mode: "active" });
+    const { bot } = await post("/api/bots", { name: "Notebook fixture" }, 201);
+    const { record } = await post("/api/memory/action", { action: "remember", actionId: "fixture-seed", text: "My dog is called Biscuit." });
+    expect(bot?.id).toBeTruthy();
+    expect(record?.id).toBeTruthy();
+    const folder = join(fixture.info.dataDir, "workspaces", bot!.id);
+    const ordinary = "Biscuit the beagle sleeps in the kitchen.";
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "MEMORY.md"), `${ordinary}\nBiscuit’s password: ${SECRET.split("\n")[0]}\n`);
+    const forgotten = await post("/api/memory/action", {
+      action: "forget", kind: "record", id: record!.id, revision: 1,
+      expectedHead: { state: "record", recordId: record!.id, version: 1 },
+    });
+    expect(forgotten.similar?.map(line => line.text)).toEqual([ordinary]);
+    safe(JSON.stringify(forgotten));
+  } finally { await fixture.close(); }
+}
+
 // Sinks discovered beyond the design's original short inventory are named
 // explicitly here; serialized tests above exercise the added display and diagnostic exits.
 const SINK_FILES: Record<string, string> = {
@@ -407,6 +469,7 @@ const SINK_FILES: Record<string, string> = {
   "server/flux-memory-capture.ts": "S13 external capture; flux-memory-capture.test.ts serialized request body",
   "server/move-in-found.ts": "S04 imported roster names; move-in-found.test.ts credential-name exclusion",
   "server/memory/settings.ts": "S13 legacy inspect quotes; redact-output-boundaries.test.ts memory-inspect",
+  "server/memory/forget-similar.ts": "S13 Similar Forget notebook suggestions excluded before owner serialization",
   "server/own-write-holds.ts": "S01 frozen writer preview and bounded result",
   "server/index.ts": "S02-S09,S17 route/fold/channel/console boundaries",
   "server/engine-commands.ts": "S04 scanned command labels; opaque execution handles",
@@ -430,6 +493,7 @@ const SINK_FILES: Record<string, string> = {
   "server/step-facts.ts": "S16 step facts policy: a text the redaction would change is not kept",
   "server/engine-reply-check.ts": "S17 engine setup-check",
   "server/approval-text.ts": "S01 approval display", "server/approval-grant-request.ts": "S01 approval display",
+  "server/routine-sources.ts": "S03 routine records and gaps",
   "server/routine-requests.ts": "S03 routine cards", "server/routine-detail-line.ts": "S03 routine details",
   "server/routine-permissions.ts": "S03 routine permission display", "server/loop-nudge.ts": "S04 notices",
   "server/refused-start.ts": "S04 refused-start notices", "server/feedback-relay.ts": "S04 feedback output",

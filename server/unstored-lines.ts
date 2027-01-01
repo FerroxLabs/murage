@@ -1,19 +1,19 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A direct turn failed on a full disk: neither its end nor its failure line can be stored now. The line is kept here and shown at the end of
+// A turn failed on a full disk: neither its end nor its failure line can be stored now. The line is kept here and shown at the end of
 // the chat (the newest page and the live event), so the chat is not silent; the same line is stored under the same id as soon as there is room
 // (server/index.ts giveBackAdmittedTurn). Memory only: after a restart the start recovery writes its own line.
 import type { Message } from "./store.ts";
 
-const lines = new Map<string, { line: Message; store: () => void }>();
-/** `store` writes the row and drops the line from here; it throws while the row cannot be written. */
-export function keepUnstoredLine(threadId: string, line: Message, store: () => void): void { lines.set(threadId, { line, store }); }
+const lines = new Map<string, { line: Message; store?: () => void }>();
+/** `store` writes the row and drops the line from here; a room keeps its own writer with its claim. */
+export function keepUnstoredLine(threadId: string, line: Message, store?: () => void): void { lines.set(threadId, { line, store }); }
 /** The line this chat shows from memory now, if any. */
 export const unstoredLineOf = (threadId: string): Message | undefined => lines.get(threadId)?.line;
 /** Only that line: a later turn of the same chat may show its own by then. */
 export function dropUnstoredLine(threadId: string, line: Message): void { if (lines.get(threadId)?.line === line) lines.delete(threadId); }
 /** Before a new message of the chat is written: the shown line goes in first, so the new one follows it in the chat as the owner sees it. */
-export function storeUnstoredLine(threadId: string): void { try { lines.get(threadId)?.store(); } catch { /* still owed: the timer or the room sweep writes it */ } }
+export function storeUnstoredLine(threadId: string): void { try { lines.get(threadId)?.store?.(); } catch { /* still owed: the timer or the room sweep writes it */ } }
 
 /** The newest page of a chat with its unstored line, if it has one: as the newest row, or behind its own message once a newer one is stored. `wire`
  * makes the line this reader is shown; undefined: this reader is not shown it. */

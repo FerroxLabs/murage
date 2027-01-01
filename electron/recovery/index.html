@@ -77,11 +77,13 @@
       <section id="encrypted-backup" class="row" aria-labelledby="encrypted-heading" hidden>
         <span class="mark"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0m0 0v14c0 3 16 3 16 0V5M4 12c0 4 16 4 16 0"/></svg></span>
         <div><h3 id="encrypted-heading">Restore from a backup</h3><p>You need the backup file and your recovery key. Without the recovery key a backup can't be opened.</p>
-          <p>A backup does not hold sign-ins to AI engines or messaging apps, the local VM, or folders outside Murage.</p></div>
+          <p>A backup does not hold sign-ins to AI engines or messaging apps, the local VM, or folders outside Murage.</p>
+          <p>On the drive with Murage’s data folder, allow free space about the size of the backup to check it and twice its size to restore it. On Windows allow one more copy for each step. Many small files or linked copies can need more room.</p></div>
         <details>
           <summary aria-label="About backups" title="About backups"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 11v6m0-10v2"/></svg></summary>
           <p>A backup holds your settings, bots, conversations, files and channel history. A restore goes into a new folder and stays paused until you review it; you connect engines and messaging apps again afterwards.</p>
           <p>You need the backup file (it ends in .age) and your recovery key (murage-recovery-key.txt, or your copy of it).</p>
+          <p>On Windows each backup must fit within 20 GiB, including its file list.</p>
         </details>
         <button data-action="choose-encrypted-backup" id="choose">Choose backup to restore</button>
       </section>

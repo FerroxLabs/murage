@@ -1,23 +1,45 @@
 ---
 title: Plan usage and the monthly limit
-description: See what your AI plan last reported, and set a monthly dollar limit that gives you a heads-up on Today.
+description: See what your AI plan last reported and set a monthly limit for Flux work.
 icon: Gauge
 ---
 
 ## Plan usage
 
-**Settings > Usage > Plan usage** shows one row per engine account with what the engine last reported about its plan limits: the percent used, when the period resets, and when Murage last checked. Press Refresh to check again. If an account has reached its limit, the row says so.
+**Settings > Usage and cost > Your limits right now** shows the last reported percentage, reset time and when each account was checked. The first line summarizes measured limits, including Flux Router when a monthly limit is set. Refresh checks engines that are already running. Codex can answer that check. Claude Code can report during a reply. Some accounts only report when a request hits a limit. The page labels missing and older readings. On Cloud, the plan readout says that plan usage is not reported there yet.
 
-Plan usage appears when the engine reports it, which today is Codex. Until then the card says "Plan usage not available yet". On Cloud it reads "Plan usage is not reported on Cloud yet."
+**Included in your subscriptions**, **Your own API keys**, and **Flux Router** show where each bot is set to answer today. Your provider bills your own API keys directly. The monthly reply counts come from Murage and include replies the bot made with previous settings. Murage does not record who paid for a past reply.
+
+**Replies** shows an average per calendar day from the displayed start date. **Routine runs, last 7 days** uses the dated runs the app still has.
+
+If a chat offers **Wait**, your message stays in the chat. Murage cannot rule out extra charges for an automatic retry. Send the message again after the limit resets. If the provider gives no reset time, the card says it is unknown.
+
+## When a backup takes over
+
+If you switch engines on the limit card, the backup gets your message. You don’t need to send it again. A chat can switch back early when the original model answers in another chat with the same bot. Murage checks that the account and sign-in still match. If it can’t confirm them, the chat stays on its backup until the reset.
+
+A message you queue while the backup is answering is for the accounts you were using when you pressed Send. It runs by itself only if Murage can confirm that the engine, account and billing are still the same. Otherwise it stays in the chat as **Not sent**. Check the settings, then choose **Send again** or **Dismiss**. Murage can’t confirm the account of an engine that signs in by itself, such as Claude, Codex, Cursor or Copilot, of Flux, or of a Grok plan. Messages queued behind those always wait for you.
+
+## Flux Router in Settings
+
+On your computer, open **Settings → Overview** and choose **Connect Flux Router** to sign in through your browser. Choose **I have a key** to paste one instead. Closing the card hides it on this computer. Choose **Undo** to bring it back. You can always open **Settings → Flux Router**.
+
+When the key has a monthly limit, Overview and Flux Router show how much of that limit is left after use. A key without a limit shows no amount. If Murage cannot read the limit or the reading is out of date, the card says so and hides the figure. The spending notice below is separate.
 
 ## Monthly limit
 
 If you have never set a limit, Murage shows one notice when Flux reports more than $50 in a calendar month. This notice never pauses work. It uses the figure already on your computer. Setting or clearing a limit replaces this default.
 
-**Settings → Usage → Monthly spending notice** shows what Flux billed this month against a limit you choose. The field starts at the suggested $1,000 a month, and nothing is applied until you press Save limit. Remove limit clears it.
+**Settings → Usage and cost → Monthly Flux limit** shows what Flux billed this month against a limit you choose. The field starts at the suggested $1,000 a month, and nothing is applied until you press Save limit. Remove limit clears it.
 
 ## The heads-up on Today
 
-With a limit set, Today shows "Chat spend through Flux" as an amount of your limit and a percent. At 80% and again at the limit, Today gives you a heads-up with Raise limit or Leave it. It is a heads-up only, and your bots keep working.
+With a limit set, Today shows the amount of your limit used. At 80%, at 95% and when the limit is reached, Murage shows one corner note and uses your existing computer notification permission. It also warns at 80% and when a ChatGPT or Claude plan reaches its limit, when the provider gives Murage a reading. The computer notification comes at once, also while Murage is in the background. The corner note waits until you are back in Murage.
+
+Use **Warn me when a limit is close** on the Usage page to turn warnings off. In Advanced, you can have them come earlier or only when a limit is reached. The first step you choose there also applies to your plans. Raising or lowering the limit, or the start of a new limit period, lets the warnings appear again.
+
+When Flux reports the account spending needed to enforce your limit, reaching it stops new Flux work. Bots on your plans carry on. The note stays even if you turned warnings off, but then no computer notification comes. **Raise limit** opens the limit field. **Keep waiting** dismisses the note. When a message was refused, the note names that chat and **Open the chat** takes you there. If several chats stopped, the note lists them. Each chat still shows why its Flux work is waiting.
+
+In the stopped chat, **Choose a plan** lets you choose one of your plans. It changes that chat only. Your other chats and the bot's default stay as they are.
 
 The figure counts chat use through Flux. It comes from Flux itself, can trail by a few minutes, and follows Flux's billing month. When your bots use your own sign-in or key, that provider bills you and its own limits apply.

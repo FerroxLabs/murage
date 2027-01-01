@@ -7,7 +7,7 @@
 // twin of each is in engine-exclusion.test.ts.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -199,6 +199,16 @@ describe.skipIf(!built || !windows)("the real addon on Windows", () => {
     sleepMs(1_000);
     const item = addon.processes().find((entry) => entry.pid === child.pid);
     if (item) expect({ exe: item.exe, argv: item.argv }).toEqual({ exe: "", argv: [] });
+  });
+
+  it("can check Fuigo in both an ordinary and a redirected Windows profile", () => {
+    const ordinary = userInfo().homedir;
+    const redirected = homedir();
+    expect(ordinary).not.toBe(redirected);
+    for (const [profile, home] of [["ordinary", ordinary], ["redirected", redirected]]) {
+      const verdict = engineState("fuigo", join(home!, ".fuigo"));
+      expect(verdict, profile).not.toMatchObject({ state: "unknown" });
+    }
   });
 
   for (const engine of ["fuigo", "codex", "claude", "kimi"] as const) {

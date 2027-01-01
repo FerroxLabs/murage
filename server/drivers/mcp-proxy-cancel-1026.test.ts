@@ -21,12 +21,13 @@ import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runBoundBridge, spawnBoundProxy } from "../testing/bound-proxy-fixture.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { createPermissionBroker } from "./claude.ts";
+import { brokerSocketPath } from "../procs.ts";
 
 type Reply = { id?: unknown; result?: { isError?: boolean; content?: Array<{ type?: string; text?: string }> }; error?: { message?: string } };
 const init = (id: number) => JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: {} });
@@ -174,7 +175,7 @@ describe("H80: MCP notifications/cancelled withdraws an ask waiting on the owner
     const dir = mkdtempSync(join(tmpdir(), "murage-h80-"));
     const asks: Array<{ id: string; input?: unknown }> = [];
     const resolved: Array<{ id: string; behavior: string; source: string }> = [];
-    const broker = await createPermissionBroker({ socketPaths: [join(dir, "p.sock")], onAsk: (ask) => asks.push(ask),
+    const broker = await createPermissionBroker({ socketPaths: [brokerSocketPath(dir, basename(dir))], onAsk: (ask) => asks.push(ask),
       onResolve: (done) => resolved.push({ id: done.id, behavior: done.behavior, source: done.source }) });
     const proxy = await permissionProxy(broker.socketPath);
     try {
@@ -201,7 +202,7 @@ describe("H80: MCP notifications/cancelled withdraws an ask waiting on the owner
 
   it("permission-proxy.ts + a broker whose answer was already on the way: the late answer is ignored, the broker is told, the next call is answered", async () => {
     const dir = mkdtempSync(join(tmpdir(), "murage-h80-"));
-    const socketPath = join(dir, "f.sock");
+    const socketPath = brokerSocketPath(dir, basename(dir));
     const lines: Array<{ t?: string; id?: string; input?: unknown }> = [];
     let socket: Socket | undefined;
     const fixture = createNetServer((conn) => {
@@ -209,7 +210,7 @@ describe("H80: MCP notifications/cancelled withdraws an ask waiting on the owner
       conn.setEncoding("utf8");
       conn.on("data", (chunk: string) => { buf += chunk; for (let nl = buf.indexOf("\n"); nl !== -1; nl = buf.indexOf("\n")) { lines.push(JSON.parse(buf.slice(0, nl))); buf = buf.slice(nl + 1); } });
     });
-    await new Promise<void>((resolve) => fixture.listen(socketPath, resolve));
+    await once(fixture.listen(socketPath), "listening");
     const proxy = await permissionProxy(socketPath);
     try {
       proxy.child.stdin.write(approve(1, "held") + "\n");

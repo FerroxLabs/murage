@@ -211,3 +211,31 @@ describe("bot packages", () => {
     })).toThrow("unknown playbook");
   });
 });
+
+const ready = {
+  key: "roundup", name: "Roundup", agent: "lead", prompt: "Summarize {{topic}}.", runOn: "ember",
+  schedule: { type: "daily", time: "07:00", weekdays: [1] }, durationMinutes: 10, enabledAfterInstall: false,
+  for: "chief", ask: [{ key: "topic", question: "Which topic?", default: "events" }],
+  carryLastReport: true, without: { gmail: "Use the supplied notes." },
+};
+const pack = (changes = {}) => ({ ...validPackage, package: { ...validPackage.package,
+  requirements: { apps: [{ slug: "gmail", label: "Mail", reason: "Read news" }], capabilities: [] },
+  routines: [{ ...ready, ...changes }],
+} });
+
+it("version one still imports the fallback bot and paused routine with extra fields", () => {
+  const parsed = parseBotPackage(pack()).package;
+  expect(packageAgentAsMember(parsed.agents[0]!).name).toBe("Ada");
+  expect(parsed.routines?.[0]).toMatchObject({ agent: "lead", enabledAfterInstall: false, schedule: ready.schedule });
+});
+it("keeps ready-made questions, fallback lines, owner target and carry across Markdown", () => {
+  expect(parseBotPackage(renderBotPackageMarkdown(parseBotPackage(pack()))).package.routines?.[0]).toMatchObject(ready);
+});
+it.each([
+  { for: "other" }, { ask: [ready.ask[0], ready.ask[0]] },
+  { ask: ["a", "b", "c", "d"].map(key => ({ key, question: key, default: key })), prompt: "{{a}}{{b}}{{c}}{{d}}" },
+  { ask: [{ key: "topic", question: "Which?" }] }, { prompt: "{{missing}}" },
+  { without: { mail: "Unknown app" } }, { without: { gmail: "First\nSecond" } }, { carryLastReport: "yes" },
+])("rejects malformed ready-made fields %j", changes => {
+  expect(() => parseBotPackage(pack(changes))).toThrow();
+});

@@ -3,11 +3,12 @@
 exports[`the tier answers (DESIGN 3) > snapshot of the tier table 1`] = `
 [
   "refused    * ^\\/api\\/bots\\/[^/]+\\/browser-choice\\/(preview|preflight|retry|cancel|switch-now|setup|open-chrome)$",
+  "refused    * /api/spend/warnings",
   "refused    * ^\\/api\\/desktop(?:-secret|\\/|$)",
   "refused    * ^\\/api\\/cloud\\/(?:pairing|account|recovery)(?:\\/|$) (no entry)",
   "refused    * ^\\/api\\/(?:move|lend)(?:\\/|$) (no entry)",
   "refused    * ^\\/api\\/(?:internal|model-gateway)(?:\\/|$)",
-  "refused    * ^\\/api\\/browser-extension\\/(?:mcp|clients)$",
+  "refused    * ^\\/api\\/browser-extension\\/(?:mcp|clients|setup)$",
   "refused    * ^\\/api\\/bots\\/[\\w-]+\\/always-allow$",
   "refused    * ^\\/api\\/routines\\/[\\w-]+\\/always-allow$",
   "refused    * ^\\/api\\/bots\\/[\\w-]+\\/(?:tasks\\/[\\w-]+\\/)?permissions\\/refresh$",

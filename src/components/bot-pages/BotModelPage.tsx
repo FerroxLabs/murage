@@ -10,6 +10,7 @@ import { t } from "@/lib/i18n";
 import { sw } from "@/lib/settings-words";
 import { effortChoices } from "@/lib/effort-label";
 import { useSurfaceState } from "@/lib/use-surface";
+import { useKeptChats } from "../settings/settings-problems";
 import { SettingsSection } from "./section";
 import type { BotPanelCtx } from "./context";
 // The effort words and "An account you removed" are in the lazy pack; a bot's settings can open before the app's own.
@@ -17,6 +18,7 @@ import "@/lib/settings-copy";
 
 export function ModelPart({ ctx }: { ctx: BotPanelCtx }) {
   const { bot, section, desktop, dispatch, engine } = ctx;
+  const kept = useKeptChats(bot);
   // The server refuses the change from a paired phone, as it does while the bot works.
   const surface = useSurfaceState(), elsewhere = surface.confirmed && surface.desktop === false;
   // A saved level the engine no longer lists stays shown and pressed, even when it lists none (same rule as the Thinking picker).
@@ -30,6 +32,7 @@ export function ModelPart({ ctx }: { ctx: BotPanelCtx }) {
             <ModelPicker
               bot={bot}
               contained
+              onSaved={kept.saved}
               label={
                 <div>
                   <div className="text-[15px] font-medium text-ink">{t("settings.bot.model.title")}</div>
@@ -39,7 +42,7 @@ export function ModelPart({ ctx }: { ctx: BotPanelCtx }) {
                 </div>
               }
             />
-            <BotFollowModelRow bot={bot} />
+            <BotFollowModelRow bot={bot} own={kept.keeps} />
           </div>
           <div id="bot-setting-backup" data-setting="bot.model.backup" className="empty:hidden">{desktop && <LimitBackupRow key={bot.id} bot={bot} />}</div>
 

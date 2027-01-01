@@ -1,6 +1,6 @@
 import { FluxMark } from "./ProviderIcons";
 import { useFrameDraft } from "@/lib/settings-drafts";
-import { Check, Loader2 } from "lucide-react";
+import { Check, Loader2, Mic } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { cn } from "@/lib/cn";
@@ -10,6 +10,7 @@ import { t } from "@/lib/i18n";
 import { isShutDownModel } from "../../shared/model-shutdowns";
 import { useStore } from "@/state/store";
 import { enterSaves } from "@/lib/composer-enter";
+import { SetRow } from "./settings/SettingRows";
 
 function useTranscriptionKey() {
   const bridge = typeof window === "undefined" ? undefined : window.muragebox?.transcription;
@@ -49,17 +50,24 @@ function useTranscriptionKey() {
 
 /** The voice card on Search, images and dictation: where transcription stands. It names no vendor and asks for no key
  *  (Sean 11-06); a key saved by an older version is its own Advanced card (OwnTranscriptionKeyCard), shown only when used. */
-export function VoiceNotesStatus({ route }: { route?: string | null }) {
+export function VoiceNotesStatus({ route, row = false }: { route?: string | null; row?: boolean }) {
   // /api/config -> tts.describeVoice -> describeVoiceRoutes uses the same
   // connection selection as POST /api/voice/transcribe. This is configuration,
   // not a health probe; tts.ready describes speech OUT, not transcription.
   const service = route === "flux" ? "Flux" : route === "groq" ? "Groq" : route === "openai" ? "OpenAI" : route === "elevenlabs" ? "ElevenLabs" : null;
+  const status = service ? t("settings.l4.voiceNotes.configured", { service }) : route === null ? t("settings.l4.voiceNotes.notConfigured") : t("settings.l4.voiceNotes.unknown");
+  const successor = route === "openai" && isShutDownModel("gpt-4o-mini-transcribe") ? t("settings.l4.voiceNotes.openaiSuccessor") : null;
+  if (row) return <SetRow title={t("settings.l4.voiceNotes.title")} icon={Mic} text={<>
+    <p role="status">{status}</p>
+    {successor && <p>{successor}</p>}
+    <p>{t("settings.l4.voiceNotes.attachments")}</p>
+  </>} />;
   return <section className="mb-4 space-y-1.5 border-b border-hairline/40 pb-4">
     <h3 className="text-[13px] font-medium text-ink">{route === "flux" && <FluxMark className="me-1 inline-block align-middle" />}{t("settings.l4.voiceNotes.title")}</h3>
     <p role="status" className="text-[12px] leading-relaxed text-ink-secondary">
-      {service ? t("settings.l4.voiceNotes.configured", { service }) : route === null ? t("settings.l4.voiceNotes.notConfigured") : t("settings.l4.voiceNotes.unknown")}
+      {status}
     </p>
-    {route === "openai" && isShutDownModel("gpt-4o-mini-transcribe") && <p className="text-[12px] leading-relaxed text-ink-secondary">{t("settings.l4.voiceNotes.openaiSuccessor")}</p>}
+    {successor && <p className="text-[12px] leading-relaxed text-ink-secondary">{successor}</p>}
     <p className="text-[12px] leading-relaxed text-ink-secondary">{t("settings.l4.voiceNotes.attachments")}</p>
   </section>;
 }
@@ -69,11 +77,13 @@ export function TranscriptionSettings() {
   return <div data-setting-control="voice-settings-heading" tabIndex={-1} className="outline-none"><VoiceNotesStatus route={state.config?.tts?.routes?.transcribe} /></div>;
 }
 
-/** Whether a key is saved in this computer's protected store; follows Save and Clear. Null until known. */
-function useTranscriptionKeySaved(): boolean | null {
-  const bridge = typeof window === "undefined" ? undefined : window.muragebox?.transcription;
+/** Count the optional card only while it can be shown, including after Save or Clear. */
+export function useOwnTranscriptionKeyAvailable(enabled: boolean): boolean {
+  const { state } = useStore();
+  const bridge = !enabled || typeof window === "undefined" ? undefined : window.muragebox?.transcription;
   const [saved, setSaved] = useState<boolean | null>(null);
   useEffect(() => {
+    if (!bridge) return;
     let alive = true;
     const onStatus = (event: CustomEvent<{ configured: boolean }>) => setSaved(event.detail.configured);
     window.addEventListener(TRANSCRIPTION_STATUS_EVENT, onStatus);
@@ -82,22 +92,16 @@ function useTranscriptionKeySaved(): boolean | null {
       .catch(() => alive && setSaved(false));
     return () => { alive = false; window.removeEventListener(TRANSCRIPTION_STATUS_EVENT, onStatus); };
   }, [bridge]);
-  return saved;
-}
-
-/** The Advanced card on Search, images and dictation. Renders nothing unless a key saved earlier is in use. */
-export function OwnTranscriptionKeyCard() {
-  const { state } = useStore();
-  return <OwnTranscriptionKey route={state.config?.tts?.routes?.transcribe} keySaved={useTranscriptionKeySaved()} />;
+  return enabled && showOwnTranscriptionKey(state.config?.tts?.routes?.transcribe, saved);
 }
 
 /** Nothing when Flux or any engine transcribes, while unknown, or with no saved key; otherwise the plain field. The stored
  *  key is never touched here; only the person's own Clear removes it. */
 export function OwnTranscriptionKey({ route, keySaved }: { route?: string | null; keySaved: boolean | null }) {
-  return showOwnTranscriptionKey(route, keySaved) ? <OwnTranscriptionKeyField /> : null;
+  return showOwnTranscriptionKey(route, keySaved) ? <OwnTranscriptionKeyCard /> : null;
 }
 
-function OwnTranscriptionKeyField() {
+export function OwnTranscriptionKeyCard() {
   const { bridge, configured, value, setValue, saving, error, clearing, save } = useTranscriptionKey();
   return (
     <div tabIndex={-1} className="rounded-xl bg-card p-4 outline-none">

@@ -68,9 +68,33 @@ it('R32-SAVE spent recovery reports exactly once and releases ownership', async 
   const o = options(); o.fetcher = vi.fn().mockRejectedValue(Error()); o.renew = vi.fn(async () => ({ state: 'exhausted' }));
   expect((await saveLocalImage(o).result).state).toBe('unavailable'); expect(o.report).toHaveBeenCalledTimes(1); expect(localImageSaveBusy()).toBe(false);
 });
-it('R32-SAVE disposal during a partial body releases even if cancellation never settles', async () => {
-  vi.useFakeTimers(); const o = options(); o.fetcher = vi.fn(async () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(1)); }, cancel() { return new Promise(() => {}); } }), { headers: { 'content-length': '4' } }));
+it('saves complete bytes and cancels a disposed partial download even if cancellation never settles', async () => {
+  vi.useFakeTimers();
+  const release = vi.fn();
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  const fetcher = (partial: boolean) => vi.fn(async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(partial ? bytes.subarray(0, 1) : bytes);
+        if (!partial) controller.close();
+      },
+      cancel,
+    });
+    const getReader = body.getReader.bind(body);
+    vi.spyOn(body, 'getReader').mockImplementation(() => {
+      const reader = getReader();
+      vi.spyOn(reader, 'releaseLock').mockImplementation(release);
+      return reader;
+    });
+    return new Response(body, { headers: { 'content-length': '4' } });
+  });
+  const o = options(); o.fetcher = fetcher(true);
   const action = saveLocalImage(o); await vi.advanceTimersByTimeAsync(1); action.dispose();
   expect(await action.result).toEqual({ state: 'disposed' }); expect(localImageSaveBusy()).toBe(false); expect(vi.getTimerCount()).toBe(0); expect(o.renew).not.toHaveBeenCalled(); expect(o.report).not.toHaveBeenCalled(); expect(o.handoff).not.toHaveBeenCalled();
-  expect(await saveLocalImage(options()).result).toEqual({ state: 'saved' });
+  const complete = options(); complete.fetcher = fetcher(false);
+  expect(await saveLocalImage(complete).result).toEqual({ state: 'saved' });
+  expect(new Uint8Array(await complete.handoff.mock.calls[0]![0].arrayBuffer())).toEqual(bytes);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(release).not.toHaveBeenCalled();
 });

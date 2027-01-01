@@ -13,7 +13,7 @@
 //   SENDS-4 a Forget while Send again of a held chip is in flight: nothing keeps the words and nothing is sent again on its own
 // Made-up words only.
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -21,7 +21,10 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, onTestFailed } from "vitest";
 
+import { sendFingerprint } from "./send-idempotency.ts";
+import { setSenderSubject } from "./sender-subject-store.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { openPhoneDoor } from "./testing/paired-phone-door.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { writeWhole } from "./testing/whole-file.ts";
@@ -55,6 +58,8 @@ interface Server { child: ChildProcess; base: string; headers: Record<string, st
 type Bot = { id: string; threadId: string };
 
 let home = "";
+const settings = () => join(home, ".murage", "config.json");
+const profileSubject = () => JSON.parse(readFileSync(settings(), "utf8")).profile?.subject;
 async function bootServer(port: number, term: boolean): Promise<Server> {
   const base = `http://127.0.0.1:${port}`;
   mkdirSync(join(home, ".murage"), { recursive: true });
@@ -62,7 +67,8 @@ async function bootServer(port: number, term: boolean): Promise<Server> {
   writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
   const preload = join(home, "forget-preload.mjs");
   writeFileSync(preload, forgetPreload(SERVER_DIR));
-  writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: { [INSTANCE]: {
+  const saved = existsSync(settings()) ? JSON.parse(readFileSync(settings(), "utf8")) : {};
+  writeFileSync(settings(), JSON.stringify({ ...saved, engineDiscovery: "explicit", instances: { [INSTANCE]: {
     driver: "fuigoAgent",
     environment: {
       FAKE_ACP_RPC_LOG: join(home, "rpc.log"), FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_INTERJECT: "fallback", FAKE_ACP_MCP_READY: "1",
@@ -158,6 +164,19 @@ posixOnly("M15 owner_sends: the live word Forget and a held chip (SENDS-1, SENDS
     server = await bootServer(port, false);
     return api(server);
   };
+  async function startFixture(term: boolean) {
+    if (server) await waitForExit(server.child, { signal: "SIGTERM" });
+    home = mkdtempSync(join(tmpdir(), "murage-liveforget-held-"));
+    homes.push(home);
+    const port = await freePortBlock([0, 1]);
+    server = await bootServer(port, term);
+    const a = api(server);
+    const created = await a.request("POST", "/api/bots", { name: "Liveforget held", modelSelection: { instanceId: INSTANCE, model: "fake-acp-model" } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const bot = created.body.bot as Bot;
+    expect((await a.request("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
+    return { a, bot, port, srv: server };
+  }
   /** No new prompt reaches the engine for `ms`. */
   const noSend = async (count: number, ms: number, why: string) => {
     const until = Date.now() + ms;
@@ -165,38 +184,170 @@ posixOnly("M15 owner_sends: the live word Forget and a held chip (SENDS-1, SENDS
   };
 
   /** typedstop's heldAfterRestart: a steer the engine took mid-turn, "Stop!" whose close stays held, a restart: the line is a held chip. */
-  async function heldAfterRestart(line: string) {
-    if (server) await waitForExit(server.child, { signal: "SIGTERM" });
-    home = mkdtempSync(join(tmpdir(), "murage-liveforget-held-"));
-    homes.push(home);
-    const port = await freePortBlock([0, 1]);
-    server = await bootServer(port, true);
-    const srv = server;
+  async function heldAfterRestart(line: string, beforeBoot?: (bot: Bot, sendId: string) => void) {
+    const { a, bot, port, srv } = await startFixture(true);
+    const subject = profileSubject();
     onTestFailed(() => console.log(`server log:\n${srv.log.text.split("\n").filter(text => /acp |\[stop|\[turn|\[sends|forget/i.test(text)).join("\n").slice(-30_000)}`));
-    const a = api(server);
-    const created = await a.request("POST", "/api/bots", { name: "Liveforget held", modelSelection: { instanceId: INSTANCE, model: "fake-acp-model" } });
-    expect(created.status, JSON.stringify(created.body)).toBe(201);
-    const bot = created.body.bot as Bot;
-    expect((await a.request("PATCH", `/api/bots/${bot.id}`, { autoApprove: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
     expect((await a.send(bot, `Count the invoices${HOLD}`)).status).toBe(202);
     await expect.poll(() => promptsGot().length, { timeout: 30_000 }).toBe(1);
-    const steer = await a.send(bot, line, { sendId: randomUUID() });
+    const sendId = randomUUID();
+    const steer = await a.send(bot, line, { sendId });
     expect(steer.body).toMatchObject({ steered: true });
     void a.send(bot, "Stop!").catch(() => undefined); // the server goes away under it
     await expect.poll(() => existsSync(join(home, "term")), { timeout: 15_000 }).toBe(true);
     await expect.poll(() => alive(pidIn(join(home, "holder"))), { timeout: 5_000 }).toBe(true);
     await sleep(1_000);
-    await waitForExit(server.child, { signal: "SIGTERM" });
+    await waitForExit(srv.child, { signal: "SIGKILL" }); // a quit waits for the close, and then there is nothing left to hold
     writeFileSync(join(home, "gate"), "");
+    beforeBoot?.(bot, sendId);
     server = await bootServer(port, false);
     const b = api(server);
     await noSend(1, 10_000, "the unanswered line was sent by itself after the restart");
     const chips = await b.chips(bot.threadId);
     expect(chips.map(item => [item.text, item.state, item.notice, typeof item.stopGen]), "setup: the restart held the line as a chip").toEqual([[line, "refused", "notConfirmed", "string"]]);
-    return { bot, port, b, chip: chips[0] };
+    return { bot, port, b, chip: chips[0], subject };
   }
   const press = (b: ReturnType<typeof api>, bot: Bot, chip: any, text = chip.text as string) =>
     b.send(bot, text, { sendId: chip.sendId, resend: true, actionId: randomUUID(), ...(chip.stopGen ? { stopGen: chip.stopGen } : {}) });
+
+  async function receiptAction(b: ReturnType<typeof api>, bot: Bot, chip: any) {
+    const path = `/api/bots/${bot.id}`;
+    const { sendId, stopGen } = chip, { threadId } = bot;
+    const state = await b.request("GET", `${path}/turn-state?threadId=${threadId}&sendId=${sendId}`);
+    expect(state.status).toBe(200);
+    const { attemptId, receiptRevision, bindingEpoch } = state.body;
+    const action = { contract: 1, kind: "resend", actionId: randomUUID(), replacementSendId: randomUUID(),
+      threadId, sendId, stopGen, attemptId, receiptRevision, bindingEpoch, confirmDuplicate: false };
+    return (fields: Partial<typeof action> = {}) => b.request("POST", `${path}/send-actions`, { ...action, ...fields });
+  }
+
+  async function expectPrivateTurn(srv: Server, bot: Bot, text: string) {
+    const path = `/api/threads/${bot.threadId}/messages`;
+    type Line = { id: string; role: string; text?: string };
+    const read = async (request: ReturnType<typeof api>["request"]): Promise<Line[]> => {
+      const response = await request("GET", path);
+      expect(response.status).toBe(200);
+      return response.body.messages;
+    };
+    const turn = async () => (await read(api(srv).request)).filter(row => row.text === text || row.text === "hello from fake acp");
+    await expect.poll(async () => (await turn()).map(row => row.role), { timeout: 20_000 }).toEqual(["user", "bot"]);
+    const ids = new Set((await turn()).map(row => row.id));
+    const phoneDoor = await openPhoneDoor(srv.base, process.env.MURAGE_TEST_DOOR_TOKEN!);
+    const devices: string[] = [];
+    try {
+      const demo = await phoneDoor.pair("demo");
+      devices.push(demo.deviceId);
+      const owner = await phoneDoor.pair("own");
+      devices.push(owner.deviceId);
+      expect((await read(owner.api)).filter(row => ids.has(row.id))).toHaveLength(2);
+      expect((await read(demo.api)).filter(row => ids.has(row.id)).map(row => row.role)).toEqual([]);
+    } finally {
+      try { for (const id of devices) phoneDoor.registry().revoke(id); }
+      finally { await phoneDoor.close(); }
+    }
+  }
+
+  it.each([
+    ["message", "same"], ["receipt", "same"], ["message", "new"], ["receipt", "new"],
+  ])("only an explicit %s action sends a held follow-up once after reopening the chat with the %s profile", async (door, profile) => {
+    const text = "Count the blue folders";
+    const { bot, b, chip, subject } = await heldAfterRestart(text, () => {
+      if (profile === "new") {
+        const config = JSON.parse(readFileSync(settings(), "utf8"));
+        delete config.profile;
+        writeFileSync(settings(), JSON.stringify(config));
+      }
+    });
+    expect(subject).toEqual(expect.any(String));
+    expect(profileSubject()).toEqual(expect.any(String));
+    expect(profileSubject() === subject).toBe(profile === "same");
+    const lines = async () => ((await b.request("GET", `/api/threads/${bot.threadId}/messages`)).body.messages as Array<{ id: string; role: string; text: string }>)
+      .filter(row => row.role === "user" && row.text === text).map(row => row.id);
+    const original = await lines();
+    expect(original).toHaveLength(1);
+    await b.send(bot, text, { sendId: chip.sendId });
+    expect(await b.chips(bot.threadId)).toEqual([chip]);
+    expect(promptsGot()).toHaveLength(1);
+
+    const actionId = randomUUID();
+    const send = door === "receipt" ? await receiptAction(b, bot, chip)
+      : (fields?: Record<string, unknown>) => b.send(bot, text, { sendId: chip.sendId, stopGen: chip.stopGen, resend: true, actionId, ...fields });
+    const first = await send();
+    expect(first.status, first.body.code ?? first.body.error).toBe(202);
+    expect(first.body.existing).not.toBe(true);
+    await expect.poll(() => promptsGot().slice(1), { timeout: 20_000 }).toEqual([expect.stringContaining(text)]);
+    await send();
+    await send({ actionId: randomUUID(), replacementSendId: randomUUID() });
+    await expect.poll(() => b.busy(bot.id), { timeout: 20_000 }).toBe(false);
+    await noSend(2, 3_000, "a repeat press sent another prompt");
+    expect(await lines()).toEqual(original);
+    expect(await b.chips(bot.threadId)).toEqual([]);
+  }, 300_000);
+
+  it.each(["message", "receipt"])("keeps a legacy stopped follow-up and its answer private after an explicit %s action", async door => {
+    const text = "Check the old index cards";
+    const { bot, b, chip } = await heldAfterRestart(text, (bot, sendId) => {
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { timeout: 5_000 });
+      try {
+        const row = db.prepare("SELECT queue_id FROM owner_sends WHERE thread_id=? AND send_id=?").get(bot.threadId, sendId);
+        setSenderSubject(db, "s", String(row?.queue_id), null);
+        const result = db.prepare(`UPDATE messages SET json=json_remove(json, '$.senderSubject')
+          WHERE thread_id=? AND json_extract(json, '$.queueId')=? AND role='user'`).run(bot.threadId, String(row?.queue_id));
+        expect(result.changes).toBe(1);
+      } finally { db.close(); }
+    });
+    const sent = door === "receipt" ? await (await receiptAction(b, bot, chip))() : await press(b, bot, chip);
+    expect(sent.status, sent.body.code ?? sent.body.error).toBe(202);
+    await expectPrivateTurn(server!, bot, text);
+    expect(promptsGot().slice(1)).toEqual([expect.stringContaining(text)]);
+  }, 300_000);
+
+  it.each(["message", "receipt"])("keeps a legacy send and its answer private after an explicit %s action", async door => {
+    const { bot, port, srv } = await startFixture(false);
+    await waitForExit(srv.child, { signal: "SIGTERM" });
+    const text = "Sort the old index cards", sendId = randomUUID(), attemptId = randomUUID(), queueId = randomUUID();
+    const now = Date.now(), fingerprint = createHash("sha256").update(sendFingerprint(text)).digest("hex");
+    const db = new DatabaseSync(join(home, ".murage", "messages.db"), { timeout: 5_000 });
+    try {
+      // 1.0.25 SendStore's persisted refused row and settled receipt, with their default columns omitted.
+      db.prepare(`INSERT INTO owner_sends (kind,owner_id,thread_id,send_id,queue_id,fingerprint,text,origin,status,notice,created_at,updated_at)
+        VALUES ('bot',?,?,?,?,?,?,'desktop','refused','refused',?,?)`).run(bot.id, bot.threadId, sendId, queueId, fingerprint, text, now, now);
+      db.prepare(`INSERT INTO send_attempts (attempt_id,owner_id,bot_id,thread_id,send_id,fingerprint,isolated,queue_only,phase,delivery,
+        replay_policy,revision,binding_epoch,queue_id,terminal_outcome,terminal_at,cleanup_owed,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,0,0,'terminal','not_submitted','exclude',3,1,?,'refused',?,0,?,?)`)
+        .run(attemptId, bot.id, bot.id, bot.threadId, sendId, fingerprint, queueId, now, now, now);
+      db.prepare(`INSERT INTO send_attempt_bindings (attempt_id,binding_epoch,generation,provider_instance_id,released_writes,
+        invocation_released,sealed,active,thread_id) VALUES (?,1,?,'server',0,0,1,0,?)`).run(attemptId, `accept-${attemptId}`, bot.threadId);
+      db.prepare(`INSERT INTO turn_cleanup_owed (thread_id,generation,kind,attempt_id,terminal_revision,status)
+        SELECT ?,?,value,?,3,'done' FROM json_each('["tools","replies","images","approvals","publication","release"]')`)
+        .run(bot.threadId, `accept-${attemptId}`, attemptId);
+    } finally { db.close(); }
+    server = await bootServer(port, false);
+    const b = api(server);
+    expect(await b.chips(bot.threadId)).toEqual([expect.objectContaining({ sendId, text, state: "refused" })]);
+    expect(promptsGot()).toHaveLength(0);
+    const sent = door === "receipt" ? await (await receiptAction(b, bot, { sendId }))() : await press(b, bot, { sendId, text });
+    expect(sent.status, sent.body.code ?? sent.body.error).toBe(202);
+
+    await expectPrivateTurn(server, bot, text);
+    expect(promptsGot()).toEqual([expect.stringContaining(text)]);
+  }, 300_000);
+
+  it("leaves a held follow-up in place when its transcript line belongs to a different queue item", async () => {
+    const { bot, b, chip } = await heldAfterRestart("Check the blue folders", (bot, sendId) => {
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { timeout: 5_000 });
+      try {
+        const result = db.prepare(`UPDATE messages SET json=json_set(json, '$.queueId', ?)
+          WHERE thread_id=? AND id=(SELECT message_id FROM owner_sends WHERE thread_id=? AND send_id=?)`)
+          .run(randomUUID(), bot.threadId, bot.threadId, sendId);
+        expect(result.changes).toBe(1);
+      } finally { db.close(); }
+    });
+    const send = await receiptAction(b, bot, chip);
+    expect(await send()).toMatchObject({ status: 409, body: { code: "stale_action" } });
+    await noSend(1, 3_000, "a press sent a line linked to another queue item");
+    expect(await b.chips(bot.threadId)).toEqual([chip]);
+  }, 300_000);
 
   // FLIPPED (cl-fencebuild2; DESIGN-FORGET-FENCE-1216 ADDENDUM 2 item 2 and GAP-CHECK "liveforget-held-1026-api.test.ts:234 expects rewritten
   // execution: strengthen to require permanent hold and zero submissions"): it asserted that Send again sends the chip's rewritten line once.
@@ -237,6 +388,7 @@ posixOnly("M15 owner_sends: the live word Forget and a held chip (SENDS-1, SENDS
     const { bot, port, b, chip } = await heldAfterRestart(line);
     // Send again: the engine holds this turn open until it is cancelled, so the Forget comes while it runs
     const again = await press(b, bot, chip);
+    expect(again.status, String(again.body?.code ?? again.body?.error ?? '')).toBe(202);
     await expect.poll(() => promptsGot().length, { timeout: 20_000 }).toBe(2);
     await expect.poll(() => b.busy(bot.id), { timeout: 10_000 }).toBe(true);
     const from = engineLines();

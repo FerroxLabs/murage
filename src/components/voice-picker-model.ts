@@ -14,6 +14,7 @@ import type { SpeechSnapshot } from "@/lib/tts";
 export interface PickerVoice {
   /** The provider's id: what is stored on the bot and sent. */
   id: string;
+  replaces?: string[];
   /** The name Murage shows. */
   label: string;
   /** "Warm, natural, American". */
@@ -30,8 +31,9 @@ export interface PickerVoice {
 /** GET /api/tts/voices for a bot's service. Only an own ElevenLabs key
  *  searches on the server (its account and the Voice Library); every other
  *  list, Flux's included, is filtered here and never sends the search. */
-export function voicesUrl(provider: string, opts: { recheck?: boolean; query?: string } = {}): string {
+export function voicesUrl(provider: string, opts: { botId?: string; recheck?: boolean; query?: string } = {}): string {
   const params = new URLSearchParams({ provider });
+  if (provider === "flux" && opts.botId) params.set("botId", opts.botId);
   if (opts.recheck) params.set("recheck", "1");
   const query = opts.query?.trim().slice(0, 200);
   if (provider === "elevenlabs" && query) params.set("q", query);

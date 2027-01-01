@@ -35,13 +35,13 @@ const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 // production handshake deadline waiting for a notification it never emits.
 // Bound mounts also require the per-server list, as the real Grok CLI provides.
 const GROK_MCP_READY = { FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_PERMISSION_SESSION: "1" };
+const windows = process.platform === "win32";
 /** A shell profile (an Auto "sensitive" stop) and a personal folder. */
-const PROTECTED_READ = "cat ~/.zshrc ~/Documents/notes.txt";
-/** Auto's destructive guard stops this; inside its own folder, Full access
- * does not. */
-const CLEAN_BUILD = "rm -rf build";
+const PROTECTED_READ = windows ? "Get-Content ~/.zshrc" : "cat ~/.zshrc ~/Documents/notes.txt";
+/** An ordinary cleanup inside the work folder. */
+const CLEAN_BUILD = windows ? "Remove-Item -Recurse -Force .\\build" : "rm -rf build";
 /** An ordinary owner-local delete outside the work folder. */
-const DELETE_OUTSIDE = "rm -rf ~/Documents/old";
+const DELETE_OUTSIDE = windows ? "Remove-Item -Recurse -Force ~/Documents/old" : "rm -rf ~/Documents/old";
 
 let base: string;
 let desktopHeaders: Record<string, string>;
@@ -113,17 +113,18 @@ describe("Full access", () => {
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
     home = makeTestHome("murage-full-access-");
-    // A disposable home: OS temp, or the checkout's .murage-scratch on Linux.
+    // Windows deliberately exercises a profile beneath the server's temp root.
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
+    const changedFolder = join(home, "Documents");
+    mkdirSync(changedFolder);
     writeFileSync(
       join(home, ".murage", "config.json"),
       JSON.stringify({
         // FAKE_ACP_TOOL_KIND think: the fake's scripted tool row is a local one, so an owner turn here is a clean turn
         // (an unknown tool kind marks the turn and its session, NOLIMITS-MEANS-IT M2 / M5b)
         instances: {
-          // asks the client to approve reading a shell profile and a personal
-          // folder — Auto stops at the first; Full access must not
+          // Auto stops at the shell profile. Full access lets the owner read it.
           protected: {
             driver: "grokAgent",
             environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: PROTECTED_READ },
@@ -132,6 +133,16 @@ describe("Full access", () => {
           cleaner: {
             driver: "grokAgent",
             environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: CLEAN_BUILD },
+            config: { cli: FAKE_CLI, fullAuto: false },
+          },
+          movingCleaner: {
+            driver: "grokAgent",
+            environment: {
+              ...GROK_MCP_READY,
+              FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_TWICE: "1",
+              FAKE_ACP_PERMISSION_COMMAND: `${windows ? "Set-Location" : "cd"} "${changedFolder.replaceAll("\\", "/")}"`,
+              FAKE_ACP_PERMISSION_TOOLCALL_NEXT: JSON.stringify({ kind: "execute", title: CLEAN_BUILD, rawInput: { command: CLEAN_BUILD } }),
+            },
             config: { cli: FAKE_CLI, fullAuto: false },
           },
           // fullAuto on the engine: under Full access it must still ask
@@ -143,7 +154,8 @@ describe("Full access", () => {
           ...Object.fromEntries([
             ["payer", "stripe payouts create --amount 100"],
             ["publisher", "gh issue create --repo sample/example --title Notice --body Hello"],
-            ["wiper", "rm -rf ~"],
+            ["wiper", windows ? "Remove-Item -Recurse -Force ~" : "rm -rf ~"],
+            ...(windows ? [["unreadable", "rm -rf build"]] : []),
           ].map(([id, command]) => [id, {
             driver: "grokAgent",
             environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: command },
@@ -180,7 +192,8 @@ describe("Full access", () => {
         windowsHide: true,
         cwd: join(SERVER_DIR, ".."),
         env: { ...powerBlockTestEnv(), ...fixturePlatformEnv(),
-          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+          // Keep the fake engine's lookup inside a known, bounded path.
+          PATH: windows ? dirname(process.execPath) : process.env.PATH,
           HOME: home,
           USERPROFILE: home,
           NODE_ENV: "test",
@@ -222,6 +235,17 @@ describe("Full access", () => {
     expect(messages.filter(m => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
     expect(messages.find(m => m.tool?.name === "Approved 1 step (Full access)")?.tool?.steps)
       .toEqual([expect.stringContaining(CLEAN_BUILD)]);
+  }, 60_000);
+
+  if (windows) it("holds an unreadable cleanup request for the owner at Full access", async () => {
+    const bot = await makeBot("Review cleanup", "unreadable");
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+    expect((await taskState(bot.id, bot.threadId)).fullAccess).toBe(true);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Clean the build." })).status).toBe(202);
+    const card = await poll(() => liveCard(bot.threadId), 20_000);
+    expect(card?.card).toMatchObject({ subtitle: "rm -rf build", held: expect.stringContaining("could not read this command") });
+    await deny(bot.id, bot.threadId, card.card.requestId);
+    expect((await threadMessages(bot.threadId)).some(m => m.tool?.name === "Approved 1 step (Full access)")).toBe(false);
   }, 60_000);
 
   it("refuses to switch Full access on from anything but the desktop app", async () => {
@@ -271,7 +295,7 @@ describe("Full access", () => {
   });
 
   it(
-    "raises no card for cleaning its own folder in Full access, and Auto's stop returns on switching back",
+    "approves cleanup inside its folder at Full access and again after switching to Auto",
     async () => {
       const bot = await makeBot("Full cleaner", "cleaner");
       const thread = `/api/bots/${bot.id}/tasks/${bot.threadId}`;
@@ -295,10 +319,19 @@ describe("Full access", () => {
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "clean it again" })).status).toBe(202);
       expect(await waitIdle(bot.id, bot.threadId), `turn never finished. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
       expect((await threadMessages(bot.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
-      expect((await threadMessages(bot.threadId)).some((m) => /^auto-approved [^(]*: rm -rf build/.test(String(m.tool?.name ?? "")))).toBe(true);
+      expect((await threadMessages(bot.threadId)).some((m) => /^auto-approved [^(]*: /.test(String(m.tool?.name ?? "")) && m.tool.name.split(": ", 2)[1] === CLEAN_BUILD)).toBe(true);
     },
     60_000,
   );
+
+  it("asks at Auto when a previous shell call could have moved a relative cleanup", async () => {
+    const bot = await makeBot("Moving cleaner", "movingCleaner");
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { autoApprove: true, acknowledgeLocalAuto: true })).status).toBe(200);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Change folders and clean the build" })).status).toBe(202);
+    const card = await poll(() => liveCard(bot.threadId), 10_000);
+    expect(card?.card?.subtitle).toBe(CLEAN_BUILD);
+    await deny(bot.id, bot.threadId, card.card.requestId);
+  }, 60_000);
 
   it(
     "runs a private shell read on an owner turn at Full access and keeps the guard at Auto",
@@ -309,6 +342,7 @@ describe("Full access", () => {
       const fullRead = await poll(async () =>
         (await threadMessages(bot.threadId)).find((m) => m.tool?.name === "Approved 1 step (Full access)") ?? null, 10_000);
       expect(fullRead).not.toBeNull();
+      expect(fullRead.tool.steps[0]).toContain(PROTECTED_READ);
       expect((await threadMessages(bot.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
       expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
 
@@ -419,7 +453,7 @@ describe("Full access", () => {
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "tidy my documents" })).status).toBe(202);
       const card = await poll(() => liveCard(bot.threadId), 20_000);
       expect(card, `a delete outside its folder ran unasked at Auto. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
-      expect(card.card.held).toBe("Delete 1 item outside its folder: ~/Documents/old");
+      expect(card.card.held).toBe(`Delete 1 item outside its folder: ${join("~", "Documents", "old")}`);
       expect(card.card.taskAllowKey).toBe(`stop:delete:${join(home, "Documents", "old").replaceAll("\\", "/").replace(/^([a-z]:)/i, "/$1")}`);
       // Always allow is scoped the same way, never the bare tool
       expect(card.card.allowKey).toBe(card.card.taskAllowKey);
@@ -493,6 +527,7 @@ describe("Full access", () => {
   it.each([
     ["key read at Full access", "protected", { fullAccess: true, acknowledgeFullAccess: true }, /sensitive/i],
     ["delete outside its work folder at No limits", "deleter", { noLimits: true, acknowledgeNoLimits: true }, /delete/i],
+    ...(windows ? [["unreadable command at No limits", "unreadable", { noLimits: true, acknowledgeNoLimits: true }, /could not read/i] as const] : []),
   ] as const)(
     "asks about a webhook's %s",
     async (_description, driver, level, expectedReason) => {
@@ -511,7 +546,9 @@ describe("Full access", () => {
       expect(threadId, "the webhook never started a task").toBeTruthy();
       expect((await taskState(bot.id, threadId!)).fullAccess).toBe(true);
       const card = await poll(() => liveCard(threadId!), 30_000);
+      expect(card, "the webhook ran without approval").not.toBeNull();
       expect(card?.card?.held).toMatch(expectedReason);
+      if (driver === "deleter") expect(card.card.held).toContain(join("~", "Documents", "old"));
       await deny(bot.id, threadId!, card.card.requestId);
     },
     60_000,
@@ -543,6 +580,7 @@ describe("Full access", () => {
         expect((await taskState(bot.id, threadId!)).fullAccess).toBe(true);
         const activity = await poll(async () =>
           (await threadMessages(threadId!)).find((m) => m.tool?.name === "Approved 1 step (Full access)") ?? null, 10_000);
+        expect(activity).not.toBeNull();
         expect(activity?.tool?.steps[0]).toContain(PROTECTED_READ);
         expect(await liveCard(threadId!)).toBeNull();
       } else {

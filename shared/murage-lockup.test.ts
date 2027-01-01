@@ -154,8 +154,8 @@ describe("C3 the brand assets contain no comment or text with the banned words",
   const BANNED = /\b(safe|safely|safety|free|forge)\b/i;
   const dir = root("src/assets/brand");
   const files = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".svg")) : [];
-  it("ships the five brand files", () => {
-    expect(files.sort()).toEqual(["ember-default.svg", "murage-logo-dark.svg", "murage-logo-light.svg", "murage-mark.svg", "murage-wordmark.svg"]);
+  it("ships the Murage and provider brand files", () => {
+    expect(files.sort()).toEqual(["ember-default.svg", "gmail.svg", "logo-gemini.svg", "murage-logo-dark.svg", "murage-logo-light.svg", "murage-mark.svg", "murage-wordmark.svg", "outlook.svg"]);
   });
   it("the source mark names the old product colour in a comment; the shipped copy does not", () => {
     expect(read("brand/mark.svg")).toMatch(/Forge/);

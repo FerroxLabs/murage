@@ -1,4 +1,5 @@
 import "../shared/win-hide-child-process.mjs";
+import { liveBackupBytes } from "./backup-live-size.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, accessSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +37,8 @@ const skippedSchema = z.object({
   jobId: z.string().regex(/^[a-f0-9]{64}$/),
   // 0 is an answer: the worker said that nothing was left out. No file means that nobody knows.
   count: z.number().int().nonnegative(),
-  items: z.array(z.object({ path: z.string().min(1).max(1024).refine(value => skippedDisplayPath(value) === value), reason: z.enum([...BACKUP_SKIP_REASONS, RECOVERED_ROWS]) }).strict()).max(50),
+  ownerCount: z.number().int().nonnegative().optional(),
+  items: z.array(z.object({ path: z.string().min(1).max(1024).refine(value => skippedDisplayPath(value) === value), reason: z.enum([...BACKUP_SKIP_REASONS, RECOVERED_ROWS, "vm-workspace"]) }).strict()).max(50),
   bots: z.record(z.string().max(160), z.string().max(80)),
 }).strict().refine(value => value.count > 0 || value.items.length === 0);
 export type BackupSkipped = z.infer<typeof skippedSchema>;
@@ -133,6 +135,7 @@ export class BackupCoordinator {
   private running?:Promise<ReturnType<BackupCoordinator["status"]>>;
   private controller?:AbortController;
   constructor(options:Options){this.options=options;}
+  liveBackupBytes = liveBackupBytes;
   private now(){return this.options.now?.()??Date.now();}
   private file(){return join(this.options.stateDirectory,"backup-coordinator.json");}
   private readRaw():State {

@@ -6,7 +6,7 @@ import { openApprovals } from "./decision/index.ts";
 // "Always allow this exact command here" (exactAllowKey), "Allow for this
 // task" (taskAllowKey) and "Always allow for this routine" (routineAllowKey).
 // Decided here, once, so the server and the card can never derive them
-// differently. A command that always asks (server/always-ask.ts) offers none
+// differently. Except for an exact reviewed routine script, always-ask cards offer none
 // of them: no grant could answer it next time, so offering one would only
 // promise something Murage will not do.
 //
@@ -35,7 +35,7 @@ export interface CardGrantInput {
   summary: string;
   exactAllowKey?: string;
   routineAllowCard: { routineAllowKey?: string; routineId?: string };
-  verdict?: Pick<AutoVerdict, "source" | "rule"> | null;
+  verdict?: Pick<AutoVerdict, "source" | "rule" | "scriptReview"> | null;
   /** APPROVALS-SIMPLE-1018: the whole text an `unreadable` card's hard read takes (the engine's command, else the summary) */
   hardText?: string;
   /** the engine's call, so "Always allow" is never read off a cut call */
@@ -121,8 +121,10 @@ function rawKeys(input: CardGrantInput): CardKeys & { grantRequest?: ApprovalGra
 }
 
 export function approvalCardGrants(input: CardGrantInput): CardGrants {
-  // NOLIMITS-MEANS-IT 1.0.20 (6.1): an outside-content card offers no grant, as an always-ask card
-  if (input.verdict?.source === "always-ask" || input.verdict?.source === "outside-turn") {
+  // The reviewed script still needs the owner. Its exact routine key alone can reach the fold.
+  const scriptKey = input.verdict?.scriptReview?.key;
+  if (input.verdict?.source === "outside-turn" || (input.verdict?.source === "always-ask"
+    && (!scriptKey || scriptKey !== input.routineAllowCard.routineAllowKey))) {
     return input.permission ? { allowKey: undefined, cardClass: cardClassFor(input, {}) } : { allowKey: undefined };
   }
   const { grantRequest, ...keys } = rawKeys(input);

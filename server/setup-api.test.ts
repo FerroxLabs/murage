@@ -301,6 +301,17 @@ describe("POST /api/setup/routine", () => {
     expect(listed.body.routines.filter((entry: { botId: string; name: string }) => entry.name === "Morning brief")).toHaveLength(1);
   });
 
+  it("returns the saved brief time and pause state without another run", async () => {
+    const current = await api("POST", "/api/setup/routine", { template: "brief" }, desktop);
+    expect(current.body.brief).toEqual({ time: "07:15", enabled: true });
+    expect(await api("PATCH", `/api/routines/${routineId}`, { enabled: false }, desktop)).toMatchObject({ status: 200 });
+    const again = await api("POST", "/api/setup/routine", { template: "brief", time: "08:00" }, desktop);
+    expect(again.body).toMatchObject({ routineId, brief: { time: "07:15", enabled: false } });
+    expect(again.body.runId).toBeUndefined();
+    const listed = await api("GET", "/api/routines", undefined, desktop);
+    expect(listed.body.runs.filter((run: { routineId: string }) => run.routineId === routineId)).toHaveLength(1);
+  });
+
   it("creates the extra routines without running them, and counts them towards the couple", async () => {
     const triage = await api("POST", "/api/setup/routine", { template: "triage", time: "08:00" }, desktop);
     expect(triage.status).toBe(201);

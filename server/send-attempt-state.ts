@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { txScopeBegin, txScopeEnd } from "./tx-scope.ts";
+import { withSecureDelete } from "./secure-delete.ts";
 import { beginWrite, endWrite, undoWrite, beginRead } from "./write-tx.ts";
 import type { AttemptDelivery, AttemptPhase, ReplayPolicy, TerminalOutcome } from "../shared/help-turn-state.ts";
 export type { AttemptDelivery, AttemptPhase, ReplayPolicy, TerminalOutcome } from "../shared/help-turn-state.ts";
@@ -136,6 +137,8 @@ export interface AttemptSnapshot extends AttemptKey {
 export interface Missing { kind: "missing" }
 export interface Retired { kind: "retired" }
 export type CleanupKind = "tools" | "replies" | "images" | "approvals" | "release" | "publication";
+/** A chat an engine of an earlier server run may still be working in. */
+export interface EarlierEngine { threadId: string; generation: string; status: "owned" | "pending" | "open" }
 export interface CleanupEffect {
   threadId: string;
   generation: string;
@@ -243,8 +246,15 @@ export class SendAttemptStore {
       return this.byId(attemptId)!;
     });
   }
+  isReplacement(attemptId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM send_actions WHERE replacement_attempt_id=?").get(attemptId);
+  }
   private setEligibility(receipt: AttemptSnapshot): void {
     if (!receipt.messageId) return;
+    // The restart chip needs these words only until the first possible write or settlement.
+    if (receipt.queueId && (receipt.delivery !== "not_submitted" || receipt.phase === "terminal") && this.isReplacement(receipt.attemptId) && this.hasTable("owner_sends")) {
+      withSecureDelete(this.db, () => this.db.prepare("UPDATE owner_sends SET text='' WHERE queue_id=? AND status='started' AND text<>''").run(receipt.queueId!));
+    }
     const write = () => {
     const prior = this.db.prepare("SELECT reason FROM send_replay_exclusions WHERE thread_id=? AND message_id=?").get(receipt.threadId, receipt.messageId);
     if (receipt.delivery === "submitted" || receipt.replayPolicy === "allow") {
@@ -374,6 +384,18 @@ export class SendAttemptStore {
       return { ...key, stopGen: stopGen ?? receipt.stopGen };
     });
   }
+  /** At a start: an attempt whose engine never had a word of it, by the durable record, is sealed as a closing server seals it
+   * (keepOwnerTurnForNextStart), so its message can be bound again. False when an engine may have it, or it ended or was stopped. */
+  handBackUnsent(attemptId: string): boolean {
+    return this.transaction(() => {
+      const receipt = this.byId(attemptId);
+      if (!receipt || receipt.phase === "terminal" || receipt.phase === "stopping" || receipt.delivery !== "not_submitted" || receipt.stopGen || receipt.restoreGen) return false;
+      if (this.db.prepare("SELECT 1 FROM send_attempt_bindings WHERE attempt_id=? AND active=1 AND (invocation_released<>0 OR released_writes<>0)").get(attemptId)) return false;
+      if (!Number(this.db.prepare("UPDATE send_attempt_bindings SET sealed=1 WHERE attempt_id=? AND active=1").run(attemptId).changes)) return true;
+      this.db.prepare("UPDATE send_attempts SET phase='held',revision=revision+1,updated_at=? WHERE attempt_id=?").run(Date.now(), attemptId);
+      return true;
+    });
+  }
   /** The submission fence proved every released write of this binding unwritten (nothing reached the engine): the durable evidence the
    * release recorded is withdrawn and the binding sealed, so the rebuild takes a fresh binding. Never for an unfenced invocation, an
    * acknowledged delivery or a terminal attempt: those keep what they recorded. */
@@ -460,6 +482,24 @@ export class SendAttemptStore {
       AND o.attempt_id IS NOT NULL AND o.terminal_revision IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM turn_cleanup_owed p WHERE p.thread_id=o.thread_id AND p.generation=o.generation AND p.kind='publication'
       AND p.status='owner_stop')${threadId === undefined ? "" : " AND o.thread_id=?"}`).all(...(threadId === undefined ? [] : [threadId])).map(cleanupEffect);
+  }
+  /** At a start, before anything of this run: every chat an engine of the earlier run may still work in. 'owned' = that run was killed before the
+   * turn ended, so the note has no end and holds no queue. Only a turn of an owner's send in a bot chat has a note: a room's turn, a routine's and
+   * a hand-off's are 'open' (the turns that run left working, and its running room requests). */
+  earlierEngines(): EarlierEngine[] {
+    const read = (table: string, sql: string) => this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) ? this.db.prepare(sql).all() as unknown as EarlierEngine[] : [];
+    return [
+      ...read("turn_cleanup_owed", "SELECT thread_id AS threadId, generation, status FROM turn_cleanup_owed WHERE kind='release' AND attempt_id IS NOT NULL AND status IN ('owned','pending')"),
+      ...read("memory_open_turns", "SELECT DISTINCT thread_id AS threadId, '' AS generation, 'open' AS status FROM memory_open_turns WHERE thread_id IS NOT NULL"),
+      ...read("room_requests", "SELECT DISTINCT COALESCE(target_thread_id, root_thread_id) AS threadId, '' AS generation, 'open' AS status FROM room_requests WHERE state IN ('running','waiting_owner') AND verb<>'owner_send'"),
+    ];
+  }
+  /** Those engines are gone: a turn that never ended is not asked about again at the next start. An ended one is paid as before (flushRebootRelease). */
+  endEarlierEngines(engines: EarlierEngine[]): void {
+    this.transaction(() => {
+      for (const { threadId, generation, status } of engines) if (status === "owned")
+        this.db.prepare("UPDATE turn_cleanup_owed SET status='superseded' WHERE thread_id=? AND generation=? AND kind='release' AND status='owned'").run(threadId, generation);
+    });
   }
   /** A delayed boot step or retry must still own the exact release it saw before admission. */
   flushRebootRelease(expected: CleanupEffect): boolean {
@@ -650,10 +690,11 @@ export function resendAttempt(store: SendAttemptStore, scope: AuthorizedAttemptS
     // Restore rotates the held projection's token, while a final receipt stays
     // immutable. Validate the current chip's fence without rewriting its receipt.
     const projection = receipt.queueId && store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_sends'").get()
-      ? store.db.prepare("SELECT restore_held,restore_gen FROM owner_sends WHERE thread_id=? AND send_id=? AND queue_id=? AND owner_id=?").get(receipt.threadId, receipt.sendId, receipt.queueId, receipt.botId)
+      ? store.db.prepare("SELECT restore_held,restore_gen,stopped,stop_gen FROM owner_sends WHERE thread_id=? AND send_id=? AND queue_id=? AND owner_id=?").get(receipt.threadId, receipt.sendId, receipt.queueId, receipt.botId)
       : undefined;
+    const stopGen = projection?.stopped ? projection.stop_gen : receipt.stopGen;
     const restoreGen = projection?.restore_held ? projection.restore_gen : receipt.restoreGen;
-    if (receipt.attemptId !== request.attemptId || receipt.revision !== request.receiptRevision || receipt.bindingEpoch !== request.bindingEpoch || receipt.stopGen !== (request.stopGen ?? null) || restoreGen !== (request.restoreGen ?? null)) throw attemptError("stale_action");
+    if (receipt.attemptId !== request.attemptId || receipt.revision !== request.receiptRevision || receipt.bindingEpoch !== request.bindingEpoch || stopGen !== (request.stopGen ?? null) || restoreGen !== (request.restoreGen ?? null)) throw attemptError("stale_action");
     if (restoreGen && store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='send_restore_generation'").get()) {
       if (store.db.prepare("SELECT token FROM send_restore_generation WHERE id=1").get()?.token !== restoreGen) throw attemptError("stale_action");
     }

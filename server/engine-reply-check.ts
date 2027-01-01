@@ -250,7 +250,8 @@ export function sddlWritersOutside(text: string | null, allowed: readonly string
     const ace = body!.split(";");
     if (ace.length !== 6 || (ace[0] !== "A" && ace[0] !== "D")) { outside.push(`unreadable entry: ${body!.slice(0, 80)}`); continue; }
     if (ace[0] === "D") continue;
-    const who = ace[5] === "SY" ? "S-1-5-18" : ace[5]!.toUpperCase();
+    // Windows writes the computer's own built-in Administrator as LA, never as the SID whoami gives that person (RID 500).
+    const who = ace[5] === "SY" ? "S-1-5-18" : ace[5] === "LA" && /^S-1-5-21-\d+-\d+-\d+-500$/i.test(user) ? user.toUpperCase() : ace[5]!.toUpperCase();
     if (who === user.toUpperCase() && ace[2] && !/^0x0+$/i.test(ace[2])) granted = true; // an empty mask grants nothing
     if (sddlWrites(ace[2]!) && !known.has(who)) outside.push(who);
   }

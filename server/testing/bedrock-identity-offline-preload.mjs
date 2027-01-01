@@ -4,6 +4,6 @@
 import { register } from "node:module";
 const shim = new URL("./bedrock-identity-offline.ts", import.meta.url).href;
 register("data:text/javascript," + encodeURIComponent(`export async function resolve(specifier, context, next) {
-  if (specifier === "./bedrock-identity.ts" && context.parentURL && context.parentURL.endsWith("/server/bedrock-launch.ts")) return { url: ${JSON.stringify(shim)}, shortCircuit: true };
+  if (specifier === "./bedrock-identity.ts" && (context.parentURL?.endsWith("/server/bedrock-launch.ts") || context.parentURL?.endsWith("/server/index.ts"))) return { url: ${JSON.stringify(shim)}, shortCircuit: true };
   return next(specifier, context);
 }`));

@@ -8,6 +8,7 @@ import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harnes
 import { ConfirmDelete } from './ConfirmDelete';
 import { StoreProvider, useStore } from '../state/store';
 import { DeletionNoteBanner } from './DeletionNoteBanner';
+import { setLocale } from '../lib/i18n';
 import { chatDeletionNote } from '../lib/deletion-notes';
 
 let restore: () => void;
@@ -28,7 +29,7 @@ function stub(preview: () => Promise<Response>, deleted: unknown) {
 }
 // The production banner, as ChatView and GroupView place it (never a substitute list).
 function Note() { const { state } = useStore(); const n = chatDeletionNote(state.deletionNote); return h('div', { id: 'note' }, n ? h(DeletionNoteBanner, { note: n, onDismiss: () => {} }) : null); }
-function Single() { const { dispatch } = useStore(); return h(ConfirmDelete, { name: 'Ada', kind: 'bot', detail: 'x', preview: { botId: 'b1' }, onCancel: vi.fn(), onConfirm: (options?: { emailConfirm: string }) => dispatch({ type: 'deleteBot', source: 'local', botId: 'b1', attempt: 'a1', ...(options?.emailConfirm !== undefined ? { emailConfirm: options.emailConfirm } : {}) } as never) }); }
+function Single({ successNotice }: { successNotice?: string }) { const { dispatch } = useStore(); return h(ConfirmDelete, { name: 'Ada', kind: 'bot', detail: 'x', preview: { botId: 'b1' }, onCancel: vi.fn(), onConfirm: (options?: { emailConfirm: string }) => dispatch({ type: 'deleteBot', source: 'local', botId: 'b1', attempt: 'a1', successNotice, ...(options?.emailConfirm !== undefined ? { emailConfirm: options.emailConfirm } : {}) } as never) }); }
 function Bulk() { const { dispatch } = useStore(); return h('button', { id: 'bulk', onClick: () => dispatch({ type: 'deleteBot', source: 'local', botId: 'b1', attempt: 'a1', archived: true, bulk: true } as never) }, 'go'); }
 const typeName = (name: string) => {
   const input = document.querySelector('input') as HTMLInputElement;
@@ -49,6 +50,18 @@ describe('r3.2 receipt', () => {
     open(); await run(); typeName('Ada'); confirm(); await run();
     expect(deleteBodies).toEqual([JSON.stringify({ emailConfirm: 'tok-live' })]);
     expect(title()).toBe(RECEIPT('ada@example.com'));
+  });
+  it('R5b A10 reports a requested deletion notice only after a successful response', async () => {
+    stub(() => json({ savedFiles: 0 }), { ok: true });
+    let receipt: ReturnType<typeof useStore>['state']['deletionNote'] = null;
+    function ReceiptState() { receipt = useStore().state.deletionNote; return null; }
+    mount(h(StoreProvider, null, h(Single, { successNotice: 'Moss is deleted for good' }), h(Note), h(ReceiptState)));
+    await run(); typeName('Ada');
+    expect(receipt).toBeNull();
+    confirm(); await run();
+    expect(deleteBodies).toHaveLength(1);
+    expect(receipt).toEqual({ title: 'Moss is deleted for good', items: [], settingsSuccess: true });
+    expect(title()).toBeUndefined();
   });
   it('no emailKept: no receipt', async () => {
     stub(() => json({ savedFiles: 0 }), { ok: true });
@@ -97,6 +110,93 @@ describe('r3.2 receipt', () => {
     }
     mount(h(StoreProvider, null, h(Conversation), h(Note)));
     act(() => document.querySelector('button')!.click()); await run();
+    checkMixed();
+  });
+  it('keeps a cleanup note on an unknown answer and retains the other items when cleanup finishes', async () => {
+    const leftovers = [...mixed.leftovers, { what: 'Removed; finishing cleanup', where: 'local memory; Murage retries automatically' }];
+    let status: unknown;
+    vi.stubGlobal('fetch', (_input: string, init?: RequestInit) => json(init?.method === 'DELETE' ? { ok: true, leftovers } : { cleanup: status }));
+    mount(h(StoreProvider, null, h(Bulk), h(Note)));
+    act(() => document.querySelector<HTMLButtonElement>('#bulk')!.click()); await run();
+    const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await advance();
+    expect(title()).toContain('still clearing');
+    status = { memory: true, search: false };
+    await advance();
+    expect(title()).toContain('still clearing');
+    status = { memory: false, search: false };
+    await advance();
+    expect(title()).not.toContain('still clearing');
+    checkMixed();
+  });
+  it('follows a search-only deletion into memory cleanup until both finish', async () => {
+    const leftovers = [{ what: 'Removed; finishing cleanup', where: 'local search index; Murage retries automatically' }];
+    let status: unknown = { memory: true, search: false };
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => json(init?.method === 'DELETE' ? { ok: true, leftovers } : { cleanup: status }));
+    mount(h(StoreProvider, null, h(Bulk), h(Note)));
+    act(() => document.querySelector<HTMLButtonElement>('#bulk')!.click()); await run();
+    expect(title()).toContain('still clearing it from search');
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await tick();
+    expect(title()).toBe('Deleted. Murage is still clearing it from memory on this computer.');
+    status = { memory: false };
+    await tick();
+    expect(title()).toBeDefined();
+    status = { memory: false, search: false };
+    await tick();
+    expect(title()).toBeUndefined();
+  });
+
+  it.each([
+    ['en', 'Deleted.', 'stay in the folder', 'stay in your home folder'],
+    ['de', 'Gelöscht.', 'bleiben', 'Home-Ordner'],
+    ['es', 'Eliminado.', 'se quedan', 'carpeta personal'],
+    ['fr', 'Supprimé.', 'restent', 'dossier personnel'],
+    ['hi', 'मिटा दिया।', 'रहेंगी', 'होम फ़ोल्डर'],
+    ['ja', '削除しました。', '残ります', 'ホームフォルダー'],
+    ['pt-br', 'Excluído.', 'ficam', 'pasta pessoal'],
+    ['zh', '已删除。', '保留', '主文件夹'],
+  ])('%s explains what stays in shared folders after cleanup', async (locale, done, stays, home) => {
+    await setLocale(locale);
+    try {
+      const what = "Files this conversation made there, and the engine's history for that folder";
+      const leftovers = [{ what, where: 'the folder "Shared & <draft>" you chose' }, { what, where: 'your home folder' },
+        { what: 'Removed; finishing cleanup', where: 'local memory; Murage retries automatically' }];
+      vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => json(init?.method === 'DELETE' ? { ok: true, leftovers } : { cleanup: { memory: false, search: false } }));
+      mount(h(StoreProvider, null, h(Bulk), h(Note)));
+      act(() => document.querySelector<HTMLButtonElement>('#bulk')!.click()); await run();
+      const during = items();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(items()[0]).toEqual(expect.stringContaining(stays));
+      expect(items()[0]).toContain('Shared & <draft>');
+      expect(items()[1]).toContain(home);
+      expect(items()).toEqual(during);
+      expect(title()).toBe(done);
+      expect(document.querySelector('#note draft')).toBeNull();
+    } finally { await setLocale('en'); }
+  });
+
+  it('a delayed cleanup answer cannot dismiss a newer deletion note', async () => {
+    let finish!: (response: Response) => void;
+    const slow = new Promise<Response>(resolve => { finish = resolve; });
+    const first = { ok: true, leftovers: [{ what: 'Removed; finishing cleanup', where: 'local memory; Murage retries automatically' }] };
+    let checks = 0;
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return json(String(input).endsWith('/first') ? first : mixed);
+      if (String(input).includes('cleanup=1')) { checks++; return slow; }
+      return json({});
+    });
+    function Chats() {
+      const { dispatch } = useStore();
+      return ['first', 'second'].map(threadId => h('button', { key: threadId, id: threadId, onClick: () => dispatch({ type: 'deleteTask', botId: 'b1', threadId }) }, 'Delete'));
+    }
+    mount(h(StoreProvider, null, h(Chats), h(Note)));
+    act(() => document.querySelector<HTMLButtonElement>('#first')!.click()); await run();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(checks).toBe(1);
+    act(() => document.querySelector<HTMLButtonElement>('#second')!.click()); await run();
+    checkMixed();
+    await act(async () => { finish(await json({ cleanup: { memory: false, search: false } })); });
     checkMixed();
   });
   it('keeps the inbox receipt and shared folder without certifying a failed removal', async () => {

@@ -12,7 +12,7 @@ import type { ProviderIconPreset } from "../../shared/provider-icon";
 import { localeCode } from "./i18n";
 import { unverifiedSignInLine } from "./route-state";
 import { routeFor, type AccountModel, type ModelAccount, type Payer } from "./model-accounts";
-import type { PlanUsageRow, PlanUsageWindowView } from "./plan-usage-view";
+import { planRowFor, type PlanUsageRow, type PlanUsageWindowView } from "./plan-usage-view";
 import { FLUX_ACCOUNT, isPlainChatGpt, type PickerModel } from "./provider-model-picker";
 import { contextLabel, localRowNote, localToolsWarning, orderedPickerModels } from "./provider-model-picker-dialog";
 import { sw } from "./settings-words";
@@ -176,12 +176,13 @@ export function shortTime(at: number, now = Date.now(), timeZone?: string): stri
 export interface PlanLeft { left: number; label: string; resetsAt: number | null; checkedAt: number | null }
 export interface AccountUsage { left?: PlanLeft; /** Set when the engine said the plan is used up: its reset time, or null when it gave none. */ usedUntil?: number | null }
 /** What the engine itself reported for this account and still holds. Nothing reported, or too old: nothing at all. */
-export function accountUsage(account: ModelAccount | undefined, report: readonly PlanUsageRow[], bot: string, now: number): AccountUsage {
-  const paused = account?.connection?.signIn?.pausedUntil;
-  if (paused && paused > now) return { usedUntil: paused };
+export function accountUsage(account: ModelAccount | undefined, report: readonly PlanUsageRow[], bot: { id: string } | undefined, now: number): AccountUsage {
+  const signIn = account?.connection?.signIn;
+  const until = signIn?.pausedUntil ?? signIn?.retryAt;
+  if (until !== undefined && until > now) return { usedUntil: signIn?.pausedUntil ?? null };
   if (!account?.engine || account.payer !== "subscription") return {};
-  const row = report.filter((entry) => entry.instanceId === account.engine!.instanceId && entry.status === "current" && (entry.freshUntil === null || now < entry.freshUntil) && (entry.bot === null || entry.bot === bot))
-    .sort((a, b) => Number(b.bot === bot) - Number(a.bot === bot) || (b.checkedAt ?? 0) - (a.checkedAt ?? 0))[0];
+  const row = report.filter((entry) => entry.instanceId === account.engine!.instanceId && entry.status === "current" && (entry.freshUntil === null || now < entry.freshUntil) && planRowFor(entry, bot))
+    .sort((a, b) => Number(b.bot !== null) - Number(a.bot !== null) || (b.checkedAt ?? 0) - (a.checkedAt ?? 0))[0];
   const windows = (row?.windows ?? []).filter((window) => window.resetsAt === null || now < window.resetsAt);
   const used = windows.filter((window) => window.limitReached).sort((a, b) => (b.resetsAt ?? Infinity) - (a.resetsAt ?? Infinity))[0];
   const tight = windows.filter((window) => window.usedPercent !== null).sort((a, b) => b.usedPercent! - a.usedPercent!)[0];

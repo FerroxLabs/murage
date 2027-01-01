@@ -50,7 +50,7 @@ function expectOwnEnvironment(row: Row | undefined) {
 }
 
 const ACP = ["grokAgent", "fuigoAgent", "kimiAgent", "opencodeGo", "cursorAgent", "droidAgent", "qwenAgent", "hermesAgent", "geminiAgent", "customAcp"];
-const MODELS: Record<string, string> = { claudeAgent: "claude-sonnet-5", codex: "gpt-fake-default", "openai-compat": "m-one", opencodeGo: "opencode/fixture-model", customAcp: "fixture-model" };
+const MODELS: Record<string, string> = { hermesAgent: "hermes-default", claudeAgent: "claude-sonnet-5", codex: "gpt-fake-default", "openai-compat": "m-one", opencodeGo: "opencode/fixture-model", customAcp: "fixture-model" };
 const ENGINES = ["claudeAgent", "codex", ...ACP, "openai-compat"];
 
 describe("an owner's MCP server gets its own environment", () => {

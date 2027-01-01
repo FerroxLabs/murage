@@ -279,3 +279,14 @@ describe("Linux CUA release staging", () => {
     },
   );
 });
+
+it("rejects a modified Linux input before installing or running it", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const root = temporaryProject();
+  fs.writeFileSync(path.join(root, "built-linux"), "incorrect");
+  const result = spawnSync(process.execPath, ["scripts/prepare-cua-linux.mjs", "--offline"], {
+    encoding: "utf8", env: { ...process.env, MURAGE_CUA_DRIVER_DIR: root },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/built-linux.*sha256/i);
+});

@@ -9,8 +9,8 @@
     "cua-driver": { "version": "0.84.1", "source": "server/local-computer.ts", "pattern": "CUA_DRIVER_VERSION = \"([^\"]+)\"" },
     "cua-driver-container": { "version": "0.84.1", "source": "server/container-computer.ts", "pattern": "CUA_DRIVER_VERSION = \"([^\"]+)\"" },
     "cua-driver-cloud-box": { "version": "0.84.1", "source": "server/remote-computer.ts", "pattern": "REMOTE_CUA_VERSION = \"([^\"]+)\"" },
-    "fuigo": { "version": "1.0.54", "source": "scripts/prepare-fuigo.mjs", "pattern": "FUIGO_VERSION = \"([^\"]+)\"" },
-    "fuigo-qualified": { "version": "1.0.54", "source": "server/fuigo-native-update.ts", "pattern": "QUALIFIED_FUIGO_VERSION = \"([^\"]+)\"" },
+    "fuigo": { "version": "1.0.57", "source": "scripts/prepare-fuigo.mjs", "pattern": "FUIGO_VERSION = \"([^\"]+)\"" },
+    "fuigo-qualified": { "version": "1.0.57", "source": "server/fuigo-native-update.ts", "pattern": "QUALIFIED_FUIGO_VERSION = \"([^\"]+)\"" },
     "hermes": { "version": "0.22.2", "source": "shared/tool-identity.ts", "pattern": "HERMES_VERSION = \"([^\"]+)\"" },
     "cloudflared": { "version": "2026.12.2", "source": "scripts/prepare-cloudflared.mjs", "pattern": "CLOUDFLARED_VERSION = \"([^\"]+)\"" },
     "restic": { "version": "0.20.0", "source": "shared/backup-restic-pin.mjs", "pattern": "RESTIC_VERSION=\"([^\"]+)\"" },
@@ -24,7 +24,7 @@
   },
   "lastSweep": {
     "date": "2026-11-28",
-    "note": "Latest published per engine (npm view / GitHub releases) at the last comparison. Informational: a pin or minimum moves only with its own qualification, and none may exceed these values.",
-    "published": { "claude-code": "2.1.332", "codex": "0.172.0", "gemini-cli": "0.71.1", "grok": "1.0.92", "fuigo": "1.0.54", "openclaw": "2026.11.11", "hermes": "0.23.5" }
+    "note": "Latest published per engine (npm view / GitHub releases) at the last comparison. Fuigo rechecked 2026-12-31. Informational: a pin or minimum moves only with its own qualification, and none may exceed these values.",
+    "published": { "claude-code": "2.1.332", "codex": "0.172.0", "gemini-cli": "0.71.1", "grok": "1.0.92", "fuigo": "1.0.57", "openclaw": "2026.11.11", "hermes": "0.23.5" }
   }
 }

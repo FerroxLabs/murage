@@ -3,6 +3,7 @@
 // entry stays "closing"), turn 2 is sent, and the helper exits 8 s later, longer than the old 5 s wait. Turn 2 must mount the
 // browser, with no "browser unavailable" note.
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -10,6 +11,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
 import { BROWSER_UNAVAILABLE_PREFIX } from "../shared/browser-unavailable.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { waitForExit } from "./testing/cleanup.ts";
 
 const GONE_AFTER_MS = 8000;
 const instrumentation = `
@@ -81,20 +83,25 @@ it("U6 a turn sent while the last turn's browser is still closing waits for the 
   const status = await api("GET", `/api/bots/${bot.id}/browser`);
   expect(status.status).toBe(200);
   const dir = fixture.info.dataDir;
-  const helper = spawn("/bin/sleep", ["600"], { stdio: "ignore" });
+  const helper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600_000)"], { stdio: "ignore", windowsHide: true });
+  await once(helper, "spawn");
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     writeFileSync(join(dir, `${status.body.sessionKey}.pid`), String(helper.pid));
     writeFileSync(join(dir, "fail-close"), "1");
     expect((await api("POST", `/api/bots/${bot.id}/browser`, { action: "restart", expectedKey: status.body.sessionKey, expectedRevision: status.body.selectionRevision ?? 0 })).status).toBe(503);
     expect((await api("GET", `/api/bots/${bot.id}/browser`)).body).toMatchObject({ closing: true });
     rmSync(join(dir, "fail-close"));
-    const exits = new Promise<void>(resolve => helper.once("exit", () => resolve()));
-    setTimeout(() => helper.kill("SIGKILL"), GONE_AFTER_MS);
+    const exits = once(helper, "exit");
+    exitTimer = setTimeout(() => helper.kill("SIGKILL"), GONE_AFTER_MS);
     const two = await runTurn(bot, "second browser turn right after");
     expect(await activities(bot.threadId, BROWSER_UNAVAILABLE_PREFIX)).toEqual([]);
     expect(two.mcpConfig?.mcpServers?.browser).toBeDefined();
     await exits;
-  } finally { helper.kill("SIGKILL"); }
+  } finally {
+    clearTimeout(exitTimer);
+    await waitForExit(helper, { signal: "SIGKILL" });
+  }
 }, 120_000);
 
 // The two "Use my Chrome" binds (index.ts registerBrowserBinding calls for a closing remembered binding and a fresh bind) pass no

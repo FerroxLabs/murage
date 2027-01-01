@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { MessageCopy, ReplayCopyRoots, SendReplayProof } from "./replay-lineage.ts";
-import { replayStatement as stmt } from "./replay-lineage.ts";
+import { readSendReplay, replayStatement as stmt } from "./replay-lineage.ts";
 
 // Fixed-depth persistent hash trie. A child shares its parent's immutable root;
 // a mutation copies at most eight 16-way branches, independent of history and
@@ -239,12 +239,15 @@ export class ReplayWalk {
   witnessCurrent(db: DatabaseSync): "current" | "changed" {
     // Oversized unretained turn proofs use the exact full comparison instead.
     if (!this.withinCaps()) return "changed";
-    for (const [thread, epoch] of this.epochs) if (this.readEpoch(thread, db) !== epoch) return "changed";
-    for (const key of this.missing) {
-      const [thread, id] = JSON.parse(key); work.missingProbes++;
-      if (stmt(db, "SELECT 1 FROM messages WHERE thread_id=? AND id=?").get(thread, id)) return "changed";
-    }
-    return "current";
+    return readSendReplay(db, enabled => {
+      if (!enabled) return "changed";
+      for (const [thread, epoch] of this.epochs) if (this.readEpoch(thread, db) !== epoch) return "changed";
+      for (const key of this.missing) {
+        const [thread, id] = JSON.parse(key); work.missingProbes++;
+        if (stmt(db, "SELECT 1 FROM messages WHERE thread_id=? AND id=?").get(thread, id)) return "changed";
+      }
+      return "current";
+    });
   }
   withinCaps(): boolean { return this.epochs.size <= 64 && this.missing.size <= 16 && this.touched.size <= 65_536; }
 }

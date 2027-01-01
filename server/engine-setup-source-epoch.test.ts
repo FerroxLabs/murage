@@ -1,6 +1,7 @@
 // F5n (Q-K5) source cells and the epoch fence: design docs/designs/1023-mcp-k5 r3 witnesses W8b, W9, W9b, W9c(a), W10, W12 (cell part),
 // W13 (state-function part), W15 (config part) (C-K5 + R-K5). Opt-in/opt-out always go through the real state function `setOptIn`.
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it } from "vitest";
+import { prepareWindowsAnchorFixture } from "./testing/windows-anchor-fixture.ts";
 
 import { checkSources, commitFenced, configSourcesPersistence, listSourceCells, resetSourceReviews, reviewSources, SourceCellStore, sourcesFromConfig, type CellRead, type SourceCell } from "./engine-setup-readers/source-cells.ts";
 import { cleanRoots, countingFs, memoryStore, opensOf, tempHome } from "./engine-setup-readers/source-fixtures.ts";
@@ -9,6 +10,21 @@ const roots: string[] = [];
 afterEach(() => { cleanRoots(roots); resetSourceReviews(); });
 const CD = "Library/Application Support/Claude/claude_desktop_config.json";
 const servers = (name: string) => JSON.stringify({ mcpServers: { [name]: { command: "fixture-server" } } });
+
+beforeAll(prepareWindowsAnchorFixture);
+
+function countingSourceFs() {
+  const fs = countingFs();
+  if (process.platform !== "win32") return fs;
+  const anchor = fs.winAnchor();
+  if (!anchor) throw new Error("This fixture needs the native Windows anchored reader");
+  fs.winAnchor = () => ({ ...anchor, anchorOpen(parent, name, want) {
+    fs.calls.push(`open /${name}`);
+    fs.onOpen?.(`/${name}`);
+    return anchor.anchorOpen(parent, name, want);
+  } });
+  return fs;
+}
 
 function setup() {
   const h = tempHome(roots);
@@ -32,7 +48,7 @@ it("W8b a changed Gemini root is a new OFF cell; the startup prune drops only OF
   mem.store.setOptIn(listA, "gemini", a.cellId, true);
   expect(mem.store.isOn(b.cellId)).toBe(false);
   mem.store.setOptIn(listA, "gemini", a.cellId, false);
-  const fs = countingFs();
+  const fs = countingSourceFs();
   expect(reviewSources({ home: h.home, cells: listB, store: mem.store, existingNames: [], fs }, [b.cellId])).toEqual({ status: 409, error: "reading-off" });
   expect(fs.calls).toEqual([]);
   const writesBefore = mem.writes;
@@ -48,7 +64,7 @@ it("W8b a changed Gemini root is a new OFF cell; the startup prune drops only OF
 it("W9 a Copy after opt-out is 409 stale-review with zero commits and zero opens; opting back in (e+2) does not revive it", async () => {
   const s = setup();
   s.on("cursor");
-  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [] }, [s.of("cursor").cellId]) as { reviewId: string };
+  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: countingSourceFs() }, [s.of("cursor").cellId]) as { reviewId: string };
   s.on("cursor", false);
   let commits = 0;
   expect(await commitFenced(s.mem.store, review.reviewId, { commit: () => { commits++; } })).toEqual({ status: 409, error: "stale-review" }); // W9-stale
@@ -61,7 +77,7 @@ it("W9 a Copy after opt-out is 409 stale-review with zero commits and zero opens
 it("W9b the whole bound map is compared: opting out of the second cell refuses a Copy of the review", async () => {
   const s = setup();
   s.on("cursor"); s.on("claude-desktop");
-  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [] }, [s.of("cursor").cellId, s.of("claude-desktop").cellId]) as { reviewId: string };
+  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: countingSourceFs() }, [s.of("cursor").cellId, s.of("claude-desktop").cellId]) as { reviewId: string };
   s.on("claude-desktop", false);
   let commits = 0;
   expect(await commitFenced(s.mem.store, review.reviewId, { commit: () => { commits++; } })).toEqual({ status: 409, error: "stale-review" }); // W9b-whole
@@ -71,14 +87,14 @@ it("W9b the whole bound map is compared: opting out of the second cell refuses a
 it("W9c(a) an opt-out of Cursor landing inside the Claude Desktop open stops the walk: Cursor's file is never opened, Review 409, no snapshot", () => {
   const s = setup();
   s.on("cursor"); s.on("claude-desktop");
-  const fs = countingFs();
+  const fs = countingSourceFs();
   fs.onOpen = (path) => { if (path.endsWith("/claude_desktop_config.json")) s.on("cursor", false); };
   const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs }, [s.of("claude-desktop").cellId, s.of("cursor").cellId]);
   expect(review).toEqual({ status: 409, error: "stale-review" });
   expect(opensOf(fs, "mcp.json")).toBe(0);
   expect(opensOf(fs, ".cursor")).toBe(0);
   // Inside one walk: the opt-out lands at the open of a parent folder, so the opens after it (the Claude folder and the file) never happen.
-  const walk = countingFs();
+  const walk = countingSourceFs();
   walk.onOpen = (path) => { if (path.endsWith("/Library")) s.on("claude-desktop", false); };
   s.on("claude-desktop");
   expect(reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: walk }, [s.of("claude-desktop").cellId])).toEqual({ status: 409, error: "stale-review" });
@@ -88,7 +104,7 @@ it("W9c(a) an opt-out of Cursor landing inside the Claude Desktop open stops the
 it("W10 an opt-out at beforeCommit (the last pre-commit await) refuses inside the synchronous segment: 409, persistMcp 0, nothing written", async () => {
   const s = setup();
   s.on("cursor");
-  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [] }, [s.of("cursor").cellId]) as { reviewId: string; reads: CellRead[] };
+  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: countingSourceFs() }, [s.of("cursor").cellId]) as { reviewId: string; reads: CellRead[] };
   const mcp: Record<string, unknown> = {};
   let persistMcp = 0;
   const commit = (reads: readonly CellRead[]) => {
@@ -100,21 +116,20 @@ it("W10 an opt-out at beforeCommit (the last pre-commit await) refuses inside th
   expect(persistMcp).toBe(0);
   expect(mcp).toEqual({});
   s.on("cursor");
-  const again = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [] }, [s.of("cursor").cellId]) as { reviewId: string };
+  const again = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: countingSourceFs() }, [s.of("cursor").cellId]) as { reviewId: string };
   expect(await commitFenced(s.mem.store, again.reviewId, { commit })).toEqual({ status: 200 });
   expect(Object.keys(mcp)).toEqual(["fromcursor"]);
 });
 
 it("W12 (cell part) Check carries no reviewId, refuses an OFF cell before any open, and an unreadable file is 'Couldn't check', not 'gone'", () => {
   const s = setup();
-  const fs = countingFs();
+  const fs = countingSourceFs();
   const off = checkSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs }, [s.of("cursor").cellId]);
   expect((off as { reads: CellRead[] }).reads[0]!.status).toBe("readingOff"); // W12-off
   expect(fs.calls).toEqual([]);
   s.on("cursor");
-  const eacces = countingFs();
-  const realOpen = eacces.openSync;
-  eacces.openSync = (path, flags) => { if (path.endsWith("/mcp.json")) throw Object.assign(new Error("denied"), { code: "EACCES" }); return realOpen(path, flags); };
+  const eacces = countingSourceFs();
+  eacces.onOpen = path => { if (path.endsWith("/mcp.json")) throw Object.assign(new Error("denied"), { code: "EACCES" }); };
   const check = checkSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: eacces }, [s.of("cursor").cellId]);
   expect((check as { reads: CellRead[] }).reads[0]!.status).toBe("couldNotRead"); // W12-eacces
 });
@@ -122,7 +137,7 @@ it("W12 (cell part) Check carries no reviewId, refuses an OFF cell before any op
 it("review #5 an async commit is refused: the compare and the writes must stay in one synchronous segment", async () => {
   const s = setup();
   s.on("cursor");
-  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [] }, [s.of("cursor").cellId]) as { reviewId: string };
+  const review = reviewSources({ home: s.home, cells: s.cells, store: s.mem.store, existingNames: [], fs: countingSourceFs() }, [s.of("cursor").cellId]) as { reviewId: string };
   await expect(commitFenced(s.mem.store, review.reviewId, { commit: (async () => {}) as never })).rejects.toThrow("must be synchronous"); // W10-async
 });
 
@@ -150,7 +165,7 @@ it("W15 (config part) a restored config has no source cells: every cell reads OF
   const cursor = cells.find((c) => c.sourceKind === "cursor")!;
   expect(store.setOptIn(cells, "cursor", cursor.cellId, true)).toEqual({ status: 200, optIn: true, epoch: 1 });
   expect(saved).toEqual([{ engineSetup: { sources: { [cursor.cellId]: { optIn: true, epoch: 1 } } } }]);
-  const old = reviewSources({ home: h.home, cells, store, existingNames: [] }, [cursor.cellId]) as { reviewId: string };
+  const old = reviewSources({ home: h.home, cells, store, existingNames: [], fs: countingSourceFs() }, [cursor.cellId]) as { reviewId: string };
   resetSourceReviews(); // the restart: snapshots are in memory only
   expect(await commitFenced(store, old.reviewId, { commit: () => { throw new Error("must not commit"); } })).toEqual({ status: 409, error: "stale-review" });
   expect(sourcesFromConfig({ engineSetup: { sources: { "../x": { optIn: true, epoch: 1 } } } })).toEqual({});

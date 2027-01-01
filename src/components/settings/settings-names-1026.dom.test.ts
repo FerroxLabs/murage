@@ -39,20 +39,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); localStorage.clear(); resetSettingsModeForTest(); });
 
 const shell = () => h(LazyOverlay, { name: "settings", kind: "window", covers: "always", onDismiss: vi.fn(), onRetry: vi.fn() }, h(SettingsModal));
-const APPROVED = ["Keys & engines", "Tools & access", "Phone & messaging", "Bots", "This app"];
+const APPROVED = ["AI", "Bots", "What bots can use", "Reach your bots", "This app", "Help"];
 /** The heading text drawn over a rail entry, or null when its group draws none. */
 const headingOver = (entry: Element): string | null => entry.closest('[role="group"]')?.querySelector('[id^="settings-group-"]')?.textContent ?? null;
 
-describe("H17 the rail draws the five approved group names", () => {
-  // Written out from the frozen v10 rail (settings-v10-1120/_gen/core.py APP_RAIL), with the 1.0.19 pages it did not have
-  // (Search, images and dictation; Calls) beside their nearest v10 neighbour. Overview stands alone, as in v10.
+describe("H17 the rail draws the approved group names", () => {
   const UNDER: ReadonlyArray<readonly [SettingsPage, string | null]> = [
     ["overview", null],
-    ["models", "Keys & engines"], ["webSearch", "Keys & engines"], ["usage", "Keys & engines"],
-    ["tools", "Tools & access"], ["connections", "Tools & access"], ["computer", "Tools & access"],
-    ["messaging", "Phone & messaging"], ["companion", "Phone & messaging"], ["calls", "Phone & messaging"],
-    ["bots", "Bots"], ["rules", "Bots"], ["skills", "Bots"], ["memory", "Bots"],
-    ["general", "This app"], ["backups", "This app"], ["about", "This app"],
+    ["models", "AI"], ["subscriptions", "AI"], ["usage", "AI"], ["whoPays", "AI"],
+    ["providers", "AI"], ["engines", "AI"], ["localModels", "AI"],
+    ["bots", "Bots"], ["rules", "Bots"], ["memory", "Bots"],
+    ["connections", "What bots can use"], ["skills", "What bots can use"], ["browser", "What bots can use"],
+    ["computer", "What bots can use"], ["tools", "What bots can use"], ["mcp", "What bots can use"],
+    ["companion", "Reach your bots"], ["remote", "Reach your bots"], ["messaging", "Reach your bots"], ["calls", "Reach your bots"],
+    ["general", "This app"], ["backups", "This app"], ["about", "This app"], ["repair", "Help"],
   ];
 
   it("draws exactly the approved headings, in the approved order", async () => {
@@ -86,7 +86,7 @@ describe("H17 the rail draws the five approved group names", () => {
 
 describe("H17 in Simple, the default view", () => {
   // Simple hides every Bots page (all desktop Advanced pages): the heading stays, over each bot's own row.
-  it("draws the five approved headings, each bot's row under Bots", async () => {
+  it("draws the approved headings, each bot's row under Bots", async () => {
     setSettingsMode("simple");
     mount(shell());
     await settle();
@@ -118,10 +118,10 @@ describe("H17 the one search box finds a page by its group's old name and by its
   // [what the owner types, pages that must be among the results]: every old heading finds the pages that sat under it,
   // every new heading the pages under it now. The pages are ones whose own card words do not carry the name.
   const FINDS: ReadonlyArray<readonly [string, readonly SettingsPage[]]> = [
-    ["Models and tools", ["models", "webSearch"]],
+    ["Models and tools", ["models", "tools"]],
     ["Connections", ["computer", "companion"]],
     ["All bots", ["skills", "memory"]],
-    ["Keys & engines", ["usage", "webSearch"]],
+    ["Keys & engines", ["usage", "tools"]],
     ["Tools & access", ["computer", "connections"]],
     ["Phone & messaging", ["calls", "companion"]],
     ["This app", ["general", "about"]],

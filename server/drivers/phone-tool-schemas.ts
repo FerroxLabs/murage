@@ -16,7 +16,7 @@ export const isPhoneToolName = (name: string): name is PhoneToolName => (PHONE_T
 
 /** What an owner turn's primer says when phone calls are set up but this bot's engine has no Murage tools on the turn (OpenClaw, and
  *  Antigravity outside full-auto). Plain words; the bot passes it on instead of pretending to call. */
-export const PHONE_ENGINE_ABSENT = "This bot's engine cannot use Murage's phone call tools. Say so plainly if asked to call, and suggest switching this bot to Fuigo or another engine with Murage tools. Phone call settings are in Settings > Connected apps > Phone calls.";
+export const PHONE_ENGINE_ABSENT = "This bot's engine cannot use Murage's phone call tools. Say so plainly if asked to call, and suggest switching this bot to Fuigo or another engine with Murage tools. Phone call settings are in Settings > Voice and calls > Phone calls.";
 
 export const PHONE_TOOLS = [
   {

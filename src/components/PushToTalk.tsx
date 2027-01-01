@@ -1,6 +1,8 @@
-import { Loader2, Mic } from "lucide-react";
+import { Loader2, Mic, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { useDraftRecording } from "@/lib/drafts";
+import { Microphone } from "@/lib/microphone";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { desktopCallerHeaders } from "@/lib/live-events";
@@ -72,15 +74,11 @@ import { useStoreIfAny } from "@/state/store";
 // is worse than showing none, so this says what is wrong and what to do about
 // it — the same rule `install-prompt.ts` follows for the same reason.
 
-/** The longest clip this will record before stopping itself.
- *
- * Not a byte limit — 8MB of Opus is roughly forty minutes, so the cap that
- * bites is time, not size. Two minutes is chosen against the companion
- * proxy's 30-second HEADER deadline (`companion/src/proxy.ts:85`): the phone
- * gets a 504 if the harness has not answered by then, and a two-minute clip
- * on the turbo arm returns in a few seconds with room to spare. A ten-minute
- * clip would not. */
-export const MAX_CLIP_MS = 120_000;
+// 18 whole minutes at 24 kbit/s leave over 20% of the route's 4 MiB for headers and rate variation.
+export const MAX_CLIP_MS = 18 * 60_000;
+const SPEECH_BPS = 24_000;
+const MAX_CLIP_BYTES = 4 * 1024 * 1024;
+const STOP_BYTES = MAX_CLIP_BYTES - 128 * 1024;
 
 /** Under this a press is a tap, not speech. */
 export const MIN_HOLD_MS = 350;
@@ -88,7 +86,6 @@ export const MIN_HOLD_MS = 350;
  *  step with the route's own floor (server/voice/transcribe-route.ts). */
 export const MIN_CLIP_BYTES = 1024;
 export const TOO_SHORT_NOTE = "That was too short to hear. Hold the button and try again.";
-const MIC_START_NOTE = "The microphone couldn’t start. Allow microphone access for this site and try again.";
 const UNREADABLE_NOTE = "That recording couldn’t be read. Hold the button a little longer and try again.";
 
 const appleWebKit = () => typeof navigator !== "undefined" && isAppleWebKit(navigator.userAgent ?? "");
@@ -247,18 +244,7 @@ export function noteForReason(reason: string | undefined, fallback: string): str
 
 type Phase = "idle" | "listening" | "transcribing";
 
-/** How long a clip may sit in flight before this gives up on it.
- *
- * Without a deadline a hung socket leaves the button disabled on
- * "Transcribing" forever, recoverable only by navigating away and back —
- * which on a phone reads as the app being broken.
- *
- * 45 seconds is chosen to sit just ABOVE the companion proxy's 30-second
- * header deadline (`companion/src/proxy.ts:85`), so on the phone path the
- * proxy's own 504 arrives first and the person gets its sentence rather than
- * a generic timeout. On a direct connection there is no proxy, and this is
- * the only backstop there is. A two-minute clip on the turbo arm returns in a
- * few seconds, so nothing that is actually working is cut off. */
+/** The upload clock starts after capture, above the companion's 30s header deadline. */
 export const CLIP_TIMEOUT_MS = 45_000;
 
 /**
@@ -301,7 +287,7 @@ export interface ClipDelivery {
  * called unconditionally. Only `setPhase` — which drives a spinner on an
  * element that may no longer exist — is gated.
  */
-export async function deliverClip(clip: Blob, deps: ClipDelivery): Promise<void> {
+export async function deliverClip(clip: Blob, deps: ClipDelivery): Promise<Blob | undefined> {
   // An empty clip, a header with no audio behind it, or a tap: nothing to
   // hear, so nothing goes upstream and the person is told what to do.
   if (clip.size < MIN_CLIP_BYTES || (deps.heldMs !== undefined && deps.heldMs < MIN_HOLD_MS)) {
@@ -317,15 +303,20 @@ export async function deliverClip(clip: Blob, deps: ClipDelivery): Promise<void>
     if (text) {
       if (raw && raw !== text) deps.onTranscript(text, raw);
       else deps.onTranscript(text);
-    } else deps.onNote?.("Nothing was said in that recording.");
+    } else {
+      deps.onNote?.("Nothing was said in that recording.");
+      return clip;
+    }
   } catch (error) {
     if (deps.mounted()) deps.setPhase("idle");
     const fallback = error instanceof Error ? error.message : String(error);
     deps.onNote?.(noteForReason((error as { reason?: string }).reason, fallback));
+    return clip;
   }
 }
 
 export interface PushToTalkProps {
+  draftId?: string;
   /** Called with the finished utterance. The composer decides where it goes.
    *  `raw` is the transcript as spoken, present only when clean-up changed it. */
   onTranscript: (text: string, raw?: string) => void;
@@ -406,14 +397,14 @@ export async function postClip(
  * thumb off the control mid-sentence loses the pointerup and leaves the
  * microphone open with nothing listening for the release.
  */
-export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, onCleanupStart }: PushToTalkProps) {
+export function PushToTalk({ draftId = "", onTranscript, onNote, facts, transcribe, cleanup, onCleanupStart }: PushToTalkProps) {
   const store = useStoreIfAny();
   const [phase, setPhase] = useState<Phase>("idle");
-  const pending = useRef<{ held: boolean } | null>(null);
+  const pending = useRef<Microphone | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
-  const startedAt = useRef(0);
-  const stream = useRef<MediaStream | null>(null);
-  const chunks = useRef<Blob[]>([]);
+  const [recording, setRecording] = useDraftRecording(draftId);
+  const [seconds, setSeconds] = useState<number>();
+  const capture = useRef<Microphone | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
   // The LATEST composer callbacks, not the ones captured when recording
@@ -432,114 +423,140 @@ export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, o
       clearTimeout(timer.current);
       timer.current = null;
     }
-    stream.current?.getTracks().forEach((track) => track.stop());
-    stream.current = null;
+    capture.current?.close();
+    capture.current = null;
     recorder.current = null;
-    chunks.current = [];
   }, []);
+
+  const failed = useCallback((note = t("recording.interrupted")) => {
+    // A recorder error can still be followed by final data and stop.
+    release();
+    if (alive.current) {
+      setPhase("idle");
+      latest.current.onNote?.(note);
+    }
+  }, [release]);
+
+  const stop = useCallback(() => {
+    const active = recorder.current;
+    try {
+      if (active && active.state !== "inactive") {
+        if (alive.current) setPhase("transcribing");
+        active.stop();
+      }
+    } catch {
+      failed();
+    } finally {
+      release();
+    }
+  }, [failed, release]);
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
-      // The microphone must not outlive the composer. A recorder left running
-      // holds the OS indicator on and keeps the tab marked as recording.
-      if (recorder.current && recorder.current.state !== "inactive") recorder.current.stop();
-      release();
+      stop();
     };
-  }, [release]);
-
-  const endHold = useCallback(() => {
-    if (pending.current) pending.current.held = false;
-  }, []);
+  }, [stop]);
 
   useLayoutEffect(() => {
     if (gate !== "ready") return;
-    window.addEventListener("blur", endHold);
+    window.addEventListener("blur", stop);
     return () => {
-      window.removeEventListener("blur", endHold);
-      endHold();
+      window.removeEventListener("blur", stop);
+      stop();
     };
-  }, [gate, endHold]);
+  }, [gate, stop]);
 
-  const stop = useCallback(() => {
-    endHold();
-    const active = recorder.current;
-    if (!active || active.state === "inactive") return;
-    // Moving to "transcribing" HERE, on release rather than on the response,
-    // is what makes the batch nature legible: the pulse stops the instant the
-    // finger lifts and is replaced by a spinner that is plainly a different
-    // thing happening.
-    setPhase("transcribing");
-    active.stop();
-  }, [endHold]);
+  const send = useCallback(async (clip: Blob, heldMs?: number) => {
+    setRecording({ clip, sending: true });
+    const retry = await deliverClip(clip, {
+      transcribe: transcribe ?? ((blob) => postClip(blob, CLIP_TIMEOUT_MS, undefined, latest.current.cleanup, latest.current.onCleanupStart)),
+      onTranscript: (said, raw) => latest.current.onTranscript(said, raw),
+      onNote: (note) => latest.current.onNote?.(note),
+      mounted: () => alive.current,
+      setPhase,
+      heldMs,
+    });
+    setRecording(retry && { clip: retry, sending: false });
+  }, [setRecording, transcribe]);
 
   const start = useCallback(async () => {
-    if (gate !== "ready" || phase !== "idle" || pending.current?.held || recorder.current) return;
-    // Permission requests can finish out of order across successive holds.
-    const press = { held: true };
-    pending.current = press;
+    if (gate !== "ready" || phase !== "idle" || capture.current) return;
     onNote?.(null);
-    let mic: MediaStream;
+    const attempt = pending.current = capture.current = new Microphone(stop);
     try {
-      mic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    } catch {
-      if (pending.current !== press) return;
+      const mic = await attempt.open();
+      if (pending.current !== attempt) return;
       pending.current = null;
-      // Matches the sentence the call view already uses for the same refusal,
-      // minus the Speech Recognition half, which is a macOS-only permission.
-      onNote?.(MIC_START_NOTE);
-      return;
+      if (!mic || attempt.closed) {
+        latest.current.onNote?.(t("voice.microphoneReady"));
+        return;
+      }
+      const mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type), { appleWebKit: appleWebKit() });
+      // stop() dispatches the final data asynchronously, even after the composer unmounts.
+      const chunks: Blob[] = [];
+      let bytes = 0;
+      let full = false;
+      const startedAt = Date.now();
+      let deadline = startedAt + MAX_CLIP_MS;
+      const active = new MediaRecorder(mic, { mimeType: mimeType ?? undefined, audioBitsPerSecond: SPEECH_BPS });
+      active.onerror = () => { if (capture.current === attempt) failed(); };
+      recorder.current = active;
+      const tick = () => {
+        if (active.state === "inactive") return;
+        const left = deadline - Date.now();
+        if (left <= 0) return stop();
+        setSeconds(left <= 30_000 ? Math.ceil(left / 1000) : undefined);
+        timer.current = setTimeout(tick, Math.min(left, 1000));
+      };
+      active.ondataavailable = ({ data }) => {
+        if (!data.size || full) return;
+        // A delayed buffer can exceed the reserve, even on the final flush. Never split encoded data.
+        if (bytes + data.size > MAX_CLIP_BYTES) {
+          full = true;
+          if (active.state !== "inactive") stop();
+          return;
+        }
+        chunks.push(data);
+        bytes += data.size;
+        if (active.state === "inactive") return;
+        // Some encoders ignore the requested rate. Count the container too and reserve the final flush.
+        if (bytes >= STOP_BYTES) return stop();
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= 5000 && deadline - Date.now() > 30_000) {
+          deadline = startedAt + Math.min(MAX_CLIP_MS, Math.floor(elapsed * STOP_BYTES / bytes));
+        }
+      };
+      active.onstop = () => {
+        const clip = new Blob(chunks, { type: active.mimeType || mimeType || "audio/webm" });
+        if (capture.current === attempt) release();
+        if (full) {
+          latest.current.onNote?.("The recording reached its size limit. Please repeat the last part.");
+          if (!bytes) { if (alive.current) setPhase("idle"); return; }
+        }
+        void send(clip, Date.now() - startedAt);
+      };
+      active.start(1000);
+      setPhase("listening");
+      tick();
+    } catch (error) {
+      if (pending.current !== attempt && capture.current !== attempt) return;
+      pending.current = null;
+      failed(t("recording.permission"));
     }
-    const current = pending.current === press;
-    if (current) pending.current = null;
-    if (!current || !press.held || !alive.current) {
-      mic.getTracks().forEach((track) => track.stop());
-      if (current) latest.current.onNote?.(t("voice.microphoneReady"));
-      return;
-    }
-    const mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type), { appleWebKit: appleWebKit() });
-    stream.current = mic;
-    chunks.current = [];
-    let active: MediaRecorder;
-    try {
-      active = new MediaRecorder(mic, mimeType ? { mimeType } : undefined);
-      startedAt.current = Date.now();
-      active.start();
-    } catch {
-      release();
-      latest.current.onNote?.(MIC_START_NOTE);
-      return;
-    }
-    recorder.current = active;
-    active.ondataavailable = (event) => {
-      if (event.data.size) chunks.current.push(event.data);
-    };
-    active.onstop = () => {
-      // `active.mimeType` and not the requested one: what the recorder
-      // actually settled on is what the bytes are, and the route names the
-      // file from this. A wrong name is a guaranteed 400 after a full upload.
-      const clip = new Blob(chunks.current, { type: active.mimeType || mimeType || "audio/webm" });
-      release();
-      // Deliberately NOT gated on `alive.current`. The unmount cleanup below
-      // stops a running recorder, which lands here — and a clip that has been
-      // recorded must reach the composer or say why, never evaporate.
-      void deliverClip(clip, {
-        transcribe: transcribe ?? ((blob) => postClip(blob, CLIP_TIMEOUT_MS, undefined, latest.current.cleanup, latest.current.onCleanupStart)),
-        onTranscript: (said, raw) => latest.current.onTranscript(said, raw),
-        onNote: (note) => latest.current.onNote?.(note),
-        mounted: () => alive.current,
-        setPhase,
-        heldMs: Date.now() - startedAt.current,
-      });
-    };
-    setPhase("listening");
-    // A held button can be forgotten. Stopping ourselves keeps a pocket from
-    // uploading two minutes of nothing, and keeps the round trip inside the
-    // proxy's header deadline.
-    timer.current = setTimeout(stop, MAX_CLIP_MS);
-  }, [gate, onNote, phase, release, stop, transcribe]);
+  }, [gate, onNote, phase, release, stop, send, failed]);
 
+  if (recording && !recording.sending) {
+    return <>
+      <button type="button" className="shrink-0 rounded-lg bg-control px-2 py-1 text-sm" onClick={() => {
+        onNote?.(null);
+        void send(recording.clip);
+      }}>{t("media.local.tryAgain")}</button>
+      <button type="button" className="grid size-8 shrink-0 place-items-center" aria-label={t("voice.discardRecording")} title={t("voice.discardRecording")}
+        onClick={() => { setRecording(); onNote?.(null); }}><X size={16} /></button>
+    </>;
+  }
   if (gate === "hidden") return null;
   if (gate === "needs-key" || gate === "insecure") {
     const note = gate === "needs-key" ? NEEDS_KEY_NOTE : INSECURE_NOTE;
@@ -562,8 +579,10 @@ export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, o
   }
 
   const listening = phase === "listening";
-  const transcribing = phase === "transcribing";
+  const transcribing = phase === "transcribing" || recording?.sending;
   return (
+    <>
+    {listening && seconds !== undefined && <span role="timer" className="shrink-0 tabular-nums text-danger">0:{String(seconds).padStart(2, "0")}</span>}
     <button
       type="button"
       disabled={transcribing}
@@ -601,5 +620,6 @@ export function PushToTalk({ onTranscript, onNote, facts, transcribe, cleanup, o
       {transcribing ? <Loader2 size={16} className="animate-spin" /> : <Mic size={18} />}
       <span className="sr-only">{listening ? "Listening" : transcribing ? "Transcribing" : "Hold to talk"}</span>
     </button>
+    </>
   );
 }

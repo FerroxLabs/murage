@@ -30,6 +30,8 @@ export interface SkillDetail extends SkillSummary {
   /** F10/E1: marked for every bot, now and later (not for built-ins). */
   everyBot?: boolean;
 }
+/** What a save answers with: the skill's summary and its scan, not its instructions. */
+export type SavedSkill = SkillSummary & Pick<SkillDetail, "scan">;
 export interface SkillsPage {
   yours: SkillSummary[];
   library: SkillSummary[];
@@ -66,6 +68,13 @@ export function verdictHint(skill: Pick<SkillSummary, "verdict" | "reason">): st
  *  other settings), which the screens show in words instead. */
 export function skillBody(text: string): string {
   return text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").replace(/^\s+/, "");
+}
+
+/** The same text with other instructions under its header block. */
+export function withSkillBody(text: string, body: string): string {
+  const header = text.slice(0, text.length - skillBody(text).length);
+  // A file can end right after its closing "---"; the instructions still start on their own line.
+  return header && !header.endsWith("\n") ? `${header}\n${body}` : header + body;
 }
 
 /** Each finding once, in the order found. */
@@ -140,7 +149,7 @@ export function saveSkill(
   ref: string,
   edit: { displayName: string; description: string; body: string },
   request: Request = api,
-): Promise<{ skill: SkillDetail; needsLook: string[]; failed: string[] }> {
+): Promise<{ skill: SavedSkill; needsLook: string[]; failed: string[] }> {
   return request(`/api/skills/collection/${encodeURIComponent(collectionSlug(ref))}`, { method: "PUT", body: JSON.stringify(edit) });
 }
 

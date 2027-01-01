@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
+import { settingsPath } from "../../shared/setting-ref.ts";
 import { writeFileAtomic } from "../atomic.ts";
 import { installWriteRevisionTriggers } from "../app-write-revision.ts";
 import { botWorkspacePath, MEMORY_SEED } from "../workspace.ts";
@@ -18,7 +19,7 @@ import { closeMemcore, memcoreFile } from "./door.ts";
 import { classifyLegacyKeys, legacyPurgeOwed, markLegacyPurgeOwed, purgeLegacyV14, reconcileForgottenSources, UNPLACED_BOT, withSecureDelete } from "./legacy-v14.ts";
 import { forgetRowsInTransaction } from "./index.ts";
 import { removeCoveredLegacyNotes } from "./legacy-removal.ts";
-import { FORGET_OWED, hasForgetRows, holdsForgottenPhrase, keepCoreIdsAsTombstones } from "../memory/forgotten-phrases.ts";
+import { FORGET_OWED, hasForgetRows, forgottenPhraseSpans, keepCoreIdsAsTombstones } from "../memory/forgotten-phrases.ts";
 
 import { savedOwnerTimeZone } from "../owner-time-zone.ts";
 import { recordStepBackLines, STEP_BACK_BEGUN_SCHEMA, STEP_BACK_EXPORT_SQL, STEP_BACK_FILE, STEP_BACK_HEADER, STEP_BACK_POINTER, stepBackLine } from "./re-upgrade.ts";
@@ -51,7 +52,7 @@ function keepForgottenIds(file:string,dataDir:string):void {
   let ids:Array<{kind:string;id:string}>=[];
   try {
     core.exec("PRAGMA busy_timeout=5000");
-    if(core.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='forgotten_ids'").get())ids=core.prepare("SELECT kind,id FROM forgotten_ids").all().map(row=>({kind:String(row.kind),id:String(row.id)}));
+    if(core.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='forgotten_ids'").get())ids=core.prepare("SELECT kind,id FROM forgotten_ids WHERE kind!='notebook'").all().map(row=>({kind:String(row.kind),id:String(row.id)}));
   } finally { core.close(); }
   if(!ids.length)return;
   const path=join(dataDir,"messages.db");
@@ -68,7 +69,7 @@ function keepForgottenIds(file:string,dataDir:string):void {
 export interface StepBack {exported:Record<string,number>;purged:boolean;removed:boolean;excluded:number}
 
 /** MAIN :37341. A live note without a bot has no notebook on this export path. Check before either downgrade step writes. */
-export function refuseUnexportableStepBackNotes(dataDir:string):void {
+export function refuseUnexportableStepBackNotes(dataDir:string, notebooksOnly=false):void {
   const file=memcoreFile(dataDir);
   if(!existsSync(file))return;
   const journals=["-wal","-journal"].filter(suffix=>existsSync(file+suffix));
@@ -83,7 +84,9 @@ export function refuseUnexportableStepBackNotes(dataDir:string):void {
     if(scratch)for(const suffix of ["",...journals])copyFileSync(file+suffix,source+suffix,constants.COPYFILE_FICLONE);
     const db=openSqlite(source,{readOnly:!scratch});
     try {
-      if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='notes'").get()
+      if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_ids'").get() && db.prepare("SELECT 1 FROM forgotten_ids WHERE kind='notebook' LIMIT 1").get())
+        throw Object.assign(new Error(`MEMORY_FORGET_UNFINISHED: Finish the notebook cleanup in ${settingsPath("Memory")} before stepping back.`),{code:"MEMORY_FORGET_UNFINISHED"});
+      if(!notebooksOnly && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='notes'").get()
         &&db.prepare(`${STEP_BACK_EXPORT_SQL} AND n.bot=? LIMIT 1`).get(1,UNPLACED_BOT))
         throw Object.assign(new Error("MEMORY_STEP_BACK_TEAM_NOTE_KEPT"),{code:"MEMORY_STEP_BACK_TEAM_NOTE_KEPT"});
     } finally { db.close(); }
@@ -216,7 +219,8 @@ export function stepBackMemcoreTo1024(dataDir:string):StepBack {
     for(const row of rows){
       const bot=String(row.bot);
       if(bot===UNPLACED_BOT)continue;
-      if(phrases&&holdsForgottenPhrase(phrases,bot,String(row.text),Number(row.seq)))continue;
+      // Match the words pass on the saved note itself. Only chat messages interpret pasted breaks.
+      if(phrases&&forgottenPhraseSpans(phrases,bot,String(row.text),Number(row.seq)).length)continue;
       byBot.set(bot,[...byBot.get(bot)??[],{place:String(row.place),text:String(row.text),at:Number(row.at),pinned:Number(row.pinned)===1}]);
     }
     } finally { phrases?.close(); }

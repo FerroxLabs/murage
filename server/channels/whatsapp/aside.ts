@@ -4,7 +4,7 @@
 // Messages that wait in an ingress journal without proof that the bound number received them, or that a new link would
 // remove. They are kept in a file of their own that no version of Murage runs from; its name starts with the connection
 // id, so Unlink deletes it with the rest (wipe.ts). Settings says for a while that they can be sent again.
-import { constants as fs, closeSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { constants as fs, closeSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, readSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { writeSync } from "../../counted-fs.ts";
 import { foldJournal, journalLine, parseJournal, type JournalRow } from "./core/journal.ts";
@@ -15,10 +15,15 @@ export const journalFile = (bridgeDir: string, connectionId: string): string => 
 export const asideFile = (bridgeDir: string, connectionId: string): string => join(bridgeDir, "ingress", `${connectionId}.aside.ndjson`);
 
 /** Nothing may join on to half a line, and a write that is tried again leaves no pile of copies. */
-function takeBack(fd: number, size: number): void { try { ftruncateSync(fd, size); } catch { /* a reader skips a torn line */ } }
+function takeBack(fd: number, size: number, file?: string): void {
+  try { ftruncateSync(fd, size); }
+  // Windows does not shorten a file through a descriptor opened for appending: there it is done by name.
+  catch { if (file) try { truncateSync(file, size); } catch { /* a reader skips a torn line */ } }
+}
 
-/** Appends all of `data`: one write may take only a part of it. Returns the length; when the disk refuses, takes the part back and throws. */
-export function writeWhole(fd: number, data: string | Uint8Array): number {
+/** Appends all of `data`: one write may take only a part of it. Returns the length; when the disk refuses, takes the part back and throws.
+ * `file` is the name of a file opened for appending. */
+export function writeWhole(fd: number, data: string | Uint8Array, file?: string): number {
   const bytes = typeof data === "string" ? Buffer.from(data) : data;
   const start = fstatSync(fd).size;
   try {
@@ -27,7 +32,7 @@ export function writeWhole(fd: number, data: string | Uint8Array): number {
       if (n <= 0) throw new Error("The disk took no more bytes");
       at += n;
     }
-  } catch (error) { takeBack(fd, start); throw error; }
+  } catch (error) { takeBack(fd, start, file); throw error; }
   return bytes.length;
 }
 
@@ -39,11 +44,11 @@ export function keepAside(file: string, rows: readonly JournalRow[]): void {
   try {
     const start = fstatSync(fd).size, text = (start ? "\n" : "") + rows.map(journalLine).join("");
     try {
-      const kept = Buffer.alloc(writeWhole(fd, text));
+      const kept = Buffer.alloc(writeWhole(fd, text, file));
       fsyncSync(fd);
       for (let at = 0, n = 1; n > 0 && at < kept.length; at += n) n = readSync(fd, kept, at, kept.length - at, start + at);
       if (!kept.equals(Buffer.from(text))) throw new Error("WhatsApp messages could not be kept aside");
-    } catch (error) { takeBack(fd, start); throw error; }
+    } catch (error) { takeBack(fd, start, file); throw error; }
   } finally { closeSync(fd); }
 }
 

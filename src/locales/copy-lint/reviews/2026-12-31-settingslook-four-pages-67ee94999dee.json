@@ -1,0 +1,2991 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "setlooke-copy-reader",
+    "account": "Independent reviewer of the four Settings pages, verdict relayed by MAIN in r2016"
+  },
+  "author": "cl-1029-setlooke",
+  "date": "2026-12-31",
+  "base": "dfbfdec7d1e803c547da84dc2023d8546a8bf9c0",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:settings.pageNote.general": {
+      "text": "You, the look, notifications, language and start-up.",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.names.note.about": {
+      "text": "Your version, updates and news.",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5.note.repair": {
+      "text": "Check that everything works, and fix it when it does not.",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.about": {
+      "text": "About you",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.aboutNote": {
+      "text": "What every bot should know about you",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.allow": {
+      "text": "Allow",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.bringIn": {
+      "text": "Bring in",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.email": {
+      "text": "Your email",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.fold": {
+      "text": "Fold the sidebar to pictures in a narrow window",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.font": {
+      "text": "Interface font",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.import": {
+      "text": "Bring things in",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.keepRunning": {
+      "text": "Keep running when the window closes",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.languageTime": {
+      "text": "Language and time",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.name": {
+      "text": "Your name",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.nameNote": {
+      "text": "Bots use it when they write to you",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.notifyAttention": {
+      "text": "Tell me when a bot needs me",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.notifyCompletion": {
+      "text": "Tell me when a task is done",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.notifyFailure": {
+      "text": "Tell me when a task fails",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.notifyMemories": {
+      "text": "Tell me when memories wait for me",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.notifyPermission": {
+      "text": "Allow notifications on this computer",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.notifyPreview": {
+      "text": "Show the message text in notifications",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.pictures": {
+      "text": "Pictures",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.send": {
+      "text": "Send a message with",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.sidebar": {
+      "text": "Sidebar shows",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.startAtLogin": {
+      "text": "Start when I sign in to this computer",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.startup": {
+      "text": "Start-up",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.system": {
+      "text": "System",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.twoLines": {
+      "text": "Two lines",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.writing": {
+      "text": "Writing to bots",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.backupMode": {
+      "text": "Restart into Backup mode",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.backupModeNote": {
+      "text": "Make a one-off backup or restore in the recovery window",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.cleanup": {
+      "text": "Space used, and clean-up",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.copyNote": {
+      "text": "On storage you rent (S3) or on another computer (SFTP)",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.copyTitle": {
+      "text": "Keep a copy of your backups somewhere else",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.everyDay": {
+      "text": "Every day at",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.note": {
+      "text": "Copies of your data, and where your data lives.",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.restartAction": {
+      "text": "Restart",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.backups.restoreFrom": {
+      "text": "Restore from a backup",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.backupWaiting": {
+      "text": "The update is waiting for a backup",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.checkNote": {
+      "text": "Murage checks every hour by itself",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.checkNow": {
+      "text": "Check now",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.freeSpace": {
+      "text": "Free up space",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.lastUpdate": {
+      "text": "Last update",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.signUp": {
+      "text": "Sign up",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.about.version": {
+      "text": "Version",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.check": {
+      "text": "Check",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.checkNote": {
+      "text": "Tests accounts, apps, devices and backups",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.goBack": {
+      "text": "Go back",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.last": {
+      "text": "Last health check",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.lastAt": {
+      "text": "Checked {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.lastCount": {
+      "text": "Open findings at the last check: {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.makeReport": {
+      "text": "Make a report",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.memory": {
+      "text": "Memory search is wrong",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.rebuild": {
+      "text": "Rebuild in Memory",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.report": {
+      "text": "Send a report",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.reportNote": {
+      "text": "A text file you can read before you share it",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.run": {
+      "text": "Run",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.setupNote": {
+      "text": "Keeps what is done",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.showNeeds": {
+      "text": "Show what needs you",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.repair.wrong": {
+      "text": "If something is wrong",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.advancedNote": {
+      "text": "More settings on every page",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "en:settings.r5e.general.showAdvanced": {
+      "text": "Show advanced settings",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.pageNote.general": {
+      "text": "Du, das Aussehen, Benachrichtigungen, Sprache und Start.",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.names.note.about": {
+      "text": "Deine Version, Updates und Neuigkeiten.",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5.note.repair": {
+      "text": "Prüfe, ob alles funktioniert, und behebe Probleme.",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.about": {
+      "text": "Über dich",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.aboutNote": {
+      "text": "Was jeder Bot über dich wissen soll",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.allow": {
+      "text": "Erlauben",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.bringIn": {
+      "text": "Importieren",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.email": {
+      "text": "Deine E-Mail-Adresse",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.fold": {
+      "text": "In schmalen Fenstern nur Bilder in der Seitenleiste zeigen",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.font": {
+      "text": "Schrift der Oberfläche",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.import": {
+      "text": "Importieren",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.keepRunning": {
+      "text": "Nach dem Schließen des Fensters weiterlaufen",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.languageTime": {
+      "text": "Sprache und Zeit",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.name": {
+      "text": "Dein Name",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.nameNote": {
+      "text": "Bots verwenden ihn, wenn sie dir schreiben",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.notifyAttention": {
+      "text": "Sag mir, wenn ein Bot mich braucht",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.notifyCompletion": {
+      "text": "Sag mir, wenn eine Aufgabe fertig ist",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.notifyFailure": {
+      "text": "Sag mir, wenn eine Aufgabe fehlschlägt",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.notifyMemories": {
+      "text": "Sag mir, wenn Erinnerungen auf mich warten",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.notifyPermission": {
+      "text": "Benachrichtigungen auf diesem Computer erlauben",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.notifyPreview": {
+      "text": "Nachrichtentext in Benachrichtigungen anzeigen",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.pictures": {
+      "text": "Bilder",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.send": {
+      "text": "Nachricht senden mit",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.sidebar": {
+      "text": "Seitenleiste zeigt",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.startAtLogin": {
+      "text": "Bei der Anmeldung an diesem Computer starten",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.startup": {
+      "text": "Start",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.system": {
+      "text": "Systemstandard",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "de:settings.r5e.general.twoLines": {
+      "text": "Zwei Zeilen",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.writing": {
+      "text": "An Bots schreiben",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "de:settings.r5e.backups.backupMode": {
+      "text": "Im Sicherungsmodus neu starten",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.backupModeNote": {
+      "text": "Im Wiederherstellungsfenster einmalig sichern oder wiederherstellen",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.cleanup": {
+      "text": "Belegter Speicher und Aufräumen",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.copyNote": {
+      "text": "Auf gemietetem Speicher (S3) oder einem anderen Computer (SFTP)",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.copyTitle": {
+      "text": "Eine Kopie deiner Sicherungen woanders aufbewahren",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.everyDay": {
+      "text": "Jeden Tag um",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.note": {
+      "text": "Kopien deiner Daten und wo deine Daten liegen.",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.restartAction": {
+      "text": "Neu starten",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.backups.restoreFrom": {
+      "text": "Aus einer Sicherung wiederherstellen",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.about.backupWaiting": {
+      "text": "Das Update wartet auf eine Sicherung",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.about.checkNote": {
+      "text": "Murage prüft jede Stunde automatisch",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.about.checkNow": {
+      "text": "Jetzt prüfen",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.about.freeSpace": {
+      "text": "Platz schaffen",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.about.lastUpdate": {
+      "text": "Letztes Update",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.about.signUp": {
+      "text": "Abonnieren",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "de:settings.r5e.about.version": {
+      "text": "Installierte Version",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.check": {
+      "text": "Prüfen",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.checkNote": {
+      "text": "Prüft Konten, Apps, Geräte und Sicherungen",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.goBack": {
+      "text": "Zurück",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.last": {
+      "text": "Letzte Prüfung",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.lastAt": {
+      "text": "Geprüft: {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.lastCount": {
+      "text": "Offene Hinweise bei der letzten Prüfung: {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.makeReport": {
+      "text": "Bericht erstellen",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.memory": {
+      "text": "Die Erinnerungssuche stimmt nicht",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.rebuild": {
+      "text": "In „Gedächtnis“ neu erstellen",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.report": {
+      "text": "Bericht senden",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.reportNote": {
+      "text": "Eine Textdatei, die du vor dem Teilen lesen kannst",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.run": {
+      "text": "Ausführen",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.setupNote": {
+      "text": "Behält alles, was schon erledigt ist",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.repair.showNeeds": {
+      "text": "Zeigen, wo du gebraucht wirst",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "de:settings.r5e.repair.wrong": {
+      "text": "Wenn etwas nicht stimmt",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.advancedNote": {
+      "text": "Mehr Einstellungen auf jeder Seite",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "de:settings.r5e.general.showAdvanced": {
+      "text": "Erweiterte Einstellungen anzeigen",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.pageNote.general": {
+      "text": "Tu perfil, la apariencia, las notificaciones, el idioma y el inicio.",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.names.note.about": {
+      "text": "Tu versión, actualizaciones y noticias.",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5.note.repair": {
+      "text": "Comprueba que todo funcione y soluciona los problemas.",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.about": {
+      "text": "Sobre ti",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.aboutNote": {
+      "text": "Lo que todos los bots deben saber sobre ti",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.allow": {
+      "text": "Permitir",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.bringIn": {
+      "text": "Importar",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.email": {
+      "text": "Tu correo electrónico",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.fold": {
+      "text": "Mostrar solo imágenes en la barra lateral si la ventana es estrecha",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.font": {
+      "text": "Tipografía de la interfaz",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.import": {
+      "text": "Importar",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.keepRunning": {
+      "text": "Seguir en ejecución al cerrar la ventana",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.languageTime": {
+      "text": "Idioma y hora",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.name": {
+      "text": "Tu nombre",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.nameNote": {
+      "text": "Los bots lo usan cuando te escriben",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.notifyAttention": {
+      "text": "Avísame cuando un bot me necesite",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.notifyCompletion": {
+      "text": "Avísame cuando termine una tarea",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.notifyFailure": {
+      "text": "Avísame cuando falle una tarea",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.notifyMemories": {
+      "text": "Avísame cuando haya recuerdos pendientes",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.notifyPermission": {
+      "text": "Permitir notificaciones en este equipo",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.notifyPreview": {
+      "text": "Mostrar el texto del mensaje en las notificaciones",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.pictures": {
+      "text": "Imágenes",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.send": {
+      "text": "Enviar un mensaje con",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.sidebar": {
+      "text": "Mostrar en la barra lateral",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.startAtLogin": {
+      "text": "Iniciar al iniciar sesión en este equipo",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.startup": {
+      "text": "Inicio",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.system": {
+      "text": "Sistema",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.twoLines": {
+      "text": "Dos líneas",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.writing": {
+      "text": "Escribir a los bots",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.backupMode": {
+      "text": "Reiniciar en modo de copias de seguridad",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.backupModeNote": {
+      "text": "Haz una copia puntual o restaura desde la ventana de recuperación",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.cleanup": {
+      "text": "Espacio usado y limpieza",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.copyNote": {
+      "text": "En almacenamiento que alquilas (S3) o en otro equipo (SFTP)",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.copyTitle": {
+      "text": "Guardar una copia de las copias de seguridad en otro lugar",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.everyDay": {
+      "text": "Todos los días a las",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.note": {
+      "text": "Copias de tus datos y dónde se guardan.",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.restartAction": {
+      "text": "Reiniciar",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.backups.restoreFrom": {
+      "text": "Restaurar desde una copia de seguridad",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.backupWaiting": {
+      "text": "La actualización está esperando una copia de seguridad",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.checkNote": {
+      "text": "Murage comprueba si hay actualizaciones cada hora",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.checkNow": {
+      "text": "Buscar ahora",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.freeSpace": {
+      "text": "Liberar espacio",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.lastUpdate": {
+      "text": "Última actualización",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.signUp": {
+      "text": "Suscribirme",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.about.version": {
+      "text": "Versión",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.check": {
+      "text": "Comprobación",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.checkNote": {
+      "text": "Comprueba cuentas, apps, dispositivos y copias de seguridad",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.goBack": {
+      "text": "Volver",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.last": {
+      "text": "Última comprobación",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.lastAt": {
+      "text": "Comprobado: {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.lastCount": {
+      "text": "Hallazgos abiertos en la última comprobación: {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.makeReport": {
+      "text": "Crear un informe",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.memory": {
+      "text": "La búsqueda de memoria da resultados incorrectos",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.rebuild": {
+      "text": "Reconstruir en Memoria",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.report": {
+      "text": "Enviar un informe",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.reportNote": {
+      "text": "Un archivo de texto que puedes leer antes de compartirlo",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.run": {
+      "text": "Ejecutar",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.setupNote": {
+      "text": "Conserva lo que ya está hecho",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.showNeeds": {
+      "text": "Ver qué necesita tu atención",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.repair.wrong": {
+      "text": "Si algo no funciona",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.advancedNote": {
+      "text": "Más ajustes en cada página",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "es:settings.r5e.general.showAdvanced": {
+      "text": "Mostrar ajustes avanzados",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.pageNote.general": {
+      "text": "Ton profil, l’apparence, les notifications, la langue et le démarrage.",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.names.note.about": {
+      "text": "Ta version, les mises à jour et les actualités.",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5.note.repair": {
+      "text": "Vérifie que tout fonctionne et corrige les problèmes.",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.about": {
+      "text": "À propos de toi",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.aboutNote": {
+      "text": "Ce que chaque bot doit savoir sur toi",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.allow": {
+      "text": "Autoriser",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.bringIn": {
+      "text": "Importer",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.email": {
+      "text": "Ton adresse e-mail",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.fold": {
+      "text": "Réduire la barre latérale aux images dans une fenêtre étroite",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.font": {
+      "text": "Police de l’interface",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.import": {
+      "text": "Importer",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.keepRunning": {
+      "text": "Continuer à fonctionner après la fermeture de la fenêtre",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.languageTime": {
+      "text": "Langue et heure",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.name": {
+      "text": "Ton nom",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.nameNote": {
+      "text": "Les bots l’utilisent quand ils t’écrivent",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.notifyAttention": {
+      "text": "Me prévenir quand un bot a besoin de moi",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.notifyCompletion": {
+      "text": "Me prévenir quand une tâche est terminée",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.notifyFailure": {
+      "text": "Me prévenir quand une tâche échoue",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.notifyMemories": {
+      "text": "Me prévenir quand des souvenirs m’attendent",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.notifyPermission": {
+      "text": "Autoriser les notifications sur cet ordinateur",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.notifyPreview": {
+      "text": "Afficher le texte du message dans les notifications",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.pictures": {
+      "text": "Images",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.send": {
+      "text": "Envoyer un message avec",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.sidebar": {
+      "text": "Affichage de la barre latérale",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.startAtLogin": {
+      "text": "Démarrer quand je me connecte à cet ordinateur",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.startup": {
+      "text": "Démarrage",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.system": {
+      "text": "Système",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.twoLines": {
+      "text": "Deux lignes",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.writing": {
+      "text": "Écrire aux bots",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.backupMode": {
+      "text": "Redémarrer en mode sauvegarde",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.backupModeNote": {
+      "text": "Faire une sauvegarde ponctuelle ou restaurer dans la fenêtre de récupération",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.cleanup": {
+      "text": "Espace utilisé et nettoyage",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.copyNote": {
+      "text": "Sur un espace que tu loues (S3) ou sur un autre ordinateur (SFTP)",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.copyTitle": {
+      "text": "Conserver une copie de tes sauvegardes ailleurs",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.everyDay": {
+      "text": "Tous les jours à",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.note": {
+      "text": "Les copies de tes données et leur emplacement.",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.restartAction": {
+      "text": "Redémarrer",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.backups.restoreFrom": {
+      "text": "Restaurer depuis une sauvegarde",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.backupWaiting": {
+      "text": "La mise à jour attend une sauvegarde",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.checkNote": {
+      "text": "Murage vérifie automatiquement toutes les heures",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.checkNow": {
+      "text": "Vérifier maintenant",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.freeSpace": {
+      "text": "Libérer de l’espace",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.lastUpdate": {
+      "text": "Dernière mise à jour",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.signUp": {
+      "text": "S’inscrire",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.about.version": {
+      "text": "Version installée",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.check": {
+      "text": "Vérifier",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.checkNote": {
+      "text": "Vérifie les comptes, les applications, les appareils et les sauvegardes",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.goBack": {
+      "text": "Revenir",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.last": {
+      "text": "Dernière vérification",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.lastAt": {
+      "text": "Vérification le {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.lastCount": {
+      "text": "Constats ouverts à la dernière vérification : {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.makeReport": {
+      "text": "Créer un rapport",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.memory": {
+      "text": "La recherche dans la mémoire donne de mauvais résultats",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.rebuild": {
+      "text": "Reconstruire dans Mémoire",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.report": {
+      "text": "Envoyer un rapport",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.reportNote": {
+      "text": "Un fichier texte que tu peux lire avant de le partager",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.run": {
+      "text": "Lancer",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.setupNote": {
+      "text": "Conserve ce qui est déjà fait",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.showNeeds": {
+      "text": "Voir ce qui demande ton attention",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.repair.wrong": {
+      "text": "En cas de problème",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.advancedNote": {
+      "text": "Plus de réglages sur chaque page",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "fr:settings.r5e.general.showAdvanced": {
+      "text": "Afficher les réglages avancés",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.pageNote.general": {
+      "text": "आपकी प्रोफ़ाइल, दिखावट, सूचनाएँ, भाषा और शुरुआत।",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.names.note.about": {
+      "text": "आपका संस्करण, अपडेट और ख़बरें।",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5.note.repair": {
+      "text": "जाँचें कि सब काम कर रहा है और गड़बड़ी होने पर उसे ठीक करें।",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.about": {
+      "text": "आपके बारे में",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.aboutNote": {
+      "text": "हर बॉट को आपके बारे में क्या पता होना चाहिए",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.allow": {
+      "text": "अनुमति दें",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.bringIn": {
+      "text": "आयात करें",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.email": {
+      "text": "आपका ईमेल",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.fold": {
+      "text": "सँकरी विंडो में साइडबार में सिर्फ़ तस्वीरें दिखाएँ",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.font": {
+      "text": "इंटरफ़ेस का फ़ॉन्ट",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.import": {
+      "text": "आयात करें",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.keepRunning": {
+      "text": "विंडो बंद होने पर भी चलते रहें",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.languageTime": {
+      "text": "भाषा और समय",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.name": {
+      "text": "आपका नाम",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.nameNote": {
+      "text": "बॉट आपको लिखते समय इसका इस्तेमाल करते हैं",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.notifyAttention": {
+      "text": "जब किसी बॉट को मेरी ज़रूरत हो, मुझे बताएँ",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.notifyCompletion": {
+      "text": "जब कोई काम पूरा हो, मुझे बताएँ",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.notifyFailure": {
+      "text": "जब कोई काम विफल हो, मुझे बताएँ",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.notifyMemories": {
+      "text": "जब यादें मेरी समीक्षा के लिए हों, मुझे बताएँ",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.notifyPermission": {
+      "text": "इस कंप्यूटर पर सूचनाओं की अनुमति दें",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.notifyPreview": {
+      "text": "सूचनाओं में संदेश का पाठ दिखाएँ",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.pictures": {
+      "text": "तस्वीरें",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.send": {
+      "text": "इससे संदेश भेजें",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.sidebar": {
+      "text": "साइडबार में दिखाएँ",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.startAtLogin": {
+      "text": "इस कंप्यूटर में साइन इन करने पर शुरू करें",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.startup": {
+      "text": "शुरुआत",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.system": {
+      "text": "सिस्टम",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.twoLines": {
+      "text": "दो पंक्तियाँ",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.writing": {
+      "text": "बॉट को लिखना",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.backupMode": {
+      "text": "बैकअप मोड में फिर शुरू करें",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.backupModeNote": {
+      "text": "रिकवरी विंडो में एक बार बैकअप लें या डेटा वापस लाएँ",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.cleanup": {
+      "text": "इस्तेमाल हुई जगह और सफ़ाई",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.copyNote": {
+      "text": "किराए की स्टोरेज (S3) या दूसरे कंप्यूटर (SFTP) पर",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.copyTitle": {
+      "text": "बैकअप की एक कॉपी कहीं और रखें",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.everyDay": {
+      "text": "हर दिन इस समय",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.note": {
+      "text": "आपके डेटा की कॉपियाँ और आपका डेटा कहाँ रखा है।",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "hi:settings.r5e.backups.restartAction": {
+      "text": "फिर शुरू करें",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.backups.restoreFrom": {
+      "text": "बैकअप से वापस लाएँ",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.backupWaiting": {
+      "text": "अपडेट बैकअप पूरा होने की प्रतीक्षा कर रहा है",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.checkNote": {
+      "text": "Murage हर घंटे अपने आप जाँचता है",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.checkNow": {
+      "text": "अभी जाँचें",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.freeSpace": {
+      "text": "जगह खाली करें",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.lastUpdate": {
+      "text": "पिछला अपडेट",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.signUp": {
+      "text": "साइन अप करें",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.about.version": {
+      "text": "संस्करण",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.check": {
+      "text": "जाँच",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.checkNote": {
+      "text": "खातों, ऐप, डिवाइस और बैकअप की जाँच करता है",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.goBack": {
+      "text": "वापस जाएँ",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.last": {
+      "text": "पिछली स्वास्थ्य जाँच",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.lastAt": {
+      "text": "जाँच: {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.lastCount": {
+      "text": "पिछली जाँच में खुले मुद्दे: {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.makeReport": {
+      "text": "रिपोर्ट बनाएँ",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.memory": {
+      "text": "यादों की खोज के नतीजे ठीक नहीं हैं",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.rebuild": {
+      "text": "मेमोरी में फिर बनाएँ",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.report": {
+      "text": "रिपोर्ट भेजें",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.reportNote": {
+      "text": "टेक्स्ट फ़ाइल जिसे आप साझा करने से पहले पढ़ सकते हैं",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.run": {
+      "text": "चलाएँ",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.setupNote": {
+      "text": "जो हो चुका है, वह बना रहता है",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.showNeeds": {
+      "text": "देखें कि क्या आपका ध्यान चाहता है",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.repair.wrong": {
+      "text": "अगर कुछ गड़बड़ है",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.advancedNote": {
+      "text": "हर पेज पर और सेटिंग",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "hi:settings.r5e.general.showAdvanced": {
+      "text": "उन्नत सेटिंग दिखाएँ",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.pageNote.general": {
+      "text": "あなたのプロフィール、外観、通知、言語、起動。",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.names.note.about": {
+      "text": "バージョン、アップデート、お知らせ。",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5.note.repair": {
+      "text": "動作を確認し、問題があれば直します。",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.about": {
+      "text": "あなたについて",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.aboutNote": {
+      "text": "すべてのボットに知っておいてほしいこと",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.allow": {
+      "text": "許可",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.bringIn": {
+      "text": "取り込む",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.email": {
+      "text": "あなたのメールアドレス",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.fold": {
+      "text": "狭いウィンドウではサイドバーを画像だけにする",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.font": {
+      "text": "画面のフォント",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.import": {
+      "text": "取り込み",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.keepRunning": {
+      "text": "ウィンドウを閉じても動作を続ける",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.languageTime": {
+      "text": "言語と時刻",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.name": {
+      "text": "あなたの名前",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.nameNote": {
+      "text": "ボットがあなたに書くときに使います",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.notifyAttention": {
+      "text": "ボットがあなたを必要としているときに通知する",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "ja:settings.r5e.general.notifyCompletion": {
+      "text": "タスクが完了したときに通知する",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.notifyFailure": {
+      "text": "タスクが失敗したときに通知する",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.notifyMemories": {
+      "text": "確認待ちの記憶があるときに通知する",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.notifyPermission": {
+      "text": "このコンピューターで通知を許可する",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.notifyPreview": {
+      "text": "通知にメッセージ本文を表示する",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.pictures": {
+      "text": "画像",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.send": {
+      "text": "メッセージを送信するキー",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.sidebar": {
+      "text": "サイドバーの表示",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.startAtLogin": {
+      "text": "このコンピューターにログインしたときに起動する",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.startup": {
+      "text": "起動",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.system": {
+      "text": "システム",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.twoLines": {
+      "text": "2 行",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.writing": {
+      "text": "ボットへのメッセージ",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.backupMode": {
+      "text": "バックアップモードで再起動",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.backupModeNote": {
+      "text": "復旧ウィンドウで一度だけバックアップするか、復元します",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.cleanup": {
+      "text": "使用量と空き容量の確保",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.copyNote": {
+      "text": "契約しているストレージ（S3）または別のコンピューター（SFTP）",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.copyTitle": {
+      "text": "バックアップのコピーを別の場所に保存する",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.everyDay": {
+      "text": "毎日この時刻",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.note": {
+      "text": "データのコピーとデータの保存場所。",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.restartAction": {
+      "text": "再起動",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.backups.restoreFrom": {
+      "text": "バックアップから復元する",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.backupWaiting": {
+      "text": "アップデートはバックアップの完了を待っています",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.checkNote": {
+      "text": "Murage は毎時間自動で確認します",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.checkNow": {
+      "text": "今すぐ確認",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.freeSpace": {
+      "text": "空き容量を増やす",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.lastUpdate": {
+      "text": "前回のアップデート",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.signUp": {
+      "text": "登録",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.about.version": {
+      "text": "バージョン",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.check": {
+      "text": "確認",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.checkNote": {
+      "text": "アカウント、アプリ、デバイス、バックアップを確認します",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.goBack": {
+      "text": "戻す",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.last": {
+      "text": "前回の動作チェック",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.lastAt": {
+      "text": "チェック日時: {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.lastCount": {
+      "text": "前回のチェック時点で未解決だった項目: {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.makeReport": {
+      "text": "レポートを作成",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.memory": {
+      "text": "記憶の検索結果が正しくない",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.rebuild": {
+      "text": "記憶の設定で再構築",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.report": {
+      "text": "レポートを送る",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.reportNote": {
+      "text": "共有する前に確認できるテキストファイル",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.run": {
+      "text": "実行",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.setupNote": {
+      "text": "完了した設定はそのまま",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.showNeeds": {
+      "text": "対応が必要な項目を表示",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.repair.wrong": {
+      "text": "問題があるとき",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.advancedNote": {
+      "text": "各ページの設定項目を増やします",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "ja:settings.r5e.general.showAdvanced": {
+      "text": "詳細設定を表示",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.pageNote.general": {
+      "text": "Seu perfil, a aparência, as notificações, o idioma e a inicialização.",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.names.note.about": {
+      "text": "Sua versão, atualizações e notícias.",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5.note.repair": {
+      "text": "Confira se tudo funciona e corrija os problemas.",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.about": {
+      "text": "Sobre você",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.aboutNote": {
+      "text": "O que todos os bots devem saber sobre você",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.allow": {
+      "text": "Permitir",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.bringIn": {
+      "text": "Importar",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.email": {
+      "text": "Seu e-mail",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.fold": {
+      "text": "Mostrar só imagens na barra lateral em janelas estreitas",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.font": {
+      "text": "Fonte da interface",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.import": {
+      "text": "Importar",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.keepRunning": {
+      "text": "Continuar em execução ao fechar a janela",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.languageTime": {
+      "text": "Idioma e hora",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.name": {
+      "text": "Seu nome",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.nameNote": {
+      "text": "Os bots usam seu nome ao escrever para você",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.notifyAttention": {
+      "text": "Avise-me quando um bot precisar de mim",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.notifyCompletion": {
+      "text": "Avise-me quando uma tarefa for concluída",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.notifyFailure": {
+      "text": "Avise-me quando uma tarefa falhar",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.notifyMemories": {
+      "text": "Avise-me quando houver memórias esperando por mim",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.notifyPermission": {
+      "text": "Permitir notificações neste computador",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.notifyPreview": {
+      "text": "Mostrar o texto da mensagem nas notificações",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.pictures": {
+      "text": "Imagens",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.send": {
+      "text": "Enviar mensagem com",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.sidebar": {
+      "text": "A barra lateral mostra",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.startAtLogin": {
+      "text": "Iniciar quando eu entrar neste computador",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.startup": {
+      "text": "Inicialização",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.system": {
+      "text": "Sistema",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.twoLines": {
+      "text": "Duas linhas",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.writing": {
+      "text": "Escrever para bots",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.backupMode": {
+      "text": "Reiniciar no modo de backup",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.backupModeNote": {
+      "text": "Faça um backup avulso ou restaure na janela de recuperação",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.cleanup": {
+      "text": "Espaço usado e limpeza",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.copyNote": {
+      "text": "Em armazenamento alugado (S3) ou em outro computador (SFTP)",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.copyTitle": {
+      "text": "Guardar uma cópia dos backups em outro lugar",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.everyDay": {
+      "text": "Todos os dias às",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.note": {
+      "text": "Cópias dos seus dados e onde eles ficam.",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.restartAction": {
+      "text": "Reiniciar",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.backups.restoreFrom": {
+      "text": "Restaurar de um backup",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.backupWaiting": {
+      "text": "A atualização está aguardando um backup",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.checkNote": {
+      "text": "O Murage verifica automaticamente a cada hora",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.checkNow": {
+      "text": "Verificar agora",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.freeSpace": {
+      "text": "Liberar espaço",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.lastUpdate": {
+      "text": "Última atualização",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.signUp": {
+      "text": "Inscrever-se",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.about.version": {
+      "text": "Versão",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.check": {
+      "text": "Verificar",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.checkNote": {
+      "text": "Verifica contas, aplicativos, dispositivos e backups",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.goBack": {
+      "text": "Voltar",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.last": {
+      "text": "Última verificação",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.lastAt": {
+      "text": "Verificado em {date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.lastCount": {
+      "text": "Constatações em aberto na última verificação: {count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.makeReport": {
+      "text": "Criar relatório",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.memory": {
+      "text": "A busca na memória dá resultados incorretos",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.rebuild": {
+      "text": "Reconstruir em Memória",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.report": {
+      "text": "Enviar um relatório",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.reportNote": {
+      "text": "Um arquivo de texto que você pode ler antes de compartilhar",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.run": {
+      "text": "Executar",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.setupNote": {
+      "text": "Preserva o que já foi feito",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.showNeeds": {
+      "text": "Ver o que precisa da sua atenção",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.repair.wrong": {
+      "text": "Se algo estiver errado",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.advancedNote": {
+      "text": "Mais configurações em cada página",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "pt-br:settings.r5e.general.showAdvanced": {
+      "text": "Mostrar configurações avançadas",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.pageNote.general": {
+      "text": "你的个人资料、外观、通知、语言和启动设置。",
+      "en": "You, the look, notifications, language and start-up.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.names.note.about": {
+      "text": "你的版本、更新和新闻。",
+      "en": "Your version, updates and news.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5.note.repair": {
+      "text": "检查各项功能是否正常，并在出现问题时修复。",
+      "en": "Check that everything works, and fix it when it does not.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.about": {
+      "text": "关于你",
+      "en": "About you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.aboutNote": {
+      "text": "每个机器人都应了解的关于你的信息",
+      "en": "What every bot should know about you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.allow": {
+      "text": "允许",
+      "en": "Allow",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.bringIn": {
+      "text": "导入",
+      "en": "Bring in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.email": {
+      "text": "你的电子邮箱",
+      "en": "Your email",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.fold": {
+      "text": "窗口较窄时在侧边栏只显示头像",
+      "en": "Fold the sidebar to pictures in a narrow window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.font": {
+      "text": "界面字体",
+      "en": "Interface font",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.import": {
+      "text": "导入",
+      "en": "Bring things in",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.keepRunning": {
+      "text": "关闭窗口后继续运行",
+      "en": "Keep running when the window closes",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.languageTime": {
+      "text": "语言和时间",
+      "en": "Language and time",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.name": {
+      "text": "你的姓名",
+      "en": "Your name",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.nameNote": {
+      "text": "机器人给你写消息时会用这个名字",
+      "en": "Bots use it when they write to you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.notifyAttention": {
+      "text": "机器人需要我时通知我",
+      "en": "Tell me when a bot needs me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.notifyCompletion": {
+      "text": "任务完成时通知我",
+      "en": "Tell me when a task is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.notifyFailure": {
+      "text": "任务失败时通知我",
+      "en": "Tell me when a task fails",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.notifyMemories": {
+      "text": "有记忆等我查看时通知我",
+      "en": "Tell me when memories wait for me",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.notifyPermission": {
+      "text": "允许在这台电脑上显示通知",
+      "en": "Allow notifications on this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.notifyPreview": {
+      "text": "在通知中显示消息正文",
+      "en": "Show the message text in notifications",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.pictures": {
+      "text": "头像",
+      "en": "Pictures",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.send": {
+      "text": "发送消息所用的键",
+      "en": "Send a message with",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.sidebar": {
+      "text": "侧边栏显示",
+      "en": "Sidebar shows",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.startAtLogin": {
+      "text": "登录这台电脑时启动",
+      "en": "Start when I sign in to this computer",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.startup": {
+      "text": "启动",
+      "en": "Start-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.system": {
+      "text": "系统",
+      "en": "System",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.twoLines": {
+      "text": "两行",
+      "en": "Two lines",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.writing": {
+      "text": "给机器人发消息",
+      "en": "Writing to bots",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.backupMode": {
+      "text": "重启进入备份模式",
+      "en": "Restart into Backup mode",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.backupModeNote": {
+      "text": "在恢复窗口中创建一次性备份或还原数据",
+      "en": "Make a one-off backup or restore in the recovery window",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.cleanup": {
+      "text": "空间用量和清理",
+      "en": "Space used, and clean-up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.copyNote": {
+      "text": "在租用的存储空间（S3）或另一台电脑（SFTP）上",
+      "en": "On storage you rent (S3) or on another computer (SFTP)",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.copyTitle": {
+      "text": "将备份副本保存在其他位置",
+      "en": "Keep a copy of your backups somewhere else",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.everyDay": {
+      "text": "每天这个时间",
+      "en": "Every day at",
+      "verdict": "pass",
+      "note": "r2016 independent verdict with replacement"
+    },
+    "zh:settings.r5e.backups.note": {
+      "text": "数据副本以及数据的存放位置。",
+      "en": "Copies of your data, and where your data lives.",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.restartAction": {
+      "text": "重启",
+      "en": "Restart",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.backups.restoreFrom": {
+      "text": "从备份还原",
+      "en": "Restore from a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.backupWaiting": {
+      "text": "更新正在等待备份完成",
+      "en": "The update is waiting for a backup",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.checkNote": {
+      "text": "Murage 每小时自动检查一次",
+      "en": "Murage checks every hour by itself",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.checkNow": {
+      "text": "立即检查",
+      "en": "Check now",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.freeSpace": {
+      "text": "释放空间",
+      "en": "Free up space",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.lastUpdate": {
+      "text": "上次更新",
+      "en": "Last update",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.signUp": {
+      "text": "订阅",
+      "en": "Sign up",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.about.version": {
+      "text": "版本",
+      "en": "Version",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.check": {
+      "text": "检查",
+      "en": "Check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.checkNote": {
+      "text": "检查账户、应用、设备和备份",
+      "en": "Tests accounts, apps, devices and backups",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.goBack": {
+      "text": "返回",
+      "en": "Go back",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.last": {
+      "text": "上次健康检查",
+      "en": "Last health check",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.lastAt": {
+      "text": "检查时间：{date}",
+      "en": "Checked {date}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.lastCount": {
+      "text": "上次检查发现的未解决事项：{count}",
+      "en": "Open findings at the last check: {count}",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.makeReport": {
+      "text": "生成报告",
+      "en": "Make a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.memory": {
+      "text": "记忆搜索结果有误",
+      "en": "Memory search is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.rebuild": {
+      "text": "前往记忆重新建立索引",
+      "en": "Rebuild in Memory",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.report": {
+      "text": "发送报告",
+      "en": "Send a report",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.reportNote": {
+      "text": "分享前可查看的文本文件",
+      "en": "A text file you can read before you share it",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.run": {
+      "text": "运行",
+      "en": "Run",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.setupNote": {
+      "text": "保留已完成的设置",
+      "en": "Keeps what is done",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.showNeeds": {
+      "text": "查看需要你处理的事项",
+      "en": "Show what needs you",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.repair.wrong": {
+      "text": "出现问题时",
+      "en": "If something is wrong",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.advancedNote": {
+      "text": "在各页面显示更多设置",
+      "en": "More settings on every page",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    },
+    "zh:settings.r5e.general.showAdvanced": {
+      "text": "显示高级设置",
+      "en": "Show advanced settings",
+      "verdict": "pass",
+      "note": "r2016 independent verdict"
+    }
+  },
+  "files": {}
+}

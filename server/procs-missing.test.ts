@@ -42,7 +42,16 @@ describe("all wrapped engines resolve before the wrapper", () => {
   });
 
   it("pins the executable from the child's PATH, with config arguments preserved, before wrapping", async () => {
-    const dir = root(); const cli = join(dir, "fixture-engine"); const wrapper = join(dir, "sandbox");
+    const dir = root();
+    if (process.platform === "win32") {
+      const script = join(dir, "entry.cjs");
+      writeFileSync(script, 'process.stdout.write(process.argv.slice(1).join("\\n") + "\\n");');
+      writeFileSync(join(dir, "fixture-engine.cmd"), '@node "%~dp0entry.cjs" %*\r\n');
+      const child = spawnCli("fixture-engine fixed", ["--version"], { cwd: dir, env: { PATH: dir }, stdio: "pipe" }, { hostPower: true });
+      expect(await collect(child)).toEqual({ code: 0, errors: [], out: `${script}\nfixed\n--version\n` });
+      return;
+    }
+    const cli = join(dir, "fixture-engine"); const wrapper = join(dir, "sandbox");
     writeFileSync(cli, "#!/bin/sh\nexit 0\n"); chmodSync(cli, 0o755);
     writeFileSync(wrapper, '#!/bin/sh\nprintf "%s\\n" "$3" "$4" "$5"\n'); chmodSync(wrapper, 0o755);
     Object.assign(hostPowerDeps, { platform: () => "darwin", sandboxExec: wrapper });
@@ -62,12 +71,15 @@ describe("all wrapped engines resolve before the wrapper", () => {
   });
 
   it("non-executable files and directories are absent; explicit refresh or ten minutes finds installation", () => {
-    const dir = root(); const cli = join(dir, "engine"); const env = { PATH: dir };
+    const dir = root(); const env = { PATH: dir };
+    const windows = process.platform === "win32";
+    const cli = join(dir, windows ? "engine.exe" : "engine");
     let now = Date.now(); vi.spyOn(Date, "now").mockImplementation(() => now);
-    writeFileSync(cli, "#!/bin/sh\nexit 0\n"); chmodSync(cli, 0o644);
+    writeFileSync(windows ? join(dir, "engine.txt") : cli, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
     expect(resolveEngineExecutable("engine", env, dir)).toBeNull();
     expect(resolveEngineExecutable(dir, env, dir)).toBeNull();
-    chmodSync(cli, 0o755);
+    if (windows) writeFileSync(cli, "");
+    else chmodSync(cli, 0o755);
     expect(resolveEngineExecutable("engine", env, dir)).toBeNull();
     now += 600_000;
     expect(resolveEngineExecutable("engine", env, dir)?.command).toBe(cli);

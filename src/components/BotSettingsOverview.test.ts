@@ -15,7 +15,7 @@ import { settingsPanelSource } from "../../server/testing/settings-panel-source.
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 const settings = settingsPanelSource();
-const overviewAt = settings.indexOf('<SettingsSection id="overview" active={section}>');
+const overviewAt = settings.indexOf('<SettingsSection id="overview" active={section} ask={false}>');
 const at = (needle: string) => settings.indexOf(needle, overviewAt);
 // The Overview blocks live in their own page file since the B0 split.
 const overviewBody = read("./bot-pages/BotOverviewPage.tsx");
@@ -23,7 +23,7 @@ const overviewBody = read("./bot-pages/BotOverviewPage.tsx");
 describe("the order of Bot settings → Overview", () => {
   it("asks what the bot is for before anything else", () => {
     expect(overviewAt).toBeGreaterThan(-1);
-    expect(read("./BotIntakeCard.tsx")).toContain("What is this bot for?");
+    expect(read("./BotIntakeCard.tsx")).toContain('botSettingsWord("purpose", { name: bot.name })');
     expect(at("<BotSetupAction bot={bot} />")).toBeGreaterThan(overviewAt);
   });
 
@@ -39,7 +39,7 @@ describe("Role waits until there is an org to chart", () => {
   it("hides the picker and the role line until a second bot exists", () => {
     expect(settings).toContain("const hasTeammates = state.bots.filter((candidate) => !candidate.hidden).length > 1;");
     expect(settings).toContain("{hasTeammates && <BotRoleControl bot={bot} canCoordinate={canCoordinate} />}");
-    expect(settings).toContain("{hasTeammates && <div className=\"rounded-xl bg-card p-4 text-[13px]\">");
+    expect(settings).toContain('{hasTeammates && <p className="sr-only">{botRoleTitle(bot)}</p>}');
   });
 
   it("calls a bot with no team 'On its own', not a member of one nobody made", () => {

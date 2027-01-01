@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startupMark } from "./startup-trace.ts";
+import { STATIC_FUIGO_MODELS } from "./drivers/acp/fuigo.ts";
+import { Store } from "./store.ts";
 import { stripTypeScriptTypes } from "node:module";
 import { fixtureBindingStart, fixtureFunctionSource } from "./testing/runtime-source-fixture.ts";
 import { isMurageStartFailureLine, murageStartFailureLine } from "../shared/murage-start-failure.ts";
@@ -66,10 +68,18 @@ describe("cold start ordering in server/index.ts", () => {
     const engine = readFileSync(new URL("./default-engine.ts", import.meta.url), "utf8");
     expect(engine).toContain("const saved = opts.hasBots ? readRememberedEngine(opts.file) : null;");
     expect(index).toContain('new Store({ fuigo: () => registry.instances().filter(instance => instance.driverKind === "fuigoAgent"), copyChief: birthOnDesktop, eligible: id => liveForBirth(id) !== null, ...(birthOnDesktop ? { firstBot: () => bootSelection, signedIn: source => birthCandidate({ reading: registry.scanReading(), paidOnly: ENGINE_DEFAULT_PAID_ONLY, live: liveForBirth, source }) } : { homeFallback: homeBirthFallback(() => lastProbeReadings, pickDefaultEngine, currentBirthReadings) }) }');
-    const store = readFileSync(new URL("./store.ts", import.meta.url), "utf8");
-    const birth = store.slice(store.indexOf("  birthSelection(): ModelSelection {"), store.indexOf("  workspaceChief(): BotRecord | null {"));
-    expect(birth).toMatch(/if \(!source && this\.birth\.copyChief && this\.birth\.firstBot\)/);
-    expect(birth).toContain("!allFuigo.includes(probed.instanceId)");
+    const firstBot = vi.fn(() => ({ instanceId: "fuigo", model: "flux-auto" }));
+    const store = new Store({
+      fuigo: () => [{ instanceId: "fuigo", driverKind: "fuigoAgent", enabled: true, models: STATIC_FUIGO_MODELS }],
+      copyChief: true,
+      eligible: () => true,
+      firstBot,
+    });
+    expect(store.createBot({}, { seedMessages: false }).modelSelection).toEqual({ instanceId: "", model: "" });
+    expect(firstBot).toHaveBeenCalledOnce();
+    const later = store.createBot({}, { seedMessages: false });
+    expect(later.modelSelection).toEqual({ instanceId: "", model: "" });
+    expect(firstBot).toHaveBeenCalledOnce();
   });
 
   it("a Cloud home re-picks Murage's own engine picks when the Flux key lands, from the credentials path", () => {

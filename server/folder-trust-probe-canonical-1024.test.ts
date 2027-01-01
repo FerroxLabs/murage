@@ -14,6 +14,9 @@ import { probeFolderTrustFs } from "./folder-trust-probe.ts";
 import { DatabaseSync } from "./testing/sqlite-metered.ts";
 import { snapshotTrustFs } from "./trust-fs.ts";
 
+// The engine looks a worktree up by path only when the spelling holds a `/`; Windows' own spelling holds none, so there the
+// folder keeps its own key and neither side reads the registry.
+const REGISTRY_READ = process.platform !== "win32";
 let root: string, home: string, worktree: string, source: string, alias: string;
 beforeAll(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "trust-probe-alias-")));
@@ -30,9 +33,10 @@ afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 it("a symlink alias into a registry-managed worktree: the probe collects the registry answer the canonical saved-decision lookup reads", async () => {
   expect(canonicalFolder(alias)).toBe(worktree);
   expect(folderTrustKey(alias, { fuigoHome: home }), "the engine key, from the folder as given: no registry").toBe(worktree);
-  expect(folderTrustKey(canonicalFolder(alias), { fuigoHome: home }), "the saved-decision lookup's key: the registry's source").toBe(source);
+  expect(folderTrustKey(canonicalFolder(alias), { fuigoHome: home }), "the saved-decision lookup's key: the registry's source").toBe(REGISTRY_READ ? source : worktree);
   const snapshot = await snapshotTrustFs(() => probeFolderTrustFs(alias, home, 2, null));
   const registry = [...snapshot.entries()].filter(([entry]) => entry.startsWith("worktree\0"));
+  if (!REGISTRY_READ) return void expect(registry, "no lookup is made, by the probe or by the turn").toEqual([]);
   expect(registry.map(([entry]) => entry.split("\0").slice(1)), "the registry lookup of the canonical worktree is in the snapshot").toContainEqual([join(home, "worktrees.db"), worktree]);
   expect(registry.map(([, answer]) => answer), "with the source repo it records").toContainEqual({ value: { source } });
 });

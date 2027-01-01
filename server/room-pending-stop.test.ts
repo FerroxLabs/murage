@@ -102,3 +102,14 @@ it("a terminal event cannot release a room a replacement now owns", async () => 
   current = false;pending.terminal("old-turn");
   expect(release).not.toHaveBeenCalled();
 });
+
+it("an end the engine sent before the stop was installed releases, for that exact turn only and never past a teardown receipt", async () => {
+  const release = vi.fn(), interrupt = vi.fn(async () => {}), ended = (turnId: string) => turnId === "ended-turn";
+  await new RoomPendingStop({ current: () => true, ended, closed: release }).stop("ended-turn", interrupt);
+  expect(release).toHaveBeenCalledExactlyOnceWith("ended-turn");
+  await new RoomPendingStop({ current: () => true, ended, closed: release }).stop("running-turn", interrupt);
+  const receipt = new RoomPendingStop({ current: () => true, ended, observe: async () => no, closed: release });
+  await receipt.stop("ended-turn", interrupt); receipt.cancel();
+  await new RoomPendingStop({ current: () => false, ended, closed: release }).stop("ended-turn", interrupt);
+  expect(release).toHaveBeenCalledOnce();
+});

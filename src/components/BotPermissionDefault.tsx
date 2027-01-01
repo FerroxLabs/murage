@@ -4,11 +4,12 @@ import { api, useStoreActions, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { FULL_ACCESS_DESKTOP_ONLY, isDesktopOnlyMode, permissionModeOf, type PermissionMode } from "@/lib/permission-mode";
 import { Switch } from "./SettingsPrimitives";
+import { botSettingsWord } from "./settings/bot-settings-words";
 import { LevelExamples } from "./approval/LevelExamples";
 import { LevelConfirmCard } from "./approval/LevelConfirmCard";
 import { LevelStatusLine } from "./approval/LevelStatusLine";
 import type { LevelChange } from "./approval/use-level-change";
-import { fromWire, type ChangedThread, type LevelPreview } from "@/lib/level-change";
+import { appliedLevelText, fromWire, type ChangedThread, type LevelPreview } from "@/lib/level-change";
 import { levelName } from "@/lib/fold-words";
 import { ApproveAllReminderReset } from "./ApproveAll";
 
@@ -25,7 +26,7 @@ function modeDetail(mode: PermissionMode, onThisComputer: boolean, chosen: boole
   // UX-TRUST-MOMENTS-1012 section 8 rows 16, 17 and 10: what each level
   // still asks about, and routines keep their own level (T10)
   if (mode === "unlimited") {
-    return t("ux.l1.level.unlimitedSummary");
+    return `${t("ux.l1.level.underTable")} ${botSettingsWord("noLimitsScope")}`;
   }
   if (mode === "full") {
     if (!chosen) return t("ux.lcopyb.level.fullShort");
@@ -163,7 +164,7 @@ export function BotPermissionDefault({
           onOnlyNew={() => void change.use(false)}
         />
       </div>}
-      {desktop === true && botId && <OpenConversationPermissions key={botId} botId={botId} mode={current} reviewAsk={change?.reviewAsk ?? 0}
+      {desktop === true && botId && <OpenConversationPermissions key={botId} botId={botId} botName={botName} mode={current} reviewAsk={change?.reviewAsk ?? 0}
         acknowledged={current === "unlimited" ? bot.noLimitsAcknowledgedAt !== undefined : current !== "full" || bot.fullAccessAcknowledgedAt !== undefined || bot.noLimitsAcknowledgedAt !== undefined}
         onConfirmLevel={() => onChoose(current)} />}
       {!(card && change) && <LevelExamples current={current} only={remote ? current : undefined} className="mt-3 rounded-lg bg-inset px-3 py-2" />}
@@ -198,7 +199,7 @@ export async function applyPermissionPreviewOnce(applying: { current: boolean },
 /** "Apply to my open conversations": brings them up to the level the bot is
  * already on (afterRev is the preview's own revision: nothing was written),
  * and the door behind [Review conversations] on the F14 line. */
-export function OpenConversationPermissions({ botId, mode, acknowledged, reviewAsk = 0, onConfirmLevel }: { botId: string; mode: PermissionMode; acknowledged: boolean; reviewAsk?: number; onConfirmLevel: () => void }) {
+export function OpenConversationPermissions({ botId, botName = "", mode, acknowledged, reviewAsk = 0, onConfirmLevel }: { botId: string; botName?: string; mode: PermissionMode; acknowledged: boolean; reviewAsk?: number; onConfirmLevel: () => void }) {
   const { flushBotPatches } = useStoreActions();
   const [preview, setPreview] = useState<BulkPreview | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -206,21 +207,22 @@ export function OpenConversationPermissions({ botId, mode, acknowledged, reviewA
   const [message, setMessage] = useState("");
   const applying = useRef(false);
   const path = `/api/bots/${botId}/permissions/refresh`;
+  const loadPreview = () => flushBotPatches(botId).then(() => api(path, { method: "POST", body: JSON.stringify({ scope: "open" }) })) as Promise<BulkPreview>;
   useEffect(() => {
     let current = true;
     setMessage("");
     setConfirm(false);
     setPreview(null);
     // Compare saved levels, never an optimistic downgrade and its rollback.
-    void flushBotPatches(botId).then(() => api(path, { method: "POST", body: JSON.stringify({ scope: "open" }) })).then(value => {
-      if (current) setPreview(value as BulkPreview);
+    void loadPreview().then(value => {
+      if (current) setPreview(value);
     }, () => { if (current) setPreview(null); });
     return () => { current = false; };
   }, [path, botId, mode, flushBotPatches]);
   const review = async () => {
     if (!acknowledged) { onConfirmLevel(); return; }
     setBusy(true); setMessage("");
-    try { setPreview(await api(path, { method: "POST", body: JSON.stringify({ scope: "open" }) }) as BulkPreview); setConfirm(true); }
+    try { setPreview(await loadPreview()); setConfirm(true); }
     catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   };
@@ -233,19 +235,25 @@ export function OpenConversationPermissions({ botId, mode, acknowledged, reviewA
       setBusy(true); setMessage("");
       try {
         const result = await api(path, { method: "POST", body: JSON.stringify({ scope: "open", rosterId: preview.rosterId, targetLevel: preview.targetLevel, afterRev: preview.botRev }) }) as { changed: ChangedThread[] };
-        setMessage(`${result.changed.length} conversations now use this approval level.`); setPreview(null); setConfirm(false);
-      } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); setConfirm(false); }
+        setMessage(appliedLevelText(botName, fromWire(preview.targetLevel), result.changed.length));
+        setPreview(null); setConfirm(false);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : String(error));
+        setConfirm(false);
+        setPreview(await loadPreview().catch(() => null));
+      }
       finally { setBusy(false); }
     });
   };
   const label = preview && levelName(fromWire(preview.targetLevel));
+  const applyAuto = acknowledged && mode === "auto" && preview?.targetLevel === "auto";
   return <div className="mt-3 text-[13px]">
     {!!preview?.eligible.length && !confirm && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-inset px-3 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="text-ink">{openChatsTitle(preview.eligible, preview.targetLevel)}</div>
+        <div className="text-ink">{openChatsTitle(preview.eligible, preview.targetLevel)}{applyAuto && ` → ${label}`}</div>
         <div className="mt-0.5 text-[11.5px] text-ink-secondary">{t("ux.lcopyb.level.higherKeep")}</div>
       </div>
-      <button type="button" disabled={busy} onClick={() => void review()} className="min-h-11 shrink-0 rounded-lg border border-hairline/40 px-3 font-medium text-ink hover:bg-raised">{t("ux.lcopyb.level.apply")}</button>
+      <button type="button" disabled={busy} onClick={() => void (applyAuto ? apply() : review())} className="min-h-11 shrink-0 rounded-lg border border-hairline/40 px-3 font-medium text-ink hover:bg-raised">{t("ux.lcopyb.level.apply")}</button>
     </div>}
     {confirm && preview && <div role="dialog" data-box-exempt="inline confirm inside a section" aria-label="Apply approval level">
       <p>Raise {preview.eligible.length} conversations to {label}. Conversations already at a higher level keep it.</p>

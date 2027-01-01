@@ -19,7 +19,7 @@ const instrument = `
   registerHooks({load(url, context, next) {
     const loaded = next(url,context);
     if (!url.endsWith('/memory/settings.ts')) return loaded;
-    const at = 'const pass=forgetNotebookLines(roster.bots';
+    const at = 'if(!order.has(pass.bot)||!forgetNotebookLines(';
     if (!String(loaded.source).includes(at)) throw Error('notebook sweep moved');
     globalThis.beforeFilePass = () => {
       if (fs.existsSync(flag('crash'))) process.exit(77);

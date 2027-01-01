@@ -31,13 +31,18 @@ beforeEach(() => {
   controller = new MemoryWorkerController({startHoldMs:0});
   internals = controller as unknown as Internals;
   internals.child = { kill() {}, on() {}, send: (message: any) => {
-    if (message.type === "index") { settleFixtureIndexGrant(message,event=>internals.onWorkerMessage(internals.child,event)); batches++; internals.onWorkerMessage(internals.child, { type: "index-result", requestId: message.requestId, records: message.records, embeddingStatus: "indexed" }); }
+    if (message.type === "index") {
+      settleFixtureIndexGrant(message, event => internals.onWorkerMessage(internals.child, event));
+      batches++;
+      // Partial replies keep the backlog nonempty regardless of the controller's batch size.
+      internals.onWorkerMessage(internals.child, { type: "index-result", requestId: message.requestId, records: message.records.slice(0, 1), embeddingStatus: "indexed" });
+    }
   } };
   internals.ready = true;
 });
 afterEach(async () => { await controller.stop().catch(() => {}); vi.restoreAllMocks(); });
 
-/** More pending projection receipts than 16 batches of 16 can drain. */
+/** More pending projection receipts than 16 partial replies can drain. */
 function projectionBacklog(records: number) {
   appendMessage("thread", { id: "m0", at: 1, role: "user", kind: "text", text: "Durable evidence" });
   const db = database();
@@ -58,16 +63,17 @@ const pending = () => Number(database().prepare("SELECT count(*) AS n FROM memor
 const settleSweepDone = () => { while (!claimSettleSweepStep(database(), () => {}).done); };
 
 it("a projection queue that never empties still reaches parking maintenance within 16 work cycles", async () => {
-  projectionBacklog(16 * 20); settleSweepDone();
+  projectionBacklog(20); settleSweepDone();
   for (let i = 0; i < 16; i++) { internals.tick(); await settle(); }
   expect(batches).toBe(16);
-  expect(pending()).toBeGreaterThan(0);  // the queue was not empty at any of the 16 cycles
+  expect(pending()).toBe(4);
   expect(calls.maintenance).toBeGreaterThanOrEqual(1);
 });
 
 it("maintenance does not run on cycles before the sixteenth while projection work stands", async () => {
-  projectionBacklog(16 * 20); settleSweepDone();
+  projectionBacklog(20); settleSweepDone();
   for (let i = 0; i < 15; i++) { internals.tick(); await settle(); }
   expect(batches).toBe(15);
+  expect(pending()).toBe(5);
   expect(calls.maintenance).toBe(0);
 });

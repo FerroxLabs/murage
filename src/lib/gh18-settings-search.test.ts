@@ -88,14 +88,24 @@ describe("GH18 Settings destination", () => {
     await act(async () => button("Back").click());
     expect(state.settingsBotId).toBe(bots[1].id); expect(settingsMode()).toBe("simple");
   });
+  it("keeps a switch choice made after Set in Advanced when Back returns to the same bot", async () => {
+    await render();
+    await act(async () => button("Set in Advanced").click());
+    await act(async () => { setSettingsMode("simple"); setSettingsMode("advanced"); });
+    await act(async () => button("Back").click());
+    expect(state.settingsBotId).toBe(bots[0].id);
+    expect(localStorage.getItem("murage.settings.mode")).toBe("advanced");
+  });
   it("gh18_search_opens_advanced_anchor_via_real_opener", async () => {
     await render(); await open();
-    expect(settingsMode()).toBe("advanced"); expect(state.settingsBotId).toBe(bots[1].id);
+    expect(settingsMode()).toBe("simple"); expect(state.settingsBotId).toBe(bots[1].id);
     const target = document.getElementById(anchor); expect(target).not.toBeNull();
+    expect(localStorage.getItem("murage.settings.mode")).toBe("simple");
     expect(document.activeElement).toBe(target); expect(target?.classList.contains("ring-accent")).toBe(true);
     expect(state.botSettingsIntent).toBeNull();
     await render();
     expect(state.botSettingsIntent).toBeNull();
+    expect(document.getElementById(anchor)).toBe(target);
   });
   it("gh18_back_restores_simple_mode_and_bot", async () => {
     await render(); await open();

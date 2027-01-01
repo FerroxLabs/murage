@@ -259,6 +259,12 @@ describe("Windows ACL reading (by SID, icacls /save)", () => {
     expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;OICI;FA;;;SY)`), allowed, USER)).toEqual([]);
     expect(sddlWritersOutside(saved(`AI(A;OICIID;FA;;;${USER})(A;OICIID;FA;;;S-1-5-18)`), allowed, USER)).toEqual([]);
   });
+  it("knows the computer's built-in Administrator by the short name Windows writes, for that person only", () => {
+    const admin = "S-1-5-21-1-2-3-500", other = "S-1-5-21-1-2-3-1001", acl = saved("PAI(A;OICI;FA;;;LA)(A;OICI;FA;;;SY)");
+    expect(sddlWritersOutside(acl, [admin, "S-1-5-18"], admin)).toEqual([]);
+    expect(sddlWritersOutside(acl, [other, "S-1-5-18"], other)).toContain("LA");
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${other})(A;OICI;FA;;;LA)`), [other, "S-1-5-18"], other)).toEqual(["LA"]);
+  });
   it("treats every right beyond read as write, an unknown right too, and an entry it cannot read as outside", () => {
     for (const rights of ["FA", "FW", "GA", "GW", "SD", "WD", "WO", "DC", "ZZ", "FRFW", "0x1301bf", "0x2", "0x10000", "F"]) {
       expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;;${rights};;;S-1-12-1-77)`), allowed, USER), rights).toEqual(["S-1-12-1-77"]);

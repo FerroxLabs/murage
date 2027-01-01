@@ -254,7 +254,7 @@ describe("token drift", () => {
     for (const file of sourceFiles()) {
       const source = readFileSync(file, "utf8");
       for (const [match, name] of withoutArbitraryOffsets(source).matchAll(utility)) {
-        if (match === "text-balance") continue; // text-wrap, not colour
+        if (match === "text-balance" || match === "text-pretty") continue; // text-wrap
         if (colorTokens.has(`--color-${name}`)) continue;
         if (NOT_A_TOKEN.has(name) || NOT_A_CLASS.has(name) || TAILWIND_PALETTE.test(name)) continue;
         bad.push(`${relative(root, file)}: -${name}`);

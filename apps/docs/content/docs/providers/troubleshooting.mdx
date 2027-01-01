@@ -11,26 +11,33 @@ This message means Murage could not find the AI app on this computer. (CLI is sh
 1. Open a terminal and type the app's name, for example `claude` or `codex`, to check it starts.
 2. Make sure it is the app itself, not a shortcut you set up only inside your terminal.
 3. Restart Murage after you install it.
-4. If Murage still cannot find it, open **Settings → Models & engines** and use **Choose location…** on that engine.
+4. If Murage still cannot find it, open **Settings → Engines** and use **Choose location…** on that engine.
 
 Apps opened from the desktop do not always see the same settings as your terminal. This happens with Windows shortcuts, apps opened from the macOS Finder, and Linux app menus.
 
 ## Authentication failures
 
-If you use a ChatGPT or Grok plan through Murage, open **Settings → Models & engines**, and under Use a plan you already have press Sign in again if it shows.
+If you use a ChatGPT or Grok plan through Murage, open **Settings → AI subscriptions**, and under Use a plan you already have press Sign in again if it shows.
 
 Otherwise press **Sign in** on the engine in the Inbox and finish in your browser. Murage uses the app's own sign-in; installing the app is not enough.
 
-For Claude Code or another app's own account, open **Settings → Models & engines → Engines**, find the app, press **Sign in** and finish in your browser. If the page is missing, press **Open the page again**. Use only the new page. If it still doesn’t open, choose **Still nothing? Sign in another way**. Murage opens a text window with the sign-in already running. Follow the steps there. Murage checks for up to half a minute after the program finishes. If the sign-in times out after 15 minutes, press **Start again**.
+For Claude Code or another app's own account, open **Settings → Engines**, find the app, press **Sign in** and finish in your browser. If the page is missing, press **Open the page again**. Use only the new page. If it still doesn’t open, choose **Still nothing? Sign in another way**. Murage opens a text window with the sign-in already running. Follow the steps there. Murage checks for up to half a minute after the program finishes. If the sign-in times out after 15 minutes, press **Start again**.
 
 If Codex says it is not authorized (the details show 401 Unauthorized from OpenAI), the fix depends on which sign-in the bot uses. With a plan model, use Sign in again above. With the Codex app's own account, press Sign in on Codex. If it already uses an API key, Murage leaves it in place. Usage is charged to that key. The two sign-ins are separate, and your bot can help you tell which one you use. Never paste your ChatGPT password, a sign-in code or a key into a chat.
 
 ## A selected model fails
 
+If Fuigo cannot use your saved model, the chat names it. Press **Use another AI** to open the model picker. Choose a replacement, then send your message again. If the list did not load, you can retry with the same model.
+
+- If Murage asks you to update OpenCode after an empty reply, press **Update OpenCode** in the chat. If you installed OpenCode yourself, update it where you installed it.
 - Refresh the model picker after you update the AI app.
 - Choose a model your account with that AI service can actually use.
 - If you start the app through your own wrapper, make sure it passes the model choice and its settings through.
 - Try the same model in the AI app directly. If it fails there too, the problem is outside Murage: read the error the AI app shows, and check your account, your internet connection and the AI service's status.
+
+## Flux cannot check your credit
+
+Wait a few minutes and try again. This message does not mean you have run out of credit. If Flux asks you to contact support about an earlier charge, write to support@fluxrouter.ai.
 
 ## Windows notes
 

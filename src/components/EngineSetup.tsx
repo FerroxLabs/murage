@@ -1,3 +1,4 @@
+import { EngineInstallStop } from "./EngineInstallStop";
 import { installNeedsNode } from "../../shared/engine-install";
 import { orderModels } from "../../shared/model-order";
 import { t } from "@/lib/i18n";
@@ -29,7 +30,7 @@ import { isNetworkOnly, routeState } from "@/lib/route-state";
 import { EngineRow } from "./EngineRow";
 import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 
-const Management = retryableLazy(() => import("./EngineManagement").then(module => ({ default: module.EngineManagement })));
+export const Management = retryableLazy(() => import("./EngineManagement").then(module => ({ default: module.EngineManagement })));
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -62,6 +63,7 @@ export function needsCli(instance: InstanceInfo | undefined): boolean {
 /** Where a set-up press stands: the card shows one step at a time. */
 export type SetupStep = "install" | "signin" | "check";
 export function setupStep(instance: InstanceInfo, options: { authRequired?: boolean } = {}): SetupStep {
+  if (instance.snapshot.state === "unavailable" && instance.snapshot.authUnverified) return "check";
   if (needsCli(instance)) return "install";
   return needsSignIn(instance) || options.authRequired ? "signin" : "check";
 }
@@ -138,7 +140,7 @@ function CommandRow({ command, actionLabel, instanceId, action, onTerminalOpened
       onTerminalOpened?.();
     } catch {
       setStatus(null);
-      setError("Could not open Terminal. Copy the command and run it in your terminal, or try again.");
+      setError(t("setup.openFailed"));
     } finally {
       opening.current = false;
     }
@@ -174,10 +176,10 @@ function CommandRow({ command, actionLabel, instanceId, action, onTerminalOpened
             className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-50"
           >
             {status === "opened" ? <Check size={14} /> : <TerminalSquare size={14} />}
-            {status === "opening" ? t("setup.openingTerminal") : status === "opened" ? t("setup.terminalOpened") : actionLabel}
+            {status === "opening" ? t("setup.openingInstall") : status === "opened" ? t("setup.terminalOpened") : actionLabel}
           </button>
           <p aria-live="polite" className="mt-1.5 text-center text-[11px] text-ink-secondary/70">
-            {status === "opened" ? "Paste the command and press Enter. Finish or cancel in Terminal, then check again below." : "Opening Terminal does not install or sign in for you."}
+            {status === "opened" ? t("setup.installPaste") : t("setup.openHint")}
           </p>
         </>
       ) : (
@@ -230,26 +232,40 @@ export function EngineSetup({
     dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "local-models-heading" });
     setTimeout(() => window.dispatchEvent(new Event(OPEN_LOCAL_MODELS_EVENT)), 0);
   };
+  const [installing, setInstalling] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
+  // The installer can refresh this card without a press on Check again.
+  useEffect(() => {
+    setCheckMessage(null);
+    setCheckError(null);
+  }, [instance.instanceId, instance.snapshot.state, instance.snapshot.authenticated, instance.snapshot.setupAction]);
   const checkGate = useRef(false);
   /** An install command was started from this card (its Terminal opened), so the next check confirms it. */
   const installStarted = useRef(false);
-  const checkAgain = async () => {
+  const checkAgain = async (npmAction?: "install-npm" | "update-npm") => {
     if (checkGate.current) return;
     checkGate.current = true;
     setChecking(true); setCheckError(null); setCheckMessage(null);
     try {
+      if (npmAction) {
+        setInstalling(true);
+        await api(`/api/engine-management/${encodeURIComponent(instance.instanceId)}`, { method: "POST", body: JSON.stringify({ action: npmAction }) });
+        setInstalling(false);
+        installStarted.current = instance.driverKind !== "minimax";
+      }
       const { instances, listed }: { instances: InstanceInfo[]; listed?: ListOrder } = await probeInstances("/api/instances?fresh=1", api);
       const current = instances.find((item) => item.instanceId === instance.instanceId);
       if (!current) throw new Error("This engine was not returned. Refresh Settings and try again.");
       dispatch({ type: "instances", instances, listed });
       if (current.snapshot.state === "available" && !current.snapshot.authUnverified && (!authRequired || current.snapshot.authenticated === true)) onReady?.();
-      setCheckMessage(checkAgainMessage(current, { signInOnly: current.snapshot.state === "available" && needsSignIn(current), installStarted: installStarted.current, cloudIntent: intent === "cloud" }));
+      if (npmAction && current.driverKind === "minimax" && current.snapshot.state !== "available") {
+        setCheckMessage("MiniMax is installed. Add your MiniMax API key, then check again.");
+      } else setCheckMessage(current.driverKind === "minimax" && current.snapshot.state === "unavailable" ? t("setup.miniMaxHelp") : checkAgainMessage(current, { signInOnly: current.snapshot.state === "available" && needsSignIn(current), installStarted: installStarted.current, cloudIntent: intent === "cloud" }));
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : "Could not check this engine. Try again.");
-    } finally { checkGate.current = false; setChecking(false); }
+    } finally { checkGate.current = false; setInstalling(false); setChecking(false); }
   };
   // Recheck after a browser/terminal account flow returns to Murage.
   const refreshRef = useRef(checkAgain);
@@ -274,18 +290,22 @@ export function EngineSetup({
   const install = instance.install;
   const installCommand = installCommandFor(install);
   const runtime = install?.nodeRuntime;
-  const nodeBlocked = installNeedsNode(install, installCommand)
+  const npm = installNeedsNode(install, installCommand);
+  const nodeBlocked = npm
     && (!runtime?.nodeVersion || runtime.nodeProblem !== null || !runtime.npmVersion);
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (authRequired && instance.snapshot.state === "available"));
-  const outdated = !signInOnly && !repair && Boolean(instance.snapshot.version) && instance.snapshot.state === "unavailable";
+  const miniMaxKey = !repair && instance.driverKind === "minimax" && instance.snapshot.state === "unavailable";
+  const signInHelp = instance.driverKind === "qwenAgent" ? t("setup.qwenHelp")
+    : instance.driverKind === "deepseekAgent" ? t("setup.deepSeekHelp") : undefined;
+  const outdated = !signInOnly && !repair && !miniMaxKey && Boolean(instance.snapshot.version) && instance.snapshot.state === "unavailable";
   const title = repair ? (routeWords ? sw("settings.route.fixName.repair", { engine: instance.displayName }) : instance.displayName)
     : signInOnly ? `Sign in to ${instance.displayName}` : outdated ? `Update ${instance.displayName}` : `Install ${instance.displayName}`;
   const recommendedModel = orderModels(instance.models?.options ?? []).find(option => option.id === instance.models?.default)?.label;
-  const description = repair ? instance.snapshot.reason : outdated
+  const description = repair ? instance.snapshot.reason : miniMaxKey ? t("setup.miniMaxHelp") : outdated
     ? `${instance.snapshot.reason} Run this once, then check again.`
     : signInOnly
-    ? t("engineSignIn.setupLine")
+    ? signInHelp ?? t("engineSignIn.setupLine")
     : intent === "inject"
       ? "Install the engine once, then you can run it with local models; no cloud sign-in required."
       : `Install the command-line app once. Models will appear here as soon as it’s ready${signInCommand ? "; sign-in may follow" : ""}.`;
@@ -294,6 +314,7 @@ export function EngineSetup({
     return <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
       <p role="status">{checkMessage ?? t("connectorHealth.unverified", { app: instance.displayName })}</p>
       {checkError && <p role="alert" className="mt-2 text-danger">{checkError}</p>}
+      {installing && <EngineInstallStop instanceId={instance.instanceId} onError={setCheckError} />}
       <button type="button" disabled={checking} onClick={() => void checkAgain()} className="mt-2 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink">
         {checking ? t("setup.checkingEngine") : t("common.checkAgain")}
       </button>
@@ -303,11 +324,12 @@ export function EngineSetup({
   if (instance.driverKind === "fuigoAgent" && signInOnly) {
     return <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
       <div className="text-[13px] font-semibold text-ink">{t("setup.fuigoIncluded")}</div>
-      <p className="mt-1 mb-3 text-[12px] text-ink-secondary">Manage your Flux Router connection in Models, then check this engine again.</p>
+      <p className="mt-1 mb-3 text-[12px] text-ink-secondary">Manage your Flux Router connection in Settings, then check this engine again.</p>
       <FluxKeyCard />
       {checking && <p role="status" className="mt-2 text-[12px] text-ink-secondary">Checking connection…</p>}
       {checkMessage && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{checkMessage}</p>}
       {checkError && <p role="alert" className="mt-2 text-[12px] text-danger">{checkError}</p>}
+      {installing && <EngineInstallStop instanceId={instance.instanceId} onError={setCheckError} />}
       <button type="button" disabled={checking} onClick={() => void checkAgain()} className="mt-2 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink">{t("setup.checkConnection")}</button>
     </div>;
   }
@@ -316,8 +338,10 @@ export function EngineSetup({
   if (choiceBot && instance.driverKind !== "fuigoAgent" && (signInOnly || needsCli(instance) || authRequired)) {
     const installHere = !isCloudHome() && needsCli(instance) && !routeLine && install !== undefined;
     return <EngineChoice bot={choiceBot} onPickFlux={onPickFlux} messageId={messageId} instance={instance} onDone={() => void checkAgain()}>
+      {signInOnly && signInHelp && !isCloudHome() && <p>{signInHelp}</p>}
       {onPickFlux && !isCloudHome() && (isNetworkOnly(instance) || serviceIdentity({ engine: instance.driverKind })?.account === "own-key") && <>
-        <p>{instance.driverKind === "deepseekAgent" ? DEEPSEEK_KEY_NOTE : instance.install?.signInCommand ?? t("providerError.authentication.resolution")}</p>
+        {!(signInOnly && signInHelp) && <p>{instance.driverKind === "deepseekAgent" ? DEEPSEEK_KEY_NOTE : instance.install?.signInCommand ?? t("providerError.authentication.resolution")}</p>}
+        {installing && <EngineInstallStop instanceId={instance.instanceId} onError={setCheckError} />}
         <button type="button" disabled={checking} onClick={() => void checkAgain()} className="min-h-11 rounded-lg border border-hairline/40 px-3">
           {checking ? t("setup.checkingEngine") : t("common.checkAgain")}
         </button>
@@ -325,7 +349,7 @@ export function EngineSetup({
         {checkError && <p role="alert">{checkError}</p>}
       </>}
       {installHere && <>
-        {!install.native && installCommand && <p>{t("engineChoice.terminal")}</p>}
+        {!install.native && !npm && installCommand && <p>{t("engineChoice.terminal")}</p>}
         <EngineSetup instance={instance} intent={intent} onReady={onReady} />
       </>}
       {desktop && instance.snapshot.signInAnswerIsLocalHint && instance.snapshot.reason && <SetUpCheck instance={instance} onReady={onReady} replyCheckOnly />}
@@ -348,6 +372,7 @@ export function EngineSetup({
       <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">This engine is included with Murage but could not start. You do not need Node.js, npm or a separate engine installation.</p>
       <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{instance.snapshot.reason}</p>
       <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">Reinstall the official Murage package without deleting your workspace. If the problem continues, report your Murage version, operating system and installer type.</p>
+      {installing && <EngineInstallStop instanceId={instance.instanceId} onError={setCheckError} />}
       <button type="button" disabled={checking} onClick={() => void checkAgain()}
         className="mt-3 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-50">
         {checking ? t("setup.checkingEngine") : t("common.checkAgain")}
@@ -369,7 +394,7 @@ export function EngineSetup({
     </div>;
   }
 
-  if (setUp && desktop && intent === "cloud" && setupStep(instance, { authRequired }) === "check") return <SetUpCheck instance={instance} className={className} onReady={onReady} />;
+  if (setUp && desktop && intent === "cloud" && setupStep(instance, { authRequired }) === "check") return <SetUpCheck instance={instance} className={className} onReady={onReady} replyCheckOnly={instance.snapshot.authUnverified} />;
 
   // A local hint leaves a rejection in place. Offer the existing real-reply
   // Check even while the marked snapshot still reads signed out.
@@ -397,8 +422,11 @@ export function EngineSetup({
           {signInOnly ? <LogIn size={14} /> : <Download size={14} />}
         </span>
         <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-ink">{title}</div>
+          <div className="text-[13px] font-semibold text-ink">{miniMaxKey ? instance.displayName : title}</div>
           <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{description}</p>
+          {!signInOnly && !repair && !outdated && needsCli(instance) && !isCloudHome() && (
+            <p className="mt-1 text-[12px] text-ink-secondary">{t("engineCheck.restart", { app: instance.displayName })}</p>
+          )}
           {intent !== "inject" && recommendedModel && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex") && <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("setup.recommendedModel", { model: recommendedModel })}</p>}
           {/* Spec V5: the one first-run line that mentions local models now
               reaches the section that manages them, instead of leaving the
@@ -417,7 +445,7 @@ export function EngineSetup({
         <EngineSignInButton className="mt-3" quiet={signInSecondary} instanceId={instance.instanceId} name={instance.displayName} command={signInCommand} onDone={() => void checkAgain()} />
       ) : install.native ? (
         desktop ? <Loaded part={Management}><Management.Component instance={instance} /></Loaded> : <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">{t("projects.work.needsApp")}</p>
-      ) : installCommand && !showCommand ? (
+      ) : installCommand && !showCommand && !(desktop && npm) ? (
         <button type="button" data-show-install-command onClick={() => setSettingsMode("advanced")} className="mt-3 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink hover:bg-raised-hover">Show how to install it</button>
       ) : nodeBlocked ? (
         <div className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
@@ -431,6 +459,11 @@ export function EngineSetup({
             <ExternalLink size={12} /> {t("setup.getNode")}
           </a>
         </div>
+      ) : desktop && npm ? (
+        <button type="button" disabled={checking} onClick={() => void checkAgain(outdated ? "update-npm" : "install-npm")}
+          className="mt-3 rounded-lg bg-accent px-3 py-2 text-[12px] font-medium text-white disabled:opacity-50">
+          {checking ? t("engineInstall.finishing") : title}
+        </button>
       ) : installCommand ? (
         <CommandRow key={installCommand} command={installCommand} instanceId={instance.instanceId} action="install" onTerminalOpened={() => { installStarted.current = true; }} actionLabel={t("setup.openInstall")} />
       ) : (
@@ -439,6 +472,7 @@ export function EngineSetup({
         </p>
       )}
 
+      {installing && <EngineInstallStop instanceId={instance.instanceId} onError={setCheckError} />}
       <button type="button" disabled={checking} onClick={() => void checkAgain()}
         className="mt-3 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-50">
         {checking ? t("setup.checkingEngine") : t("common.checkAgain")}

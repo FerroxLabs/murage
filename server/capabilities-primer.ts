@@ -245,8 +245,8 @@ export interface PrimerFacts {
 export interface ImageConnectionFact { readonly label: string; readonly inUse: boolean; readonly model?: string }
 
 /** Where image connections come from and where the choice is made. */
-const IMAGE_SETTINGS = "Settings → Images";
-const IMAGE_KEY_PROVIDERS = "an OpenAI, xAI, OpenRouter, Google or Flux Router key saved in Settings → Models";
+const IMAGE_SETTINGS = "Settings → Web and built-in tools";
+const IMAGE_KEY_PROVIDERS = "an OpenAI, xAI, OpenRouter, Google or Flux Router key saved in Settings";
 
 /** The image connections as one plain sentence, or "" when not reported. */
 function imageConnectionsLine(facts: PrimerFacts): string {
@@ -583,12 +583,16 @@ export function phonePrimer(absentLine: string | undefined | null, ownerAudience
   return ownerOnly("phone-primer", ownerAudience, () => absentLine);
 }
 
-/** q1026-askphone: a turn started from the owner's phone. "My phone" is the phone that asked, never a phone plugged into this computer. */
+/** A phone send names the asking phone. A computer send may carry the owner's pairing instructions instead. */
 export function askingPhonePrimer(askingPhone: boolean, phoneTools: boolean, ownerAudience: boolean, missing?: string): string {
-  if (!askingPhone) return "";
-  return ownerOnly("asking-phone-primer", ownerAudience, () => phoneTools
-    ? `The owner sent this message from their phone, so "my phone" means that phone: the phone tools listed for you run on it. Use another device, such as a phone connected to this computer, only when the owner names it.`
-    : `The owner sent this message from their phone, so "my phone" means that phone, and you have no tools on it in this turn: say so.${missing ? ` When they ask for something on it, tell them: "${missing}"` : ""} Use another device, such as a phone connected to this computer, only when the owner names it.`);
+  return ownerOnly("asking-phone-primer", ownerAudience, () => {
+    if (!askingPhone) return missing && !phoneTools
+      ? `When the owner asks for something on their phone, reply in one sentence with "${missing}" Do not suggest USB debugging. You may use a phone connected by cable if the owner names it or status shows it connected.`
+      : "";
+    return phoneTools
+      ? `The owner sent this message from their phone, so "my phone" means that phone: the phone tools listed for you run on it. Use another device, such as a phone connected to this computer, only when the owner names it.`
+      : `The owner sent this message from their phone, so "my phone" means that phone, and you have no tools on it in this turn: say so.${missing ? ` When they ask for something on it, tell them: "${missing}"` : ""} Use another device, such as a phone connected to this computer, only when the owner names it.`;
+  });
 }
 
 export function emailPrimer(mode: "send" | "read" | undefined, absentLine: string | undefined | null, ownerAudience: boolean): string {

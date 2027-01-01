@@ -1,7 +1,10 @@
+import { useOriginalVoices } from "./voice-moves.fixture.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
+import { isFluxCheckReason } from "../../shared/flux-refusal.ts";
+import { FLUX_VOICE_MOVES } from "./flux-speech.ts";
 import * as tts from "./index.ts";
 import * as system from "./system-voices.ts";
 import * as windows from "./windows-voices.ts";
@@ -12,12 +15,15 @@ import ts from "typescript";
 import { CallSpeechCoordinator, type CallSpeechReady } from "./call-coordinator.ts";
 import { handleVoiceHostRoute } from "../voice/voice-host-route.ts";
 import { handleCallReply } from "./call-reply-route.ts";
+import { retryOnRateLimit } from "./rate-limit.ts";
 import { handleCallHeard } from "./call-heard-route.ts";
 import { runVoiceBrief, runVoiceHostTurn } from "../voice/voice-host.ts";
 
+useOriginalVoices();
+
 const servers: Server[] = [];
 afterEach(async () => { vi.restoreAllMocks(); resetUnavailable(); tts.useVoiceRoutes({ describe: () => ({ host: null, lookup: null, speech: null, transcribe: null }), speech: () => [] }); vi.unstubAllGlobals(); for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } });
-async function fixture() {
+async function fixture(speechReply?: (body: { model: string; voice: string }, res: ServerResponse) => void) {
   const ready: CallSpeechReady[] = [];
   const players = new Set<{ stop(): void }>();
   const sessionCode = readFileSync(new URL("../../src/lib/bot-call-session.ts", import.meta.url), "utf8");
@@ -41,7 +47,9 @@ async function fixture() {
   const server = createServer((req, res) => {
     void (async () => {
       if (req.url === "/speech/audio/speech") {
-        const body = await readBody(req); payloads.push(String(body.input)); res.writeHead(speechStatus, { "content-type": "audio/mpeg" }); if (audioStream) { await audioStream(res); return; } res.end(Buffer.from([255, 243, 68])); return;
+        const body = await readBody(req); payloads.push(String(body.input));
+        if (speechReply) return speechReply(body, res);
+        res.writeHead(speechStatus, { "content-type": "audio/mpeg" }); if (audioStream) { await audioStream(res); return; } res.end(Buffer.from([255, 243, 68])); return;
       }
       if (req.url === "/model/chat/completions") {
         const body = await readBody(req); requests.push(JSON.stringify(body));
@@ -92,7 +100,7 @@ async function direct(f: Awaited<ReturnType<typeof fixture>>, identity: ReturnTy
   const code = ts.transpileModule(source.slice(start, end) + "return tellReply;", { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const ref = <T,>(current: T) => ({ current });
   const context: Record<string, unknown> = {
-    useCallback: (fn: unknown) => fn, budgetStopped: ref(false), stopForBudget: () => {}, gated: () => false, deferredReplies: ref([]), takeEngineTurn: () => undefined,
+    isFluxCheckReason, useCallback: (fn: unknown) => fn, budgetStopped: ref(false), stopForBudget: () => {}, gated: () => false, deferredReplies: ref([]), takeEngineTurn: () => undefined,
     alive: ref(true), currentCall: () => "bot", bot: { id: "bot" }, sayGeneration: ref(0), hostAbort: ref(null),
     callSpeechReply: async (messageId: string) => messageId === identity.messageId ? identity : null, threadRef: ref("thread"), move: () => {}, duplex: () => false, hush: () => {},
     hostSpeaking: ref(false), hostOn: ref(host), BRIEF_OVER_CHARS: 450, speaker, voiceRef: ref(undefined), hostTurn,
@@ -207,17 +215,69 @@ async function ordinary(_f: Awaited<ReturnType<typeof fixture>>, room: boolean) 
   let callback = "";
   const visit = (node: ts.Node) => { if (ts.isCallExpression(node) && node.expression.getText(file) === "hostTurn" && (room || node.arguments[1]?.getText(file).includes("text: said"))) callback = node.arguments[2].getText(file); ts.forEachChild(node, visit); }; visit(file); expect(callback).toBeTruthy();
   const jobs: Promise<unknown>[] = [], controller = new AbortController(), ref = (current: unknown) => ({ current });
-  const scope = { live: () => !controller.signal.aborted, replyStarted: ref(false), gate: { realPiece() {}, slow() {} }, threadRef: ref("thread"), controller, member: { id: "bot" }, speaker, enqueueJob: (fn: () => Promise<unknown>) => jobs.push(fn()), move() {}, setSpeakingMemberId() {}, hush() {},
+  const setTextReply = vi.fn(), settleHeard = vi.fn();
+  const scope = { isFluxCheckReason, setTextReply, settleHeard, live: () => !controller.signal.aborted, replyStarted: ref(false), gate: { realPiece() {}, slow() {} }, threadRef: ref("thread"), controller, member: { id: "bot", name: "Reader" }, speaker, enqueueJob: (fn: () => Promise<unknown>) => jobs.push(fn()), move() {}, setSpeakingMemberId() {}, hush() {},
     budgetStopped: ref(false), stopForBudget: () => {}, alive: ref(true), currentCall: () => "bot", bot: { id: "bot" }, turn: { superseded: false, spoken: "", handed: null, failed: false }, sayGeneration: ref(1), mine: 1, stream: null, hostHeard: { heard: [], playingAt: null, ended: 0, cut: false }, hostSpeaking: ref(false), voiceRef: ref(undefined), setLookingUp() {}, HOST_OFF_FOR_CALL: new Set(), hostOffForCall: ref(false), hostOn: ref(true), hostDisabled: ref(false) };
   const code = ts.transpileModule(`let hostPlayback, spoken="", handed=false, lookedUp=false, failed=false, realStarted=false, firstSentenceAt, firstPiece; return {callback:(${callback}), playback:()=>hostPlayback};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const actual = new Function(...Object.keys(scope), code)(...Object.values(scope));
   await hostTurn("bot", { text: "What is ready?", threadId: "thread", ...(room ? { groupId: "room" } : {}) }, actual.callback, controller.signal);
-  await Promise.all([...jobs, actual.playback()]); return { play, speaker };
+  await Promise.all([...jobs, actual.playback()]); return { play, speaker, setTextReply, settleHeard };
 }
 function realAdapter(f: Awaited<ReturnType<typeof fixture>>) {
   tts.useVoiceRoutes({ describe: () => ({ host: null, lookup: null, speech: null, transcribe: null }), speech: () => [{ via: "flux", label: "fixture", baseUrl: f.base + "/speech", key: "sk-flux-presentation-fixture", model: "flux-voice-speak" }] });
   f.provider.mockImplementation((text, _bot, signal) => tts.speakStreamed({ tts: { provider: "flux" } } as never, spokenText(text), "marin", "flux", { signal }));
 }
+const refusals = ["403", "429 after preview", "429 in call"] as const;
+async function refusedCall(mode: typeof refusals[number]) {
+  const attempts: string[] = [];
+  const f = await fixture(mode === "403" ? undefined : ({ model, voice }, res) => {
+    attempts.push(`${model}/${voice}`);
+    const limited = model === "flux-voice-speak";
+    res.writeHead(limited ? 429 : 403, { "content-type": "application/json", "retry-after": "0" });
+    res.end(JSON.stringify({ error: limited ? "rate_limited" : "model_not_allowed" }));
+  });
+  if (mode === "403") f.speechStatus(403);
+  realAdapter(f);
+  const cfg = { tts: { provider: "flux" } } as never;
+  f.provider.mockImplementation((text, _bot, signal) => retryOnRateLimit(() => tts.speakCallClip(cfg, text, "marin", "flux", signal)));
+  FLUX_VOICE_MOVES.find(r => r.to === "ara")!.proven = true;
+  if (mode === "429 after preview") await expect(tts.speak(cfg, "Preview.", "eve", undefined, "flux", { preview: true })).rejects.toThrow();
+  return { f, attempts };
+}
+it.each(refusals)("repeat that uses the refused answer from server history without any client history (%s)", async mode => {
+  const { f, attempts } = await refusedCall(mode);
+  const answer = "The board is ready. Bring a pen.";
+  f.setText(answer);
+  const result = await ordinary(f, true);
+  expect(result.play).not.toHaveBeenCalled();
+  if (mode !== "403") {
+    const denied = mode === "429 after preview" ? "eve" : "ara";
+    expect(attempts).toEqual([`flux-voice-speak-grok/${denied}`, "flux-voice-speak/marin", "flux-voice-speak/marin"]);
+  }
+  const { hostTurn } = await import("../../src/lib/" + "voice-host.ts");
+  const repeat = async (member: string) => {
+    await hostTurn(member, { groupId: "room", threadId: "thread", text: "Repeat that." }, () => {});
+    return JSON.parse(f.requests.at(-1)!).messages;
+  };
+  const entry = { role: "assistant", content: answer };
+  expect(await repeat("bot")).toContainEqual(entry);
+  expect(await repeat("member")).not.toContainEqual(entry);
+  f.speech.forgetHistory("thread");
+  expect(await repeat("bot")).not.toContainEqual(entry);
+});
+it.each(refusals)("a refused replacement keeps the host answer in the room as text (%s)", async mode => {
+  const { f } = await refusedCall(mode);
+  const first = "The board is ready.", second = "The second answer is ready.";
+  for (const answer of [first, second]) {
+    f.setText(answer);
+    const result = await ordinary(f, true);
+    expect(result.play).not.toHaveBeenCalled();
+    expect(result.setTextReply).toHaveBeenCalledWith("Reader: " + answer);
+    expect(result.settleHeard).not.toHaveBeenCalled();
+  }
+  if (mode === "403") expect(f.payloads).toEqual([first, first]);
+  else expect(f.payloads).toEqual([mode === "429 after preview" ? "Preview." : first, first, first, second, second]);
+});
 it.each(["hosted", "system"])("H-G31-1 configured %s call path captures the actual adapter or native writer after failed-brief protection", async mode => {
   const f = await fixture(); realAdapter(f); f.refuse(); const written: string[] = [];
   const original = system.synthesizeSystem;

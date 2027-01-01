@@ -620,6 +620,17 @@ it("W-CRF a room line indexed before a member forgets its words by memory_forget
   expect({ unsettled, before, forgot: wordsAnswer(forgot), gone, cellar, control: postings(place, 'copperleaf29'), after: [has(after, 'ravenloft83'), has(after, 'cellar key')] })
     .toEqual({ unsettled: 0, before: 1, forgot: [200, 0, []], gone: 0, cellar: 0, control: 1, after: [false, false] });
 }, 240000);
+it("W-CRF pasted message: a room line indexed before a member forgets its words leaves the core file; the room's other line stays (control)", async () => {
+  const bot = await make('Capture room pasted', 'no-limits', 'memcoreseen'), room = await roomOf('Capture pasted room', bot), place = `room:${room.id}`;
+  await run(bot, [], room.id, 'The cellar plan is {"stop":"Visit\\nlarkhollow62"}.');
+  await run(bot, [], room.id, 'The attic key is copperleaf47.');
+  await settle(() => postings(place, 'cellar') > 0 && postings(place, 'copperleaf47') > 0);
+  const before = postings(place, 'cellar');
+  const [forgot] = await run(bot, [{ route: FORGET, body: { words: ['larkhollow62'] } }], undefined, FORGET_LINE);
+  await settle(() => postings(place, 'cellar') === 0);
+  expect({ unsettled, before, forgot: wordsAnswer(forgot), cellar: postings(place, 'cellar'), control: postings(place, 'copperleaf47') })
+    .toEqual({ unsettled: 0, before: 1, forgot: [200, 0, []], cellar: 0, control: 1 });
+}, 240000);
 it("W-CRA a member's words forget spelled with another apostrophe (U+02BC) than the room line's takes the line's window out of the core file; the room's other line stays (control) (Astra 032b154686 H1, chat-windows.ts chatWindowsRepurged every)", async () => {
   // Sean (1.0.25 revokekeep, 12-09): “a Forget never stops the owner's own direct turn; the forgotten words stay out of what is stored.”
   const bot = await make('Capture room apostrophe', 'no-limits', 'memcoreseen'), room = await roomOf('Capture apostrophe room', bot), place = `room:${room.id}`;
@@ -1418,8 +1429,6 @@ it("W-BOTLESSON a bot's own memory_forget of words blanks its own lesson holding
   const [mine, holder, other] = bots as [Bot, Bot, Bot];
   const before = { mine: lessonsOf(mine), holder: lessonsOf(holder), other: lessonsOf(other), listed: [await listed(mine), await listed(holder), await listed(other)] };
   const [forgot] = await run(mine, [{ route: FORGET, body: { words: [word] } }], undefined, FORGET_LINE);
-  // the Forget's own durable work has finished (a sentinel, not a window)
-  await expect.poll(async () => { const forgetting = (await api('GET', '/api/memory/status')).body.forget; return forgetting?.running === false && (forgetting.pending ?? []).length === 0; }, { timeout: 60000 }).toBe(true);
   const after = { mine: lessonsOf(mine), holder: lessonsOf(holder), other: lessonsOf(other), listed: [await listed(mine), await listed(holder), await listed(other)] };
   console.info('W-BOTLESSON', JSON.stringify({ setup, unsettled, before, forgot: wordsAnswer(forgot), after }));
   expect({ setup, unsettled, before, forgot: wordsAnswer(forgot) }, "the typed and shared lessons held the word and the bot's Forget succeeded without stopping the owner")
@@ -1427,4 +1436,10 @@ it("W-BOTLESSON a bot's own memory_forget of words blanks its own lesson holding
       mine: [{ copy: false, state: 'active', holds: true }], holder: [{ copy: true, state: 'active', holds: true }], other: [{ copy: false, state: 'active', holds: true }], listed: [1, 1, 1] } });
   expect(after, "W-BOTLESSON: the bot's own forget blanks its own lesson and the holder's copy of it (on disk and in the list); the third bot's own lesson keeps the word")
     .toEqual({ mine: [{ copy: false, state: 'unsupported', holds: false }], holder: [{ copy: true, state: 'unsupported', holds: false }], other: [{ copy: false, state: 'active', holds: true }], listed: [0, 0, 1] });
+  // Settings includes the legacy copy in Forget status. Its purge runs on the next start, after the lesson change above.
+  expect((await api('GET', '/api/memory/status')).body.forget)
+    .toMatchObject({ running: false, pending: ['legacy-copy'] });
+  await whileStopped(() => {});
+  await expect.poll(async () => (await api('GET', '/api/memory/status')).body.forget, { timeout: 60000 })
+    .toMatchObject({ running: false, pending: [] });
 }, 300000);

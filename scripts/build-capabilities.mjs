@@ -19,6 +19,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative, resolve } from "node:path";
+import { readPartitions } from "./locale-partitions.mjs";
 import { settingsPageWords } from "./settings-page-label.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,7 +31,7 @@ const read = (path) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "
  * resolves its tool, bot-settings, place and route anchors against this, so a
  * stale committed file cannot vouch for an anchor (CAPABILITY-DB-1010 M6). */
 export function buildInventory() {
-const en = JSON.parse(read("src/locales/en.json"));
+const { main: en } = readPartitions();
 const items = [];
 const add = (kind, name, term, source, alt) => items.push(alt ? { kind, name, term, alt, source } : { kind, name, term, source });
 
@@ -206,6 +207,8 @@ const ROUTE_PLUMBING = new Set([
   "chief-transfer",
   // 1.0.25 remotedm: the remote-control feed and pause, shown in the notice in Needs you and on a bot's Overview; no Settings surface.
   "remote-control",
+  // The payer quote used by the existing account dialogs.
+  "settings",
   "announcements", "automation-admission", "config", "desktop", "desktop-secret", "deletion-preview", "deletions", "diagnostics",
   "engine-signin-probe", "engine-signin-recipe", "events", "health", "hermes", "instances", "internal", "no-limits", "owner-prefs", "presence", "restore-holds", "setup", "shared-results", "spend", "subscribe", "terms",
 ]);

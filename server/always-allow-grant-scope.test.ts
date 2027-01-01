@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { openSse } from "./testing/sse.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 
@@ -200,6 +201,7 @@ posixOnly("an always-allow grant is remembered for the bot", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     const deadline = Date.now() + 20_000;
     for (;;) {
@@ -333,12 +335,22 @@ posixOnly("an always-allow grant is remembered for the bot", () => {
       expect(remote.status).toBe(404);
       expect(storedBot(exactBot).alwaysAllow ?? []).not.toContain(exactKey);
 
-      const granted = await desktopApi("POST", `/api/bots/${exactBot}/always-allow`, { answer: true, allowKey: exactKey, threadId: exactThread, requestId: card.requestId });
-      expect(granted.status, `grant refused: ${JSON.stringify(granted.body)}`).toBe(200);
-      const stored = storedBot(exactBot);
-      expect(stored.alwaysAllow).toContain(exactKey);
-      expect(stored.tasks?.find((task) => task.threadId === exactThread)?.alwaysAllow).toContain(exactKey);
-      await expectAnsweredOnce(exactThread, card.requestId, granted.body.outcome);
+      const second = await openSse(base + "/api/events", desktopHeaders);
+      try {
+        await second.until(frame => frame.kind === "hello");
+        const granted = await desktopApi("POST", `/api/bots/${exactBot}/always-allow`, { answer: true, allowKey: exactKey, threadId: exactThread, requestId: card.requestId });
+        expect(granted.status, `grant refused: ${JSON.stringify(granted.body)}`).toBe(200);
+        const stored = storedBot(exactBot);
+        expect(stored.alwaysAllow).toContain(exactKey);
+        expect(stored.tasks?.find((task) => task.threadId === exactThread)?.alwaysAllow).toContain(exactKey);
+        await expectAnsweredOnce(exactThread, card.requestId, granted.body.outcome);
+        const update = await second.until(frame => frame.kind === "bot" && frame.bot.id === exactBot && frame.bot.alwaysAllow?.includes(exactKey));
+        expect(update.bot.alwaysAllow).toEqual([exactKey]);
+        expect((await desktopApi("POST", `/api/bots/${exactBot}/messages`, { threadId: exactThread, text: "say hi again" })).status).toBe(202);
+        const repeat = await poll(async () => (await threadMessages(exactThread)).find(m =>
+          m.tool?.name?.includes("(always allowed here)") || (m.card?.requestId && !m.card.answered)) ?? null, 20_000);
+        expect(repeat?.tool?.name).toContain("(always allowed here)");
+      } finally { second.close(); }
     },
     60_000,
   );

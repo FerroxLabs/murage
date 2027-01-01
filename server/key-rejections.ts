@@ -24,6 +24,7 @@ import type { ProviderSnapshot } from "./contracts.ts";
 export const KEY_REJECTED_REASON = "The provider did not accept this key. Change it in Settings or sign in again.";
 /** The same line for an engine that signs in with a subscription login (Claude, Codex): there is no key to change. */
 export const SIGN_IN_REJECTED_REASON = "This engine is not signed in. Sign in again in Settings.";
+export const CODEX_SIGN_IN_REQUIRED = "Sign in to Codex to continue.";
 /** How long an instance mark lasts without a turn to clear it. */
 export const INSTANCE_MARK_TTL_MS = 15 * 60_000;
 
@@ -51,11 +52,14 @@ export function rejectsKey(status: number, body: string): boolean {
   return KEY_WORDS.test(text);
 }
 
+/** A proxy challenge is about the network connection, not the engine's own login. */
+export const isProxyAuthChallenge = (text: string): boolean => /\bproxy(?: server)? authentication required\b|\b407\s*[: -]?\s*authentication required\b/i.test(text);
+
 /** A turn's failure text from an engine with its own login. Text-level on
  *  purpose (never tool recognition), and as careful as rejectsKey about quota. */
 export function looksLikeAuthFailure(message: string, options: { engineLevel?: boolean } = {}): boolean {
   const text = message.slice(0, 600);
-  if (NOT_THE_KEY_WORDS.test(text)) return false;
+  if (isProxyAuthChallenge(text) || NOT_THE_KEY_WORDS.test(text)) return false;
   // An engine with its own login fails at the engine, not inside a tool: a tool's (MCP) error that mentions 401 is that tool's account, not this sign-in.
   if (options.engineLevel && /\bmcp\b|\btool\b/i.test(text)) return false;
   return KEY_WORDS.test(text)

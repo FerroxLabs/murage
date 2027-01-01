@@ -6,9 +6,12 @@
 // so "today" ends at its midnight); it lapses on its own. History pages GET /api/calls/history, newest first, each row
 // with the receipt's sentences.
 import { useCallback, useEffect, useState } from "react";
+import { History, PhoneOff } from "lucide-react";
 
 import { api, useStore } from "@/state/store";
+import { sw } from "@/lib/settings-words";
 import { Switch } from "./SettingsPrimitives";
+import { SetFold, SetGroup, SetRow } from "./settings/SettingRows";
 import { BOT_CALL_WORDS, CALL_EVENT, callsOffNow, deviceZone, receiptLines, type ActiveCalls, type CallView } from "@/lib/bot-calls";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
@@ -80,18 +83,12 @@ export function CallsSettings() {
   const nameOf = (botId: string) => state.bots.find((b) => b.id === botId)?.name ?? "Your bot";
 
   return (
-    <section aria-labelledby="calls-card-title" className="rounded-xl border border-hairline/40 bg-card p-4">
-      <h3 id="calls-card-title" className="text-[15px] font-medium text-ink">Calls</h3>
-      <div className="mt-3 flex min-h-11 items-start justify-between gap-3 py-1.5 text-[13px] text-ink">
-        <span id="calls-off-today">{BOT_CALL_WORDS.offToday}
-          <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">
-            {off ? BOT_CALL_WORDS.offTodayOn(clock(offUntil!)) : BOT_CALL_WORDS.offTodayHelp}
-          </span>
-        </span>
-        <Switch data-setting-control="calls-settings-title" aria-labelledby="calls-off-today" checked={off} disabled={!loaded || saving} onClick={() => void toggle()} className={focus} />
-      </div>
-      {error && <p role="alert" className="mt-1 text-[12px] text-danger">{error}</p>}
-      <h4 className="mt-4 text-[13px] font-medium text-ink">{BOT_CALL_WORDS.history}</h4>
+    <SetGroup title={sw("settings.calls.withBots")} icon={History}>
+      <SetRow icon={PhoneOff} title={BOT_CALL_WORDS.offToday} text={off ? BOT_CALL_WORDS.offTodayOn(clock(offUntil!)) : BOT_CALL_WORDS.offTodayHelp}
+        actions={<Switch data-setting-control="calls-settings-title" aria-label={BOT_CALL_WORDS.offToday} checked={off} disabled={!loaded || saving} onClick={() => void toggle()} className={`settings-switch shrink-0 ${focus}`} />}>
+        {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
+      </SetRow>
+      <SetFold title={sw("settings.calls.history")}>
       {items.length === 0 ? <p className="mt-1 text-[12px] text-ink-secondary">{BOT_CALL_WORDS.historyEmpty}</p> : (
         <ul className="mt-2 divide-y divide-hairline/30">
           {items.map((item) => {
@@ -99,7 +96,7 @@ export function CallsSettings() {
             const expanded = open === item.intentId;
             return (
               <li key={item.intentId} className="py-2 text-[12.5px] text-ink">
-                <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : item.intentId)} className={"w-full text-left " + focus}>
+                <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : item.intentId)} className={"min-h-11 w-full rounded-lg px-2 text-left hover:bg-control " + focus}>
                   <span className="text-ink-secondary">{day(item.createdAt)}</span> {historyLine(item, nameOf(item.botId))}
                 </button>
                 {expanded && (lines.length ? (
@@ -113,6 +110,7 @@ export function CallsSettings() {
       {next !== null && (
         <button type="button" onClick={() => void readHistory(next)} className={"mt-2 min-h-9 rounded-lg bg-control px-3 text-[12.5px] text-ink " + focus}>Show more</button>
       )}
-    </section>
+      </SetFold>
+    </SetGroup>
   );
 }

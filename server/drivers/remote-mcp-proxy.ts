@@ -909,7 +909,11 @@ function main(): void {
       return;
     }
     const req = guardHandle(catalog.observeRequest(message), () => { process.exitCode = 1; process.stdin.destroy(); });
-    void req.published.then(() => session.handle(message, req)).catch(async () => {
+    void req.published.then(() => {
+      const error = req.callError;
+      if (error) return req.respond({ jsonrpc: "2.0", id: message.id, result: error });
+      return session.handle(message, req);
+    }).catch(async () => {
       // `handle` threw: a proxy bug, the state is unknown, so no fence can be read. Fail closed (E-throw).
       proxyTransportLost("remoteMcp", "handle");
     });

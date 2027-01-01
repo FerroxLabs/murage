@@ -34,6 +34,19 @@ import { classifyDataDirEntry as frozen102 } from "./testing/frozen/inventory-10
 /** 1.0.22 to 1.0.26 owner data 1.0.2 does not classify (memory core, set-aside memory rows, Chief handover, remote pause, project updates,
  * Library proposals, sealed mail media, the 1.0.26 project update's copy in backups/): the downgrade keeps a copy in the preserved folder, then removes it. Named here, not imported. */
 const OWNER_DATA_AFTER_102 = ["memcore.db", "memcore.db-wal", "memcore.db-shm", "memcore.db-journal", "memory-set-aside.db", "memory-set-aside.db-wal", "memory-set-aside.db-shm", "memory-set-aside.db-journal", "chief-transfer.json", "remote-control.json", "project-updates.json", "library-proposals", "mailbox-sealed-media", "backups"];
+// Newer state outside the retired 1.0.2 downgrade. Pin its current backup treatment separately.
+const NEWER_BACKUP_KINDS = {
+  "setup-job.json": "owner-file", // setup interview progress
+  "morning-papers": "owner-folder", // the owner's brief files
+  "morning-brief.db": "database", // answers and their disposition
+  "morning-brief.db-wal": "sidecar", "morning-brief.db-shm": "sidecar", "morning-brief.db-journal": "sidecar",
+  "notify-origin.json": "owner-file", // new install or upgrade
+  "notify-surfaces.json": "owner-file", // notification choices
+  "notify-trust.json": "owner-file", // veto after damaged preferences
+  "phone-revocations.tombstone.json": "owner-file", // revoked phone grants
+  "phone-ask-revocations.tombstone.json": "owner-file", // revoked ask grants
+  "limit-state.json": "excluded", // reset times belong to the current sign-in
+};
 const CUSTODY_SOURCES = ["signal", "connector-health.json", "connector-notice-receipts.json"];
 /** 1.0.26 names whose presence makes the step back to 1.0.2 refuse before any write (MAIN-RULING :35525): the project Forget cut note
  * (project-forget.ts). A step back that ran never leaves one behind, so 1.0.2's backup never meets it (behaviour checked below). */
@@ -51,9 +64,10 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     expect(classifyDataDirEntry("env")).toMatchObject({ backup: "excluded" });
   });
 
-  it("every 1.0.3 name 1.0.2 does not know is removed by the downgrade or written only by a Cloud home", async () => {
+  it("accounts for every name unknown to 1.0.2 and removes the derived names", async () => {
     const newer = Object.keys(DATA_DIR_ENTRIES).filter(name => !classifiedBy102(name)).sort();
-    expect(newer).toEqual([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...OWNER_DATA_AFTER_102, ...SEARCH_FILES, ...CLOUD_ONLY, ...CUSTODY_SOURCES, ...REFUSED_AT_102, ...DATA_DIR_NAMES_AFTER_118].sort());
+    expect(newer).toEqual([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...OWNER_DATA_AFTER_102, ...SEARCH_FILES, ...CLOUD_ONLY, ...CUSTODY_SOURCES, ...REFUSED_AT_102, ...DATA_DIR_NAMES_AFTER_118, ...Object.keys(NEWER_BACKUP_KINDS)].sort());
+    for (const [name, kind] of Object.entries(NEWER_BACKUP_KINDS)) expect(DATA_DIR_ENTRIES[name]?.backup, name).toBe(kind);
     // Every listed derived name is actually removed; confinement keeps sibling files intact.
     const scratch = mkdtempSync(join(tmpdir(), "downgrade-derived-"));
     try {
@@ -169,7 +183,7 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     writeFileSync(join(DATA_DIR, UPGRADE_COPY_NOTE), JSON.stringify({ "messages.pre-memory-v4.db": { size: 1, mtimeMs: 1, opens: 1, since: 1 } }), { mode: 0o600 });
     writeFileSync(join(DATA_DIR, `${UPGRADE_COPY_NOTE}.tmp`), "{", { mode: 0o600 });
     // 1.0.22 to 1.0.26 runtime notes and folders, local to this computer (backup-runs, compaction marks, the No limits move, the Flux route record, the settings journal, skills, run/)
-    for (const name of ["backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "settings-journal.json", "skill-first-seen.db"]) writeFileSync(join(DATA_DIR, name), "fixture", { mode: 0o600 });
+    for (const name of ["backup-runs.json", "engine-compaction-marks.json", "hosted-custody.jsonl", "memory-rescue.json", "memory-rescue.json.next", "no-limits-move.json", "flux-model-access.json", "flux-memory-choice", "settings-journal.json", "skill-first-seen.db"]) writeFileSync(join(DATA_DIR, name), "fixture", { mode: 0o600 });
     for (const folder of ["project-exports", "run", "skills-bulk"]) mkdirSync(join(DATA_DIR, folder), { mode: 0o700 });
     // the mark of the 1.0.26 engine index pass (conversation-deletion.ts; made again by the next pass, 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, INDEX_PASS_MARK), "", { mode: 0o600 });

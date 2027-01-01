@@ -17,7 +17,7 @@ const STORE_MAPS = ["verdicts", "sessionSound", "threadGroupStore", "sessionHold
 /** T11(a) ALLOWED LIST (design 1B, Fable r13 L1) plus the b13e connection/statement/bookkeeping maps that hold no verdict, hold or group. */
 const ALLOWED = new Set(["sharedHandles", "partialWalks", "chains", "audienceHolds", "proving",
   // MAIN RULING INT-CONFLICT-DEFAULT 845dabbd4f / e98bb792a54: connection-owned fresh-session replay evidence is revalidated against durable epochs, outside the four VerdictStore maps.
-  "replaySessions",
+  "replaySessions", "ownPendingCertificates", "missingForgetIndexes", "sendReplayReady",
   "statements", "warned", "wantedThreads", "threadForgetsCache", "threadForgetsPass", "dependents", "epochReady", "epochRetry", "foreignSeen", "judging", "prepared", "chainedTable", "chainWriters"]);
 
 describe("T11(a) four private maps in the VerdictStore", () => {

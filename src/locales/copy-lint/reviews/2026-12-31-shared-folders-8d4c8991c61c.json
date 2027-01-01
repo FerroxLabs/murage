@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "conversation-notices",
+  "date": "2026-12-31",
+  "base": "4ef075e13e3e1fd82edfeecade462a9de6b068b1",
+  "scope": "Desktop deletion notices in eight languages",
+  "strings": {
+    "en:projectNotice.deleted": {
+      "text": "Deleted.",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "en:projectNotice.sharedFolder": {
+      "text": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "en:projectNotice.homeFolder": {
+      "text": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "de:projectNotice.deleted": {
+      "text": "Gelöscht.",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "de:projectNotice.sharedFolder": {
+      "text": "Dateien aus diesem Chat bleiben im Ordner „{folder}“, den du ausgewählt hast. Auch andere Chats können diesen Ordner nutzen. Der Verlauf der Engine für diesen Ordner bleibt ebenfalls erhalten.",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "de:projectNotice.homeFolder": {
+      "text": "Dateien aus diesem Chat bleiben in deinem Home-Ordner. Auch andere Chats können diesen Ordner nutzen. Der Verlauf der Engine für diesen Ordner bleibt ebenfalls erhalten.",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "es:projectNotice.deleted": {
+      "text": "Eliminado.",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "es:projectNotice.sharedFolder": {
+      "text": "Los archivos de esta conversación se quedan en la carpeta «{folder}» que elegiste. Otras conversaciones también pueden usarla. Se conserva el historial del motor para esa carpeta.",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "es:projectNotice.homeFolder": {
+      "text": "Los archivos de esta conversación se quedan en tu carpeta personal. Otras conversaciones también pueden usarla. Se conserva el historial del motor para esa carpeta.",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "fr:projectNotice.deleted": {
+      "text": "Supprimé.",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "fr:projectNotice.sharedFolder": {
+      "text": "Les fichiers de cette conversation restent dans le dossier « {folder} » que tu as choisi. D’autres conversations peuvent aussi l’utiliser. L’historique du moteur pour ce dossier est conservé.",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "fr:projectNotice.homeFolder": {
+      "text": "Les fichiers de cette conversation restent dans ton dossier personnel. D’autres conversations peuvent aussi l’utiliser. L’historique du moteur pour ce dossier est conservé.",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "hi:projectNotice.deleted": {
+      "text": "मिटा दिया।",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "hi:projectNotice.sharedFolder": {
+      "text": "इस बातचीत की फ़ाइलें आपके चुने हुए फ़ोल्डर “{folder}” में रहेंगी। दूसरी बातचीत में भी इस फ़ोल्डर का इस्तेमाल हो सकता है। इंजन में इस फ़ोल्डर से जुड़ी हिस्ट्री भी बनी रहेगी।",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass",
+      "note": "Reworded to identify the engine history for this folder and checked again."
+    },
+    "hi:projectNotice.homeFolder": {
+      "text": "इस बातचीत की फ़ाइलें आपके होम फ़ोल्डर में रहेंगी। दूसरी बातचीत में भी इस फ़ोल्डर का इस्तेमाल हो सकता है। इंजन में इस फ़ोल्डर से जुड़ी हिस्ट्री भी बनी रहेगी।",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass",
+      "note": "Reworded to identify the engine history for this folder and checked again."
+    },
+    "ja:projectNotice.deleted": {
+      "text": "削除しました。",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "ja:projectNotice.sharedFolder": {
+      "text": "この会話のファイルは、選択したフォルダー「{folder}」に残ります。このフォルダーは他の会話でも使えます。このフォルダーに関するエンジンの履歴も残ります。",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "ja:projectNotice.homeFolder": {
+      "text": "この会話のファイルはホームフォルダーに残ります。このフォルダーは他の会話でも使えます。このフォルダーに関するエンジンの履歴も残ります。",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "pt-br:projectNotice.deleted": {
+      "text": "Excluído.",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "pt-br:projectNotice.sharedFolder": {
+      "text": "Os arquivos desta conversa ficam na pasta “{folder}” que você escolheu. Outras conversas também podem usar essa pasta. O histórico do motor referente a essa pasta também é mantido.",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "pt-br:projectNotice.homeFolder": {
+      "text": "Os arquivos desta conversa ficam na sua pasta pessoal. Outras conversas também podem usar essa pasta. O histórico do motor referente a essa pasta também é mantido.",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass"
+    },
+    "zh:projectNotice.deleted": {
+      "text": "已删除。",
+      "en": "Deleted.",
+      "verdict": "pass"
+    },
+    "zh:projectNotice.sharedFolder": {
+      "text": "此对话中的文件会保留在你选择的文件夹“{folder}”中。其他对话也可以使用该文件夹。引擎中与该文件夹相关的历史记录也会保留。",
+      "en": "Files from this conversation stay in the folder \"{folder}\" you chose. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass",
+      "note": "Reworded to identify the engine history for this folder and checked again."
+    },
+    "zh:projectNotice.homeFolder": {
+      "text": "此对话中的文件会保留在你的主文件夹中。其他对话也可以使用该文件夹。引擎中与该文件夹相关的历史记录也会保留。",
+      "en": "Files from this conversation stay in your home folder. Other conversations can use it too. The engine's history for that folder also stays.",
+      "verdict": "pass",
+      "note": "Reworded to identify the engine history for this folder and checked again."
+    }
+  },
+  "files": {}
+}

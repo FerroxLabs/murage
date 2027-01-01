@@ -1,14 +1,19 @@
 // Host CUA is shared, but ordinary model turns are not computer operations.
-// Keep the trusted driver behind the harness and reserve it only while an
-// admitted tool call (including transport cleanup) is actually outstanding.
+// The harness reserves the screen across input calls and retains an outstanding
+// action claim until a reply or confirmed driver exit, even after Stop.
+import type { WindowRow } from "./screen-bind.ts";
+import { watchPress } from "./host-button.ts";
+import { takeScreenLock } from "./screen-lock.ts";
 import { startHeadlessEngine, type EngineClient } from "./drivers/headless-browser-proxy.ts";
+import { deleteEnvNames, stripCliProbeCredentialEnv } from "./config.ts";
 import { currentUpstreamAccounting } from "./memory/upstream-reader.ts";
 import { devCuaDriverExited, pinDevCuaDriver } from "../shared/cua-dev-stuck.mjs";
 import { verifyExeIdentity } from "../shared/cua-driver-identity.mjs";
 import { win32 } from "node:path";
 import { WINDOWS_DRIVER_SHA256, WINDOWS_PREVIOUS } from "../shared/cua-driver-windows-pins.mjs";
+import { INPUT_RELEASE_MS } from "../shared/cua-host-messages.mjs";
 
-export type HostComputerSpec = { command: string; args: string[]; env: Record<string, string>; platform?: string; generation?: string; devAttachedSocket?: string };
+export type HostComputerSpec = { command: string; args: string[]; env: Record<string, string>; platform?: string; daemonPid?: number; generation?: string; devAttachedSocket?: string };
 /** DESIGN 1022-cua-windows D6 b: before each NEW MCP child of a win32 descriptor, the exe is hashed through one fd and
  * the path must still name that file object. true = the pinned bytes. */
 /** "ok"; "integrity" (the bytes or the file object are wrong: tell main, which stops the driver); "busy" (could not
@@ -86,10 +91,97 @@ const repliedWithError = (error: unknown) => (error as { replied?: unknown } | n
 const stillAuthorized = (authorize: () => boolean) => { try { return authorize(); } catch { return false; } };
 const reset = () => Object.assign(new Error("This computer's driver connection was reset before this call was sent; nothing was performed. Read the window again with get_window_state before acting."), { status: 409 });
 
-type ActionClaim = { generation?: string; devDriverPid?: number };
+type ScreenLease = { owner: string; view?: { id: string; window?: WindowRow } | true; release?: (() => void) & { fd: number }; ending?: boolean };
+type ActionClaim = { diagnostic: boolean; refresh: boolean; release?: Promise<void>; guard?: ReturnType<typeof watchPress>; signal?: AbortSignal; generation?: string; devDriverPid?: number };
+
+// A withdrawn action can answer before the last background key or mouse button comes up.
+async function requestTool(client: EngineClient, method: string, params: Record<string, unknown>, signal: AbortSignal | undefined, claim: ActionClaim | undefined) {
+  let replied = false;
+  try {
+    const result = await client.request(method, params, claim ? { signal, timeoutMs: null } : { signal });
+    replied = true;
+    return result;
+  } catch (error) {
+    replied = repliedWithError(error);
+    throw error;
+  } finally {
+    if (claim && signal?.aborted && replied) {
+      claim.release = new Promise(resolve => setTimeout(resolve, INPUT_RELEASE_MS));
+      await claim.release;
+      delete claim.release;
+    }
+  }
+}
 
 export class HostComputerBroker {
   private active: ActionClaim | undefined;
+  private screen?: ScreenLease;
+  private readonly waiting = new Set<() => void>();
+
+  get actionEnding(): boolean {
+    // After losing a development driver, dispatch itself checks for confirmed exit.
+    return !this.active?.devDriverPid && (this.screen?.ending === true || this.active?.signal?.aborted === true);
+  }
+  get endingDiagnostic(): boolean { return !this.screen && this.active?.diagnostic === true; }
+  isRetired(generation: string): boolean { return this.retiredGenerations.has(generation); }
+  get screenIdle(): boolean { return !!this.screen?.release && !this.active; }
+  get screenOwner(): string | undefined { return this.screen?.owner; }
+
+  heldScreen(owner: string): ScreenLease | undefined {
+    return this.screen?.owner === owner && this.screen.release && !this.screen.ending ? this.screen : undefined;
+  }
+
+  /** Queue only behind a Murage turn. A different program gets one nonblocking attempt. */
+  async useScreen(owner: string, authorized: () => boolean, signal?: AbortSignal): Promise<string | undefined> {
+    const current = () => !this.closing && !signal?.aborted && stillAuthorized(authorized);
+    while (this.screen) {
+      if (!current()) throw cancelled(false);
+      if (this.heldScreen(owner)) return;
+      if (!signal || this.screen.owner === owner) return "A screen action is still finishing. Try again in a moment.";
+      await this.waitForRelease(signal);
+    }
+    if (!current()) throw cancelled(false);
+    const lease: ScreenLease = { owner };
+    this.screen = lease;
+    const valid = () => this.screen === lease && !lease.ending && current();
+    try {
+      const result = await takeScreenLock(valid);
+      if (typeof result === "string") return result;
+      if (!valid()) { result(); throw cancelled(false); }
+      lease.release = result;
+    } finally {
+      if (!lease.release && this.screen === lease) this.releaseScreen(owner);
+    }
+  }
+
+  waitForRelease(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const wake = () => { this.waiting.delete(wake); signal.removeEventListener("abort", wake); resolve(); };
+      this.waiting.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+  }
+
+  releaseScreen(owner: string): void {
+    if (this.screen?.owner !== owner) return;
+    // A refused input's read cannot send input. Return the shared lock on Stop while the driver still drains.
+    if (this.active && !this.active.refresh) { this.screen.ending = true; return; }
+    this.screen.release?.();
+    this.screen = undefined;
+    this.wakeWaiters();
+  }
+
+  private wakeWaiters(): void {
+    for (const wake of this.waiting) wake();
+  }
+
+  private actionEnded(): void {
+    const withdrawn = this.active?.signal?.aborted;
+    this.active = undefined;
+    if (this.screen?.ending) this.releaseScreen(this.screen.owner);
+    else if (withdrawn) this.wakeWaiters(); // A passive look can be withdrawn without a screen lease.
+  }
   // C4: descriptor generations main withdrew (no new call, claim kept) and retired (driver confirmed gone)
   private readonly withdrawnGenerations = new Set<string>();
   private readonly retiredGenerations = new Set<string>();
@@ -102,10 +194,10 @@ export class HostComputerBroker {
   private sweep: ReturnType<typeof setInterval> | undefined;
   private readonly start: (spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void) => EngineClient;
   // one plain object, not function-valued own fields: the internal-authority fixture admits only prototype methods
-  private readonly hooks: { verifySpawn: SpawnVerifier; onIntegrity: (generation: string | undefined) => void; onUnconfirmedLoss: (generation: string | undefined) => void };
-  constructor(start: (spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void) => EngineClient = startHostEngine, { verifySpawn = verifyWindowsDriver, onIntegrity = () => {}, onUnconfirmedLoss = () => {} }: { verifySpawn?: SpawnVerifier; onIntegrity?: (generation: string | undefined) => void; onUnconfirmedLoss?: (generation: string | undefined) => void } = {}) {
+  private readonly hooks: { onReleased?: (generation: string) => void; onRelease: (generation: string) => void; verifySpawn: SpawnVerifier; onIntegrity: (generation: string | undefined) => void; onUnconfirmedLoss: (generation: string | undefined) => void };
+  constructor(start: (spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void) => EngineClient = startHostEngine, { onReleased, onRelease = () => {}, verifySpawn = verifyWindowsDriver, onIntegrity = () => {}, onUnconfirmedLoss = () => {} }: { onReleased?: (generation: string) => void; onRelease?: (generation: string) => void; verifySpawn?: SpawnVerifier; onIntegrity?: (generation: string | undefined) => void; onUnconfirmedLoss?: (generation: string | undefined) => void } = {}) {
     this.start = start;
-    this.hooks = { verifySpawn, onIntegrity, onUnconfirmedLoss };
+    this.hooks = { onReleased, onRelease, verifySpawn, onIntegrity, onUnconfirmedLoss };
   }
 
   /** C8: a started action's request failed and its child is gone. The caller gets `driver-lost` (409, never a 500 that
@@ -123,6 +215,8 @@ export class HostComputerBroker {
     const windows = spec.platform === "win32";
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] =>
       typeof entry[1] === "string" && !(windows && (/^CUA_/i.test(entry[0]) || entry[0].toUpperCase() === "DO_NOT_TRACK"))));
+    stripCliProbeCredentialEnv(env);
+    deleteEnvNames(env, ["FUIGO_API_KEY", "FUIGO_CODE_API_KEY", "UNSLOTH_STUDIO_AUTH_TOKEN"]);
     return { ...spec, env: { ...env, ...spec.env } };
   }
 
@@ -132,19 +226,29 @@ export class HostComputerBroker {
 
   /** C4: main withdrew generation G (Disable, restart, integrity, quit, update). No new call on G starts; a G claim
    * stays held, because the driver may still be acting until its exit is confirmed. */
-  withdrawGeneration(generation: string): void { this.withdrawnGenerations.add(generation); }
+  withdrawGeneration(generation: string, waitForRelease = false): void {
+    this.withdrawnGenerations.add(generation);
+    if (waitForRelease) {
+      const release = this.active?.generation === generation ? this.active.release : undefined;
+      void Promise.resolve(release).then(() => this.hooks.onReleased?.(generation));
+    }
+  }
 
   /** C4: main confirmed G's driver exited. Only now are G's sessions closed, G's waiting calls answered
    * `driver-exited`, and a G claim cleared. Never without `exitConfirmed` (a live daemon might still type). */
-  retireGeneration(generation: string, { exitConfirmed }: { exitConfirmed: boolean }): void {
+  async retireGeneration(generation: string, { exitConfirmed }: { exitConfirmed: boolean }): Promise<void> {
     if (exitConfirmed !== true) return;
     this.withdrawnGenerations.add(generation);
     this.retiredGenerations.add(generation);
+    if (this.active?.generation === generation && this.active.release) await this.active.release;
     for (const item of [...this.sessions.values(), ...this.detached]) if (item.generation === generation) void this.closeSession(item).catch(() => {});
     const waiting = this.waiters.get(generation);
     this.waiters.delete(generation);
     for (const reject of waiting ?? []) reject(driverExited());
-    if (this.active?.generation === generation) this.active = undefined;
+    const claim = this.active;
+    if (claim?.generation !== generation) return;
+    if (!claim.guard) this.actionEnded();
+    else void claim.guard.finish(false).then(() => { if (this.active === claim) this.actionEnded(); });
   }
 
   private watch(generation: string | undefined, call: Promise<unknown>): Promise<unknown> {
@@ -171,7 +275,7 @@ export class HostComputerBroker {
    * action, while exclusion is still held until the driver really replies.
    * With `session`, the call runs on that turn's kept driver connection
    * (see HostComputerSession); without it, on a child of its own. */
-  dispatch(spec: HostComputerSpec, method: string, params: Record<string, unknown> = {}, authorize: () => boolean = () => false, signal?: AbortSignal, session?: HostComputerSession): Promise<unknown> {
+  dispatch(spec: HostComputerSpec, method: string, params: Record<string, unknown> = {}, authorize: () => boolean = () => false, signal?: AbortSignal, session?: HostComputerSession, mode?: "refresh"): Promise<unknown> {
     let actionStarted = false;
     const allowed = () => {
       // A reply can observe revocation before the abort poll. Keep the same sent-action warning.
@@ -182,17 +286,25 @@ export class HostComputerBroker {
     if (method !== "tools/list" && method !== "tools/call") throw new Error("Unsupported computer method");
     if (method === "tools/call" && (typeof params.name !== "string" || !params.name)) throw new Error("Invalid computer tool call");
     const claim: ActionClaim | undefined = method === "tools/call"
-      ? { generation: spec.generation }
+      ? { signal, generation: spec.generation, diagnostic: params.name === "health_report",
+          refresh: mode === "refresh" && (params.name === "get_window_state" || params.name === "list_windows") }
       : undefined;
     const held = this.active;
     if (claim?.generation && held?.generation && claim.generation !== held.generation &&
         held.devDriverPid && devCuaDriverExited(held.devDriverPid)) {
       this.retireGeneration(held.generation, { exitConfirmed: true });
     }
-    if (claim && this.active) throw Object.assign(new Error("Another computer action is in progress. This call was not performed; inspect the screen again before retrying."), { status: 409 });
+    if (claim && this.active) throw Object.assign(new Error("Another computer action is in progress. This call was not performed; inspect the screen again before retrying."), { status: 409, busy: true });
     if (signal?.aborted) throw cancelled(false);
     if (claim) this.active = claim;
-    const operation = session ? this.onSession(this.acquire(spec, session, authorize), method, params, claim, allowed, signal, currentAccept(), () => { actionStarted = Boolean(claim); }) : (async () => {
+    const observe = () => {
+      const fd = this.screen?.release?.fd;
+      if (claim && spec.platform === "win32" && spec.generation && spec.daemonPid && fd !== undefined && !this.screen?.ending && this.active === claim) {
+        claim.guard = watchPress(fd, spec.daemonPid, params);
+        return claim.guard?.ready;
+      }
+    };
+    const operation = session ? this.onSession(this.acquire(spec, session, authorize), method, params, claim, allowed, signal, currentAccept(), observe, () => { actionStarted = Boolean(claim); }) : (async () => {
       let client: EngineClient | undefined;
       let closed = false;
       let result: unknown;
@@ -203,23 +315,34 @@ export class HostComputerBroker {
         client = this.start(this.spawnSpec(spec));
         await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "murage-host-computer", version: "1" } });
         await client.notify?.("notifications/initialized");
+        const ready = observe();
+        if (ready) await ready;
         allowed();
         this.fence(spec);
         if (signal?.aborted) throw cancelled(false);
+        claim?.guard?.sent();
         actionStarted = Boolean(claim);
         // no clock on the action itself (0.1.61): it ends when it answers,
         // on Stop, or when the harness revokes the turn for silence
-        try { result = await client.request(method, params, method === "tools/call" ? { signal, timeoutMs: null } : { signal }); }
-        catch (error) { if (repliedWithError(error) && !signal?.aborted) actionReplied = true; throw claim ? this.actionFailed(error, client, spec.generation) : error; }
+        try { result = await requestTool(client, method, params, signal, claim); }
+        catch (error) {
+          if (repliedWithError(error)) {
+            if (claim?.guard) await claim.guard.finish(true);
+            if (!signal?.aborted) actionReplied = true;
+          }
+          throw claim ? this.actionFailed(error, client, spec.generation) : error;
+        }
         actionReplied = true;
+        if (claim?.guard) await claim.guard.finish(true);
         allowed();
       } finally {
+        if (!actionStarted && claim?.guard) await claim.guard.finish(true);
         // The MCP child proxies a separate host daemon. Closing that child
         // cannot prove a timed-out daemon action stopped. Retain exclusion
         // without a matching reply; only normal confirmed replies recycle it.
         if (client) { await client.close(); closed = true; }
         else closed = true;
-        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.active = undefined;
+        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.actionEnded();
       }
       allowed();
       return result;
@@ -228,7 +351,15 @@ export class HostComputerBroker {
     void operation.finally(() => this.pending.delete(operation)).catch(() => {});
     if (!signal) return this.watch(spec.generation, operation);
     return this.watch(spec.generation, new Promise((resolve, reject) => {
-      const stop = () => reject(cancelled(actionStarted));
+      const stop = () => {
+        reject(cancelled(actionStarted));
+        const { generation, env } = spec;
+        if (actionStarted && this.active === claim && generation && spec.platform === "linux" &&
+            env.CUA_DRIVER_EMBEDDED === "1" && !env.CUA_DRIVER_RS_ENABLE_WAYLAND) {
+          // Let the transport's abort listener send cancellation first.
+          queueMicrotask(() => this.hooks.onRelease(generation));
+        }
+      };
       signal.addEventListener("abort", stop, { once: true });
       operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
     }));
@@ -236,6 +367,7 @@ export class HostComputerBroker {
 
   async drain(): Promise<void> {
     this.closing = true;
+    if (this.screen) this.releaseScreen(this.screen.owner);
     await Promise.allSettled([...this.pending]);
     const closes = await Promise.allSettled([...this.sessions.values()].map(item => this.closeSession(item)));
     if (this.active || closes.some(outcome => outcome.status === "rejected")) throw new Error("Host computer operation cleanup is unconfirmed");
@@ -275,7 +407,7 @@ export class HostComputerBroker {
   /** Same admission and exclusion rules as a one-off child. Only a confirmed
    * reply on a still-authorized, unstopped call keeps the connection; every
    * other ending closes it, so a later click must read the window again. */
-  private onSession(item: Session, method: string, params: Record<string, unknown>, claim: ActionClaim | undefined, allowed: () => void, signal: AbortSignal | undefined, accept: ((chunk: Uint8Array) => void) | undefined, started: () => void): Promise<unknown> {
+  private onSession(item: Session, method: string, params: Record<string, unknown>, claim: ActionClaim | undefined, allowed: () => void, signal: AbortSignal | undefined, accept: ((chunk: Uint8Array) => void) | undefined, observe: () => Promise<void> | undefined, started: () => void): Promise<unknown> {
     let actionStarted = false;
     let actionReplied = false;
     item.busy++;
@@ -286,29 +418,37 @@ export class HostComputerBroker {
         // set before the handshake, so the call that opens the child pays for it
         item.accept = accept;
         const client = await item.ready;
+        const ready = observe();
+        if (ready) await ready;
         allowed();
         this.fence({ command: "", args: [], env: {}, generation: item.generation });
         if (signal?.aborted) throw cancelled(false);
         if (item.closed || client.ended?.()) throw reset();
+        claim?.guard?.sent();
         actionStarted = Boolean(claim); started();
         let result: unknown;
-        try { result = await client.request(method, params, method === "tools/call" ? { signal, timeoutMs: null } : { signal }); }
+        try { result = await requestTool(client, method, params, signal, claim); }
         catch (error) {
-          if (repliedWithError(error) && !signal?.aborted) actionReplied = true;
+          if (repliedWithError(error)) {
+            if (claim?.guard) await claim.guard.finish(true);
+            if (!signal?.aborted) actionReplied = true;
+          }
           if (claim && client.ended?.()) claim.devDriverPid = item.devDriver?.pid;
           throw claim ? this.actionFailed(error, client, item.generation) : error;
         }
         actionReplied = true;
+        if (claim?.guard) await claim.guard.finish(true);
         allowed();
         if (signal?.aborted) throw cancelled(true);
         kept = true;
         return result;
       } finally {
+        if (!actionStarted && claim?.guard) await claim.guard.finish(true);
         item.busy--;
         item.lastUsed = Date.now();
         let closed = true;
         if (!kept) await this.closeSession(item).catch(() => { closed = false; });
-        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.active = undefined;
+        if (closed && (!actionStarted || actionReplied) && claim && this.active === claim) this.actionEnded();
       }
     });
     item.queue = run.catch(() => {});

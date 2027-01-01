@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { carryCoreForgets } from "./memcore/restore-forgets.ts";
+import { SendStore, forgetHeld } from "./send-store.ts";
+import { sendFingerprint } from "./send-idempotency.ts";
 import { MemoryIndex } from "./memcore/index.ts";
 import { holdsForgottenPhrase, initializeForgetTables, noteForgottenPhrases } from "./memory/forgotten-phrases.ts";
 
@@ -45,4 +47,20 @@ it("W-SB25P-CARRY undo: the words forgotten in the restored copy are carried bac
   expect({ original: holds(original, "bot-a"), restored: holds(restored, "bot-a") }, "setup: only the restored copy forgot X").toEqual({ original: false, restored: true });
   let carried: unknown; try { carried = carryCoreForgets(restored, original).phrases; } catch (error) { carried = String(error); }
   expect({ carried, original: holds(original, "bot-a"), other: holds(original, "bot-b") }, "W-SB25P-CARRY undo").toEqual({ carried: 1, original: true, other: false });
+});
+
+it("W-SB25P-CARRY waiting message", () => {
+  const original = folder(), restored = folder();
+  forgetX(original, "bot-a");
+  const db = new DatabaseSync(join(restored, "messages.db"));
+  try {
+    const store = new SendStore(() => db);
+    const text = `Visit\\n${X} and keep\\n${X}ide`;
+    const { row } = store.accept({ kind: "bot", ownerId: "bot-a", threadId: "trip", sendId: "trip-plan", text, fingerprint: sendFingerprint(text) });
+    store.queue(row.seq, undefined, text);
+    expect(carryCoreForgets(original, restored).phrases).toBe(1);
+    const kept = store.bySeq(row.seq)!;
+    expect(kept.text).toBe(text);
+    expect(forgetHeld(db, kept)).toBe(true);
+  } finally { db.close(); }
 });
