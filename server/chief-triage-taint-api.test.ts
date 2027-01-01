@@ -19,6 +19,7 @@ import { APPROVE_ALL_THREAD, approvalBatchDigest } from '../shared/approval-dige
 import { proofMessage } from './approval-fresh-auth.ts';
 import { OWNER_TURN_ONLY_TEXT } from './chief-triage.ts';
 import { OUTSIDE_WRITE_REFUSAL } from './outside-own.ts';
+import { statesAround } from './testing/line-source.ts';
 import { withTurnSecrets } from './testing/fixture-dump.ts';
 import { raiseLevel } from './testing/raise-level.ts';
 
@@ -414,6 +415,40 @@ it('W2 the published suggestion carries its review control in the real transcrip
       { proposalId: posted.body.proposalId, proposed: 1, groups: [{ label: 'Fixture group', n: 1 }], note: 'Fixture note' },
     ]);
   } finally { await stop(t.chief); }
+}, 120000);
+
+it.each(['suggestion', 'routine', 'webhook'] as const)('W2 what Murage posts for a turn (%s) rests on what that turn read, and is never its reply', async (kind) => {
+  const t = await team(`sources-${kind}`, 'no-limits');
+  // The first chat's answer: a new chat's first turn is told of it (the Chief's recent work).
+  await directTurn(t.chief, `first ${t.section}`);
+  const pid = JSON.parse([...dumps()].reverse().find((line) => line.includes(`first ${t.section}`))!).pid;
+  writeFileSync(join(fixture.fixtureFinishGateDir, String(pid)), '');
+  await expect.poll(async () => (await api('GET', '/api/bots?messages=0')).body.bots.find((bot: any) => bot.id === t.chief.id).busy, { timeout: 20000 }).toBe(false);
+  const task = await api('POST', `/api/bots/${t.chief.id}/tasks`, { title: 'Sorting' });
+  expect(task.status).toBe(201);
+  const { threadId } = task.body.task;
+  const routine = await api('POST', '/api/routines', { botId: t.chief.id, name: 'Morning pictures', prompt: 'Draw the sunrise', enabled: false,
+    schedule: { type: 'interval', everyMinutes: 60, anchorAt: Date.now() + 86_400_000 } });
+  expect(routine.status).toBe(201);
+  const auth = await directTurn({ id: t.chief.id, threadId }, `sort ${t.section}`);
+  try {
+    // One report per chat: a later row of the same turn would be covered by the first one.
+    let row: any;
+    if (kind === 'suggestion') {
+      expect((await propose(auth, [(await list(auth)).body.cards[0].ref])).status).toBe(201);
+      [row] = await suggestions(threadId);
+    } else {
+      const made = await api('POST', '/api/internal/routine-requests', { fromBotId: t.chief.id, fromThreadId: threadId,
+        ...(kind === 'routine' ? { action: 'delete', routineId: routine.body.routine.id }
+          : { kind: 'webhook', action: 'create', webhook: { name: 'Fixture event report', instructions: 'Summarize the event.' } }) }, auth);
+      expect(made, JSON.stringify(made.body)).toMatchObject({ status: 201, body: { autoApproved: true } });
+      row = (await messages(threadId)).find((message) => message.text === made.body.summary);
+    }
+    expect(row.murageLine).toBe(true);
+    expect(row.turnId).toBeUndefined();
+    expect(statesAround(fixture.info.dataDir, { kind: 'thread', threadId: t.chief.threadId, cause: 'delete-conversation' }, threadId, [row.id]))
+      .toEqual({ before: { owner: ['shown'], bots: ['shown'] }, after: { owner: ['shown'], bots: ['withheld'] } });
+  } finally { await stop(t.chief, threadId); }
 }, 120000);
 
 const previewPath = '/api/inbox/approve-all/preview';

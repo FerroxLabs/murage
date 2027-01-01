@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { VerificationServer } from "../scripts/control-murage.ts";
 import { launchMemoryVerificationServer as launchVerificationServer } from "./testing/memory-verification-fixture.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN } from "../shared/memory.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 const FACT_WORD = "ORCHIDKEY";
@@ -86,16 +87,30 @@ posixOnly("q1024-chatrecall: a long direct chat on a fresh session", () => {
     const question = "Where is the spare boat key?";
     const tag = await send(bot, `Hold on. __fixture_hold_authority__ ${question}`);
     const held = await dumpWith(tag);
-    const prompt = JSON.stringify(held.prompt);
-    // precondition: the replay is the chat's tail; the fact is outside it and the notice says lines are left out
-    expect(prompt).not.toContain(FACT_WORD);
+    const prompt = (held.prompt as { message?: { content?: unknown } }).message?.content as string;
+    expect(typeof prompt).toBe("string");
+    // The replay is the chat's tail. The owner's remembered context is a separate, sourced block.
+    const [replayPrefix, memoryAndReplay, extra] = prompt.split(MEMORY_REFERENCE_OPEN);
+    expect(extra).toBeUndefined();
+    let replay = replayPrefix;
+    if (memoryAndReplay !== undefined) {
+      const [reference, replaySuffix, extraClose] = memoryAndReplay.split(MEMORY_REFERENCE_CLOSE);
+      expect(replaySuffix).toBeDefined();
+      expect(extraClose).toBeUndefined();
+      expect(reference.split("\n").filter(line => line.includes(FACT_WORD))).toEqual([
+        expect.stringMatching(/^- m\d+ \(the owner said; source\) /),
+      ]);
+      replay += replaySuffix;
+    }
+    expect(replay).not.toContain(FACT_WORD);
+    expect(replay).toContain(`filler line ${FILLER_TURNS - 1} about the weather`);
     expect(prompt).toMatch(/earlier lines? of this conversation (?:is|are) not shown|Earlier lines of this conversation are not shown/);
     // The bot's side, played by the test as a bot that looks back only the way its turn tells it to: the tool the turn names for
     // "something said earlier in this chat", called through the memory proxy's route for that tool (memory-proxy.ts paths) with this
     // turn's own capability and the words of the owner's question (never the answer). A turn that names no such lookup leaves the bot with nothing.
     const env = Object.values(held.mcpConfig?.mcpServers ?? {}).map((server) => server.env).find((entry) => entry?.MURAGE_MEMORY_TOKEN);
     expect(env, "the turn was given the memory mount").toBeTruthy();
-    const named = /said earlier in this chat, call (\w+) with/.exec(prompt.replace(/\\n/g, " "))?.[1];
+    const named = /said earlier in this chat, call (\w+) with/.exec(prompt.replace(/\n/g, " "))?.[1];
     const route = named === undefined ? undefined : ({ thread_search: "thread-search", thread_list: "thread-list", thread_read: "thread-read", memory_search: "search", memory_get: "get" } as Record<string, string>)[named];
     let recovered = "";
     if (route) {

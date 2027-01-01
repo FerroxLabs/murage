@@ -47,8 +47,10 @@ export class Harness {
   git(['init']);git(['add','README.md']);git(['-c','user.name=ci','-c','user.email=fixture@example.test','commit','-m','Synthetic clone source']);
   this.clone=join(this.home,'clone');git(['clone',seed,this.clone]);
   // Wrapper is the fake CLI. Do not chmod or edit the shared engine fixtures.
-  const wrapper=join(this.home,'claude');writeFileSync(wrapper,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/testing/fake-claude-cli.ts')}' "$@"\n`,{mode:0o755});
-  const acp=join(this.home,'acp');writeFileSync(acp,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/memory/field-replay/engine.mjs')}' "$@"\n`,{mode:0o755});
+  // Windows runs no shell script: there the engine's own fixture file is the program.
+  const win=process.platform==='win32';
+  const wrapper=win?join(root,'server/testing/fake-claude-cli.ts'):join(this.home,'claude');if(!win)writeFileSync(wrapper,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/testing/fake-claude-cli.ts')}' "$@"\n`,{mode:0o755});
+  const acp=win?join(root,'server/memory/field-replay/engine.mjs'):join(this.home,'acp');if(!win)writeFileSync(acp,`#!/bin/sh\nexec '${process.execPath}' '${join(root,'server/memory/field-replay/engine.mjs')}' "$@"\n`,{mode:0o755});
   // The fake implements the subscription protocol, including an isolated
   // cached login. The real driver still checks its scoped login before spawn.
   // MAIN RULING INT-CONFLICT-DEFAULT: pin only this fixed disposable login write; learning and release gates remain unchanged.
@@ -79,7 +81,7 @@ export class Harness {
   const bootstrap=await this.bot('Clone registration','clone');
   const bootstrapCwd=join(this.home,'bootstrap');mkdirSync(bootstrapCwd);await this.cwd(bootstrap,bootstrapCwd);
   await this.call('POST',`/api/bots/${bootstrap.id}/messages`,{text:'__fixture_permission_tool__ Register the synthetic local clone.'});
-  await poll(()=>journal(join(this.data,'outside-state.jsonl')).some(r=>r.k==='reg'&&r.add.some((e:any)=>e.path===this.clone.toLowerCase()))?true:undefined,'server-observed clone registration');
+  await poll(()=>journal(join(this.data,'outside-state.jsonl')).some(r=>r.k==='reg'&&r.add.some((e:any)=>String(e.path).replaceAll('\\','/')===this.clone.replaceAll('\\','/').toLowerCase()))?true:undefined,'server-observed clone registration');
   await this.call('POST',`/api/bots/${bootstrap.id}/interrupt`,{threadId:bootstrap.threadId});
  }
  call=async(method:string,path:string,body?:unknown,owner=true):Promise<{status:number;body:any}>=>{

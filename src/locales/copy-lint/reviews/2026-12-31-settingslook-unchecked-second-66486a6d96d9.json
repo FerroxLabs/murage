@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settings-1029-copyrev-d",
+    "account": "claude-fable-5-2, independent read-only copy seat"
+  },
+  "author": "cl-1029-setlooka",
+  "date": "2026-12-31",
+  "base": "e62e3c369db",
+  "scope": "MAIN r2039 independent Settings copy verdict",
+  "strings": {
+    "en:settings.home.unchecked": {
+      "text": "Murage couldn't check {what}.",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "de:settings.home.unchecked": {
+      "text": "Murage konnte Folgendes nicht prüfen: {what}.",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "es:settings.home.unchecked": {
+      "text": "Murage no ha podido comprobar lo siguiente: {what}.",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "fr:settings.home.unchecked": {
+      "text": "Murage n'a pas pu vérifier ce qui suit : {what}.",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "hi:settings.home.unchecked": {
+      "text": "Murage जाँच नहीं कर सका: {what}।",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "ja:settings.home.unchecked": {
+      "text": "Murageでは次の項目を確認できませんでした：{what}",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.home.unchecked": {
+      "text": "O Murage não conseguiu verificar o seguinte: {what}.",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    },
+    "zh:settings.home.unchecked": {
+      "text": "Murage 未能检查：{what}。",
+      "en": "Murage couldn't check {what}.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

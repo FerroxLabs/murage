@@ -5,6 +5,8 @@ import { IMAGE_GENERATION_REFERENCE_MAX } from "../../shared/media-assets";
 import { IMAGE_BUDGET_NOTES, fluxImageModelLabel, ratioLabel, type ImageModelCapabilities, type SizeRule } from "../../shared/image-capabilities";
 import { t } from "@/lib/i18n";
 import { sw } from "@/lib/settings-words";
+import { SetRow } from "./settings/SettingRows";
+import { Select } from "./ui/Field";
 import { api } from "@/state/store";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 import { InAdvanced, Switch } from "./SettingsPrimitives";
@@ -136,7 +138,6 @@ export function imageModelOptionLabel(model: ImageModel, defaultModel: string | 
 }
 
 const focus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
-const select = `mt-1.5 min-h-11 w-full min-w-0 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink disabled:opacity-50 ${focus}`;
 
 /** Provider credentials and generation stay on the server; this selects an existing connection. */
 export function ImageSettings({ showLibrary = true }: { showLibrary?: boolean } = {}) {
@@ -204,28 +205,37 @@ export function ImageSettingsView({ snapshot, busy, error, notice, onChange, onR
   const capability = model ? imageModelCapability(model) : null;
   const usable = Boolean(model?.generate && !model.disabledReason);
 
-  return <section aria-labelledby="image-settings-title" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
-    <h3 id="image-settings-title" className="text-[14px] font-medium text-ink">{sw("imageSettings.heading")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.intro")}</p>
-    {snapshot && <div className="mt-3 flex min-h-11 items-center justify-between gap-3 text-[13px] text-ink">
-      <span id="image-settings-allow">{sw("imageSettings.allow")}</span>
-      <Switch data-setting-control="image-settings-heading" aria-labelledby="image-settings-allow" checked={snapshot.enabled} disabled={Boolean(busy) || (!snapshot.enabled && !usable)}
-        onClick={() => onChange({ enabled: !snapshot.enabled })} className={focus} />
-    </div>}
-    {snapshot?.connections.length === 0 ? <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.noConnections")}</p> : <>
-      <label className="mt-3 block text-[13px] text-ink">{sw("imageSettings.connection")}
-        <select aria-label={sw("imageSettings.connectionAria")} value={connectionId} disabled={!snapshot || Boolean(busy)} onChange={event => onChange({ connectionId: event.target.value })} className={select}>
-          <option value="" disabled>{sw("imageSettings.chooseConnection")}</option>
-          {snapshot?.connections.map(item => <option key={item.id} value={item.id}>{item.provider === "flux" ? `${item.label} · ${t("modelPicker.fluxCredit")}` : item.label}</option>)}
-        </select>
-      </label>
-      <label className="mt-3 block text-[13px] text-ink">{sw("imageSettings.model")}
-        <select aria-label={sw("imageSettings.model")} value={modelId} disabled={!catalog || Boolean(busy)} onChange={event => onChange({ connectionId, model: event.target.value })} className={select}>
-          <option value="" disabled>{sw("imageSettings.chooseModel")}</option>
-          {modelId && !model && <option value={modelId} disabled>{sw("imageSettings.modelUnavailable", { model: fluxImageModelLabel(modelId) ?? modelId })}</option>}
-          {catalog && <OrderedModelOptions rows={orderModels(catalog.models.filter(item => !item.ending || item.id === modelId))} label={item => imageModelOptionLabel(item, catalog.defaultModel)} disabled={item => !item.generate || Boolean(item.disabledReason)} />}
-        </select>
-      </label>
+  const switchClass = showLibrary ? focus : `settings-switch ${focus}`;
+  const allow = snapshot && <Switch data-setting-control="image-settings-heading"
+    aria-labelledby={showLibrary ? "image-settings-allow" : undefined} aria-label={showLibrary ? undefined : sw("settings.lookc.tools.allowImages")}
+    checked={snapshot.enabled} disabled={Boolean(busy) || (!snapshot.enabled && !usable)}
+    onClick={() => onChange({ enabled: !snapshot.enabled })} className={switchClass} />;
+  const selectClass = showLibrary ? "mt-1.5 w-full" : "max-w-[min(100%,19rem)]";
+  const connectionSelect = <Select label={sw("imageSettings.connectionAria")} value={connectionId} disabled={!snapshot || Boolean(busy)} onChange={event => onChange({ connectionId: event.target.value })} className={selectClass}>
+    <option value="" disabled>{sw("imageSettings.chooseConnection")}</option>
+    {snapshot?.connections.map(item => <option key={item.id} value={item.id}>{item.provider === "flux" ? `${item.label} · ${t("modelPicker.fluxCredit")}` : item.label}</option>)}
+  </Select>;
+  const modelSelect = <Select label={sw("imageSettings.model")} value={modelId} disabled={!catalog || Boolean(busy)} onChange={event => onChange({ connectionId, model: event.target.value })} className={selectClass}>
+    <option value="" disabled>{sw("imageSettings.chooseModel")}</option>
+    {modelId && !model && <option value={modelId} disabled>{sw("imageSettings.modelUnavailable", { model: fluxImageModelLabel(modelId) ?? modelId })}</option>}
+    {catalog && <OrderedModelOptions rows={orderModels(catalog.models.filter(item => !item.ending || item.id === modelId))} label={item => imageModelOptionLabel(item, catalog.defaultModel)} disabled={item => !item.generate || Boolean(item.disabledReason)} />}
+  </Select>;
+  return <section aria-labelledby="image-settings-title" className={showLibrary ? "min-w-0 rounded-xl border border-hairline/40 bg-card p-4" : "min-w-0"}>
+    <h3 id="image-settings-title" className={showLibrary ? "text-[14px] font-medium text-ink" : "sr-only"}>{sw("imageSettings.heading")}</h3>
+    {showLibrary ? <>
+      <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.intro")}</p>
+      {snapshot && <div className="mt-3 flex min-h-11 items-center justify-between gap-3 text-[13px] text-ink">
+        <span id="image-settings-allow">{sw("imageSettings.allow")}</span>{allow}
+      </div>}
+    </> : <SetRow title={sw("settings.lookc.tools.allowImages")} actions={allow} />}
+    {snapshot?.connections.length === 0 ? <p className="mx-4 mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.noConnections")}</p> : <>
+      {showLibrary ? <>
+        <label className="mt-3 block text-[13px] text-ink">{sw("imageSettings.connection")}{connectionSelect}</label>
+        <label className="mt-3 block text-[13px] text-ink">{sw("imageSettings.model")}{modelSelect}</label>
+      </> : <div className="divide-y divide-hairline/40 border-y border-hairline/40">
+        <SetRow title={sw("settings.lookc.tools.imagesWith")} actions={connectionSelect} />
+        <SetRow title={sw("imageSettings.model")} actions={modelSelect} />
+      </div>}
       {snapshot?.modelNotice && <p role="status" className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{snapshot.modelNotice}</p>}
       {snapshot?.catalogError && <p role="alert" className="mt-2 text-[12px] text-danger">{snapshot.catalogError}</p>}
       {catalog?.provider === "xai" && !modelId && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.xaiNoDefault")}</p>}
@@ -241,7 +251,7 @@ export function ImageSettingsView({ snapshot, busy, error, notice, onChange, onR
       </div> : <button type="button" disabled={probing || Boolean(busy)} onClick={() => setConfirming(true)} className={`mt-2 min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{probing ? sw("imageSettings.check.running") : sw("imageSettings.check.now")}</button>)}
       {snapshot && onProbe && <InAdvanced part="webSearch.daily-check"><div tabIndex={-1} className="rounded-xl bg-card p-4 outline-none"><div className="flex min-h-11 items-center justify-between gap-3 text-[13px] text-ink">
         <span id="image-settings-daily">{sw("imageSettings.check.daily")}<span className="block text-[12px] text-ink-secondary">{sw("imageSettings.check.dailyNote")}</span></span>
-        <Switch data-setting-control="image-daily-check-heading" aria-labelledby="image-settings-daily" checked={snapshot.dailyProbe === true} disabled={Boolean(busy)} onClick={() => onChange({ dailyProbe: snapshot.dailyProbe !== true })} className={focus} />
+        <Switch data-setting-control="image-daily-check-heading" aria-labelledby="image-settings-daily" checked={snapshot.dailyProbe === true} disabled={Boolean(busy)} onClick={() => onChange({ dailyProbe: snapshot.dailyProbe !== true })} className={switchClass} />
       </div></div></InAdvanced>}
       {catalog && !usable && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.chooseAvailable")}</p>}
       {connection && <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.usesConnection", { label: connection.label })}</p>}

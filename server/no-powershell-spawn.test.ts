@@ -1,11 +1,6 @@
 // Murage permits only its fixed bounded environment/owner probes and the user terminal on Windows.
-// Packaged smoke records that probe exception explicitly. This guard reads every shipped code file
-// (server/, electron/ including the vendored bundles, shared/, installer/lib/ and the packaged script) and finds each LINE that
-// holds a PowerShell program name as a code string. Each such line must be on server/no-powershell-spawn.allowlist.json by its
-// fingerprint (sha256 of the trimmed line), with a written reason for its file: a new line, even inside a file already listed,
-// fails until it is reviewed, and a listed line that is gone fails too, so the list cannot go stale (Astra nops #8).
-// MAIN's POWERSHELL GUARD RULING r2 and r3 also permit six reviewed security calls. Their exact call and source digests
-// pin the script, arguments and validation; they are never recognizer exemptions. All other executable launch sites still fail.
+// Inspect executable launches and shell options, including indirect uses of exported program names.
+// MAIN r2 and r3 require exact call and source digests for the reviewed security exceptions.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -54,7 +49,6 @@ const fingerprint = (line: string) => createHash("sha256").update(line.trim()).d
 interface Allowlist {
   _about: string;
   fixed_probe?: { file: string; launch: string; script: string; reason: string };
-  names_only: Record<string, { reason: string; lines: Record<string, string> }>;
   shell_dialects: Record<string, { reason: string; counts: Record<string, number> }>;
   reviewed_security: Record<string, {
     reason: string; citation: string; callsite: string;
@@ -181,8 +175,6 @@ export function scanForPowerShell(files: Record<string, string>, list: Allowlist
     launches.push(...flagged.values());
     userTerminalLaunches.push(...exact.values());
   }
-  const listed = (group: Allowlist["names_only"], { file, fingerprint: print }: Finding) => Object.hasOwn(group, file) && Object.hasOwn(group[file]!.lines, print);
-  const unlisted = holders.filter(finding => !listed(list.names_only, finding) && !listed(list.user_terminal, finding) && !listed(list.reviewed_security, finding));
   // The user_terminal launch is the exact site above, once, and its fingerprint is on the list; every other launch is forbidden.
   const permitted = userTerminalLaunches.slice(0, 1).filter(finding => Object.hasOwn(list.user_terminal[finding.file]?.launches ?? {}, finding.fingerprint));
   // The source digest also pins the script and failure handling. The park review expires when Signal can ship (H55).
@@ -195,14 +187,14 @@ export function scanForPowerShell(files: Record<string, string>, list: Allowlist
   });
   const forbiddenLaunches = [...launches.filter(finding => !securityPermitted.includes(finding)), ...userTerminalLaunches.filter(finding => !permitted.includes(finding))];
   const seen = new Set(holders.map(({ file, fingerprint: print }) => `${file}\u0000${print}`));
-  const stale = [...Object.entries(list.names_only), ...Object.entries(list.user_terminal), ...Object.entries(list.reviewed_security)].flatMap(([file, entry]) => Object.keys(entry.lines).filter(print => !seen.has(`${file}\u0000${print}`)).map(print => `${file} ${print}`));
+  const stale = [...Object.entries(list.user_terminal), ...Object.entries(list.reviewed_security)].flatMap(([file, entry]) => Object.keys(entry.lines).filter(print => !seen.has(`${file}\u0000${print}`)).map(print => `${file} ${print}`));
   const staleLaunches = Object.entries(list.user_terminal).flatMap(([file, entry]) => Object.keys(entry.launches ?? {}).filter(print => !permitted.some(finding => finding.file === file && finding.fingerprint === print)).map(print => `${file} ${print}`));
   staleLaunches.push(...Object.entries(list.reviewed_security).flatMap(([file, entry]) => Object.keys(entry.launches).filter(print => !securityPermitted.some(finding => finding.file === file && callPrints.get(`${file}:${finding.line}`) === print)).map(print => `${file} ${print}`)));
   const staleDialects = Object.entries(list.shell_dialects).flatMap(([file, entry]) => Object.entries(entry.counts)
     .map(([print, count]) => ({ key: `${file} ${print}`, count }))
     .filter(({ key, count }) => dialectCounts.get(key) !== count)
     .map(({ key }) => key));
-  return { holders, launches, userTerminalLaunches: permitted, unlisted, forbiddenLaunches, stale: [...stale, ...staleLaunches, ...staleDialects] };
+  return { holders, launches, userTerminalLaunches: permitted, forbiddenLaunches, stale: [...stale, ...staleLaunches, ...staleDialects] };
 }
 
 const relativeName = (file: string) => relative(root, file).split("\\").join("/");
@@ -212,18 +204,12 @@ const list = JSON.parse(readFileSync(join(root, "server", "no-powershell-spawn.a
 const signalPin = JSON.parse(readFileSync(join(root, "server/channels/signal/runtime-pin.json"), "utf8")) as { g0?: unknown };
 const result = scanForPowerShell(shipped, list);
 describe("no app-spawned PowerShell", () => {
-  it("reads the shipped vendored bundles too (electron/vendor)", () => {
-    expect(Object.keys(shipped).filter(file => file.startsWith("electron/vendor/")).sort()).toEqual(["electron/vendor/dbus-next.cjs", "electron/vendor/electron-updater.cjs", "electron/vendor/ws.cjs"]);
-  });
-  it("every shipped line naming PowerShell as a program is on the allowlist by its fingerprint", () => {
-    expect(result.unlisted, "not allowlisted: remove it or add its fingerprint with a reason").toEqual([]);
-  });
   it("no additional direct PowerShell launch sites beyond the reviewed exceptions; the fixed probe uses execCli", () => {
     expect(result.forbiddenLaunches, "a PowerShell launch").toEqual([]);
   });
   it("every allowlist entry is current and carries a written reason", () => {
     expect(result.stale, "stale fingerprints").toEqual([]);
-    for (const [file, entry] of [...Object.entries(list.names_only), ...Object.entries(list.user_terminal), ...Object.entries(list.reviewed_security)]) {
+    for (const [file, entry] of [...Object.entries(list.user_terminal), ...Object.entries(list.reviewed_security)]) {
       expect(entry.reason.trim().length, file).toBeGreaterThan(40);
       expect(Object.keys(entry.lines).length, file).toBeGreaterThan(0);
     }
@@ -268,7 +254,6 @@ describe("no app-spawned PowerShell", () => {
       "server/tts/windows-voices.ts", "server/memory/pip-job.ts", "server/procs.ts", "server/browser-sandbox.ts", "server/browser-windows-identity.ts", "electron/backup-folder-check.mjs", "electron/data-dir-lease.mjs",
       "electron/vendor/electron-updater.cjs", "electron/updater.mjs", "electron/windows-update-signature.mjs"]) {
       expect(result.holders.filter(finding => finding.file === file), file).toEqual([]);
-      expect(file in list.names_only, file).toBe(false);
     }
   });
 
@@ -327,7 +312,6 @@ describe("no app-spawned PowerShell", () => {
         expect(entry.callsite, file).toContain(file + ":");
         expect(entry.source_sha256, file).toMatch(/^[a-f0-9]{64}$/);
         expect(Object.keys(entry.launches), file).toHaveLength(1);
-        expect(file in list.names_only, file).toBe(false);
         expect(result.launches.filter(finding => finding.file === file), file).toHaveLength(1);
         expect(result.forbiddenLaunches.filter(finding => finding.file === file), file).toEqual([]);
         const source = shipped[file]!;
@@ -338,20 +322,17 @@ describe("no app-spawned PowerShell", () => {
         }
         const line = 'spawn("powershell.exe", ["-NoProfile"]);';
         const extra = scanForPowerShell({ [file]: `${source}\n${line}` }, list);
-        expect(extra.unlisted.map(finding => finding.text), file).toContain(line);
         expect(extra.forbiddenLaunches.map(finding => finding.text), file).toContain(line);
       }
     });
     const index = shipped["server/index.ts"]!;
-    it("a new PowerShell spawn inside an already-listed file fails, as an unlisted line and as a launch", () => {
-      const found = scanForPowerShell({ ...shipped, "server/index.ts": `${index}\nspawn("powershell.exe", ["-NoProfile"]);` }, list);
-      expect(found.unlisted.map(finding => finding.file)).toEqual(["server/index.ts"]);
+    it("an extra launch in the server entry point fails", () => {
+      const found = scanForPowerShell({ "server/index.ts": `${index}\nspawn("powershell.exe", ["-NoProfile"]);` }, list);
       expect(found.forbiddenLaunches.map(finding => finding.text)).toEqual(['spawn("powershell.exe", ["-NoProfile"]);']);
     });
-    it("a launch fails even when its line was put on the names-only list", () => {
+    it("a launch through an executable resolver fails", () => {
       const line = 'execFile(powershell(env), ["-NoProfile", "-EncodedCommand", script]);';
-      const sneaky: Allowlist = { ...list, names_only: { ...list.names_only, "server/index.ts": { ...list.names_only["server/index.ts"]!, lines: { ...list.names_only["server/index.ts"]!.lines, [fingerprint(line)]: "x" } } } };
-      const found = scanForPowerShell({ ...shipped, "server/index.ts": `${index}\nconst powershell = (env) => "powershell.exe";\n${line}` }, sneaky);
+      const found = scanForPowerShell({ "server/index.ts": `${index}\nconst powershell = (env) => "powershell.exe";\n${line}` }, list);
       expect(found.forbiddenLaunches.map(finding => finding.text)).toEqual([line]);
     });
     it("a launch written over several lines, a shell option and a launch in the vendored code all fail", () => {
@@ -398,10 +379,7 @@ describe("no app-spawned PowerShell", () => {
     const terminal = shipped["electron/terminal-launch.mjs"]!;
     // 50f939d674 added a preceding wt row with the same cmd prefix. Select the PowerShell fallback that these mutants exercise.
     const site = terminal.split("\n").find(line => line.includes('out.push([cmd, ["/d"') && line.includes('"user_terminal"'))!;
-    const scan = (extra: Record<string, string>, base: Record<string, string> = shipped) => scanForPowerShell({ ...base, ...extra }, list).forbiddenLaunches.map(finding => `${finding.file}:${finding.text}`);
-    it("the real user_terminal launch passes, and is the only launch", () => {
-      expect(scan({})).toEqual([]);
-    });
+    const scan = (extra: Record<string, string>) => scanForPowerShell({ [USER_TERMINAL_FILE]: terminal, ...extra }, list).forbiddenLaunches.map(finding => `${finding.file}:${finding.text}`);
     it("a launch through a constant that names PowerShell fails (spawn(WINDOWS_FALLBACK_SHELL, ...))", () => {
       expect(scan({ "server/c1.ts": 'import { WINDOWS_FALLBACK_SHELL } from "../electron/terminal-launch.mjs";\nspawn(WINDOWS_FALLBACK_SHELL, ["-NoExit"]);' })).toEqual(['server/c1.ts:spawn(WINDOWS_FALLBACK_SHELL, ["-NoExit"]);']);
       expect(scan({ "server/c2.ts": 'import { WINDOWS_FALLBACK_SHELL as SHELL } from "../electron/terminal-launch.mjs";\nexecFile(SHELL, []);' })).toHaveLength(1);

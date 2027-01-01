@@ -12,7 +12,7 @@
 // or not, and the row stays up after the review is cleared until a backup
 // actually succeeds. Nothing new is stored: the job, the existing failure note
 // and the announced key say all of it.
-import { RECOVERED_ROWS, RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
+import { incompleteBackup, RECOVERED_ROWS, RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 import {readFileSync,writeFileSync,renameSync} from "node:fs";
 import path from "node:path";
 import {backupSentenceKey,normalizeCaptureFailure} from "../shared/backup-capture-failure.mjs";
@@ -126,8 +126,10 @@ export function backupResultNotice(status,announcedKey,folderName){
  // GitHub #50: rows SQLite recovered are said in full, not counted with the items.
  const recovered=Array.isArray(status.lastSkipped?.items)&&status.lastSkipped.items.some(item=>item?.reason===RECOVERED_ROWS);
  const count=Number.isSafeInteger(status.lastSkipped?.count)&&status.lastSkipped.count>0?status.lastSkipped.count-(recovered?1:0):0;
- const left=(recovered?` ${RECOVERED_ROWS_NOTICE}`:"")+(count?` ${count} ${count===1?"item was":"items were"} left out. Settings → Backups lists ${count===1?"it":"them"}.`:"");
- return{key,...(first?{firstTime:status.schedule?.time,count,recovered}:{}),title:"Backup saved and checked",body:`Your workspace is backed up to ${folder}.${left}`};
+ const left=(recovered?` ${RECOVERED_ROWS_NOTICE}`:"")+(count?` ${count} ${count===1?"item was":"items were"} left out. Settings → Backups and storage lists ${count===1?"it":"them"}.`:"");
+ // A file Murage doesn't know stays where it is on every backup. The body counts it; only the owner's work changes the title.
+ const items=status.lastSkipped?.items,onlyStrays=Array.isArray(items)&&items.length===status.lastSkipped.count&&items.every(item=>["rebuildable","unrecognised"].includes(item?.reason));
+ return{key,...(first?{firstTime:status.schedule?.time,count,recovered}:{}),title:incompleteBackup(status.lastSkipped)&&!onlyStrays?"Backup saved, but not complete":"Backup saved and checked",body:`Your workspace is backed up to ${folder}.${left}`};
 }
 
 function readKey(userData,file){

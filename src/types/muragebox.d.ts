@@ -305,6 +305,7 @@ type SkillRecordingPayload = {
         onSignInRequested?(callback: (request: { homeId: string; bot?: string; engine: string }) => void): () => void;
         /** Fires when Cloud goes live (true) or stops being live (false); the entry appears or disappears without a restart. */
         onLive(callback: (live: boolean) => void): () => void;
+        joinWaitlist(email: string): Promise<"joined" | "invalid" | "rate-limited" | "error">;
         /** Door v2: Connect from the browser. connectStart opens the system browser; the window then carries on by itself. */
         /** BUYCONNECT: "buy" opens the plans (Get Murage Cloud), "cloud" opens My Cloud (Connect my Cloud); both wait up to two hours. */
         connectStart(via?: "buy" | "cloud"): Promise<{ pending: true; startedAt: number }>;
@@ -339,7 +340,7 @@ type SkillRecordingPayload = {
       notifySurfaces?: import("@/lib/notify-surfaces").NotifySurfacesBridge;
       startup?: {
         status(): Promise<StartupBackgroundState>;
-        update(patch:{keepRunning?:boolean;startAtLogin?:boolean}):Promise<StartupBackgroundState>;
+        update(patch:{keepRunning?:boolean;startAtLogin?:boolean;dismissLoginNotice?:true}):Promise<StartupBackgroundState>;
         onChange(callback:(state:StartupBackgroundState)=>void):()=>void;
         onOpenInbox(callback:()=>void):()=>void;
         /** Has the person pressed What's new on the update screen and not yet had it shown. */
@@ -368,10 +369,13 @@ type SkillRecordingPayload = {
       /** The launch id this launch's engine puts in every answer (x-murage-launch); "" when main has none. */
       serverLaunch?: string;
       postQuestion?(path: string, body: string): Promise<{ status: number; headers: Record<string, string>; body: string } | null>;
+      reportCallActive?(active: boolean): void;
       /** The chat on screen, so a window that follows a restarted engine reopens it. */
       reportOpenChat?(threadId: string): void;
       getCapabilities(): Promise<DesktopCapabilities>;
       onCapabilitiesChanged(cb: (capabilities: DesktopCapabilities) => void): () => void;
+      onWindowChromeChanged?(set: (chrome: DesktopCapabilities["windowChrome"]) => void): () => void;
+      onWindowCloseRequested?(ask: (confirm: () => void, keepSettings: boolean) => void): () => void;
       /** Whether the engine is alive, and whether it is coming back. A dead
        *  server presents as a dozen broken features; this is how the renderer
        *  can tell the difference and say which. */
@@ -671,6 +675,8 @@ export interface UpdaterState {
   downloadUrl?: string;
   /** ISO time of the first failed update check in a streak that has lasted a day or more; absent once a check works. */
   staleCheckSince?: string;
+  /** Whether the last finished check got an answer; absent until one finished since Murage started. */
+  lastCheckOk?: boolean;
   /**
    * How the download gets applied. "restart" quits and installs in place;
    * "handoff" copies the install command and opens a terminal so the user
@@ -690,9 +696,13 @@ export type TrayOpenTarget =
   | { kind: "compose"; botId: string; voice?: "dictate" | "call" };
 
 export interface StartupBackgroundState {
+  loginNotice?:"enabled"|"offer"|"approval"|"failed";
+  loginUndecided?:boolean;
+  loginUnused?:boolean;
   platform:NodeJS.Platform;
   keepRunning:boolean; defaultInherited:boolean; configurable:boolean;
   trayAvailable:boolean; canKeepRunning:boolean; effectiveKeepRunning:boolean;
+  windowClosing?:boolean;
   windowVisible:boolean; suspended:boolean; quitting:boolean; automationsPaused:boolean|null;
   login:{supported:boolean;openAtLogin:boolean;wasOpenedAtLogin?:boolean;requiresApproval?:boolean;reason?:string};
 }

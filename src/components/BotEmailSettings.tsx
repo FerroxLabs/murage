@@ -23,8 +23,9 @@ import { CloudEmailSigninCard } from "./CloudEmailSigninCard";
 import { isCloudHome, isCloudOrigin } from "@/lib/cloud-workspace";
 import { inNativeShell, storeSafeText } from "@/lib/native-shell";
 import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
+import { botSettingsWord } from "./settings/bot-settings-words";
 import { t } from "@/lib/i18n";
-import { changeBotMailbox, emailOwnerAct, emailSectionActions, readBotMailbox, type BotMailbox, priceLine, readBotEmail, readEmailStatus, removeOtherSetup, setEmailAccount, signInEmailOwner, signInFluxAgain, useEmailStatus, type EmailStatusState } from "@/lib/bot-email";
+import { changeBotMailbox, emailComingSoon, emailOwnerAct, emailSectionActions, readBotMailbox, type BotMailbox, priceLine, readBotEmail, readEmailStatus, removeOtherSetup, setEmailAccount, signInEmailOwner, signInFluxAgain, useEmailStatus, type EmailStatusState } from "@/lib/bot-email";
 import { UnsupportedViewError, actionOf, canAct, createHttpEmailKeepRemoveClient, hasRejectedPath, parseView, refusalText, type EmailActionKind, type EmailRow } from "@/lib/email-keep-remove-client";
 import { EMAIL_FILTERED_COPY, EMAIL_OWNER_COPY, MAILBOX_SETTINGS_COPY, EMAIL_POLICY_COPY, EMAIL_SETUP_COPY, EMAIL_STATUS_COPY, type EmailBotView, type EmailOwnerAction, type EmailStatusView } from "../../shared/email-copy.ts";
 
@@ -463,7 +464,7 @@ export function BotMailboxCard({ bot }: { bot: { id: string; name: string } }) {
             address: address.trim(), ...(username.trim() ? { username: username.trim() } : {}), password, read, imap: endpoint(imap), smtp: endpoint(smtp) }); }}>
             <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.address}<input type="email" value={address} maxLength={254} onChange={event => setAddress(event.target.value)} className={field} /></label>
             <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.username}<input value={username} maxLength={320} onChange={event => setUsername(event.target.value)} className={field} /></label>
-            <p className="text-[13px] text-ink-secondary">{t("botEmail.outlook")}</p>
+            <p className="text-[13px] text-ink-secondary">{t("botEmail.outlook")} {t("botEmail.outlookAdmin")}</p>
             {passwordInput}
             {server(MAILBOX_SETTINGS_COPY.incoming, imap, setImap, "imap")}
             {server(MAILBOX_SETTINGS_COPY.outgoing, smtp, setSmtp, "smtp")}
@@ -480,7 +481,12 @@ export function BotMailboxCard({ bot }: { bot: { id: string; name: string } }) {
 /** The bot settings `email` section body: reads the status when it mounts; the stub while off. */
 export function BotEmailSectionHost({ bot }: { bot: { id: string; name: string; threadId: string } }) {
   const status = useEmailStatus();
-  return <div className="space-y-4"><BotMailboxCard bot={bot} /><BotEmailSection bot={bot} status={status} /></div>;
+  return <div className="space-y-4">
+    {emailComingSoon(status)
+      ? <Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-sm text-ink-secondary">{botSettingsWord("soon")}</p></Card>
+      : <BotEmailSection bot={bot} status={status} />}
+    <BotMailboxCard bot={bot} />
+  </div>;
 }
 
 /** The Access section's section 8 line. */

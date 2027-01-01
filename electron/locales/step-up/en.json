@@ -36,6 +36,7 @@
   "label.cloudComputerControl": "Control a bot's cloud computer",
   "label.botHostComputer": "Control a bot's host computer",
   "label.botBrowser": "Change a bot's browser access",
+  "label.browserSetup": "Connect my browser",
   "label.browserClients": "Turn outside app access to your browser on or off, add an outside app (this adds a bot), or remove one",
   "label.linuxSandbox": "Enable the bot browser on this Linux computer",
   "label.projectBudgetChange": "Change a project's budget",

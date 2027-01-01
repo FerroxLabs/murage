@@ -22,7 +22,7 @@ export interface CapabilityEntry extends HelpEntry {
 }
 
 /** sha256 over every entry's id and rev. The release asserts the packaged server carries this value. */
-export const CAPABILITY_DB_REV = "9ab8ee8b7b37dc370841836eb6a5997f5f250160e13487ae8874258c37087145";
+export const CAPABILITY_DB_REV = "6d79a4c83cd7a649aae58b2779915db31771bf8037fef28a1938f654a3f67dd9";
 
 export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
   {
@@ -81,12 +81,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Can my bot browse the web in its own browser? / Give a bot a built-in browser / Watch my bot use a browser and take over",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Computer & browser → Built-in browser",
+    "where": "Settings → Browser → Built-in browser",
     "url": "https://murage.ai/docs/features/settings-guide#built-in-browser",
-    "text": "Yes. A bot can open and read pages in its own built-in browser tab, with its own sign-ins, and you can watch it and take over at any time. It is on by default. Switch it off for every bot under Settings, Computer & browser, Built-in browser, or for one bot in its Bot settings. OpenAI-compatible engines can use it in chats and rooms where you're the only person. Draft-only bots and text-only models have no tools. OpenClaw, Pi and Antigravity do not get this browser.",
+    "text": "Yes. A bot can open and read pages in its own built-in browser tab, with its own sign-ins, and you can watch it and take over at any time. It is on by default. Switch it off for every bot under Settings, Browser, Built-in browser, or for one bot in its Bot settings. OpenAI-compatible engines can use it in chats and rooms where you're the only person. Draft-only bots and text-only models have no tools. OpenClaw, Pi and Antigravity do not get this browser.",
     "capability": "apps.own-browser",
     "status": "can",
-    "answer": "Yes. A bot can open and read pages in its own built-in browser tab, with its own sign-ins, and you can watch it and take over at any time. It is on by default. Switch it off for every bot under Settings, Computer & browser, Built-in browser, or for one bot in its Bot settings.",
+    "answer": "Yes. A bot can open and read pages in its own built-in browser tab, with its own sign-ins, and you can watch it and take over at any time. It is on by default. Switch it off for every bot under Settings, Browser, Built-in browser, or for one bot in its Bot settings.",
     "limits": "OpenAI-compatible engines can use it in chats and rooms where you're the only person. Draft-only bots and text-only models have no tools. OpenClaw, Pi and Antigravity do not get this browser.",
     "askYourBot": "",
     "platforms": [
@@ -110,7 +110,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "openai-compatible"
     ],
     "applies": "Applies to Mac, Windows, Linux; Fuigo, Claude, Codex, Grok, Cursor, Kimi, Droid, OpenCode, Qwen, Hermes, Gemini, Cline, OpenAI-compatible engines.",
-    "rev": "15ca8cb940e32e02732f01e36a74dfe346f0191c5619bfba0380a927f872c3b2"
+    "rev": "48107090c1a18667839d87dfcc347efd721dccfbe5673894497fd236384d7a48"
   },
   {
     "id": "cap:apps.browser-upload",
@@ -180,7 +180,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Can my bot open a web result and read the page? / Can a bot read a link? / Can my bot read a whole web page?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Search, images and dictation → Web search service",
+    "where": "Settings → Web, images and built-in tools → Web search service",
     "url": "https://murage.ai/docs/features/bot-tools#reading-web-pages",
     "text": "Yes. After a web search or a link, a bot can open the page and read it with Murage, instead of only seeing the search snippet. Murage saves the full page once. A long page comes in pieces of up to 16,000 characters. The page is read as untrusted text. OpenClaw and Box Agent read pages with their own tools, so long pages may be cut short; so may some agent engines. Pi bots do not get Murage's page reader.",
     "capability": "apps.web-read",
@@ -244,7 +244,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "How long does a bot keep working in a quiet channel? / Change the channel turn timeout / A bot's reply in a channel stopped after a while / Set the no activity limit for channel replies",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → How every bot behaves → Advanced → Time limit for bot activity in channels",
+    "where": "Settings → Rules for every bot → Advanced → Time limit for bot activity in channels",
     "url": "https://murage.ai/docs/features/chat-and-teams#rooms",
     "text": "A bot's reply in a channel stops after a set number of minutes with no activity. A reply that keeps working runs as long as it needs, and time spent waiting on you does not count. The No activity limit is 20 minutes unless you change it, from 20 to 1,440 minutes.",
     "capability": "bots.channel-turns",
@@ -261,7 +261,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "656e6471e9064a6517c637c5b36dd114d41e1f48e2231ba805ecf8c2dcc24880"
+    "rev": "594c173069f9d8802ba2558ca817b00620e4f7ba6517aa1c74ab69ac33fc9834"
   },
   {
     "id": "cap:bots.automatic-mode",
@@ -271,10 +271,10 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "breadcrumb": "Murage capabilities",
     "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-full-access-ask-first-auto-and-no-limits",
-    "text": "New bots use Full access. At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. All levels refuse recognized payments after outside reads or if someone else asks. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Below No limits it asks before other payments, messaging someone new or public posts. An email you ask for can go to someone new without a card. At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe. To be asked more often, click the arrow next to the level under the message box and choose Ask first. Bot settings → Permissions → Level for new chats: Ask (Ask first), Auto, Full access, No limits. An update keeps every bot's level.",
+    "text": "New bots use Full access. At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. All levels refuse recognized payments after outside reads or if someone else asks. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Below No limits it asks before other payments, messaging someone new or public posts. An email you ask for can go to someone new without a card. At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe. To be asked more often, click the arrow next to the level under the message box and choose Ask first. Click Auto or No limits for the menu. An update keeps every bot's level.",
     "capability": "bots.automatic-mode",
     "status": "can",
-    "answer": "New bots use Full access. At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. All levels refuse recognized payments after outside reads or if someone else asks. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Below No limits it asks before other payments, messaging someone new or public posts. An email you ask for can go to someone new without a card. At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe. To be asked more often, click the arrow next to the level under the message box and choose Ask first. Bot settings → Permissions → Level for new chats: Ask (Ask first), Auto, Full access, No limits. An update keeps every bot's level.",
+    "answer": "New bots use Full access. At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. All levels refuse recognized payments after outside reads or if someone else asks. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Below No limits it asks before other payments, messaging someone new or public posts. An email you ask for can go to someone new without a card. At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe. To be asked more often, click the arrow next to the level under the message box and choose Ask first. Click Auto or No limits for the menu. An update keeps every bot's level.",
     "limits": "",
     "askYourBot": "",
     "platforms": [
@@ -286,7 +286,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "bf783ed58a5f204ca5b43b49522c097844b1bc0eddc25b106012c6777f7a7b17"
+    "rev": "7d9d131de5a49bebc77f7a3a3ccdd46db5224ab3042e9ca48e24eab6439aba1e"
   },
   {
     "id": "cap:engines.continue-with-chatgpt-grok",
@@ -294,7 +294,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up Codex / Set up Grok / I want to set up Codex with my ChatGPT plan / I want to set up Grok with my plan / Can I use my ChatGPT subscription in Murage? / Continue with ChatGPT / Use my SuperGrok plan for my bots / Sign in with Grok instead of an API key",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Use a plan you already have",
+    "where": "Settings → AI subscriptions → Use a plan you already have",
     "url": "https://murage.ai/docs/providers#use-a-plan-you-already-have",
     "text": "One sign-in: your bots can use the plan on Fuigo with nothing to install, or on Codex if you have it installed. Press Continue with ChatGPT or Continue with Grok, then pick the plan's model. Not there? Say what shows. The Codex and Grok apps are separate. To set up Codex or Grok on a plan, reply with [Continue with ChatGPT](murage://plan/chatgpt) or [Continue with Grok](murage://plan/supergrok), and say xAI has not published this sign-in for other apps yet. Nothing switches a bot by itself. For a bot on Claude Code, you change its engine to Fuigo or Codex first. Desktop app only: finish on the computer running Murage. xAI has not published the Grok sign-in for other apps yet, so it can be turned off; it needs SuperGrok or X Premium. Never put a sign-in code or key in a chat.",
     "capability": "engines.continue-with-chatgpt-grok",
@@ -316,7 +316,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "openai-compatible"
     ],
     "applies": "Applies to Mac, Windows, Linux; Fuigo, Codex, Grok, Qwen, Hermes, OpenAI-compatible engines.",
-    "rev": "aa407fa64f99c2bd855a258d89b4424b0953504e9aa68e8c2b5d9562bf4c589b"
+    "rev": "335cfd51661339fde221d4a3fc0c285052b0e97fef43aca70dc3f47c7b15779d"
   },
   {
     "id": "cap:engines.use-my-subscription",
@@ -324,7 +324,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "I want to use my subscription / Use a subscription I already pay for / Can I use my plan instead of an API key? / Which subscriptions work with Murage?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Use a plan you already have",
+    "where": "Settings → AI subscriptions → Use a plan you already have",
     "url": "https://murage.ai/docs/providers#use-a-plan-you-already-have",
     "text": "Which one do you pay for: ChatGPT, Grok or Claude? ChatGPT and Grok take one sign-in with nothing to install. Claude runs in Claude Code, so we set up Claude Code and log you in. Kimi Code and other apps set up from the Engines list. Never list keys first. ChatGPT: [Continue with ChatGPT](murage://plan/chatgpt). Grok, and say xAI has not published it for other apps yet: [Continue with Grok](murage://plan/supergrok). Claude: [Set up Claude Code](murage://engine/set-up?engine=claude). After a plan sign-in nothing switches a bot: say to pick a ChatGPT or Grok model in the model picker, on Fuigo or Codex. Use the one you pay for. For a bot on Claude Code, change its engine first. xAI has not published the Grok sign-in for other apps yet; it needs SuperGrok or X Premium. A Claude plan cannot be used through Fuigo.",
     "capability": "engines.use-my-subscription",
@@ -341,7 +341,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "66c5a8847b37c9d3604419b25ec8f1fd3c8ec6c120165b6ae5167acf38047646"
+    "rev": "8b1f671ad4f6fa0c01019695ae49ae0d3b4d70a0071e7a35f0cdd4cdf42aa27e"
   },
   {
     "id": "cap:engines.set-up-claude-code",
@@ -349,13 +349,13 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "I want to set up Claude / Set up Claude Code / Use my Claude subscription / Use my Claude plan in Murage / Log in to Claude Code / Install Claude Code / Sign into Claude / How do I sign in to Claude in Murage?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/getting-started/installation#install-an-ai-app",
-    "text": "Let's set up Claude Code and log you in. Reply with that and [Set up Claude Code](murage://engine/set-up?engine=claude), or [Sign in to Claude](murage://engine/sign-in?engine=claude) for sign-in alone. Never run the login. Without a button: Find Claude Code and tell me what it shows. Install Claude Code: press it, no Node.js needed, and Murage checks the download. Sign in to Claude Code: press it and finish in the browser. No page? Press Open the page again or wait for Still nothing? Sign in another way. Signed in means the login worked. A Claude plan cannot be used through Fuigo. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Models & engines, Engines.",
+    "text": "Let's set up Claude Code and log you in. Reply with that and [Set up Claude Code](murage://engine/set-up?engine=claude), or [Sign in to Claude](murage://engine/sign-in?engine=claude) for sign-in alone. Never run the login. Without a button: Find Claude Code and tell me what it shows. Install Claude Code: press it, no Node.js needed, and Murage checks the download. Sign in to Claude Code: press it and finish in the browser. No page? Press Open the page again or wait for Still nothing? Sign in another way. Signed in means the login worked. A Claude plan cannot be used through Fuigo. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.",
     "capability": "engines.set-up-claude-code",
     "status": "can",
     "answer": "Let's set up Claude Code and log you in. Reply with that and [Set up Claude Code](murage://engine/set-up?engine=claude), or [Sign in to Claude](murage://engine/sign-in?engine=claude) for sign-in alone. Never run the login. Without a button: Find Claude Code and tell me what it shows. Install Claude Code: press it, no Node.js needed, and Murage checks the download. Sign in to Claude Code: press it and finish in the browser. No page? Press Open the page again or wait for Still nothing? Sign in another way. Signed in means the login worked.",
-    "limits": "A Claude plan cannot be used through Fuigo. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Models & engines, Engines.",
+    "limits": "A Claude plan cannot be used through Fuigo. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -366,7 +366,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "c874de38cabe9c19d411987bb93ddafe397a259ae8c884309f140b597ec147da"
+    "rev": "a891f2d9014a8739eb236d41694cfa452fc7767b3dc7156b8325e096536fc81a"
   },
   {
     "id": "cap:engines.set-up-from-the-app",
@@ -374,13 +374,13 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up Kimi Code / I want to install an engine / What is Terminal? / Install the Codex app / Terminal says npm is not found / I do not have Node.js / Sign into Grok / Do I need a terminal to sign in to an engine?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/getting-started/installation#install-an-ai-app",
-    "text": "Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi, cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal. Terminal is a window for typed commands. Open install in Terminal copies the command and opens a blank one; nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press Enter, wait, then press Check again. Press Sign in and follow the steps. No button? Tell your bot what shows. If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Models & engines, Engines.",
+    "text": "Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi, cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal. Terminal is a window for typed commands. Open setup window copies the install command and opens a blank Terminal window. Nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press Enter, wait, then press Check again. Press Sign in and follow the steps. No button? Tell your bot what shows. If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.",
     "capability": "engines.set-up-from-the-app",
     "status": "can",
-    "answer": "Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi, cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal. Terminal is a window for typed commands. Open install in Terminal copies the command and opens a blank one; nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press Enter, wait, then press Check again. Press Sign in and follow the steps. No button? Tell your bot what shows.",
-    "limits": "If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Models & engines, Engines.",
+    "answer": "Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi, cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal. Terminal is a window for typed commands. Open setup window copies the install command and opens a blank Terminal window. Nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press Enter, wait, then press Check again. Press Sign in and follow the steps. No button? Tell your bot what shows.",
+    "limits": "If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again. Never put a sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -391,7 +391,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "1fa7a49f65c7e856bb55cb54ca31985d826b23a815eb0c836fbbb5687416e07e"
+    "rev": "f45cde4bf70884a51f83f80e2536c971ef5fdfb8ec28914b6614b944d26bf71c"
   },
   {
     "id": "cap:engines.grok-images",
@@ -399,12 +399,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Can Murage make images with Grok? / Use Grok Imagine for image generation / Generate pictures with my xAI key",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Search, images and dictation → Image generation",
+    "where": "Settings → Web, images and built-in tools → Image generation",
     "url": "https://murage.ai/docs/providers#grok-images",
-    "text": "Yes. With an xAI key added under Models & engines, open Settings, then Search, images and dictation, then Image generation, pick the xAI connection and choose Grok Imagine Image 2.0. A bot can then make and edit images with it. Choose the Grok Imagine model yourself, because xAI has no default image model.",
+    "text": "Yes. With an xAI key added under API keys, open Settings, then Web and built-in tools, then Image generation, pick the xAI connection and choose Grok Imagine Image 2.0. A bot can then make and edit images with it. Choose the Grok Imagine model yourself, because xAI has no default image model.",
     "capability": "engines.grok-images",
     "status": "can",
-    "answer": "Yes. With an xAI key added under Models & engines, open Settings, then Search, images and dictation, then Image generation, pick the xAI connection and choose Grok Imagine Image 2.0. A bot can then make and edit images with it.",
+    "answer": "Yes. With an xAI key added under API keys, open Settings, then Web and built-in tools, then Image generation, pick the xAI connection and choose Grok Imagine Image 2.0. A bot can then make and edit images with it.",
     "limits": "Choose the Grok Imagine model yourself, because xAI has no default image model.",
     "askYourBot": "",
     "platforms": [
@@ -416,7 +416,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "3997e44033ba72d2045243de531e5727ffc8cd0b3557766c5f0d0ef05f2c0658"
+    "rev": "5793f7292761051574eaaaaca734f8868395ce5b6303f4d2c67154ed371a580f"
   },
   {
     "id": "cap:engines.openai-compatible-tools",
@@ -449,13 +449,13 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Which models are recommended for Claude Code and Codex? / Will an update change my saved model? / Does Murage bundle Codex?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/providers#default-models-and-saved-choices",
-    "text": "For new choices, Claude Code recommends Claude Sonnet 5.5, and Murage's Claude model list includes Claude Fable 5.2 (whether your Claude Code version accepts it is separate). Codex's offline fallback recommends GPT-6.2 Sol, supported from the Codex 0.169.1 catalog, and offers GPT-6.3 Astra from Codex 0.177.3. A live Codex catalog or configured Codex default takes precedence. Saved choices, including Claude Sonnet 5, GPT-6.1 Sol and GPT-5.6 Sol, stay as they are. The picker marks the current catalog recommendation. Desktop Murage bundles Fuigo 1.0.54; install or update Claude Code and Codex separately. Cloud home includes Claude Code and Codex. Describe your model from the turn’s engine facts, not these recommendations.",
+    "text": "For new choices, Claude Code recommends Claude Sonnet 5.5, and Murage's Claude model list includes Claude Fable 5.2 (whether your Claude Code version accepts it is separate). Codex's offline fallback recommends GPT-6.2 Sol, supported from the Codex 0.169.1 catalog, and offers GPT-6.3 Astra from Codex 0.177.3. A live Codex catalog or configured Codex default takes precedence. Saved choices, including Claude Sonnet 5, GPT-6.1 Sol and GPT-5.6 Sol, stay as they are. The picker marks the current catalog recommendation. Desktop Murage bundles Fuigo 1.0.57; install or update Claude Code and Codex separately. Cloud home includes Claude Code and Codex. Describe your model from the turn’s engine facts, not these recommendations.",
     "capability": "engines.default-models",
     "status": "can",
     "answer": "For new choices, Claude Code recommends Claude Sonnet 5.5, and Murage's Claude model list includes Claude Fable 5.2 (whether your Claude Code version accepts it is separate). Codex's offline fallback recommends GPT-6.2 Sol, supported from the Codex 0.169.1 catalog, and offers GPT-6.3 Astra from Codex 0.177.3. A live Codex catalog or configured Codex default takes precedence. Saved choices, including Claude Sonnet 5, GPT-6.1 Sol and GPT-5.6 Sol, stay as they are. The picker marks the current catalog recommendation.",
-    "limits": "Desktop Murage bundles Fuigo 1.0.54; install or update Claude Code and Codex separately. Cloud home includes Claude Code and Codex. Describe your model from the turn’s engine facts, not these recommendations.",
+    "limits": "Desktop Murage bundles Fuigo 1.0.57; install or update Claude Code and Codex separately. Cloud home includes Claude Code and Codex. Describe your model from the turn’s engine facts, not these recommendations.",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -468,7 +468,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "codex"
     ],
     "applies": "Applies to Mac, Windows, Linux, Murage Cloud; Claude, Codex.",
-    "rev": "c086aca83d515f27711ea8d75267443b61748308040d0388c93770c76f6c75e7"
+    "rev": "68797661847b387567ae132eb3c7b9f728f7f1878531a2f284e6b3992711b8a2"
   },
   {
     "id": "cap:engines.muse-code",
@@ -476,7 +476,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up Muse Code / Who pays for Muse Code? / Is Muse Code on Murage Cloud?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/providers#muse-code",
     "text": "Yes, in the desktop app. Install Muse Code from Meta, then run muse login in a terminal or add a Meta API key. Meta bills your own account or key, and Meta's terms apply. It never goes through Flux Router. Murage always runs Muse Code on a regular model, never a Contributor model, and if Muse won't take a regular model, Murage doesn't send your message. Not on Murage Cloud yet. At Ask first and Auto, Muse Code cannot write files; it writes files only at Full access or No limits. Install and update it from Meta yourself.",
     "capability": "engines.muse-code",
@@ -493,7 +493,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "muse"
     ],
     "applies": "Applies to Mac, Windows, Linux; Muse Code.",
-    "rev": "8d874f89e3bc232097c20f377bc19fef3a10b27ce3d1fbf155795e357f128645"
+    "rev": "c680c848c67c8451f1ee8dfc52f29ca4b6dd14165cd58e227a65d53d6dd2a477"
   },
   {
     "id": "cap:engines.command-code",
@@ -501,13 +501,13 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up Command Code / How do I sign in to Command Code? / Can Command Code see images in Murage? / Is Command Code on Murage Cloud?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs",
-    "text": "Yes, in the desktop app. Install Command Code (npm install -g command-code, which needs Node.js), then run cmd login in a terminal or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can send it images, and your Murage tools and MCP servers are handed to it. Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Install and update it yourself.",
+    "text": "Yes, in the desktop app. In Settings, Engines, press Install Command Code. It needs Node.js with npm. Then press Sign in, run cmd login in a terminal, or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can send it images, and your Murage tools and MCP servers are handed to it. Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Use Update Command Code for a copy installed by Murage. For a separate copy, use its original installer.",
     "capability": "engines.command-code",
     "status": "can",
-    "answer": "Yes, in the desktop app. Install Command Code (npm install -g command-code, which needs Node.js), then run cmd login in a terminal or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can send it images, and your Murage tools and MCP servers are handed to it.",
-    "limits": "Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Install and update it yourself.",
+    "answer": "Yes, in the desktop app. In Settings, Engines, press Install Command Code. It needs Node.js with npm. Then press Sign in, run cmd login in a terminal, or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can send it images, and your Murage tools and MCP servers are handed to it.",
+    "limits": "Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Use Update Command Code for a copy installed by Murage. For a separate copy, use its original installer.",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -518,7 +518,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "commandcode"
     ],
     "applies": "Applies to Mac, Windows, Linux; Command Code.",
-    "rev": "fa7fbb6156faf8cf676664ac793d04416af0abcfd144ed1eb3f12fbdb6f37357"
+    "rev": "4fa0bbe213fb833a3117a3a2d5a3233bf7d02af26473527181b4c0dfb75cfce9"
   },
   {
     "id": "cap:engines.kiro",
@@ -526,7 +526,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up Kiro / How do I sign in to Kiro? / Can Kiro see images in Murage? / Does Kiro take over without asking?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs",
     "text": "Yes, in the desktop app. Install Kiro CLI from Kiro's own installer, then run kiro-cli login in a terminal or set KIRO_API_KEY. Kiro bills your own account. Murage keeps Kiro's Autopilot off at every level, so it asks before each write or command and Murage's approvals answer. Your Murage tools and MCP servers are handed to it. Not on Murage Cloud yet. Kiro takes text only, so Murage sends it no images, and a reasoning level shows only when the engine offers one with a model. Install and update it yourself.",
     "capability": "engines.kiro",
@@ -543,7 +543,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "kiro"
     ],
     "applies": "Applies to Mac, Windows, Linux; Kiro.",
-    "rev": "d38a4b2464e3911a01d0cce60a08f64707d87861c158d4fd830df33bd89aa219"
+    "rev": "279a8a0d2fa459375939230792f67278318e17eb51a21582b128b5c99d33150c"
   },
   {
     "id": "cap:engines.omp",
@@ -551,7 +551,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up OMP / How do I sign in to OMP? / Can OMP see images in Murage? / Does OMP ask before it runs a command?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs",
     "text": "Yes, in the desktop app. Run the official OMP installer shown on its setup card, then run omp login in a terminal or set up a provider in OMP itself. OMP has no permission mode over Murage, so every write or command asks and Murage's approvals answer at your level. A bot can send it images, and your Murage tools and MCP servers are handed to it. Not on Murage Cloud yet. OMP sits with the custom engines, uses the providers you set up in it, and a reasoning level shows only when the engine offers one with a model. Install and update it yourself.",
     "capability": "engines.omp",
@@ -568,7 +568,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "omp"
     ],
     "applies": "Applies to Mac, Windows, Linux; OMP.",
-    "rev": "d73767665265dab543374cd53731534922330317d24c202d8602322b1ec1e279"
+    "rev": "7b8ff9dd396913a2532840885a487858518a7e600291757079c6f5b131e06472"
   },
   {
     "id": "cap:engines.devin",
@@ -576,7 +576,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Set up Devin / How do I sign in to Devin? / Can Devin see images in Murage? / Does Devin ask before it runs a command?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines → Engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs",
     "text": "Yes, in the desktop app. Install Devin's CLI from Devin's own installer, then run devin auth login in a terminal or set WINDSURF_API_KEY. Devin bills your own account. Murage keeps Devin in its Ask mode at every level and refuses the turn if Devin does not confirm it, so each command reaches Murage's approvals. A bot can send it images, and your Murage tools and MCP servers are handed to it. Not on Murage Cloud yet. Devin's approvals allow once only, and a reasoning level shows only when the engine offers one with a model. Install and update it yourself.",
     "capability": "engines.devin",
@@ -593,7 +593,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "devin"
     ],
     "applies": "Applies to Mac, Windows, Linux; Devin.",
-    "rev": "2bdd87ff054fdf7a4a09433edb6f659e3cafe4d1caa7cb38ca6be1f56e96a5a6"
+    "rev": "659832f59b0f58f34d7e2ec9cfc18350b2cd87b880fbec3505928a6a432fb628"
   },
   {
     "id": "cap:engines.connect-provider",
@@ -601,12 +601,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "How do I connect a model provider? / How do I add an AI provider? / Where do I sign in to an engine? / Connect Claude, Codex or Grok to Murage",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Models & engines",
+    "where": "Settings → Engines",
     "url": "https://murage.ai/docs/providers#built-in-engines",
-    "text": "Open Settings, then Models & engines. Murage starts the AI apps installed on your computer (Claude, Codex, Grok, Cursor, Kimi, Droid, Antigravity, OpenCode, Qwen, Hermes, Pi, Muse Code), so sign in to the one you want with your own account, and Murage uses that sign-in. To use a plan you already pay for, press Continue with ChatGPT or Continue with Grok. For Flux models, press Sign in with Flux Router on the Flux Router card or paste a key. Engines that are not ready stay in the list with the reason and the next step. On a phone or in a browser, finish the sign-in on the computer.",
+    "text": "Open Settings, then Engines. Murage starts the AI apps installed on your computer (Claude, Codex, Grok, Cursor, Kimi, Droid, Antigravity, OpenCode, Qwen, Hermes, Pi, Muse Code), so sign in to the one you want with your own account, and Murage uses that sign-in. To use a plan you already pay for, open AI subscriptions and press Continue with ChatGPT or Continue with Grok. For Flux models, press Sign in with Flux Router on the Flux Router card or paste a key. Engines that are not ready stay in the list with the reason and the next step. On a phone or in a browser, finish the sign-in on the computer.",
     "capability": "engines.connect-provider",
     "status": "can",
-    "answer": "Open Settings, then Models & engines. Murage starts the AI apps installed on your computer (Claude, Codex, Grok, Cursor, Kimi, Droid, Antigravity, OpenCode, Qwen, Hermes, Pi, Muse Code), so sign in to the one you want with your own account, and Murage uses that sign-in. To use a plan you already pay for, press Continue with ChatGPT or Continue with Grok. For Flux models, press Sign in with Flux Router on the Flux Router card or paste a key.",
+    "answer": "Open Settings, then Engines. Murage starts the AI apps installed on your computer (Claude, Codex, Grok, Cursor, Kimi, Droid, Antigravity, OpenCode, Qwen, Hermes, Pi, Muse Code), so sign in to the one you want with your own account, and Murage uses that sign-in. To use a plan you already pay for, open AI subscriptions and press Continue with ChatGPT or Continue with Grok. For Flux models, press Sign in with Flux Router on the Flux Router card or paste a key.",
     "limits": "Engines that are not ready stay in the list with the reason and the next step. On a phone or in a browser, finish the sign-in on the computer.",
     "askYourBot": "",
     "platforms": [
@@ -618,7 +618,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "68f59eefb22a912ea6aeaa387c9c18b3a6fb1acc9fcfc6e305afe1042998bf2f"
+    "rev": "312884c0e5f0ce731eb759931900692e37567991f5b4b238135a731c414bd083"
   },
   {
     "id": "cap:engines.bundled-fuigo",
@@ -628,11 +628,11 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "breadcrumb": "Murage capabilities",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#built-in-engines",
-    "text": "Desktop Murage bundles Fuigo 1.0.54, so it is the version your bots use unless you point Murage at another Fuigo yourself. Older release notes name the Fuigo that shipped with that release; 1.0.54 is the current one.",
+    "text": "Desktop Murage bundles Fuigo 1.0.57, so it is the version your bots use unless you point Murage at another Fuigo yourself. Older release notes name the Fuigo that shipped with that release; 1.0.57 is the current one.",
     "capability": "engines.bundled-fuigo",
     "status": "can",
-    "answer": "Desktop Murage bundles Fuigo 1.0.54, so it is the version your bots use unless you point Murage at another Fuigo yourself.",
-    "limits": "Older release notes name the Fuigo that shipped with that release; 1.0.54 is the current one.",
+    "answer": "Desktop Murage bundles Fuigo 1.0.57, so it is the version your bots use unless you point Murage at another Fuigo yourself.",
+    "limits": "Older release notes name the Fuigo that shipped with that release; 1.0.57 is the current one.",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -643,7 +643,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "fuigo"
     ],
     "applies": "Applies to Mac, Windows, Linux; Fuigo.",
-    "rev": "b1a493a4e1bce421af39ea23b10ccf4fd82a55421c639f16b7937d8c0f804ba2"
+    "rev": "ac433669db3bb07d024ace128e024c9201d240a57407d02a8a527b3d78635a14"
   },
   {
     "id": "cap:install-account.ubuntu-computer-control",
@@ -709,12 +709,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do part of this.",
     "heading": "Can I set a spending limit per bot? / Cap how much one bot spends / Set a budget for each bot / Stop a bot when it costs too much",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Usage → This month by bot",
+    "where": "Settings → Usage and cost → This month by bot",
     "url": "https://murage.ai/docs",
-    "text": "Partly. Settings, Usage shows this month's use by bot, a project can have a work budget in minutes, and memory learning has a monthly limit. There is no money cap for one bot. No money cap per bot. Watch Usage, give a project a work budget, or keep the bot on Ask so it checks with you first. Ask your bot: Ask your bot to set up a weekly routine that reminds you to review Usage.",
+    "text": "Partly. Settings, Usage and cost shows this month's use by bot, a project can have a work budget in minutes, and memory learning has a monthly limit. There is no money cap for one bot. No money cap per bot. Watch Usage, give a project a work budget, or keep the bot on Ask so it checks with you first. Ask your bot: Ask your bot to set up a weekly routine that reminds you to review Usage.",
     "capability": "limits.spending-per-bot",
     "status": "partial",
-    "answer": "Partly. Settings, Usage shows this month's use by bot, a project can have a work budget in minutes, and memory learning has a monthly limit. There is no money cap for one bot.",
+    "answer": "Partly. Settings, Usage and cost shows this month's use by bot, a project can have a work budget in minutes, and memory learning has a monthly limit. There is no money cap for one bot.",
     "limits": "No money cap per bot. Watch Usage, give a project a work budget, or keep the bot on Ask so it checks with you first.",
     "askYourBot": "Ask your bot to set up a weekly routine that reminds you to review Usage.",
     "platforms": [
@@ -724,7 +724,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to every platform; every engine.",
-    "rev": "c5683039417e01a002c9ca0e9c269cf159013d11f9d303576a845ed132a441a6"
+    "rev": "805a8e9b2727e85fb614d68fabaf70bfa55485438716cf5a4d0a63ca4efeac97"
   },
   {
     "id": "cap:limits.plan-usage",
@@ -732,12 +732,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do part of this.",
     "heading": "How much of my plan have I used? / When does my plan limit reset? / Where can I check plan usage?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Usage",
+    "where": "Settings → Usage and cost",
     "url": "https://murage.ai/docs",
-    "text": "Settings, Usage shows the plan use last reported by an engine, when it was checked, and the reported reset time. Use Refresh to check again. Readings are available when Codex reports them. Other engines and Murage Cloud may show no reading. A reset time does not confirm that more use is available. Ask your bot: Ask your bot to remind you to check your engine account when no reading is available.",
+    "text": "Settings, Usage and cost shows the plan use last reported by an engine, when it was checked, and the reported reset time. Use Refresh to check again. Readings are available when Codex reports them. Other engines and Murage Cloud may show no reading. A reset time does not confirm that more use is available. Ask your bot: Ask your bot to remind you to check your engine account when no reading is available.",
     "capability": "limits.plan-usage",
     "status": "partial",
-    "answer": "Settings, Usage shows the plan use last reported by an engine, when it was checked, and the reported reset time. Use Refresh to check again.",
+    "answer": "Settings, Usage and cost shows the plan use last reported by an engine, when it was checked, and the reported reset time. Use Refresh to check again.",
     "limits": "Readings are available when Codex reports them. Other engines and Murage Cloud may show no reading. A reset time does not confirm that more use is available.",
     "askYourBot": "Ask your bot to remind you to check your engine account when no reading is available.",
     "platforms": [
@@ -747,7 +747,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "codex"
     ],
     "applies": "Applies to every platform; Codex.",
-    "rev": "7cf01ce8108865766247ffd69c2974940f3ed8a316e07dbbc86266c3fd09bdcf"
+    "rev": "99e5dff80c59cbdf4c8b3b84c94b3c62e8f0f0c1bd936eab7c33b5f1a26e764c"
   },
   {
     "id": "cap:memory.learn-about-me",
@@ -905,12 +905,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Where do I find what's new in this version? / Show What's new again / What changed in this update?",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → About & help",
+    "where": "Settings → About and updates",
     "url": "https://murage.ai/docs/features/whats-new-and-tray#what-s-new",
-    "text": "After an update Murage shows What's new once. To see it again, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings, then About & help. Read the full release notes opens the notes for the release. Desktop app, and only when the current version has a What's new page.",
+    "text": "After an update Murage shows What's new once. To see it again, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings, then About and updates. Read the full release notes opens the notes for the release. Desktop app, and only when the current version has a What's new page.",
     "capability": "settings.whats-new",
     "status": "can",
-    "answer": "After an update Murage shows What's new once. To see it again, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings, then About & help. Read the full release notes opens the notes for the release.",
+    "answer": "After an update Murage shows What's new once. To see it again, open the menu under your name at the bottom of the sidebar and choose What's new, or open Settings, then About and updates. Read the full release notes opens the notes for the release.",
     "limits": "Desktop app, and only when the current version has a What's new page.",
     "askYourBot": "",
     "platforms": [
@@ -922,7 +922,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "06695523a6f0e1ca6bd8057592a2ecd6e86d4c83fc342740fee2cfe8c635c9b0"
+    "rev": "9e81657b7591bbce3dd2350d46e02d6c336119e1fa188f0e32cb67ca35145402"
   },
   {
     "id": "cap:settings.needs-you",
@@ -955,12 +955,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "How do I set up Murage on my phone? / Pair the Murage phone app / Use Murage from my phone",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Phone and other devices",
+    "where": "Settings → Your phone",
     "url": "https://murage.ai/docs/devices/phone-app#pair-a-phone",
-    "text": "Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on. Scan the QR code with the phone app or the phone's camera, or type the six digit code. The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer. The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.",
+    "text": "In Settings, open Your phone. Use the App Store or Google Play button or scan a store code to get Murage. Then turn on phone access and show the pairing code. Scan the QR code with the phone app or the phone's camera, or type the six digit code. The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer. The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.",
     "capability": "settings.phone-app",
     "status": "can",
-    "answer": "Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on. Scan the QR code with the phone app or the phone's camera, or type the six digit code. The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer.",
+    "answer": "In Settings, open Your phone. Use the App Store or Google Play button or scan a store code to get Murage. Then turn on phone access and show the pairing code. Scan the QR code with the phone app or the phone's camera, or type the six digit code. The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer.",
     "limits": "The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.",
     "askYourBot": "",
     "platforms": [
@@ -972,7 +972,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "930d005b3545f4332c8a1d61c2f45aac58e838ef8c08e576d2cc235d6a7f6130"
+    "rev": "ed1a9949ba1775bec518dafc92742c8d8ff2e7b171fb52dda862ff57a6d98da7"
   },
   {
     "id": "cap:skills.library",
@@ -1005,7 +1005,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "Can I copy my Claude Code skills into Murage? / Can Murage use my Claude Code tools? / Import my Claude Code setup",
     "breadcrumb": "Murage capabilities",
-    "where": "Settings → Connected apps → Advanced → Claude Code setup",
+    "where": "Settings → Skills → Advanced → Claude Code setup",
     "url": "https://murage.ai/docs",
     "text": "Yes. In Settings, turn on Also use my Claude Code setup, press Review to see the names of the skills and tools Murage would copy, then press Import. It is a one-time copy, and Murage reads your Claude Code setup only when you press Review. Import works only after you review the list. Skills and tools arrive turned off. Keys are never copied: a tool that needs a key arrives without it and says so. Desktop app only.",
     "capability": "skills.claude-code-import",
@@ -1022,6 +1022,6 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "012d015e1fac490a3743c0be77c04311ff43e0b0d2df9d45b3f5b7ff5780d3e6"
+    "rev": "9abbfe767656d5dbd7f2dbbfa3f6031c2cace16852c51aed2de1cfb58e2fc060"
   }
 ];

@@ -387,27 +387,64 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   {
     "kind": "settings-page",
     "name": "models",
-    "term": "Models & engines",
+    "term": "Flux Router",
     "alt": "Models",
     "source": "src/lib/settings-pages.ts"
   },
   {
     "kind": "settings-page",
-    "name": "webSearch",
-    "term": "Search, images and dictation",
-    "alt": "Web search",
+    "name": "subscriptions",
+    "term": "AI subscriptions",
     "source": "src/lib/settings-pages.ts"
   },
   {
     "kind": "settings-page",
     "name": "usage",
-    "term": "Usage",
+    "term": "Usage and cost",
+    "alt": "Usage",
     "source": "src/lib/settings-pages.ts"
   },
   {
     "kind": "settings-page",
-    "name": "tools",
-    "term": "Tools",
+    "name": "whoPays",
+    "term": "Who pays",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "providers",
+    "term": "API keys",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "engines",
+    "term": "Engines",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "localModels",
+    "term": "Local models",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "bots",
+    "term": "Your bots",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "rules",
+    "term": "Rules for every bot",
+    "alt": "Bot defaults",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "memory",
+    "term": "Memory",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -418,8 +455,46 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "settings-page",
+    "name": "skills",
+    "term": "Skills",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "browser",
+    "term": "Browser",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
     "name": "computer",
-    "term": "Computer & browser",
+    "term": "Computer",
+    "alt": "Computer & browser",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "tools",
+    "term": "Web, images and built-in tools",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "mcp",
+    "term": "MCP servers",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "companion",
+    "term": "Your phone",
+    "alt": "Phone and other devices",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "remote",
+    "term": "Your other computers",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -430,39 +505,9 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "settings-page",
-    "name": "companion",
-    "term": "Phone and other devices",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
     "name": "calls",
-    "term": "Calls",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "bots",
-    "term": "Bots",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "rules",
-    "term": "How every bot behaves",
-    "alt": "Bot defaults",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "skills",
-    "term": "Skills",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "memory",
-    "term": "Memory",
+    "term": "Voice and calls",
+    "alt": "Calls",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -474,14 +519,21 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   {
     "kind": "settings-page",
     "name": "backups",
-    "term": "Backups",
+    "term": "Backups and storage",
+    "alt": "Backups",
     "source": "src/lib/settings-pages.ts"
   },
   {
     "kind": "settings-page",
     "name": "about",
-    "term": "About & help",
+    "term": "About and updates",
     "alt": "About & updates",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "repair",
+    "term": "Health and repair",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -510,14 +562,8 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "settings-page",
-    "name": "providers",
-    "term": "Models",
-    "source": "src/lib/settings-pages.ts"
-  },
-  {
-    "kind": "settings-page",
-    "name": "engines",
-    "term": "Engines",
+    "name": "webSearch",
+    "term": "Web search",
     "source": "src/lib/settings-pages.ts"
   },
   {

@@ -1,7 +1,9 @@
+import { WINDOWS_BACKUP_BYTES } from "../shared/backup-max-bytes.mjs";
 import {spaceRequirement, volumeLayout, floorFor, implicatedVolumes} from "../shared/backup-space.mjs";
 import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, readdirSync, statfsSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, statfsSync } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { readBackupIdentity } from "./backup-mode.mjs";
 import { pathWithin, samePath } from "../shared/path-identity.mjs";
@@ -49,16 +51,21 @@ const currentIdentity=(saved,stable,root)=>{const now=installationIdentity(root)
 const keyCurrent=b=>hash(fingerprint(b.keyFile))===b.keyFingerprint||(typeof b.stableIdentity?.key==="string"&&b.stableIdentity.key===keyStable(b.keyFile));
 const activePhases=new Set(["handoff-prepared","handoff-armed","offline-claimed","capturing","return-pending","install-requested"]);
 const checkedCandidate=input=>{const c=parseUpdateCandidate(input);if(c.candidateId!=="update-"+createHash("sha256").update(canonicalUpdateDescriptor(c)).digest("hex"))throw Error("BACKUP_UPDATE_CANDIDATE_INVALID");return c;};
-function verifiedArtifact(output,maxBytes){
-  const before=lstatSync(output);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size>maxBytes)throw Error("BACKUP_RECEIPT_MISMATCH");
-  const fd=openSync(output,constants.O_RDONLY|constants.O_NOFOLLOW);
+async function verifiedArtifact(output,maxBytes,run){
+  const before=await lstat(output);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size>maxBytes)throw Error("BACKUP_RECEIPT_MISMATCH");
+  const fd=await open(output,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
-    const opened=fstatSync(fd);if(opened.dev!==before.dev||opened.ino!==before.ino||opened.size!==before.size||opened.mtimeMs!==before.mtimeMs)throw Error("BACKUP_RECEIPT_MISMATCH");
+    const opened=await fd.stat();if(opened.dev!==before.dev||opened.ino!==before.ino||opened.size!==before.size||opened.mtimeMs!==before.mtimeMs)throw Error("BACKUP_RECEIPT_MISMATCH");
     const hasher=createHash("sha256"),chunk=Buffer.alloc(1024*1024);let offset=0;
-    while(offset<before.size){const size=readSync(fd,chunk,0,Math.min(chunk.length,before.size-offset),offset);if(!size)throw Error("BACKUP_RECEIPT_MISMATCH");hasher.update(chunk.subarray(0,size));offset+=size;}
-    const after=fstatSync(fd),named=lstatSync(output);if([after,named].some(s=>s.dev!==opened.dev||s.ino!==opened.ino||s.size!==opened.size||s.mtimeMs!==opened.mtimeMs||s.ctimeMs!==opened.ctimeMs||s.nlink!==1))throw Error("BACKUP_RECEIPT_MISMATCH");
+    while(offset<before.size){
+      if(run?.stopped||run?.abandoned)throw Error("BACKUP_HANDOFF_REJECTED");
+      const {bytesRead}=await fd.read(chunk,0,Math.min(chunk.length,before.size-offset),offset);
+      if(!bytesRead)throw Error("BACKUP_RECEIPT_MISMATCH");
+      hasher.update(chunk.subarray(0,bytesRead));offset+=bytesRead;
+    }
+    const after=await fd.stat(),named=await lstat(output);if([after,named].some(s=>s.dev!==opened.dev||s.ino!==opened.ino||s.size!==opened.size||s.mtimeMs!==opened.mtimeMs||s.ctimeMs!==opened.ctimeMs||s.nlink!==1))throw Error("BACKUP_RECEIPT_MISMATCH");
     return {sha256:hasher.digest("hex"),bytes:before.size};
-  }finally{closeSync(fd);}
+  }finally{await fd.close();}
 }
 
 // The two closed sets live in shared/backup-capture-failure.mjs, next to the
@@ -236,8 +243,12 @@ export function createBackupScheduleHost(host) {
   function reconcileStartup(){const decision=coordinator.reconcileStartup?.()??{blocked:false};reconciled=!decision.blocked;return decision;}
   const stopped=token=>token?.cancelled||(!token?.internalCleanup&&host.shutdownStarted?.());
   const checkStop=token=>{if(stopped(token))throw Error("BACKUP_ADMISSION_STOPPED");};
-  function noteStop(){
+  function noteStop({quit=false}={}){
     if(operation){operation.cancelled=true;operation.cancelQueued?.();}
+    if(quit&&offline){
+      offline.quitting=true;
+      if(offline.stage==="capture")return;
+    }
     if(offline)offline.stopped=true;
     host.stopCapture?.();
   }
@@ -245,8 +256,11 @@ export function createBackupScheduleHost(host) {
   const fileState=(b,receipt)=>{try{const s=lstatSync(path.join(b.destination,receipt.jobId+".age"));return s.isFile()&&s.size===receipt.bytes?"there":"changed";}catch(error){return error?.code==="ENOENT"?"gone":"unknown";}};
   const publicStatus=async()=>{
     const s=internalStatus();let refs,recoveryFolder,binding,file,bindingError=null;try{const b=await read();if(b){binding=bindingState(b);if(s.lastVerified)file=fileState(b,s.lastVerified);refs={installationRef:b.installationRef,destinationRef:b.destinationRef,recoveryRef:b.recoveryRef,destinationLabel:path.basename(b.destination),recoveryLabel:path.basename(b.keyFile)};recoveryFolder=path.basename(path.dirname(b.keyFile));}}catch{binding="unknown";bindingError="BACKUP_BINDINGS_UNAVAILABLE";}
-    let preUpgradeSupported=false;try{await assertUpgradeAllowed();preUpgradeSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
-    let closedAppSupported=false;try{await assertClosedAllowed();closedAppSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
+    let preUpgradeSupported=false,closedAppSupported=false;
+    if(host.supported()){
+      try{await host.assertUpgradeAllowed();preUpgradeSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
+      try{await host.assertClosedAllowed();closedAppSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
+    }
     const supported=host.supported(),checking=!supported&&Boolean(host.checking?.());
     // Why backups can't run from this window, when it is not just the tool
     // still being checked: the page says so in words, with what to do.
@@ -278,7 +292,7 @@ export function createBackupScheduleHost(host) {
   /** How long this run may take, decided before anything closes. `before` is
    * the status from before a new job replaced the last one, the only place
    * the last run's length still shows. Never written down (shared/backup-budget.mjs). */
-  function chooseBudget(s,before=s){
+  async function chooseBudget(s,before,token){
     const storedMs=s.schedule.maxDurationMs;
     if(!validStoredDuration(storedMs))throw Error("INVALID_BACKUP_BUDGET");
     try{
@@ -288,7 +302,10 @@ export function createBackupScheduleHost(host) {
       const database=path.join(host.installation(),"messages.db");
       // An absent file has no size; any other failure is a wrong input, and the catch below answers.
       const size=file=>{try{return lstatSync(file).size;}catch(error){if(error?.code==="ENOENT")return undefined;throw error;}};
-      const main=size(database),liveBytes=main===undefined?undefined:main+(size(database+"-wal")??0);
+      const main=size(database),databaseBytes=main===undefined?undefined:main+(size(database+"-wal")??0);
+      const windows=(host.platform??process.platform)==="win32";
+      const liveBytes=await coordinator.liveBackupBytes(host.installation(),databaseBytes,()=>checkStop(token),windows);
+      if(windows&&liveBytes>WINDOWS_BACKUP_BYTES)outcome("backup size warning BACKUP_WINDOWS_SIZE_LIMIT");
       return decideBackupBudget({storedMs,lastBytes:s.lastVerified?.bytes,liveBytes,lastRunMs});
     }catch{return storedMs;}
   }
@@ -296,7 +313,7 @@ export function createBackupScheduleHost(host) {
   const assertUpgradeAllowed=async(candidate,bypass=false)=>{
     if(typeof host.assertUpgradeAllowed!=="function")throw Error("BACKUP_PREUPGRADE_UNAVAILABLE");
     await host.assertUpgradeAllowed(candidate);
-    if(!bypass&&!host.supported())throw Error("BACKUP_TOOL_UNAVAILABLE");
+    if(!bypass&&!host.supported())try{await verifyIdentityAccess();}catch{throw Error("BACKUP_TOOL_UNAVAILABLE");}
   };
   // Every in-app backup restarts Murage; refuse before closing anything where
   // that restart would crash instead of coming back.
@@ -307,7 +324,11 @@ export function createBackupScheduleHost(host) {
   const relaunchRefusal=()=>{const blocked=host.relaunchBlocked?.();return !blocked?null:typeof blocked==="string"&&/^BACKUP_RELAUNCH_[A-Z_]{1,40}$/.test(blocked)?blocked:"BACKUP_RELAUNCH_BLOCKED";};
   const captureBlocked=()=>relaunchRefusal()??(host.elevated?.()?"BACKUP_ELEVATED":null);
   const assertRelaunchPossible=()=>{const blocked=captureBlocked();if(blocked)throw Error(blocked);};
-  const assertClosedAllowed=async()=>{if(!host.supported()||typeof host.assertClosedAllowed!=="function")throw Error("BACKUP_CLOSED_UNAVAILABLE");await host.assertClosedAllowed();};
+  const assertClosedAllowed=async()=>{
+    if(typeof host.assertClosedAllowed!=="function")throw Error("BACKUP_CLOSED_UNAVAILABLE");
+    if(!host.supported())await verifyIdentityAccess();
+    await host.assertClosedAllowed();
+  };
   function pendingUpgrade(){const s=coordinator.status(),candidate=s.job?.handoff?.upgrade;return candidate&&!["needs-review","upgrade-complete","upgrade-cancelled"].includes(s.phase)?{candidate,handoffId:s.job.handoff.id,phase:s.phase,offerInvalid:s.offerInvalid,hopsInvalid:s.hopsInvalid,hop:s.landedHops?.[candidate.candidateId]}:null;}
   async function verifyUpgrade(candidate,settling=false){
     candidate=checkedCandidate(candidate);
@@ -319,7 +340,7 @@ export function createBackupScheduleHost(host) {
     // A landed update needs no removable media. Still reject a changed archive when present.
     if(!settling||lstatSync(file,{throwIfNoEntry:false})){
       if(settling&&(realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity))throw Error("BACKUP_REFERENCE_CHANGED");
-      const r=s.job.receipt,artifact=verifiedArtifact(file,s.schedule.maxBytes);
+      const r=s.job.receipt,artifact=await verifiedArtifact(file,s.schedule.maxBytes);
       if(artifact.sha256!==r.sha256||artifact.bytes!==r.bytes)throw Error("BACKUP_RECEIPT_MISMATCH");
     }
     return {candidate,handoffId:intent.id,phase:s.phase,bindingRevision:hash(b),installationIdentity:b.installationIdentity};
@@ -327,7 +348,11 @@ export function createBackupScheduleHost(host) {
   function requestUpgrade(input,choice){
     const current=coordinator.status();
     if(!upgradeRequest&&pendingUpgrade())return Promise.reject(Error("BACKUP_UPGRADE_PENDING"));
-    if(!current.enabled||!current.schedule.preUpgrade)return Promise.resolve({status:"continue"});
+    if(!current.enabled||!current.schedule.preUpgrade){
+      // An explicit retry is still a request to back up after the schedule is turned off.
+      if(choice?.proceed===false)return Promise.resolve({status:"backup-failed",revision:current.revision,jobId:current.job?.id});
+      return Promise.resolve({status:"continue"});
+    }
     const candidate=checkedCandidate(input);
     if(upgradeRequest){if(upgradeCandidateId!==candidate.candidateId)return Promise.reject(Error("BACKUP_UPGRADE_PENDING"));return upgradeRequest;}
     upgradeCandidateId=candidate.candidateId;
@@ -363,7 +388,7 @@ export function createBackupScheduleHost(host) {
         if(s.job?.occurrence.includes(":daily:")&&(duePhases.includes(s.phase)||s.phase==="needs-review")){
           token.release=await host.prepare("manual",token);checkStop(token);
         }
-        const budgetMs=chooseBudget(s);
+        const budgetMs=await chooseBudget(s,s,token);checkStop(token);
         intent={version:1,id:randomUUID(),bindingRevision:hash(b),installationIdentity:b.installationIdentity,expiresAt:now()+30*60000,upgrade:candidate};
         // D5a: preserving the old wait ends at the durable upgrade commit.
         token.intent=intent;checkStop(token);
@@ -466,6 +491,7 @@ export function createBackupScheduleHost(host) {
         if(view?.firstRun!==false&&view?.next!==null&&view?.conversationLive!==false)return {kind:"no-work"};
       }
       if(entry==="manual"){
+        if(!host.supported()){await verifyIdentityAccess();checkStop(token);}
         if(before.revision!==expectedRevision)throw Error("BACKUP_SCHEDULE_CHANGED");
         const binding=await read();checkStop(token);
         if(!binding?.allowIdleRestart||["installationRef","destinationRef","recoveryRef"].some(key=>before.schedule[key]!==binding[key]))throw Error("BACKUP_SCHEDULE_CONSENT_REQUIRED");
@@ -493,9 +519,13 @@ export function createBackupScheduleHost(host) {
       }
       if(s.phase==="waiting"&&["busy","interrupted"].includes(s.waiting.cause)&&now()<s.waiting.nextAt&&!token.closedClaim)return {kind:"still-waiting"};
       if(!host.supported()){
-        if(entry==="manual")throw Error("BACKUP_UNAVAILABLE");
-        if(!host.checking?.())try{const reason=host.unavailableReason?.();if(reason)void Promise.resolve(host.announceUnavailable?.(reason)).catch(()=>{});}catch{/* Notice only. */}
-        return {kind:"no-work"};
+        try{await verifyIdentityAccess();}
+        catch(error){
+          if(entry!=="automatic")throw error;
+          if(!host.checking?.())try{const reason=host.unavailableReason?.();if(reason)void Promise.resolve(host.announceUnavailable?.(reason)).catch(()=>{});}catch{/* Notice only. */}
+          return {kind:"no-work"};
+        }
+        checkStop(token);
       }
       assertRelaunchPossible();onStep("references");
       if(!b&&!referenceError)try{b=await checked();}catch(error){referenceError=error;}
@@ -511,6 +541,9 @@ export function createBackupScheduleHost(host) {
         throw referenceError;
       }
       if(entry==="closed"&&b.allowClosedApp!==true)throw Error("BACKUP_CLOSED_CONSENT_REQUIRED");
+      if(entry==="manual")onStage("inventory");
+      const budgetMs=await (host.chooseBudget?.(s,before)??chooseBudget(s,before,token));checkStop(token);
+      if(entry==="manual")onStage("measured");
       const requirement=spaceRequirement(await spaceInputs(s,b));checkStop(token);
       if(requirement.short){coordinator.waitJob(s.job.id,{cause:"space",code:"BACKUP_DISK_FULL",drive:requirement.drive});lastError=null;return {kind:"waited"};}
       if(quiet===null){
@@ -534,8 +567,7 @@ export function createBackupScheduleHost(host) {
         clearWarning();
       }
       onStep("prepare");if(entry!=="closed"){token.release=await host.prepare(entry==="manual"?"manual":"daily",token);checkStop(token);heldBy=null;}
-      if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
-      const budgetMs=await (host.chooseBudget?.(s,before)??chooseBudget(s,before));checkStop(token);
+      if(!host.supported()){await verifyIdentityAccess();checkStop(token);}
       const current=coordinator.status();if(current.revision!==s.revision||current.job?.id!==s.job.id)throw Error("BACKUP_HANDOFF_CHANGED");
       if(automatic&&(!idle()||background&&host.hasWindow())){await retireAdmission(token);return {kind:"no-work"};}
       const intent={version:1,id:randomUUID(),bindingRevision:hash(b),installationIdentity:b.installationIdentity,expiresAt:now()+30*60000};token.intent=intent;
@@ -589,21 +621,29 @@ export function createBackupScheduleHost(host) {
     }
   }
   async function runNowAdmitted(expectedRevision){
-    if(running)throw Error("BACKUP_BUSY");if(!host.supported())throw Error("BACKUP_UNAVAILABLE");assertRelaunchPossible();
+    if(running)throw Error("BACKUP_BUSY");assertRelaunchPossible();
     running=true;let result,step="admission";
-    const admission=admit("manual",expectedRevision,undefined,undefined,name=>{step=name;outcome(`backup run-now step ${name}`);});
     // The window waits on this answer. A start that never settles is said in
     // plain words after the deadline instead of a page that just sits there.
     // Only a start still before the workspace close is cancelled; one already
     // closing is left to finish or fail on its own path, and `running` stays
     // set until it does, so a second press never starts a second backup.
-    const settled=admission.finally(()=>{running=false;});
-    let timer;
-    const deadline=new Promise((_resolve,reject)=>{timer=setTimeout(()=>{
+    let timer,started,remaining=host.runNowStartMs??BACKUP_RUN_NOW_START_MS;
+    const {promise:deadline,reject}=Promise.withResolvers();
+    const stalled=()=>{
       outcome(`backup run-now stalled ${JSON.stringify({step})}`);
       const token=operation;if(token&&!token.internalCleanup){token.cancelled=true;try{token.cancelQueued?.();}catch{/* the admission retires itself */}}
       lastError="BACKUP_START_STALLED";reject(Object.assign(Error(lastError),{code:lastError}));
-    },host.runNowStartMs??BACKUP_RUN_NOW_START_MS);timer.unref?.();});
+    };
+    // Inventory is proportional to the workspace. Only charge admission and restart to the start deadline.
+    const resume=()=>{started=performance.now();timer=setTimeout(stalled,remaining);timer.unref?.();};
+    const inventory=stage=>{
+      if(stage==="inventory"){clearTimeout(timer);remaining-=performance.now()-started;}
+      else resume();
+    };
+    resume();
+    const admission=admit("manual",expectedRevision,undefined,inventory,name=>{step=name;outcome(`backup run-now step ${name}`);});
+    const settled=admission.finally(()=>{running=false;});
     try{result=await Promise.race([settled,deadline]);}
     catch(error){holdFor(error,"manual");throw error;}
     finally{clearTimeout(timer);settled.catch(()=>{});}
@@ -615,7 +655,12 @@ export function createBackupScheduleHost(host) {
   // The backup-mode capture under way, so a run past its ceiling can be
   // recorded as failed while the capture itself is still stuck (abandonOffline).
   let offline=null,offlineGivenUp=false;
-  async function captureArmed(closed=false,closedBudgetMs,recovering=false){
+  let captureWork;
+  function captureArmed(closed=false,closedBudgetMs,recovering=false){
+    captureWork=capture(closed,closedBudgetMs,recovering);
+    return captureWork;
+  }
+  async function capture(closed,closedBudgetMs,recovering){
     const s=coordinator.status(),intent=s.job?.handoff;let claimed=false,committed=false,captureStage="precondition";
     const run={stage:"precondition",abandoned:false,stopped:false};offline=run;
     const captureStopped=()=>run.abandoned||run.stopped||host.shutdownStarted?.();
@@ -626,7 +671,11 @@ export function createBackupScheduleHost(host) {
       note(`backup started ${JSON.stringify({job:String(s.job?.id??"").slice(0,8),closed})}`);
       const budgetMs=closed||recovering?closedBudgetMs:carriedBudget(s);
       note(`backup budget ${JSON.stringify({job:String(s.job?.id??"").slice(0,8),ms:budgetMs,stored:s.schedule.maxDurationMs})}`);
-      stage("references");captureStage="references";const b=await checked();if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
+      stage("references");captureStage="references";const b=await checked();
+      if(!host.supported()){
+        await verifyIdentityAccess();
+        if(captureStopped())throw Error("BACKUP_HANDOFF_REJECTED");
+      }
       captureStage="claim";coordinator.claimHandoff(intent.id,hash(b),currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()));
       claimed=true;
       const output=path.join(b.destination,s.job.id+".age");
@@ -658,19 +707,19 @@ export function createBackupScheduleHost(host) {
       // The worker reports the archive in its canonical spelling, which on
       // Windows is lower case; the file checked below is always our own path.
       if(result?.ok!==true||result.operation!=="backup-encrypted"||!samePath(result.path,output)||result.coverage?.fullInstallation!==false||result.coverage?.scope!=="application-data")throw Error("BACKUP_RECEIPT_MISMATCH");
-      const {sha256,bytes}=verifiedArtifact(output,s.schedule.maxBytes);
+      const {sha256,bytes}=await verifiedArtifact(output,s.schedule.maxBytes,run);
       note(`backup local written ${JSON.stringify({job:s.job.id.slice(0,8),bytes})}`);
       if(sha256!==result.sha256)throw Error("BACKUP_RECEIPT_MISMATCH");
       note(`backup local verified ${JSON.stringify({job:s.job.id.slice(0,8),bytes,how:"file re-read and its sha256 matched the encrypting worker's"})}`);
       {let line=null;try{line=skippedOutcomeLine(s.job.id.slice(0,8),result.skipped);}catch{/* Logging never changes the backup. */}if(line)note(line);}
       // Given up at the ceiling while the worker finished: the timeout stands.
-      if(captureStopped())throw Error("BACKUP_HANDOFF_REJECTED");
+      if(run.abandoned||run.stopped||(!run.quitting&&host.shutdownStarted?.()))throw Error("BACKUP_HANDOFF_REJECTED");
       captureStage="receipt-commit";coordinator.clearCaptureFailure?.();coordinator.recordSkipped?.(s.job.id,result.skipped);coordinator.completeHandoff(intent.id,{jobId:s.job.id,installationRef:b.installationRef,destinationRef:b.destinationRef,selectionHash:hash(s.schedule.selection),snapshotId:result.snapshotId,artifactRef:s.job.id,sha256,bytes,verifiedAt:now(),...(intent.upgrade?{candidateId:intent.upgrade.candidateId}:{})});
       committed=true;
       publishBackupStatus("verified");
       // Durable receipt precedes relaunch. A failed return never recaptures.
       stage("return");captureStage="return";if(closed)coordinator.completeReturn(intent.id);
-      else if(!recovering){const result=await host.relaunch("normal");if(result?.status==="stopped")return result;}
+      else if(!recovering&&!run.quitting){const result=await host.relaunch("normal");if(result?.status==="stopped")return result;}
       return {verified:true};
     }catch(error){
       if(committed){
@@ -720,7 +769,7 @@ export function createBackupScheduleHost(host) {
       // back but a button they had no reason to trust. The durable state is
       // already written above, so reopening now changes nothing except where
       // they are standing. A closed-app run has no window to return to.
-      if(!closed&&!recovering)try{await host.relaunch("normal");}catch{/* Falling back to the Backup mode page is better than no window at all. */}
+      if(!closed&&!recovering&&!run.quitting)try{await host.relaunch("normal");}catch{/* Falling back to the Backup mode page is better than no window at all. */}
       throw Error(lastError);
     }
   }
@@ -793,12 +842,14 @@ export function createBackupScheduleHost(host) {
       return closedResult(stage==="owner"&&error?.code==="BACKUP_CLOSED_BUSY"?"busy":error?.message==="BACKUP_SCHEDULE_REVIEW_REQUIRED"?"needs-review":"unavailable",stage==="owner"?"owner-unavailable":stage==="capability"?"capability-unavailable":stage==="capture"?"capture-unconfirmed":"references-unavailable");
     }finally{running=false;}
   }
-  async function currentArtifact(){
+  async function currentArtifact(forUpload=false){
       const receipt=coordinator.status().lastVerified;if(!receipt)return null;
       const binding=await read();
       if(!binding||binding.installationIdentity!==currentIdentity(binding.installationIdentity,binding.stableIdentity?.installation,host.installation())||receipt.installationRef!==binding.installationRef||receipt.destinationRef!==binding.destinationRef||!/^[a-f0-9]{64}$/.test(receipt.jobId)||receipt.artifactRef!==receipt.jobId||currentIdentity(binding.destinationIdentity,binding.stableIdentity?.destination,binding.destination)!==binding.destinationIdentity||realpathSync(binding.destination)!==binding.destination)throw Error("BACKUP_REFERENCE_CHANGED");
       const archivePath=path.join(binding.destination,receipt.jobId+".age");
-      const actual=verifiedArtifact(archivePath,receipt.bytes);
+      // Upload checks the digest while copying into private staging, after connecting.
+      if(forUpload)return{archivePath,receipt};
+      const actual=await verifiedArtifact(archivePath,receipt.bytes);
       if(actual.sha256!==receipt.sha256||actual.bytes!==receipt.bytes)throw Error("BACKUP_RECEIPT_MISMATCH");
       return{archivePath,receipt};
   }
@@ -823,6 +874,7 @@ export function createBackupScheduleHost(host) {
         catch(error){await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(b));throw error;}
       }finally{running=false;}
     },
+    captureSettled:()=>offline?.quitting?captureWork?.catch(()=>{}):undefined,
     status:publicStatus,internalStatus,reconcileStartup,noteStop,publishCommitted:()=>host.publishCommitted?.(),isPreparing:()=>running,start,stopPolling,tick,runNow,clearReview,resumeOffline,prepareWorkspaceReturn,abandonOffline,runClosedDue,requestUpgrade,pendingUpgrade,verifyUpgrade,
     interruptIncomplete:()=>coordinator.interruptIncomplete(),
     /** Folder the saved references back up into, for recovery-key placement checks. */
@@ -862,9 +914,9 @@ export function createBackupScheduleHost(host) {
       if(!receiptCurrent(s,b))return false;
       const state=bindingState(b);return state==="unknown"?null:state==="current";
     },
-    async latestVerifiedArtifact(){
+    async latestVerifiedArtifact({forUpload=false}={}){
       if(running||activePhases.has(coordinator.status().phase))throw Error("BACKUP_BUSY");
-      return currentArtifact();
+      return currentArtifact(forUpload);
     },
     /** The person's request to end the first run's backup step. "verified"
      * is honoured only when the current receipt matches the folder and key in
@@ -923,13 +975,14 @@ export function createBackupScheduleHost(host) {
         await assertUpgradeAllowed(candidate);
         const b=await checked();
         const requirement=spaceRequirement(await spaceInputs(coordinator.status(),b));
+        const measured=coordinator.status(),budgetMs=await chooseBudget(measured,measured);
         const s=coordinator.status();
         if(s.phase!=="needs-review"||s.job.id!==failed.job.id||s.revision!==failed.revision||s.restoreDeferred||host.shutdownStarted?.())throw Error("BACKUP_HANDOFF_CHANGED");
         const intent={version:1,id:randomUUID(),bindingRevision:hash(b),installationIdentity:b.installationIdentity,expiresAt:now()+30*60000,upgrade:candidate};
         if(requirement.short)throw Error("BACKUP_DISK_FULL");
         coordinator.prepareUpgrade(candidate,intent,s.job.id);
         coordinator.armHandoff(intent.id);
-        await captureArmed(false,chooseBudget(s),true);
+        await captureArmed(false,budgetMs,true);
       }finally{running=false;}
     },
     dismissFailedUpgrade(failed){
@@ -960,7 +1013,6 @@ export function createBackupScheduleHost(host) {
      * age key; it is not on the ordinary road. */
     async setUpBackups(options){
       if(running||coordinator.status().enabled||activePhases.has(coordinator.status().phase))throw Error("BACKUP_BUSY");
-      if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
       // Every backup restarts Murage. Where that cannot work, refuse before a
       // folder is chosen or a key is written, not after daily backups are on.
       assertRelaunchPossible();
@@ -974,6 +1026,7 @@ export function createBackupScheduleHost(host) {
       if(!existingKey&&typeof host.createRecoveryKey!=="function")throw Error("BACKUP_UNAVAILABLE");
       let setUpNote=null;
       running=true;try{
+      if(!host.supported())await verifyIdentityAccess();
       // The flag alone never skips the confirmation: only a data folder that
       // has never had backups may (Settings L5). Anything else is refused
       // before a folder is made or a key is written.
@@ -1029,9 +1082,9 @@ export function createBackupScheduleHost(host) {
     },
     async selectReferences(){
       if(running||coordinator.status().enabled||activePhases.has(coordinator.status().phase))throw Error("BACKUP_BUSY");
-      if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
       assertRelaunchPossible();
       running=true;try{
+      if(!host.supported())await verifyIdentityAccess();
       const destination=await host.chooseDestination();if(!destination)return {cancelled:true};
       const keyFile=await host.chooseKey();if(!keyFile)return {cancelled:true};
       // A destination inside the installation makes the backup consume itself.

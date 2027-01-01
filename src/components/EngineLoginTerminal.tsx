@@ -35,6 +35,7 @@ export interface EngineLoginTerminalProps {
   /** The bot a per-bot engine (Codex, Grok, Kimi, OpenCode) signs in for. Claude's sign-in is for the whole home. */
   bot?: { id: string; name: string } | null;
   onClose?: () => void;
+  onDone?: () => void;
   /** Test seam; defaults to the desktop bridge. */
   bridge?: EngineLoginBridge | null;
 }
@@ -72,7 +73,7 @@ function defaultBridge(): EngineLoginBridge | null {
 }
 const viaBrowser = (): boolean => typeof window !== "undefined" && !window.muragebox?.cloudEngineLogin;
 
-export function EngineLoginTerminal({ homeId, engine, action = "login", bot = null, onClose, bridge = defaultBridge() }: EngineLoginTerminalProps) {
+export function EngineLoginTerminal({ homeId, engine, action = "login", bot = null, onClose, onDone, bridge = defaultBridge() }: EngineLoginTerminalProps) {
   const host = useRef<HTMLDivElement | null>(null);
   const session = useRef<ReturnType<typeof startEngineLoginSession> | null>(null);
   const [state, setState] = useState<SessionState>({ phase: "connecting" });
@@ -108,7 +109,10 @@ export function EngineLoginTerminal({ homeId, engine, action = "login", bot = nu
     const request = engineLoginRequest(homeId, engine, action, botId ? { id: botId } : null, enrollment);
     // StrictMode mounts, unmounts and mounts again: start once the dust settles so the person is asked to confirm once.
     const timer = setTimeout(() => {
-      session.current = startEngineLoginSession({ bridge, request, write: (data) => { terminal.write(data); setRaw((text) => keepTail(text + decoder.decode(data, { stream: true }))); }, onState: setState });
+      session.current = startEngineLoginSession({ bridge, request, write: (data) => { terminal.write(data); setRaw((text) => keepTail(text + decoder.decode(data, { stream: true }))); }, onState: next => {
+        setState(next);
+        if (next.phase === "closed" && next.reason === "done") onDone?.();
+      } });
     }, 0);
     return () => {
       clearTimeout(timer);

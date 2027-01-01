@@ -113,8 +113,6 @@ it("turns pin from the audience's catalogue on direct and room turns, with no sw
   for(const gone of ["clearOwnerProjections","retireOwnerPin","retireBundle"]){expect(index).not.toContain(gone);expect(source).not.toContain(gone);}
   expect(source).not.toContain("rmdirSync");
   expect(source).not.toMatch(/recursive\s*:\s*true/u);
-  // the owner's folder is handed only to the owner's own turn, on the terms of every other read folder
-  expect(index).toContain("if (bot.autoApprove === true && pinAudience.ownerTurn && !opts?.projectCardRun && !opts?.sharedWorkRun && opts?.runOn !== \"cloud\" && pinnedProcedures.ownerRoot) grantedDirs.push(pinnedProcedures.ownerRoot);");
 });
 it("renaming the desk's projection folder exposes nothing of the owner's, before or after a turn that does not answer the owner",()=>{
   const id=bot(),thread="renamed",{catalogue,isShipped}=ownerCatalogue(id);

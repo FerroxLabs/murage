@@ -183,6 +183,16 @@ describe("project tool input the model guesses", () => {
   };
   const usage = "project_assign takes cards: [{ key, assignee (a bot id from list_bots or a member's name), title, description }].";
 
+  it("rejects neither or both assignment forms without creating a card", () => {
+    working();
+    const assign = projectToolHandlers.get("assign")!;
+    const card = { assignee: "jax", title: "Work" };
+    expect(assign(lead(), {})).toEqual({ status: 400, body: { error: `${usage} Missing: assignee, title.` } });
+    expect(assign(lead(), { ...card, cards: [{ key: "one", ...card }] }))
+      .toEqual({ status: 400, body: { error: `${usage} Unknown fields: assignee, title.` } });
+    expect(db.prepare("SELECT id FROM project_work_items WHERE goal_id='goal'").all()).toEqual([]);
+  });
+
   it("names the expected input and every unknown field in one line", () => {
     working();
     const assign = projectToolHandlers.get("assign")!;

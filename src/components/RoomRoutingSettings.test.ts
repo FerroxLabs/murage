@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { isSimpleCard } from "@/lib/settings-simple-cards";
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
@@ -34,10 +35,11 @@ describe("the Auto switch in Settings", () => {
   });
   it("is mounted in Settings, under channel defaults", () => {
     const registry = readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8");
-    expect(registry).toContain('botDefaults: () => import("./pages/BotDefaultsPage")');
+    expect(registry).toContain('rules: () => import("./pages/BotDefaultsPage")');
     const page = readFileSync(new URL("./settings/pages/BotDefaultsPage.tsx", import.meta.url), "utf8");
-    expect(page).toContain('simple: false, render: () => deviceGate(desktop, anchor, render)');
+    expect(page).toContain('simple: isSimpleCard(`botDefaults.${name}`), render: () => deviceGate(desktop, anchor, render)');
+    expect(isSimpleCard("botDefaults.room-routing")).toBe(false);
     expect(page).toMatch(/card\("room-routing", "room-routing-label", \(\) => <Card[^>]*><RoomRoutingSettings \/><\/Card>\)/);
-    expect(page).toContain('<PageCards cards={botDefaultsCards({ desktop })} mode={mode} />');
+    expect(page).toContain('<PageCards cards={desktop === true ? cards.slice(4) : cards} mode={mode} />');
   });
 });

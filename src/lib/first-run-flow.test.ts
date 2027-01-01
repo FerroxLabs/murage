@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import { FIRST_RUN_BRIEF_TIME, FIRST_RUN_COPY } from "./first-run-copy";
 import { sellsOnPrice } from "./first-run-copy-rules";
 import {
-  FIRST_RUN_ITEM_CAP,
   briefRoutineRequest,
   businessResult,
   dayResult,
@@ -125,10 +124,10 @@ describe("reading the lines they typed", () => {
     expect(parseLines("9:30 standup")[0].owed).toBe(false);
   });
 
-  it("stops at twelve and says so by stopping, not by claiming more", () => {
+  it("reads and reports all thirty lines", () => {
     const many = Array.from({ length: 30 }, (_, index) => `line ${index}`).join("\n");
-    expect(parseLines(many)).toHaveLength(FIRST_RUN_ITEM_CAP);
-    expect(workingLines("day", parseLines(many), "")[0]).toMatch(/^12 things\./);
+    expect(parseLines(many).map(item => item.text).join("\n")).toBe(many);
+    expect(workingLines("day", parseLines(many), "")[0]).toMatch(/^30 things\./);
   });
 
   it("reads an empty box as nothing rather than as one blank thing", () => {
@@ -348,19 +347,19 @@ describe("the offer to do it every morning", () => {
     const offer = morningOffer(true);
     const request = briefRoutineRequest();
     expect(request.time).toBe(FIRST_RUN_BRIEF_TIME);
-    expect(request.weekdaysOnly).toBe(true);
+    expect(request.weekdaysOnly).toBe(false);
     expect(request.template).toBe("brief");
     // One value, spoken three times. The shipped card had a picker and a
     // confirmation that disagreed with it.
     expect(request.time).toBe("08:00");
-    expect(offer.heading).toBe("Would you like one of these every weekday at 8?");
-    expect(offer.button).toBe("Yes, every weekday at 8");
+    expect(offer.heading).toBe("Would you like one of these every day at 8?");
+    expect(offer.button).toBe("Yes, every day at 8");
     // A Wednesday: the next run is tomorrow.
     const wednesday = new Date(2026, 9, 28, 10, 0);
     expect(morningOffer(true, wednesday).taken).toBe("Morning brief saved. Next run tomorrow at 8:00 am. The first one is building now.");
-    // A Friday: the next weekday is Monday, and the line says so.
+    // A Friday: the next run is Saturday, and the line says so.
     const friday = new Date(2026, 9, 30, 10, 0);
-    expect(morningOffer(true, friday).taken).toBe("Morning brief saved. Next run Monday at 8:00 am. The first one is building now.");
+    expect(morningOffer(true, friday).taken).toBe("Morning brief saved. Next run tomorrow at 8:00 am. The first one is building now.");
     expect(offer.taken).toMatch(/^Morning brief saved\. Next run /);
   });
 
@@ -672,15 +671,6 @@ describe("the flow copy stays where the flow can find it", () => {
   });
 });
 
-/**
- * THE LAST STEP OF THE FIRST RUN MAY NOT BE RECORDED OVER NOTHING.
- *
- * The research job's send was fired and forgotten, and the statement straight
- * after it recorded `flow` complete. Every one of these walks the real
- * `finishFirstRunJob` with the work made to behave the way a real machine can
- * behave, and asserts on ORDER and on whether `settle` was reached at all.
- * Nothing here reads source.
- */
 describe("settling step five follows the work", () => {
   function recorder() {
     const log: string[] = [];
@@ -691,43 +681,9 @@ describe("settling step five follows the work", () => {
     return { log, never };
   }
 
-  it("sends the question BEFORE it records the step, and records it once", async () => {
-    const { log, never } = recorder();
-    await finishFirstRunJob(FIRST_RUN_JOB_SHAPES.research, {
-      send: async () => { log.push("send"); },
-      install: never("install"),
-      settle: async () => { log.push("settle"); },
-    });
-    expect(log).toEqual(["send", "settle"]);
-  });
-
-  it("does not record the step when the send is refused", async () => {
-    const { log, never } = recorder();
-    const refused = new Error("That did not go through.");
-    await expect(finishFirstRunJob(FIRST_RUN_JOB_SHAPES.research, {
-      send: async () => { throw refused; },
-      install: never("install"),
-      settle: async () => { log.push("settle"); },
-    })).rejects.toBe(refused);
-    expect(log, "the first run settled on a question nobody received").toEqual([]);
-  });
-
-  it("does not record the step when the send never comes back in time", async () => {
-    // A send that hangs is the other way to be wrong here: the caller bounds
-    // the wait and rejects, and a rejection must not settle anything.
-    const { log, never } = recorder();
-    await expect(finishFirstRunJob(FIRST_RUN_JOB_SHAPES.research, {
-      send: () => new Promise<void>((_, reject) => setTimeout(() => reject(new Error("no answer")), 1)),
-      install: never("install"),
-      settle: async () => { log.push("settle"); },
-    })).rejects.toThrow("no answer");
-    expect(log).toEqual([]);
-  });
-
   it("installs the crew before it records the step, and not after a refusal", async () => {
-    const { log, never } = recorder();
+    const { log } = recorder();
     await finishFirstRunJob(FIRST_RUN_JOB_SHAPES.business, {
-      send: never("send"),
       install: async () => { log.push("install"); },
       settle: async () => { log.push("settle"); },
     });
@@ -735,7 +691,6 @@ describe("settling step five follows the work", () => {
 
     const after: string[] = [];
     await expect(finishFirstRunJob(FIRST_RUN_JOB_SHAPES.business, {
-      send: never("send"),
       install: async () => { throw new Error("that crew is not available"); },
       settle: async () => { after.push("settle"); },
     })).rejects.toThrow("that crew is not available");
@@ -746,7 +701,6 @@ describe("settling step five follows the work", () => {
     for (const id of ["brief", "day", "notes"] as const) {
       const { log, never } = recorder();
       await finishFirstRunJob(FIRST_RUN_JOB_SHAPES[id], {
-        send: never("send"),
         install: never("install"),
         settle: async () => { log.push("settle"); },
       });
@@ -756,12 +710,36 @@ describe("settling step five follows the work", () => {
 
   it("settles nothing under a card the person has already left", async () => {
     const log: string[] = [];
-    await finishFirstRunJob(FIRST_RUN_JOB_SHAPES.research, {
-      send: async () => { log.push("send"); },
+    await finishFirstRunJob(FIRST_RUN_JOB_SHAPES.business, {
       install: async () => { log.push("install"); },
       settle: async () => { log.push("settle"); },
       gone: () => true,
     });
-    expect(log).toEqual(["send"]);
+    expect(log).toEqual(["install"]);
   });
+});
+
+it("keeps every line of a long German list including duplicates and unmatched tasks", () => {
+  const lines = ["Morgen planen", "Team anrufen", ...Array(14).fill("Milch holen"), "17/03 Abfahrt"];
+  const items = parseLines(lines.join("\r\n"), "de");
+  expect(items.map(i => i.text)).toEqual(lines);
+  const result = dayResult(FIRST_RUN_JOB_SHAPES.day, items, READY);
+  expect(result.unsorted.items).toEqual(lines.slice(2, -1));
+  expect(items[0].due).toBe(true);
+  expect(items[1].owed).toBe(true);
+  expect(items.at(-1)?.due).toBe(true);
+});
+
+it.each([
+  ["en","tomorrow","respond"], ["de","übermorgen","zurückrufen"], ["es","mañana","enviar"],
+  ["fr","demain","répondre"], ["pt-br","amanhã","ligar"], ["hi","कल","जवाब"],
+  ["zh","明天","回复"], ["ja","明日","返信"],
+])("sorts dates and follow-ups in %s without losing pasted words", (language, due, owed) => {
+  const lines = ["  • " + due, owed, "17/03", "unmatched", ...Array(14).fill(owed)];
+  const items = parseLines(lines.join("\n"), language);
+  expect(items.map(i => i.text)).toEqual(lines);
+  expect(items[0].due).toBe(true);
+  expect(items[1].owed).toBe(true);
+  expect(items[2].due).toBe(true);
+  expect(items[3]).toMatchObject({ timed: false, due: false, owed: false });
 });

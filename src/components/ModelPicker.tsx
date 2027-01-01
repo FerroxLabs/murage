@@ -8,7 +8,7 @@ import { canHandleLayerEscape } from "@/lib/focus-trap";
 import { withTypedOpenCodeModels } from "@/lib/typed-opencode-models";
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
-import { api, useStore, type Bot, type InstanceInfo } from "@/state/store";
+import { api, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import { FLUX_TIER_IDS, fluxModelId } from "../../shared/flux-models";
 import type { PlanUsedUp } from "@/lib/plan-used-up";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
@@ -28,24 +28,8 @@ export function planWithSignIn(plan: string, connection: PublicProviderConnectio
   return source ? `${plan} · ${source}` : plan;
 }
 const PREFS="murage-model-picker-v1";
-/** One open of the menu reads two sources: the provider connections (the
- * catalog the rows are built from) and the engine fleet (the store's
- * refreshInstances, GET /api/instances, which rejects when the probe fails —
- * FOLLOW4). They used to share one Promise.all in one try/catch, so a failed
- * fleet probe threw away a catalog that had already answered and replaced the
- * menu with the probe's raw error, though the connections were there to list.
- * Each source now fails on its own: the catalog draws whenever it answered, a
- * catalog failure is the alert, and a fleet failure is a secondary line under
- * it — the engines shown are the last known ones (FOLLOW6, FOLLOW4 verifier). */
-export interface ModelPickerRefreshSources{connections:()=>Promise<{connections?:PublicProviderConnection[]}>;fleet:()=>Promise<void>;force:boolean}
-export interface ModelPickerRefreshOutcome{/** Undefined when the catalog did not answer: the drawn list stays. */connections?:PublicProviderConnection[];error:string;fleetError:string}
-export async function refreshModelPickerCatalog({connections,fleet,force}:ModelPickerRefreshSources):Promise<ModelPickerRefreshOutcome>{
-  const[catalog,probe]=await Promise.allSettled([connections(),fleet()]);
-  const fleetError=probe.status==="rejected"?t("modelPicker.fleetRefreshError"):"";
-  if(catalog.status==="rejected")return{error:catalog.reason instanceof Error?catalog.reason.message:t("modelPicker.catalogUnavailable"),fleetError};
-  const list=catalog.value.connections??[];
-  return{connections:list,error:list.some(connection=>connection.enabled&&connection.catalog.error&&(force||connection.preset==="flux"))?t("modelPicker.partialRefresh"):"",fleetError};
-}
+import { refreshModelPickerCatalog } from "./use-model-catalog";
+export { refreshModelPickerCatalog };
 function preferences():{favorites:string[];recent:string[]}{try{const value=JSON.parse(localStorage.getItem(PREFS)??"{}");return{favorites:Array.isArray(value.favorites)?value.favorites.filter((s:unknown)=>typeof s==="string").slice(0,100):[],recent:Array.isArray(value.recent)?value.recent.filter((s:unknown)=>typeof s==="string").slice(0,12):[]};}catch{return{favorites:[],recent:[]};}}
 /** What a dialog chunk that failed to load leaves on screen: a frame shaped and placed like the dialog (the same eager clamp),
  *  with Retry focused, closable by its Close, Escape or an outside click (SETTINGS-P-LAZY-FAILURE-1019 section 2). */
@@ -54,18 +38,22 @@ export function ModelPickerLoadErrorFrame({root,contained,children}:{root:RefObj
   useEffect(()=>{clamp.ref.current?.querySelector<HTMLButtonElement>("button")?.focus({preventScroll:true});},[clamp.ref]);
   return <div ref={clamp.ref} style={clamp.style} role="dialog" aria-label="Choose model" data-box-exempt="popover, its rows are the actions" data-model-picker-load-error className={cn('z-30 flex flex-col items-start gap-2 overflow-hidden rounded-2xl border border-hairline/50 bg-card p-3 shadow-2xl',contained?'relative mt-3 w-full':'absolute right-0 top-full mt-2 w-[min(390px,calc(100vw-24px))]')}>{children}</div>;
 }
-export function ModelPicker({bot:given,threadId,className,contained=false,label,hideTrigger=false,returnFocusRef,payer=true,chatInstances,onOpenChange}:{bot:Bot;threadId?:string;className?:string;contained?:boolean;label?:ReactNode;
+export function ModelPicker({bot:given,threadId,className,contained=false,label,hideTrigger=false,returnFocusRef,payer=true,chatInstances,modelLabel,hideModelPayer,onOpenChange,onSaved,initiallyOpen=false}:{bot:Bot;threadId?:string;className?:string;contained?:boolean;label?:ReactNode;initiallyOpen?:boolean;
   /** Say who pays on the chip. The header leaves it to the tooltip where the chat is narrow. */
   payer?:boolean;
   chatInstances?:InstanceInfo[];
+  modelLabel?:string;
+  hideModelPayer?:boolean;
   onOpenChange?:(open:boolean)=>void;
+  /** The server took this pick. */
+  onSaved?:(selection:ModelSelection)=>void;
   /** The phone header opens the picker from its pill or its ... menu (OPEN_MODEL_PICKER_EVENT): the chip itself is not drawn, and the menu is the phone's sheet. */
   hideTrigger?:boolean;
   /** Where focus goes when the menu closes, instead of the chip (the button that opened it). */
   returnFocusRef?:RefObject<HTMLElement|null>}){
   const layerOwner=useLayerOwner();
   const navigate=useBotSettingsNavigation();
-  const{state,dispatch,refreshInstances}=useStore();const[open,setOpen]=useState(false),[query,setQuery]=useState(""),[error,setError]=useState(""),[fleetError,setFleetError]=useState(""),[refreshing,setRefreshing]=useState(false),[loaded,setLoaded]=useState(false),[prefs,setPrefs]=useState(preferences);
+  const{state,dispatch,refreshInstances}=useStore();const[open,setOpen]=useState(initiallyOpen),[query,setQuery]=useState(""),[error,setError]=useState(""),[fleetError,setFleetError]=useState(""),[refreshing,setRefreshing]=useState(false),[loaded,setLoaded]=useState(false),[prefs,setPrefs]=useState(preferences);
   const[said,setSaid]=useState<{key:string;line:Parameters<ModelPickerDialogProps["pick"]>[1]}>();
   const[connections,setConnections]=usePickerConnections(given.modelSelection.connectionId);
   // An old Flux id runs on the one Flux connection: from here on it is that one, so its model is found and checked in the list.
@@ -84,14 +72,15 @@ export function ModelPicker({bot:given,threadId,className,contained=false,label,
   const source=useMemo(()=>chatInstances??(threadId?state.instances:botInstances(state.instances,bot)),[chatInstances,threadId,state.instances,bot]);
   const instances=useMemo(()=>source.map(i=>withTypedOpenCodeModels(i,bot.modelSelection,query)),[source,bot.modelSelection,query]);
   const refresh=async(force=false)=>{if(refreshingRef.current)return;refreshingRef.current=true;setRefreshing(true);try{
-    const readConnections=async()=>{const snapshot=await api('/api/provider-connections');
+    const readConnections=async()=>{const path=force?"/api/provider-connections?cached=1":"/api/provider-connections";
+      const snapshot=await api(path);
       const enabled=pickerConnectionsToRefresh(snapshot.connections??[],force);if(!enabled.length)return snapshot;
       // What is known now is drawn now; the lists past their time follow.
       setConnections(snapshot.connections??[]);setLoaded(true);
       for(let offset=0;offset<enabled.length;offset+=4)await Promise.all(enabled.slice(offset,offset+4).map((connection:PublicProviderConnection)=>api(`/api/provider-connections/${encodeURIComponent(connection.id)}/refresh`,{method:'POST'})));
-      return api('/api/provider-connections');};
-    const outcome=await refreshModelPickerCatalog({connections:readConnections,fleet:refreshInstances,force});
-    if(outcome.connections){setConnections(outcome.connections);setLoaded(true);}
+      return api(path);};
+    const outcome=await refreshModelPickerCatalog({connections:readConnections,fleet:()=>force?refreshInstances():refreshInstances("opened"),force});
+    if(outcome.connections){setConnections(outcome.connections);setLoaded(true);if(force)window.dispatchEvent(new CustomEvent("murage:model-catalog-checked",{detail:outcome.connections}));}
     setError(outcome.error);setFleetError(outcome.fleetError);
   }catch(cause){setError(cause instanceof Error?cause.message:t("modelPicker.catalogUnavailable"));}finally{refreshingRef.current=false;setRefreshing(false);}};
   // Opening always asks for the price snapshot: a Flux-only list never looks one up, and its dated note waits for it.
@@ -108,7 +97,7 @@ export function ModelPicker({bot:given,threadId,className,contained=false,label,
     if(query&&!root.current?.querySelector("[data-model-picker-load-error]"))setQuery("");else close();
   };
   useSyncExternalStore(subscribeModelMetadata,modelMetadataRevision,modelMetadataRevision);
-  const chip=modelChip(bot.modelSelection,instances,connections);
+  const chip=modelChip(bot.modelSelection,instances,connections,modelLabel,hideModelPayer);
   const billing=payerOf(bot.modelSelection,instances,connections);
   const selection=selectionInUse(bot.modelSelection,connections);
   const tier=billing==="flux"&&fluxModelId(selection.model);
@@ -129,8 +118,8 @@ export function ModelPicker({bot:given,threadId,className,contained=false,label,
   const asked=useRef(0);
   // A plan that is used up is said on the button too, for a chat that uses it: read again when a turn ends and when the menu opens.
   const[used,setUsed]=useState<PlanUsedUp>(),onPlan=billing==="subscription",inUse=pickerKey(bot.modelSelection);
-  useEffect(()=>{setUsed(undefined);},[inUse]);
-  useEffect(()=>{if(!onPlan||bot.busy)return;let on=true;void import("@/lib/plan-used-up").then(m=>m.planUsedUp(bot.name,bot.modelSelection,instances,connections)).then(next=>{if(on)setUsed(next);},()=>{});return()=>{on=false;};},[onPlan,inUse,bot.busy,bot.name,open,connections]);
+  useEffect(()=>{setUsed(undefined);},[inUse,bot.id]);
+  useEffect(()=>{if(!onPlan||bot.busy)return;let on=true;void import("@/lib/plan-used-up").then(m=>m.planUsedUp(bot,bot.modelSelection,instances,connections)).then(next=>{if(on)setUsed(next);},()=>{});return()=>{on=false;};},[onPlan,inUse,bot.busy,bot.id,open,connections]);
   const usedUp=onPlan&&used&&(used.until===null||used.until>Date.now())?used.text:"";
   const save=(next:typeof prefs)=>{setPrefs(next);try{localStorage.setItem(PREFS,JSON.stringify(next));}catch{}};
   // The only place a pick is sent. The menu stays for a moment so the check is seen, then closes; the same model again keeps its effort.
@@ -139,7 +128,7 @@ export function ModelPicker({bot:given,threadId,className,contained=false,label,
     const choice=previous.variant!==undefined?{variant:previous.variant}:{effort:previous.effort};
     save({...prefs,recent:[key,...prefs.recent.filter(k=>k!==key)].slice(0,12)});
     const turn=++asked.current;setSaid(undefined);
-    dispatch({type:'setModel',botId:bot.id,threadId,ifEngineRev,selection:key===pickerKey(previous)?{...selection,...choice}:selection,saved:()=>{if(asked.current===turn)setSaid({key,line});}});
+    dispatch({type:'setModel',botId:bot.id,threadId,ifEngineRev,selection:key===pickerKey(previous)?{...selection,...choice}:selection,saved:()=>{if(asked.current===turn)setSaid({key,line});onSaved?.(selection);}});
     clearTimeout(closing.current);closing.current=setTimeout(close,120);
   };
   const settings=(place:"top"|"engines"|"key"|"local")=>{navigate(()=>{setOpen(false);const at={type:'toggleAppSettings',open:true,section:'models'} as const;

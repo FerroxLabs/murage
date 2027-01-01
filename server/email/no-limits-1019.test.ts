@@ -110,8 +110,8 @@ it('F4 registers a memory deliverable through the production artifacts request',
 
 it.each(['ask','unlimited'] as const)('F1 an entirely switched-off email feature at %s answers one plain line with no provider call',async level=>{
  const x=await setup(level);x.off();const before=x.fake.requests.length;
- expect(runtime!.mount('g',x.input)).toEqual({mounted:false,line:'Email is off. Turn it on in Settings > Bot email.'});
- expect(await x.call('email_send',{to:['sender@example.test'],subject:'Off',text:'Off'})).toEqual({status:200,body:{text:'Email is off. Turn it on in Settings > Bot email.'}});
+ expect(runtime!.mount('g',x.input)).toEqual({mounted:false,line:'Email is off. Turn it on in Settings > Connected apps > Bot email.'});
+ expect(await x.call('email_send',{to:['sender@example.test'],subject:'Off',text:'Off'})).toEqual({status:200,body:{text:'Email is off. Turn it on in Settings > Connected apps > Bot email.'}});
  expect(x.fake.requests).toHaveLength(before);expect(x.appendCard).not.toHaveBeenCalled();expect(d.openApprovals('t')).toEqual([]);
 });
 it('F2 below No limits the existing hidden and held-mail filters still apply',async()=>{
@@ -135,8 +135,8 @@ it('F3 concurrent trust offers execute once each despite an unrelated old thread
 
 it.each(['ask','unlimited'] as const)('F1 a disconnected email key at %s stays off with a plain settings line',async level=>{
  const x=await setup(level);runtime!.secrets.clearBotKey('b');const before=x.fake.requests.length;
- expect(runtime!.mount('g',x.input)).toEqual({mounted:false,line:'Email is disconnected. Turn it on in Settings > Bot email.'});
- expect(await x.call('email_list',{})).toEqual({status:200,body:{text:'Email is disconnected. Turn it on in Settings > Bot email.'}});
+ expect(runtime!.mount('g',x.input)).toEqual({mounted:false,line:'Email is disconnected. Turn it on in Settings > Connected apps > Bot email.'});
+ expect(await x.call('email_list',{})).toEqual({status:200,body:{text:'Email is disconnected. Turn it on in Settings > Connected apps > Bot email.'}});
  expect(x.fake.requests).toHaveLength(before);expect(d.openApprovals('t')).toEqual([]);
 });
 

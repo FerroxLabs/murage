@@ -15,6 +15,7 @@ import { _resetOwnerMigration } from './pending-delegations-schema.ts';
 import { ownerWorld, LINEAGE } from './testing/handoff-worlds.ts';
 import { fakeHost } from './testing/handoff-turn.ts';
 import { configureHandoffDispatch, dispatchHandoff } from './handoff-dispatch.ts';
+import { senderFields } from './sender-subject-store.ts';
 import { readContinuation } from './decision/api.ts';
 const index = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 const boundary = readFileSync(new URL('./handoff-boundary.ts', import.meta.url), 'utf8');
@@ -43,7 +44,7 @@ function admitted(mode: permissions.RoutinePermissionMode, source: typeof source
   const maps = { routinePeerSources: new Map(), conversationCeilings: new Map(), admittedRoutineCeilings: new Map() };
   if (source === 'cardContinuation' || source === 'memoryRedispatch') maps.routinePeerSources.set(threadId, authority);
   const ports: Record<string, any> = { ...permissions, ...maps, threadId, botId, opts, humanIsOwner: true, surfacesForOwner: true,
-    outsideWork: false, // no asking turn in this fixture hands on an outside event's work
+    draftRun: false, outsideWork: false, // no asking turn in this fixture hands on an outside event's work
     goesOnAs: undefined, // the fixture's card continuation names no card, so it reads the chat's record
     // No live provider turn in this admission-only fixture.
     turnGenerationFor: () => undefined, decisionProvenance: new Map(),
@@ -93,7 +94,7 @@ async function releasedCeiling(kind: 'delegate' | 'ask' | 'assign', mode: permis
     shared._reloadSharedRoutineAuthority();
     hooks.dispatchHeldBotWork(w.target, released);
     const options = evaluate(['sharedQueuedCeiling', 'governingSharedSource', 'sharedTurnOptions'].map(name => productionFunction(index, name)).join('\n'), {
-      ...shared, store: w.store, requestSourceThread: () => threadId, peerRoutineTurnOptions: peerOptions,
+      ...shared, senderFields, store: w.store, requestSourceThread: () => threadId, peerRoutineTurnOptions: peerOptions,
       requestRunCoordination: () => undefined, routinePeerSources: new Map(), routines: undefined, readContinuation, requestAutomationAncestry }, 'sharedTurnOptions')(request);
     expect(admitted(mode, 'peer', w.target.threadId, w.target.id, options).applied).toBe(options.routineAuthority?.permissionMode ?? 'unlimited');
     return { applied: admission.applied, ceiling: options.routineAuthority?.permissionMode ?? 'unlimited' };

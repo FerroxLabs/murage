@@ -14,7 +14,7 @@
 //
 // The service (conversation-deletion.ts) runs the same stages as separate jobs so it can save the plan before the first step
 // runs and the step marks as they finish.
-import { anyProcessNames, configureScopes, engineState, foreignEngineHolders, holdersClearOf, inScopeFolder, privateScopeHome } from "./engine-closed.ts";
+import { anyProcessNames, configureScopes, engineState, foreignEngineHolders, fuigoLogState, holdersClearOf, inScopeFolder, privateScopeHome } from "./engine-closed.ts";
 import { executeEnginePlans, recoverAll, removeConfined } from "./engine-exec.ts";
 import { configureRedo, listRedo } from "./engine-redo.ts";
 import { exclOps, realEngineFs } from "./engine-fs.ts";
@@ -107,9 +107,20 @@ export function planEngineHistory(job: EngineHistoryJob, fs: EngineFs = realEngi
     // delholder-1024: a default-home CLI counts on this home only when it has it open or is in this conversation (engine-closed.ts homeScope)
     const conversation = { folders: job.folders, needles: [...(job.sessions[home.engine] ?? []), ...facts.get("sessionIds")].filter((id): id is string => typeof id === "string") };
     const before = engineState(home.engine, home.home, { identities, conversation });
-    // An engine that is open (or cannot be told) is not read at all: nothing of its home would be changed now anyway, and a read of
-    // its database could make SQLite create, checkpoint or remove the -wal and -shm the engine is using. Its ids stay as they were saved.
     if (before.state !== "closed") {
+      // An unreadable process list affects every configured engine. Rule out unused homes with the normal planner, but never
+      // open SQLite (even a read can change its WAL), authorize a step or count the home as closed for verification.
+      if (before.state === "unknown" && before.via !== "lock" && !conversation.needles.length && !job.known?.[key]) {
+        const probe = new Planner({ ...fs, withDb(path) {
+          if (["", "-wal", "-shm", "-journal"].some(suffix => fs.lstat(path + suffix))) throw new PlanError(path);
+          return null;
+        } }, facts);
+        if (!attempt(() => planHome(probe, home, job)) && !probe.steps.length && !probe.leftovers.length && !Object.keys(facts.toJSON()).length) {
+          plans[key] = { engine: home.engine, home: home.home, steps: [] };
+          uncheckedHomes.push(key);
+          continue;
+        }
+      }
       failedHomes.push(key);
       if (!failed.includes(home.home)) failed.push(home.home);
       // Open only by Murage's own processes (a turn of another instance on the same home, a one-shot run the hold does not cover): it is
@@ -311,11 +322,12 @@ export function openHomePass(job: EngineHistoryJob, fs: EngineFs = realEngineFs(
   return { removed: ran.removed, failed: [...ran.failed, ...ran.leftovers], leftovers: [], failedHomes: ran.failedHomes, reasons: ran.reasons, homeReasons: ran.homeReasons };
 }
 
-/** The homes a program Murage did not start has open right now (engine-closed.ts foreignEngineHolders), read before an attempt pauses
- * background runs or holds Murage's own sessions. Reads the process list only: no engine file, journal or database is opened. A home
+/** Checks foreign processes and Fuigo's read-only log lock before an attempt pauses background runs or holds its sessions. A home
  * inside a scope folder that is not PRIVATE is never planned anyway and is left to the attempt's own rule. */
 export function probeEngineHomes(job: Pick<EngineHistoryJob, "homes" | "only" | "folders" | "sessions" | "known">): EngineHistoryResult {
   const foreignHomes: NonNullable<EngineHistoryResult["foreignHomes"]> = {};
+  const fuigoLogLocks: NonNullable<EngineHistoryResult["fuigoLogLocks"]> = {};
+  const uncheckedHomes: string[] = [];
   // the programs Murage is configured to run for each home, every entry of it merged, as planEngineHistory reads them
   const identities = new Map<string, string[]>();
   for (const home of job.homes) if (home.identities?.length) identities.set(homeKey(home.engine, home.home), [...new Set([...(identities.get(homeKey(home.engine, home.home)) ?? []), ...home.identities])]);
@@ -327,9 +339,14 @@ export function probeEngineHomes(job: Pick<EngineHistoryJob, "homes" | "only" | 
     if (inScopeFolder(home.engine, home.home) && !privateScopeHome(home.engine, home.home)) continue;
     // delholder-1024: the deleted conversation, as the attempt's gate has it, so a default-home CLI in it holds the home here too
     const verdict = foreignEngineHolders(home.engine, home.home, { identities: identities.get(key) ?? [], conversation: conversationOn(job, home.engine, key) });
+    if (verdict.state === "unknown") uncheckedHomes.push(key);
     if (verdict.state === "open") foreignHomes[key] = { ...(verdict.app ? { app: verdict.app } : {}), ...(verdict.holders ? { holders: verdict.holders } : {}), ...(verdict.kinds ? { kinds: verdict.kinds } : {}) };
+    if ((home.engine === "fuigo" || home.engine === "grok") && exclOps.available()) {
+      const state = fuigoLogState(home.home);
+      if (state !== "closed") fuigoLogLocks[key] = state;
+    }
   }
-  return { removed: [], failed: [], leftovers: [], foreignHomes };
+  return { removed: [], failed: [], leftovers: [], foreignHomes, fuigoLogLocks, ...(uncheckedHomes.length ? { uncheckedHomes } : {}) };
 }
 
 /** One engine-history job, as the worker runs it. `onStep` hears each plan step as it finishes. */

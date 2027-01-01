@@ -16,7 +16,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { branchOracle, threadKey } from "../branch-index.ts";
 import { threadIsReady } from "../branch-fill.ts";
 import { AUDIENCE_COALESCED, DENY_RANGE_COALESCE, FIRST_LSN } from "./lineage-types.ts";
-import { COALESCED_AUDIENCE } from "./deleted-chat-reply.ts";
+import { COALESCED_AUDIENCE, STEP_BACK, STEP_BACK_REVOKE_SQL } from "./deleted-chat-reply.ts";
 import { apartRevoke, bumpDenyGeneration, st } from "./revoke-marker.ts";
 
 export const REPAIR_CURSOR = "revoke_repair_cursor";
@@ -36,16 +36,16 @@ const S_CHATS = 0, S_END = 1, S_POINTS = 2, S_RANGES = 3, S_MERGED = 4, SWITCH_B
 /** The position before every row of a stage: no row at FIRST_LSN under -2 ever moves (moved rows are never at FIRST_LSN). */
 const START: Pos = [FIRST_LSN, AUDIENCE_COALESCED];
 /** Reasons only the old walk wrote (revoke-marker.ts reasonOf: a deleted chat's, an inherited, the 1.0.1 upgrade's seed and a retired
- * version's walk). Every other reason is a root commit's (forget, edit, forget-kept, hide-reply, branch-switch, regenerate, ...) or one this
+ * version's walk). The step back's is an older build's walk under the step back's revoke. Every other reason is a root commit's (forget, edit, forget-kept, hide-reply, branch-switch, regenerate, ...) or one this
  * build does not know: it stays. */
-const MOVABLE = new Set(["inherit", "delete-conversation", "upgrade-seed", "retire"]);
+const MOVABLE = new Set(["inherit", "delete-conversation", "upgrade-seed", "retire", STEP_BACK]);
 const SWITCHED = ["branch-switch", "regenerate"];
 const COALESCED = -1;
 const AUD = "revoke_id IN (SELECT revoke_id FROM memory_revoke_audience) AS aud";
 
 type Pos = [number, number];
 type Page = { db: DatabaseSync; threadId: string; no: number; cost: number; items: number; facts: number; memo: Map<number, boolean | null>;
-  onBranch?: ((mrow: number) => boolean) | null };
+  onBranch?: ((mrow: number) => boolean) | null; stepBack: number };
 
 /** One key seek: is a repair owed on this file. */
 export function repairOwed(db: DatabaseSync): boolean {
@@ -84,7 +84,8 @@ function pageIn(db: DatabaseSync, done: number, cursor: number, skipped: number)
     const seek = st(db, "SELECT thread_id,no FROM memory_thread_no WHERE no>? ORDER BY no LIMIT 1");
     const next = seek.get(cursor);
     if (!next) { setCursor(db, S_END, 0, 0, 0); return "moved"; } // the end page follows in its own transaction
-    const pg: Page = { db, threadId: String(next.thread_id), no: Number(next.no), cost: 0, items: 0, facts: 0, memo: new Map() };
+    const pg: Page = { db, threadId: String(next.thread_id), no: Number(next.no), cost: 0, items: 0, facts: 0, memo: new Map(),
+      stepBack: Number(st(db, `SELECT ${STEP_BACK_REVOKE_SQL} AS r`).get()?.r ?? 0) };
     const at: Pos = stage === S_CHATS ? START : [skipped, Math.floor(done / 8) - 2];
     if (repairTestHooks.pastLine && stage !== S_CHATS) at[1] = 2 ** 40;
     const out = repairChat(pg, stage === S_CHATS ? S_POINTS : stage, at);
@@ -128,8 +129,9 @@ const switched = (reason: string) => SWITCHED.some(s => reason.startsWith(s));
 /** F(T) at one line: f1 hidden by the owner, f2 its source deleted or tombstoned or evidence of a tombstoned record, f3 off the active
  * branch, f5 an 'edit' or 'forget-kept' point, f6 a direct copy (its origin's forget wrote here, :21877). Every arm is a key seek or a read
  * of at most FACT_ROWS rows, charged STEP each; running out of them reads as a fact. */
-function factAt(pg: Page, messageId: string, lsn: number): boolean {
-  const { db, threadId } = pg, skip = repairTestHooks.skipFacts;
+function factAt(pg: Page, messageId: string, lsn: number, stepBack: boolean): boolean {
+  // a mark of the step back rests on a deleted chat alone, wherever it is: a copy (f6) or a version not shown (f3) says nothing against it
+  const { db, threadId } = pg, skip = `${repairTestHooks.skipFacts}${stepBack ? "f3f6" : ""}`;
   const m = db.prepare("SELECT rowid AS r,json_extract(json,'$.withheldFromBots') AS w,json_extract(json,'$.copyOf') AS c FROM messages WHERE thread_id=? AND id=?").get(threadId, messageId);
   if (!m) return true; // the line is gone: fail closed
   if (!skip.includes("f1") && m.w !== null && m.w !== undefined && m.w !== 0 && m.w !== "false" && m.w !== "checking") return true;
@@ -167,15 +169,16 @@ function factAt(pg: Page, messageId: string, lsn: number): boolean {
   return false;
 }
 
-/** fact() once per lsn inside a page (MEMO): the map lives in the page and never outlives its transaction (W7c). null: no lineage line. */
-function fact(pg: Page, lsn: number): boolean | null {
-  const leakKey = `${pg.threadId}\u0000${lsn}`;
+const memoKey = (lsn: number, stepBack: boolean) => stepBack ? -1 - lsn : lsn;
+/** fact() once per lsn (and kind of mark) inside a page (MEMO): the map lives in the page and never outlives its transaction (W7c). null: no lineage line. */
+function fact(pg: Page, lsn: number, stepBack = false): boolean | null {
+  const key = memoKey(lsn, stepBack), leakKey = `${pg.threadId}\u0000${key}`;
   if (repairTestHooks.memoAcrossPages && leakedMemo.has(leakKey)) return leakedMemo.get(leakKey)!;
-  if (!repairTestHooks.noMemo && pg.memo.has(lsn)) return pg.memo.get(lsn)!;
+  if (!repairTestHooks.noMemo && pg.memo.has(key)) return pg.memo.get(key)!;
   pg.facts++; pg.cost += FACT;
   const line = st(pg.db, "SELECT message_id FROM memory_line_lineage WHERE thread_no=? AND lsn=?").get(pg.no, lsn);
-  const out = line ? factAt(pg, String(line.message_id), lsn) : null;
-  pg.memo.set(lsn, out);
+  const out = line ? factAt(pg, String(line.message_id), lsn, stepBack) : null;
+  pg.memo.set(key, out);
   if (repairTestHooks.memoAcrossPages) leakedMemo.set(leakKey, out);
   return out;
 }
@@ -242,6 +245,10 @@ function toAudience(pg: Page, from: number, until: number, revoke: number, reaso
   pg.cost += MOVE;
 }
 
+/** A mark this build wrote for the bots alone, made full by the step back (fullMarksForStepBack gives it this reason): it goes back as it was, with no
+ * pin, because it never bound a memory. One an older build wrote under that revoke, or one moved here before, keeps its pin. */
+const unpinned = (pg: Page, revoke: number, reason: string) => revoke === pg.stepBack && reason === "delete-conversation";
+
 type StageOut = { ended: boolean; at: Pos; bit: boolean };
 type Item = (row: Record<string, unknown>) => "next" | "stop";
 
@@ -280,8 +287,9 @@ function repairChat(pg: Page, stage: number, at: Pos): "wait" | "finished" | { s
       out = walk(pg, `SELECT lsn AS k,revoke_id,mark_lsn,reason,${AUD} FROM memory_deny_point WHERE thread_id=? AND (lsn,revoke_id)>(?,?) ORDER BY lsn,revoke_id LIMIT ${CHUNK}`, at, bit, p => {
         const lsn = Number(p.k), reason = String(p.reason);
         if (!content(p) || !MOVABLE.has(reason) || lsn === FIRST_LSN) return "next"; // K1-K3
-        if (pg.items > 0 && (pg.memo.has(lsn) ? 0 : FACT) + MOVE > left(pg)) return "stop";
-        if (fact(pg, lsn) !== false) return "next";
+        const stepBack = Number(p.revoke_id) === pg.stepBack;
+        if (pg.items > 0 && (pg.memo.has(memoKey(lsn, stepBack)) ? 0 : FACT) + MOVE > left(pg)) return "stop";
+        if (fact(pg, lsn, stepBack) !== false) return "next";
         // a point's pin reads one line
         const repeated = moved?.lsn === lsn;
         let ids: string[] | null;
@@ -296,7 +304,7 @@ function repairChat(pg: Page, stage: number, at: Pos): "wait" | "finished" | { s
           if (!ids) return pg.items > 0 ? "stop" : "next";
           moved = { lsn, ids };
         }
-        pin(pg, ids, Number(p.revoke_id));
+        if (!unpinned(pg, Number(p.revoke_id), reason)) pin(pg, ids, Number(p.revoke_id));
         if (!repeated) st(db, "INSERT OR IGNORE INTO memory_deny_point(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES(?,?,?,?,?)").run(threadId, lsn, AUDIENCE_COALESCED, Number(p.mark_lsn), reason);
         st(db, "DELETE FROM memory_deny_point WHERE thread_id=? AND lsn=? AND revoke_id=?").run(threadId, lsn, Number(p.revoke_id));
         // The first pin replaces the redundant audience insert in the insert/delete pair.
@@ -307,12 +315,13 @@ function repairChat(pg: Page, stage: number, at: Pos): "wait" | "finished" | { s
       out = walk(pg, `SELECT from_lsn AS k,until_turn_lsn,revoke_id,reason,${AUD} FROM memory_deny_range WHERE thread_id=? AND revoke_id<>${COALESCED} AND (from_lsn,revoke_id)>(?,?) ORDER BY from_lsn,revoke_id LIMIT ${CHUNK}`, at, bit, r => {
         const from = Number(r.k), reason = String(r.reason);
         if (!content(r) || !MOVABLE.has(reason) || from === FIRST_LSN) return "next";
-        if (pg.items > 0 && (pg.memo.has(from) ? 0 : FACT) + MOVE > left(pg)) return "stop";
-        if (fact(pg, from) !== false) return "next";
+        const revoke = Number(r.revoke_id), stepBack = revoke === pg.stepBack;
+        if (pg.items > 0 && (pg.memo.has(memoKey(from, stepBack)) ? 0 : FACT) + MOVE > left(pg)) return "stop";
+        if (fact(pg, from, stepBack) !== false) return "next";
         // decided, pinned and moved in this transaction, or it stays whole (R4): no state about a row is carried between pages
-        const ids = traverse(pg, from, Number(r.until_turn_lsn), Number(r.revoke_id));
+        const ids = unpinned(pg, revoke, reason) ? [] : traverse(pg, from, Number(r.until_turn_lsn), revoke);
         if (ids === null && !repairTestHooks.noStayWhole) return pg.items > 0 ? "stop" : "next";
-        toAudience(pg, from, Number(r.until_turn_lsn), Number(r.revoke_id), reason, ids ?? []);
+        toAudience(pg, from, Number(r.until_turn_lsn), revoke, reason, ids ?? []);
         return "next";
       });
     } else {

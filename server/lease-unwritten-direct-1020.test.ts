@@ -56,7 +56,7 @@ describe("A-1 an accepted, unwritten direct owner turn refused by the ledger lea
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
     const engine = { driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: false }, environment: {
-      FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1",
+      FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_BATCH: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1",
       FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_TOOL_KIND: "think",
       FAKE_ACP_MCP_TOOLS_LIST_GATE_FILE: join(home, "held-ready"), FAKE_ACP_PROMPT_DUMP: join(home, "held.prompt") } };
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: { held: engine } }));

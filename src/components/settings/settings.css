@@ -9,3 +9,108 @@
 .settings-switch > span { width: 14px; height: 14px; background: var(--color-accent-ink); }
 .settings-switch[aria-checked="true"] > span { left: 19px; }
 .settings-switch[aria-checked="false"] > span { background: color-mix(in srgb, var(--settings-switch-off) 90%, var(--color-ink)); }
+
+.settings-frame-app {
+  --settings-border: color-mix(in srgb, var(--color-ink) 44%, var(--color-app));
+  --settings-tile: color-mix(in srgb, var(--color-ink) 6%, var(--color-app));
+  --settings-selection: color-mix(in srgb, var(--color-ink) 11%, var(--color-app));
+}
+.settings-frame-app .settings-frame-header { height: 52px; gap: 8px; padding-inline: 14px; }
+.settings-frame-app .settings-frame-divider { margin-inline: 4px; }
+.settings-frame-app .settings-frame-scope { background: var(--settings-tile); padding: 2px; }
+.settings-frame-app .settings-frame-scope [aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--settings-border); }
+.settings-search-field {
+  border-color: var(--settings-border, color-mix(in srgb, var(--color-ink) 44%, var(--color-app)));
+  background: var(--color-app);
+}
+.settings-search-field:focus-within { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.settings-frame-app :is(
+  .lk-field,
+  :where([data-settings-page="memory"], [data-settings-page="rules"], [data-settings-page="skills"],
+    [data-settings-page="mcp"], [data-settings-page="tools"], [data-settings-page="computer"], [data-settings-page="browser"])
+    :where(select, textarea, input:not([type]), input:is([type="text"], [type="search"], [type="password"], [type="url"], [type="number"], [type="email"])):not(.lk-field *)
+) { border: 1px solid var(--settings-border); background: var(--color-card); }
+.settings-frame-app .lk-field:focus-within { border-color: var(--color-focus); }
+.settings-frame-app .settings-frame-search input { font-size: 13px; }
+.settings-frame-app .settings-update-button, .settings-frame-app .settings-scope-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding-inline: 9px;
+  border: 1px solid var(--settings-border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.settings-frame-app .settings-scope-button { height: 28px; background: transparent; }
+.settings-frame-app .settings-link-button { border: 1px solid transparent; }
+.settings-frame-app .settings-link-button:hover { border-color: var(--settings-border); }
+.settings-small-label { font: 600 13px/18px var(--font-sans); }
+.settings-frame-app :is(.lk-btn[data-kind="quiet"], button[data-settings-more]) {
+  border: 1px solid var(--color-hairline);
+  background: var(--settings-tile);
+  color: var(--color-ink);
+}
+.settings-frame-app :is(.lk-btn[data-kind="quiet"], button[data-settings-more]):hover { background: var(--settings-selection); }
+.settings-frame-app .lk-btn { max-inline-size: 100%; white-space: normal; }
+.settings-frame-app .lk-notice { padding: 14px 16px; }
+/* The status card: green when it is fine, amber when it needs the owner, red only for what is broken. */
+.settings-frame-app .lk-notice[data-tone="ok"] { border: 1px solid color-mix(in srgb, var(--color-success) 45%, transparent); }
+.settings-frame-app .lk-notice[data-tone="warn"] { border: 1px solid color-mix(in srgb, var(--color-warning) 45%, transparent); }
+.settings-frame-app .lk-notice[data-tone="bad"] { border: 1px solid color-mix(in srgb, var(--color-danger) 45%, transparent); }
+.settings-advanced-short { display: none; }
+.settings-frame-app .settings-switch { width: 40px; height: 24px; box-shadow: inset 0 0 0 1px var(--settings-border); }
+.settings-frame-app .settings-switch > span { top: 4px; width: 16px; height: 16px; }
+/* Every switch in Settings is green when on, with or without the compact track. */
+.settings-frame-app [role="switch"][aria-checked="true"] { border-color: var(--color-success); background: var(--color-success); }
+.settings-frame-app [role="switch"][aria-checked="true"] > span, .settings-frame-app .lk-switch[aria-checked="true"]::after { background: var(--color-app); }
+.settings-frame-app .settings-switch[aria-checked="true"] > span { left: 20px; }
+.settings-frame-rail { display: flex; }
+.settings-frame-rail [aria-current="page"] { background: var(--settings-selection); }
+.settings-frame-chooser { display: none; }
+.settings-frame-choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding-inline: 12px 32px;
+  border: 1px solid var(--settings-border);
+  border-radius: 10px;
+  background: var(--settings-tile);
+  font-size: 13px;
+}
+.settings-frame-choice:focus-within { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.settings-page-column {
+  box-sizing: content-box;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-inline-size: 740px;
+  margin-inline: auto;
+  padding: 28px 40px 72px;
+}
+.settings-page-column[data-wide] { max-inline-size: 1040px; }
+.settings-page-title { font: 650 20px/26px var(--font-sans); letter-spacing: -.015em; }
+
+@container settings (max-width: 900px) {
+  .settings-frame-rail { display: none; }
+  .settings-frame-chooser { display: block; padding: 8px 12px; border-block-end: 1px solid var(--color-hairline); }
+  .settings-frame-app .settings-frame-header { gap: 6px; padding-inline: 6px 12px; }
+  .settings-frame-app :is(.settings-back-word, .settings-frame-divider, .settings-frame-spacer, .settings-advanced-long, .settings-update-button > span, .settings-frame-search > kbd) { display: none; }
+  .settings-frame-app .settings-advanced-short { display: inline; }
+  .settings-frame-app .settings-frame-search { flex: 1; width: auto; }
+  .settings-frame-app [data-settings-bot-cell] > span { max-inline-size: 88px; }
+  .settings-page-column { padding: 20px 16px 72px; }
+}
+
+@container settings (max-width: 600px) {
+  .settings-frame-app .settings-frame-header { height: auto; min-height: 52px; padding-block: 4px; }
+}
+
+.settings-frame-app .settings-frame-header[data-window-drag] { padding-left: 76px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-frame-app *, .settings-frame-app *::before, .settings-frame-app *::after { scroll-behavior: auto; transition-duration: 0s; animation-duration: 0s; }
+}

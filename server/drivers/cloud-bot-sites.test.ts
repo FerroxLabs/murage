@@ -128,8 +128,9 @@ describe("one-shot Cloud spawns name their bot", () => {
   it("callers pass the bot: the approval review names its asker, the project proposal its Chief, the checker its bot", () => {
     const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
     const index = source("../index.ts");
-    expect(index).toContain("requestReview((prompt, signal) => review(prompt, signal, args.asker.id, turnCwdByThread.get(args.threadId))");
-    expect(index).toContain("instance!.proposeProject!(prompt,signal,chief.modelSelection.model,chief.id,chiefProposalFolder(chief))");
+    expect(index).toContain("requestReview((prompt, signal) => withFluxThread(args.threadId, () => review(prompt, signal, args.asker.id, turnCwdByThread.get(args.threadId)))");
+    // Only the historical one-shot route still calls this helper.
+    expect(source("../testing/project-legacy-1025.ts")).toContain("instance!.proposeProject!(prompt,signal,chief.modelSelection.model,chief.id,chiefProposalFolder(chief))");
     expect(source("../browser-extension-integration.ts")).toContain("...(bot?.id ? { botId: bot.id, cwd: this.options.botFolderOf ? this.options.botFolderOf(bot.id, context.threadId) : bot.cwd } : {})");
     // Antigravity has no launcher grammar on a home, but its one-shot helper names the bot like every other site.
     // 1.0.3 runs it through the one-shot queue (oneShots), which hands the bot on to generateTextNow.

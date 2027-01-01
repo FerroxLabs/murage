@@ -9,7 +9,11 @@ const event = `async function event(operation, session) {
 registerHooks({ load(url, context, nextLoad) {
   if (url.endsWith('/browser-native-relay.ts')) return { format: 'module', shortCircuit: true, source: `${event}
     export function createNativeBrowser(spec) { return {
-      request: async (method) => method === 'tools/list' ? { tools: [{ name: 'agent_browser_snapshot', inputSchema: { type: 'object', properties: {} } }] } : { content: [{ type: 'text', text: 'fixture page' }] },
+      request: async (method, params) => {
+        if (method === 'tools/list') return { tools: [{ name: 'agent_browser_snapshot', inputSchema: { type: 'object', properties: {} } }] };
+        if (process.env.MURAGE_BROWSER_FIXTURE_STEPS && method === 'tools/call') await event(params.name, spec.env.AGENT_BROWSER_SESSION);
+        return { content: [{ type: 'text', text: 'fixture page' }] };
+      },
       protected: async () => false, resetStream() {}, input() {}, command: async () => '',
       connect: async () => 'fixture-stream', close: async () => event('close', spec.env.AGENT_BROWSER_SESSION),
     }; }

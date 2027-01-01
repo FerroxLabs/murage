@@ -706,6 +706,11 @@ async function bindInternalDispatchScoped(options: InternalDispatchOptions): Pro
   state.set("registry",new ProviderRegistry([]));
   state.set("coordinationBudget",new CoordinationBudget(join(home,"coordination.json")));
   state.set("callSpeech",new CallSpeechCoordinator((session,botId) => callSourceVisible(store,session,botId)));
+  state.set("followUpIo", {
+    line: context.production("followUpIo.line"),
+    markUncertain: context.production("followUpIo.markUncertain"),
+    appendLine: context.production("followUpIo.appendLine"),
+  });
   state.set("turnAttribution",createTurnAttribution({
     stamp: context.production("turnAttribution.stamp"),
     unstamp: context.production("turnAttribution.unstamp"),

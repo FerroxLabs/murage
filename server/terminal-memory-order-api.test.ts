@@ -7,8 +7,9 @@ import { expect, it } from 'vitest';
 import { launchMemoryVerificationServer, waitForMemoryFixtureWindow } from './testing/memory-verification-fixture.ts';
 import { POWER_BLOCK_UNWRAP_SOURCE } from './testing/power-block-test.ts';
 
-for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', 'refused', 'slow-claim'] as const) for (const room of [false, true]) {
-  it(`${engine} ${room ? 'room' : 'direct'}: terminal source commits under its live matched generation before revoke and idle`, async () => {
+for (const scenario of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', 'refused', 'slow-claim', 'pending', 'leased'] as const) for (const room of [false, true]) {
+  const engine = scenario === 'pending' || scenario === 'leased' ? 'slow-claim' : scenario;
+  it(`${scenario} ${room ? 'room' : 'direct'}: terminal source commits under its live matched generation before revoke and idle`, async () => {
     const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
     const fixture = await launchMemoryVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
       await import(${url('server/testing/fake-engine-env-preload.mjs')});
@@ -51,7 +52,7 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
       const {Store}=await import(${url('server/store.ts')});
       const {database}=await import(${url('server/database.ts')});
       const {ioGrantSnapshot}=await import(${url('server/io-meter.ts')});
-      let refusedBefore=0, slowClaim;
+      let refusedBefore=0, cacheSize, slowClaim;
       const {ioBudget}=await import(${url('server/io-budget.ts')});
       const {MEMORY_CLAIM_SQL}=await import(${url('server/memory/jobs.ts')});
       if (${JSON.stringify(engine)}==='duplicate') {
@@ -64,11 +65,38 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
       }
       const owners=new Map(),trace=row=>fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'terminal-order.jsonl'),JSON.stringify(row)+'\\n');
       const terminalTurns=new Map();
+      let heldJob, releaseResult;
+      if (${JSON.stringify(scenario)}==='pending' || ${JSON.stringify(scenario)}==='leased') {
+        const {MemoryWorkerController}=await import(${url('server/memory/worker-controller.ts')});
+        const worker=MemoryWorkerController.prototype, tick=worker.tick, receive=worker.receiveWorkerMessage;
+        // Hold the real worker before its claim or after its helper has answered, across the next send.
+        worker.tick=function(...args){
+          if (heldJob && ${JSON.stringify(scenario)}==='pending') return;
+          return tick.apply(this,args);
+        };
+        worker.receiveWorkerMessage=function(child,message){
+          if (heldJob && message?.type==='result' && message.result?.id===heldJob) {
+            const settle=this.settleStale;
+            this.settleStale=function(error,...args){
+              const result=settle.call(this,error,...args);
+              if(this.work?.id===message.result.id) trace({step:'late',thread:terminalTurns.keys().next().value,error:error.message});
+              return result;
+            };
+            releaseResult=()=>receive.call(this,child,message);
+            fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR,'result-held'),'');
+            return;
+          }
+          return receive.call(this,child,message);
+        };
+      }
       const capture=(thread,turn)=>database().prepare("SELECT j.status,j.coverage,p.record_id AS checkpoint FROM memory_sources s LEFT JOIN memory_jobs j ON j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.stage_version='1' LEFT JOIN memory_checkpoint_publications p ON p.job_id=j.id WHERE s.thread_id=? AND s.turn_id=? AND s.kind='text' AND s.message_id IS NOT NULL AND s.speaker!='owner'").all(thread,turn);
       globalThis.__terminalFixtureRead=(query,thread)=>{
         if(query!=='Read the terminal fixture.'||!terminalTurns.has(thread))return;
         const turn=terminalTurns.get(thread);
         trace({step:'read',thread,turn,rows:capture(thread,turn).map(row=>({...row,checkpoint:Boolean(row.checkpoint)}))});
+        heldJob=undefined;
+        releaseResult?.();
+        releaseResult=undefined;
       };
       const begin=InternalCapabilities.prototype.begin;
       InternalCapabilities.prototype.begin=function(bot,thread,...rest){const result=begin.call(this,bot,thread,...rest);owners.set(thread,this);return result;};
@@ -81,7 +109,12 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
           thrown.add(thread);trace({step:'marker',thread,turn,outcome,live,source:false});throw Error('fixture terminal persistence failed');
         }
         const result=mark.call(this,thread,turn,outcome,...rest);
-        if (${JSON.stringify(engine)}==='refused') refusedBefore=ioGrantSnapshot().refusedWrites;
+        if (${JSON.stringify(engine)}==='refused') {
+          // Force a WAL spill while the one-byte grant is live. Finished work commits outside the grant.
+          cacheSize=database().prepare('PRAGMA cache_size').get().cache_size;
+          database().exec('PRAGMA cache_size=1');
+          refusedBefore=ioGrantSnapshot().refusedWrites;
+        }
         const source=result?database().prepare('SELECT id,revision FROM memory_sources WHERE id=?').get('message:'+thread+':'+result.id):undefined;
         if (source && ${JSON.stringify(engine)}==='slow-claim') {
           const db=database(), prepare=db.prepare;
@@ -111,8 +144,10 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
       const complete=InternalCapabilities.prototype.completeProviderTurn;
       InternalCapabilities.prototype.completeProviderTurn=function(thread,turn){
         const db=database(),job=db.prepare("SELECT j.id,j.status,j.cursor,j.coverage FROM memory_sources s JOIN memory_jobs j ON j.source_id=s.id AND j.source_revision=s.revision AND j.stage='capture' AND j.stage_version='1' WHERE s.thread_id=? AND s.turn_id=? AND s.kind='text' AND s.message_id IS NOT NULL AND s.speaker!='owner'").get(thread,turn);
+        if(terminalTurns.get(thread)===turn) heldJob=job?.id;
         const publication=job&&db.prepare('SELECT record_id FROM memory_checkpoint_publications WHERE job_id=?').get(job.id);
         const refusals=${JSON.stringify(engine)}==='refused'?ioGrantSnapshot().refusedWrites-refusedBefore:0;
+        if (cacheSize!==undefined) db.exec('PRAGMA cache_size='+cacheSize);
         complete.call(this,thread,turn);trace({step:'revoke',thread,turn,live:Boolean(this.activeGeneration(thread)),capture:job?.status,coverage:job?.coverage,checkpoint:Boolean(publication),refusals,slowClaim});
       };
     ` });
@@ -151,6 +186,7 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
         expect(rows[1]).toMatchObject({ capture: 'pending', checkpoint: false });
       }
       if (engine !== 'throwing') {
+        if (scenario === 'leased') await expect.poll(() => existsSync(join(fixture.info.dataDir, 'result-held')), { timeout: 15_000 }).toBe(true);
         // MAIN :37509: the next real reader sees one complete capture, including native deferral.
         await api('POST', route, { threadId: target.threadId, text: 'Read the terminal fixture.' });
         await expect.poll(() => trace().some(row => row.step === 'read'), { timeout: 15_000 }).toBe(true);
@@ -158,6 +194,9 @@ for (const engine of ['claude', 'acp', 'synchronous', 'duplicate', 'throwing', '
         expect(read.rows).toEqual([{ status: 'complete', checkpoint: true, coverage: expect.any(String) }]);
         const coverage = JSON.parse(read.rows[0].coverage);
         expect(coverage.throughByte).toBe(coverage.totalBytes);
+        if (scenario === 'leased') {
+          await expect.poll(() => trace().find(row => row.step === 'late')?.error, { timeout: 15_000 }).toBe('STALE_MEMORY_LEASE');
+        }
       }
     } finally { await fixture.close(); }
   }, 90_000);

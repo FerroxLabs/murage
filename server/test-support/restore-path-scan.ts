@@ -1,6 +1,6 @@
 import ts from "typescript";
 import {readFileSync,readdirSync,statSync} from "node:fs";
-import {join,relative} from "node:path";
+import {join,relative,sep} from "node:path";
 import {spawnSync} from "node:child_process";
 export type MoveClass = {kind:"generic"} | {kind:"not-live-db"|"restores-outgoing";reason:string} | {kind:"installs-live-db";drop:string;test:string};
 export type MoveSite = {key:string;file:string;fn:string;primitive:string;source:string};
@@ -9,7 +9,7 @@ export function scanMoves(roots: string[], inventory: Record<string,MoveClass>) 
  const sites:MoveSite[]=[],calls:MoveSite[]=[],files=new Map<string,string>(), functions=new Map<string,string>();
  for(const root of roots) {
   const walk=(dir:string):void=>{for(const name of readdirSync(dir)){if(["node_modules","test-support","testing"].includes(name))continue;const p=join(dir,name);if(statSync(p).isDirectory()){walk(p);continue;}if(name.endsWith(".test.ts")||name.includes(".node-test.")||name.endsWith("_test.py"))continue;
-   const file=relative(process.cwd(),p),text=readFileSync(p,"utf8");
+   const file=relative(process.cwd(),p).split(sep).join("/"),text=readFileSync(p,"utf8");
    if(p.endsWith(".ts")) {
     files.set(file,text);const sf=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);const ord=new Map<string,number>();
     const aliases=new Map<string,string>();

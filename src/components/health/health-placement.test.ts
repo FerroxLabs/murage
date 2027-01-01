@@ -9,6 +9,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { en } from "@/locales";
+import { SECTION_PAGES } from "@/lib/settings-pages";
 import { HEALTH_ISSUE_LEVELS, foldHealthRows, healthIssueLevel, strongestHealthLevel } from "../../../shared/health-levels";
 import { HEALTH_COPY, HEALTH_TITLES, HEALTH_TITLE_FALLBACK, NEXT_ACTION_LABELS, healthStateLine, type HealthIssue, type ViewSummary } from "../../../shared/sentinel-view";
 import { HEALTH_GUIDES, HEALTH_GUIDE_FALLBACK, foldTimeLine, goLabel, healthDestination, healthGuide, settingsPagesHere } from "./health-guide";
@@ -187,8 +188,9 @@ describe("the Health level", () => {
     expect(source("../state/store.tsx")).toContain('showHealthPage(frame.notification, () => dispatch({ type: "showHealth" }))');
   });
   it("Settings has one line to the Health screen, outside every desktop-only guard", () => {
-    // 1.0.19: the About page file lists the card, and about-rows.tsx holds the row that opens the Health screen.
-    const settings = source("settings/pages/AboutPage.tsx");
+    // 1.0.29: Health and repair is a page of its own, on every surface; about-rows.tsx holds the row that opens the Health screen.
+    expect(SECTION_PAGES.find((page) => page.id === "repair")).toEqual({ id: "repair", group: "help", simple: true });
+    const settings = source("settings/pages/RepairPage.tsx");
     const line = settings.split("\n").find((text) => text.includes("<SettingsHealthRow />"))!;
     expect(line).toBeTruthy();
     expect(line).not.toContain("desktop === true");

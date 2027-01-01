@@ -8,12 +8,14 @@
 // desktop's sign-in watcher confirms it through POST /api/engine-signin-probe {signedIn:true}. The stopped message then runs once, says
 // so, and never a second time (a repeated confirmation, a message the owner already sent again, an engine still signed out).
 // Real server, real dispatch (POST /api/bots/:id/messages), the in-process fixture driver (FAKE_LATE_SIGNED_OUT).
+import { DatabaseSync } from "node:sqlite";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createLocalEngineLogin } from "../electron/engine-login-local.mjs";
+import { openLocalLogin, type LocalEngineLoginBridge } from "../src/lib/local-engine-login.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 
@@ -62,9 +64,15 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
       const driver = makeLateTerminalDriver();
       BUILT_IN_DRIVERS.push({...driver, async create(input) {
         const instance = await driver.create(input);
+        if (input.instanceId === "m3") return {...instance, async snapshot() {
+          const reading = await instance.snapshot();
+          const mode = path.join(dir, "m3-mode");
+          if (fs.existsSync(mode)) reading.billing = fs.readFileSync(mode, "utf8") || undefined;
+          return reading;
+        }};
         if (!input.instanceId.startsWith("cancel")) return instance;
         const gate = path.join(dir, input.instanceId);
-        return {...instance, async checkReply() { return "ready"; }, async snapshot() {
+        return {...instance, async checkReply() { return "ready"; }, async accountEnvironment() { if (fs.existsSync(gate + ".refuse")) throw Error("fixture"); }, async snapshot() {
           if (fs.existsSync(gate)) {
             fs.writeFileSync(gate + ".waiting", "");
             while (fs.existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 10));
@@ -73,12 +81,13 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
           return instance.snapshot();
         }};
       }});
-      for (const id of ["cancel1", "cancel2", "cancel3"]) cfg.instances[id]={driver:"fakeLateTerminal",displayName:"Fixture "+id,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,"signedout-flag"),FAKE_LATE_DUMP:path.join(dir,"signin-dump")}};
+      for (const id of ["cancel1", "cancel2", "cancel3", "cancel4", "cancel5", "cancel6", "cancel7", "cancel8", "cancel9", "cancel10", "cancel11", "cancel12", "cancel13"]) cfg.instances[id]={driver:"fakeLateTerminal",displayName:"Fixture "+id,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,"signedout-flag"),FAKE_LATE_DUMP:path.join(dir,"signin-dump")}};
       for (const asker of ['r7','r10']) cfg.instances[asker]={driver:'fakeLateTerminal',displayName:'Fixture asker '+asker,environment:{FAKE_LATE_SESSION_GATE:path.join(dir,asker+'-gate'),FAKE_LATE_AGENTS_ENV:path.join(dir,asker+'-agents.json')}};
       for (const name of ['r1','r2','r3','r4','r5','r6','r8','r9','r11']) cfg.instances[name]={driver:'fakeLateTerminal',displayName:'Fixture engine '+name,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),...(name==='r5'?{FAKE_LATE_SIGNED_OUT_EARLY:'1'}:{}),...(name==='r6'||name==='r8'||name==='r9'||name==='r11'?{FAKE_LATE_SIGNED_OUT:path.join(dir,'never-signed-out'),FAKE_LATE_ALWAYS_STOP:'1'}:{})}};
       for (const after of ['tool','text','delta','notice','finished','warned','usage','thinking']) for (const early of ['','1']) cfg.instances['w-'+after+early]={driver:'fakeLateTerminal',displayName:'Fixture worked '+after+early,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_SIGNED_OUT_AFTER:after,...(early?{FAKE_LATE_SIGNED_OUT_EARLY:'1'}:{})}};
       cfg.instances.m1={driver:'fakeLateTerminal',displayName:'Fixture first engine',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
       cfg.instances.m4={driver:'fakeLateTerminal',displayName:'Fixture pay per use',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_BILLING:'metered'}};
+      cfg.instances.m5={driver:'fakeLateTerminal',displayName:'Fixture unknown payer',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_BILLING:'unknown'}};
       cfg.instances.m2={driver:'fakeLateTerminal',displayName:'Fixture second engine',environment:{FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
       // (every start writes these settings again; the file m3-account makes the next start's m3 another account)
       // a gated engine: a room turn on it keeps the bot busy, so a send of its own chat waits
@@ -303,6 +312,143 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
       await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
       expect(handed(bot.threadId)).toBe(2);
     }, 60000);
+  it("Cancel after a retry retires the waiting send even if confirmation stays connected", async () => {
+    const instanceId = "cancel4", gate = join(fixture.info.dataDir, instanceId);
+    const bot = await stoppedBot(instanceId, "leave this here");
+    const child = new EventEmitter(), sender = Object.assign(new EventEmitter(), { send() {} });
+    let reads = 0, attempt: string | undefined, confirmation: any;
+    const runner = createLocalEngineLogin({
+      platform: "darwin",
+      spawn: () => child, killTree() {},
+      async api(path, body: any) {
+        if (body.signedIn) { confirmation = body; writeFileSync(gate, ""); }
+        else if (path.endsWith("probe") && ++reads === 3) rmSync(flag());
+        // A transport can finish a request even after the desktop aborts it.
+        const response = await fetch(fixture.info.url + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+        const result = await response.json() as any;
+        if (path.endsWith("recipe") && body.signingIn) {
+          attempt = result.attempt;
+          return { status: response.status, body: { ...result, kind: "headless", argv: ["fixture"], env: {} } };
+        }
+        return { status: response.status, body: result };
+      },
+    });
+    const started = await runner.start({ sender, instanceId });
+    if (!started.ok) throw Error(started.code);
+    child.emit("close", 0);
+    try {
+      await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 10000 }).toBe(true);
+      expect(await runner.stop({ sender, id: started.id })).toEqual({ ok: true });
+    } finally { rmSync(gate, { force: true }); }
+    await expect.poll(() => existsSync(gate + ".answered")).toBe(true);
+    await settle();
+    expect(handed(bot.threadId)).toBe(1);
+    expect(attempt).toBeTruthy();
+    expect(confirmation.attempt).toBe(attempt);
+    await probe(instanceId);
+    await settle();
+    expect([handed(bot.threadId), replies(await messages(bot.threadId))]).toEqual([1, []]);
+    await sendAgain(bot, "leave this here");
+    await expect.poll(() => handed(bot.threadId)).toBe(2);
+  });
+
+  it.each([
+    ["cancel7", "page opened again", "sent once"],
+    ["cancel8", "sign-in window", "left for the owner"],
+    ["cancel9", "Cancel while it changes", "never sent"],
+    ["cancel10", "window fails to open, then Close", "never sent"],
+    ["cancel11", "window fails to open, then the page", "sent once"],
+    ["cancel12", "another page is refused, then Close", "never sent"],
+    ["cancel13", "window fails to open, then Murage's window closes", "never sent"],
+  ] as const)(
+    "%s: %s, the waiting message is %s", async (instanceId, way, outcome) => {
+      const bot = await stoppedBot(instanceId, "wait for the other way");
+      const children: EventEmitter[] = [], phases: string[] = [];
+      let alive = true;
+      const sender = Object.assign(new EventEmitter(), { send(channel: string, payload: any) { for (const hear of channel.endsWith("closed") ? closed : data) hear(payload); } });
+      const data: ((payload: any) => void)[] = [], closed: ((payload: any) => void)[] = [];
+      const runner = createLocalEngineLogin({
+        platform: "darwin", limits: { supervisorPollMs: 20 },
+        spawn: () => { const child = new EventEmitter(); children.push(child); return child; },
+        killTree(child) { queueMicrotask(() => child.emit("close", null)); },
+        launchTerminal: async () => way.startsWith("window fails") ? { ok: false, code: "no-terminal" } : ({ ok: true, supervisor: { alive: () => alive, stop: async () => {} } }),
+        async api(path, body: any, options) {
+          const response = await fetch(fixture.info.url + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: options?.signal });
+          const result = await response.json() as any;
+          return { status: response.status, body: path.endsWith("recipe") && !body.cancelAttempt ? { ...result, kind: "headless", argv: ["fixture"], env: {} } : result };
+        },
+      });
+      const bridge: LocalEngineLoginBridge = {
+        preview: request => runner.preview(request), start: request => runner.start({ sender, ...request }), stop: request => runner.stop({ sender, ...request }),
+        openTerminal: request => runner.openTerminal({ sender, ...request }),
+        onData(hear) { data.push(hear); return () => {}; }, onClosed(hear) { closed.push(hear); return () => {}; },
+      };
+      const open = async () => {
+        const dialog = openLocalLogin({ bridge, instanceId, onState: state => phases.push(state.phase) });
+        await expect.poll(() => phases.at(-1)).toBe("ready");
+        await dialog.open();
+        expect(phases.at(-1)).toBe("waiting");
+        return dialog;
+      };
+      let dialog = await open();
+      const refuse = join(fixture.info.dataDir, instanceId + ".refuse");
+      if (instanceId === "cancel12") writeFileSync(refuse, "");
+      const changing = way.includes("window") && !way.startsWith("Cancel") ? dialog.openTerminal() : dialog.reopen();
+      if (way.startsWith("Cancel")) expect(await dialog.stop()).toBe(true);
+      await changing;
+      if (way.includes("then")) expect([phases.at(-1), children.length]).toEqual([instanceId === "cancel12" ? "refused" : "closed", 1]);
+      if (way.endsWith("then Close")) expect(await dialog.stop()).toBe(true);
+      if (way.endsWith("window closes")) sender.emit("destroyed");
+      if (way.endsWith("then the page")) await dialog.reopen();
+      rmSync(refuse, { force: true });
+      // A later sign-in of its own, by the same real path.
+      if (outcome === "never sent") { await settle(500); dialog = await open(); }
+      rmSync(flag());
+      if (way === "sign-in window") alive = false;
+      else children.at(-1)!.emit("close", 0);
+      await expect.poll(() => phases.at(-1), { timeout: 20000 }).toBe("closed");
+      await settle();
+      const all = await messages(bot.threadId);
+      expect([handed(bot.threadId), replies(all).length]).toEqual(outcome === "sent once" ? [2, 1] : [1, 0]);
+      expect(all.filter(m => toolName(m) === "Your message was not sent again.")).toHaveLength(outcome === "left for the owner" ? 1 : 0);
+      expect(ownerLines(await messages(bot.threadId))).toEqual(["wait for the other way"]);
+      expect(runner.isOpen()).toBe(false);
+    }, 60000);
+
+  it("a late confirmation cannot use a replaced attempt to send a new line", async () => {
+    const instanceId = "cancel5", start = () => api("POST", "/api/engine-signin-recipe", { instanceId, signingIn: true });
+    const old = await start();
+    const current = await start();
+    const bot = await stoppedBot(instanceId, "wait for the current attempt");
+    rmSync(flag());
+    const confirm = (attempt: string) => fetch(fixture.info.url + "/api/engine-signin-probe", { method: "POST",
+      headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ instanceId, signedIn: true, attempt }) });
+    expect((await confirm(old.attempt)).status).toBe(409);
+    expect(handed(bot.threadId)).toBe(1);
+    expect((await confirm(current.attempt)).status).toBe(200);
+    await expect.poll(() => handed(bot.threadId)).toBe(2);
+    expect((await confirm(current.attempt)).status).toBe(409);
+  });
+
+  it("does not resend a waiting line retired in storage while the login is checked", async () => {
+    const instanceId = "cancel6", gate = join(fixture.info.dataDir, instanceId);
+    const bot = await stoppedBot(instanceId, "already retired");
+    rmSync(flag());
+    writeFileSync(gate, "");
+    const checking = probe(instanceId);
+    try {
+      await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 10000 }).toBe(true);
+      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+      try {
+        expect(db.prepare("DELETE FROM transcript_index_state WHERE name GLOB 'engine_stop:*' AND instr(name,?)>0").run(bot.threadId).changes).toBe(1);
+      } finally { db.close(); }
+    } finally { rmSync(gate, { force: true }); }
+    expect(await checking).toMatchObject({ authenticated: true });
+    await settle();
+    expect(handed(bot.threadId)).toBe(1);
+    expect(replies(await messages(bot.threadId))).toEqual([]);
+  });
+
   const signInCard = (all: any[]) => all.filter(m => toolName(m).startsWith("error:")).length;
 
   /** The card's own Send again (ChatView.tsx regenerate): the stored line is run again from where it is. */
@@ -381,6 +527,24 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
     expect(signInCard(all)).toBe(1);
   }, 90000);
 
+  it("R14c: an engine that does not say who pays leaves the line for the owner, whose Send again runs it once", async () => {
+    const text = "say hello, payer unknown";
+    const bot = await stoppedBot("m5", text);
+    const messageId = (await messages(bot.threadId)).find(m => m.role === "user" && m.text === text).id;
+    rmSync(flag());
+    const answer = await api("POST", "/api/engine-signin-probe", { instanceId: "m5", signedIn: true, botId: bot.id, threadId: bot.threadId, messageId });
+    await settle(3000);
+    const all = await messages(bot.threadId);
+    expect(handed(bot.threadId)).toBe(1);
+    expect(answer.notice).toBe("Your message was not sent again.");
+    expect(ownerLines(all)).toEqual([text]);
+    expect(all.filter(m => [RESUMED_LINE, CHANGED_LINE, KEY_LINE].includes(toolName(m)))).toEqual([]);
+    expect(signInCard(all)).toBe(1);
+    await sendAgain(bot, text);
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    expect(handed(bot.threadId)).toBe(2);
+  }, 90000);
+
   it("R16: an ordinary sign-in in the middle of a chat: the stopped line runs by itself, once, and the chat goes on", async () => {
     rmSync(flag(), { force: true });
     const bot = await newBot("m1");
@@ -413,6 +577,8 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
     { what: "model", restart: true, patch: () => ({ modelSelection: { instanceId: "m3", model: "late-2" } }) },
     { what: "folder", restart: true, patch: () => ({ cwd: movedFolder() }) },
     { what: "account", restart: true, account: true },
+    { what: "metered", restart: false },
+    { what: "unknown", restart: true },
     { what: "nothing", restart: true, edited: true, runs: true },
     { what: "engine", restart: true, edited: true, patch: () => ({ modelSelection: { instanceId: "m2", model: "late-1" } }) },
   ];
@@ -434,6 +600,8 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
     await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 20000 }).toBe(true);
     await probe("m3");
     await expect.poll(async () => (await messages(bot.threadId)).filter(m => toolName(m) === RESUMED_LINE).length, { timeout: 20000 }).toBe(1);
+    const mode = join(fixture.info.dataDir, "m3-mode");
+    if (what === "metered" || what === "unknown") writeFileSync(mode, what === "metered" ? what : "");
     if (patch) await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, patch());
     if (restart) {
       const child = fixture.child, exited = new Promise(resolve => child.once("exit", resolve));
@@ -455,6 +623,7 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
     await expect.poll(async () => signInCard(await messages(bot.threadId)), { timeout: 15000 }).toBe(cards + 1).catch(() => undefined);
     await settle();
     const all = await messages(bot.threadId);
+    rmSync(mode, { force: true });
     expect(handed(bot.threadId)).toBe(before);
     expect(signInCard(all)).toBe(cards + 1);
     expect(all.filter(m => [RESUMED_LINE, CHANGED_LINE].includes(toolName(m))).map(toolName)).toEqual([CHANGED_LINE]);

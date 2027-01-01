@@ -184,8 +184,9 @@ describe("a cold turn starts on MCP readiness, of every kind", () => {
   };
 
   it("an engine that announces readiness", async () => {
+    // The fake's default MCP list can prove readiness before the notification.
     const { done, sent, prompt, moments } = await run("k-announce",
-      { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_READY_DELAY_MS: String(SETTLE_MS) }, mounts);
+      { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_READY_DELAY_MS: String(SETTLE_MS), FAKE_ACP_MCP_LIST: "" }, mounts);
     startsOnReadiness(moments.find((moment) => moment.event === "ready")!.at, prompt, sent);
     expect(done).toMatchObject({ ok: true });
     expect(done.mcpReadiness).toBeUndefined();

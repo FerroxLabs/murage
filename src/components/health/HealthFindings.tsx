@@ -22,6 +22,7 @@ import { moreLine, type FindingEntry, type HealthFinding } from "./health-findin
 import { goLabel, healthGuide, settingsPagesHere } from "./health-guide";
 import { FIT } from "./HealthNeedCard";
 import { HealthFoldDetails, HealthFoldRow, NO_CUT } from "./HealthIssues";
+import { useSettingsProblems } from "../settings/settings-problems";
 
 /** The backup checks Back up now can clear on this computer (a backup that is not set up yet goes to Backups). */
 export const BACKUP_NOW_TITLES: ReadonlySet<string> = new Set(["health.backup.overdue", "health.backup.capture-stalled"]);
@@ -29,9 +30,11 @@ export const BACKUP_NOW_TITLES: ReadonlySet<string> = new Set(["health.backup.ov
 /** Opens the Chief's chat with the question in the composer, never sent. */
 export function AskBotButton({ question }: { question: string }) {
   const { state, dispatch } = useStore();
-  if (!state.bots.some((bot) => !bot.hidden)) return null;
+  const facts = useSettingsProblems();
+  const bots = facts ? state.bots.filter(bot => facts.answering.has(bot.id)) : state.bots;
+  if (!bots.some((bot) => !bot.hidden)) return null;
   return <Button kind="quiet" className={FIT}
-    onClick={() => leaveSettingsPage(() => { if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false }); askYourBot(question, state.bots, (id) => dispatch({ type: "select", id })); })}>
+    onClick={() => leaveSettingsPage(() => { if (state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false }); askYourBot(question, bots, (id) => dispatch({ type: "select", id })); })}>
     {t("ux.l2a.health.askBot")}
   </Button>;
 }

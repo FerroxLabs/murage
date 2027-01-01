@@ -1,6 +1,7 @@
 // q1026-acperrdata: a later Fuigo point release adds fields to ACP error data (data.response_headers, data.body with
 // provider_specific_fields) next to the http_status, error_kind and message it sends today. The desktop keeps its
 // existing cards, recognizes Flux refusal codes in the body, and never asks the Cloud home's classifier.
+import { creditAnswers } from "../../testing/flux-credit-answers.ts";
 import { chmodSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,6 +18,8 @@ import { removeTempDir } from "../../testing/cleanup.ts";
 import { clearUnavailable, isBudgetReached } from "../../voice/voice-routes.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { fuigoAcpSupport } from "./fuigo.ts";
+import { grokAcpSupport } from "./grok.ts";
+import { discoverOpenCodeModels, openCodeAcpSupport } from "./opencode-go.ts";
 
 // The home-only classifier, spied on through its real implementation: the desktop must never call it.
 const homeClassifier = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -50,6 +53,8 @@ const FUIGO_FIXTURE: AcpSupport = {
   isAuthenticated: () => true,
 };
 const DRIVERS = {
+  opencodeGo: createAcpDriver({ ...FUIGO_FIXTURE, driverKind: "opencodeGo", applyFluxMemory: openCodeAcpSupport(discoverOpenCodeModels).applyFluxMemory, requestBaseUrl: () => FLUX_URL }),
+  grokAgent: createAcpDriver({ ...FUIGO_FIXTURE, driverKind: "grokAgent", applyFluxMemory: grokAcpSupport.applyFluxMemory, requestBaseUrl: () => FLUX_URL }),
   // Fuigo on the owner's own provider: the turn never reaches Flux.
   direct: createAcpDriver({ ...FUIGO_FIXTURE, fluxReach: () => "elsewhere" as const }),
   // Fuigo through Flux Router: the flux reading of the error runs too.
@@ -94,6 +99,18 @@ describe("q1026-acperrdata: unknown ACP error data on the desktop", () => {
   };
   const fluxFailure = (data: Record<string, unknown>, providerRoute?: SendTurnInput["providerRoute"]) =>
     failedTurn("flux", "fuigo-script", { FAKE_ACP_SCRIPT: JSON.stringify([{ error: { code: -32603, message: "Internal error", data } }]) }, providerRoute);
+  for (const route of ["flux", "opencodeGo", "grokAgent"] as const) {
+    it.each(creditAnswers)(`Flux credit ${route} $name`, async ({ body, reason, message, code }) => {
+      const data = route === "flux"
+        ? { http_status: 402, message: `API error (status 402 Payment Required): insufficient_quota: ${message}`, upstream: { http_status: 402, hold_reason: code } }
+        : { http_status: 402, message, body: code ? body : undefined };
+      const event = await failedTurn(route, "fuigo-script", { FAKE_ACP_SCRIPT: JSON.stringify([{ error: { code: -32603, message: "Internal error", data } }]) });
+      expect(event.fluxDecision).toMatchObject({ reason, action: "STOP" });
+      if (reason !== "credit") expect(event.providerError?.fluxBudget).toBeUndefined();
+      expect(recorder.events.some(e => e.type === "turn.retrying")).toBe(false);
+    });
+  }
+
   /** What the owner is shown from one error: the event with its per-run ids dropped, the card markup, and the gateway card
    *  the server puts on the row for a Fuigo turn (server/index.ts gatewayBusyOfTurn -> limit-continuation gatewayBusy). */
   const shown = (event: ErrorEvent) => {

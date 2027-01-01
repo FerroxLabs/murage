@@ -88,6 +88,8 @@ async function mount() {
   await act(async () => root.render(h(StrictMode, null, h(StoreProvider, null, h(Open)))));
   // setup ends when the shipped Memory page is drawn (its overview card); whether the notes card is on it is the rows' question
   await until(() => Boolean(document.getElementById("memory-status-heading")), "the Settings Memory page is drawn");
+  const notes = document.querySelector<HTMLButtonElement>('#memory-notes-heading button[aria-expanded="false"]');
+  if (notes) await act(async () => notes.click());
   await until(() => shown("li[data-note-id]").length > 0, "the Saved notes card lists the core's notes", true);
 }
 

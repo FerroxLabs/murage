@@ -10,7 +10,7 @@ If a bot says it has no connected apps, or cannot see an app you know is connect
 
 1. Open Connected apps from the sidebar (**Sidebar → Apps**, in the row under Needs you).
 2. Press the refresh button at the top of the panel (Refresh connection status).
-3. If you see a previous list, follow the message above it. **Reconnect here** replaces this computer's sign-in for connected apps. You can also choose **Disconnect** beside a saved account. If Murage cannot confirm the change, refresh the list before trying again.
+3. If you see a previous list, follow the message above it. **Reconnect here** replaces this computer's sign-in for connected apps. If Murage already saved a replacement, it retries returning the old sign-in before requesting another one. After renewal, Murage can retry a bot's request once if the service confirms it never sent the request to the app. You can also choose **Disconnect** beside a saved account. If Murage cannot confirm the change, refresh the list before trying again.
 4. Check the Connected tab: the account should be listed there.
 5. Send the bot your request again. Each new message checks the connection again, so it does not need a restart.
 6. Check that the bot is allowed to use connected apps: **Bot settings → Access → Allow this bot to use connected apps**.
@@ -36,4 +36,4 @@ Check internet connectivity and try again later before reconnecting every accoun
 
 ## It says connected apps run through Flux Router
 
-If you used a key of your own in an earlier version, it is no longer used. Add your Flux Router key under **Settings → Models & engines**, then connect your apps again from the Connected apps page. Nothing you saved was deleted.
+If you used a key of your own in an earlier version, it is no longer used. Add your Flux Router key under **Settings → Flux Router**, then connect your apps again from the Connected apps page. Nothing you saved was deleted.

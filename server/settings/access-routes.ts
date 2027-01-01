@@ -1,11 +1,12 @@
 // GET/PUT /api/bots/:id/access (owner: lane access). Extracted by core's Settings v10 SEAT from index.ts, behaviour
 // unchanged. index.ts supplies the turn and revocation state it does not own through AccessRouteDeps.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { accessOwnerView, reviewBotAccess } from "../bot-access.ts";
+import { accessOwnerView, countReachableConnectedApps, reviewBotAccess } from "../bot-access.ts";
 import { applyLevelsAction, isLevelsAction, levelsOwnerView, type SettledRead } from "../bot-access-levels.ts";
 import type { InventoryServices } from "../connected-inventory.ts";
 import { permissionStatus, type PendingPermissionInput } from "../permission-status.ts";
 import { serviceNoLimits } from "../service-no-limits.ts";
+import { botPermissionMode } from "../routine-permissions.ts";
 import type { BotRecord, Store } from "../store.ts";
 
 export const BOT_ACCESS_ROUTE = /^\/api\/bots\/([\w-]+)\/access$/;
@@ -14,7 +15,10 @@ export interface AccessRouteDeps {
   store: Store;
   json: (res: ServerResponse, status: number, body: unknown) => unknown;
   readBody: (req: IncomingMessage) => Promise<any>;
-  currentConnectedAccessAccounts: (options?: { remembered?: boolean }) => Promise<Array<{ toolkit: string; accountId: string } & Record<string, unknown>>>;
+  readConnectedAccessAccounts: (options?: { remembered?: boolean }) => Promise<{
+    accounts: Array<{ toolkit: string; accountId: string } & Record<string, unknown>>;
+    inventory: InventoryServices;
+  }>;
   internalTurnOwners: () => Iterable<[string, { botId: string; generation: string }]>;
   revokeInternalThread: (threadId: string) => void;
   revokeInternalBot: (botId: string) => void;
@@ -35,7 +39,9 @@ export async function handleBotAccessRoute(method: string, path: string, req: In
     const body = method === "PUT" ? await deps.readBody(req) : undefined;
     // A levels save reads its own inventory; a failed account list only thins the answer's display list.
     const levelsPut = method === "PUT" && isLevelsAction(body);
-    const accounts = levelsPut ? await deps.currentConnectedAccessAccounts({ remembered: true }).catch(() => []) : await deps.currentConnectedAccessAccounts({ remembered: method === "GET" });
+    const { accounts, inventory } = levelsPut
+      ? await deps.readConnectedAccessAccounts({ remembered: true }).catch(() => ({ accounts: [], inventory: {} }))
+      : await deps.readConnectedAccessAccounts({ remembered: method === "GET" });
     let levelsOwner: (ReturnType<typeof levelsOwnerView> & { pausedBySave: unknown }) | undefined;
     if (levelsPut) {
       const remembered = await deps.levelsInventory?.remembered().catch(() => null) ?? null;
@@ -67,6 +73,7 @@ export async function handleBotAccessRoute(method: string, path: string, req: In
     const current = store.bot(bot.id);
     if (!current) { json(res, 404, { error: "Bot not found." }); return true; }
     json(res, 200, { ...accessOwnerView(store, current), ...(levelsOwner ? { levels: levelsOwner } : {}), accounts,
+      ...(method === "GET" ? { connectedAppCount: countReachableConnectedApps(current, accounts, inventory, botPermissionMode(current) === "unlimited") } : {}),
       pending: current.hidden ? [] : permissionStatus(store, current, current.id, deps.pendingPermissionStatus(current)).pending });
     return true;
   }

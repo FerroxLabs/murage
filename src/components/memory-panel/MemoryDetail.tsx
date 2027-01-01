@@ -4,24 +4,26 @@
 // An opened memory (design memory-files-2, 2.3 to 2.7; pictures m-open, m-change, m-forget, m-more, m-share). Forget asks once, is sent at
 // once and says what the server answered. Change keeps the typed words until the server has taken them. Nothing is shown as done before it is.
 import { imeComposing } from "@/lib/composer-enter";
+import type { OfferSimilar } from "../ForgetSimilar";
 import { DraftConflict, type DraftCopies } from "../DraftConflict";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Archive, ArrowLeft, Bot, ChevronDown, ChevronRight, Clock, Copy, Folder, GraduationCap, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, RotateCcw, Share2, Trash2, Users } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { managedInContinuity } from "@/lib/continuity";
 import { t } from "@/lib/i18n";
-import { rescueNotice } from "@/lib/memory-notes";
+import { clearingHere, forgetLeft } from "@/lib/memory-notes";
 import { errorSentence } from "@/lib/memory-review";
 import { isPast, keptAt, panelState, quoteWhen, whenWords } from "@/lib/memory-panel";
 import { managedEditor, recordForget, candidateApproval, memoryDropOrigin, memoryRecordText, type CorrectionPinChoice, type MemoryAudience, type MemoryInspection } from "../MemoryReview";
 import { memoryAudienceLabel } from "../MemorySettings";
-import { forgotten as announceForget, editConflict } from "@/lib/memory-rows";
+import { forgotten as announceForget, editConflict, memoryRevision } from "@/lib/memory-rows";
 import { refusedBy, askMemory, errorText, inspectMemory, isForgotten, markForget, newestMemory } from "./ask-memory";
 import { movedToCore } from "./use-saved-notes";
 import { groupHeading, keptLabel, lineButton, Menu, MenuItem, MenuLine, MenuTitle, NoteCard, PinChoice, quietButton, strongButton } from "./parts";
 
-export interface Notice { text: string; alert?: boolean; stay?: boolean; clearing?: boolean }
+export interface Notice { text: string; alert?: boolean; stay?: boolean; clearing?: boolean; /** the memory a clean-up still running is about */ about?: { id: string; version: number } }
 export interface MemoryDetailProps {
+  onSimilar: OfferSimilar;
   copies: DraftCopies; draft: string; conflict?: boolean; version: number; type: (text?: string, conflict?: boolean) => void;
   botId: string; inspection: MemoryInspection; name: string; audiences: MemoryAudience[]; focusTitle?: boolean;
   /** The new store is on: this older memory can be forgotten, put away and unpinned, nothing else (design 2.10). */
@@ -57,7 +59,7 @@ function Fold({ label, aside, children }: { label: string; aside?: string; child
 }
 const scopeIcon = (kind: string) => kind === "bot" ? Bot : kind === "team" ? Users : kind === "project" ? Folder : MessageSquare;
 
-export function MemoryDetail({ listedBot, copies, draft, conflict, version, type, botId, inspection, name, audiences, focusTitle = true, core = false, onCore, onShow, onLeave, onChanged, onSettings, onShowPinned, onLostForget }: MemoryDetailProps) {
+export function MemoryDetail({ onSimilar, listedBot, copies, draft, conflict, version, type, botId, inspection, name, audiences, focusTitle = true, core = false, onCore, onShow, onLeave, onChanged, onSettings, onShowPinned, onLostForget }: MemoryDetailProps) {
   const { record } = inspection, evidence = inspection.evidence as Evidence[], earlier = (inspection as { earlier?: Array<{ version: number; text: string; replacedAt: number | null }> }).earlier ?? [];
   const canEdit = record.state === "active" && !core && !managedInContinuity(record.kind);
   const [mode, setMode] = useState<"open" | "forget" | "change">((conflict || draft !== record.text) && canEdit ? "change" : "open"), [busy, setBusy] = useState(false);
@@ -80,21 +82,26 @@ export function MemoryDetail({ listedBot, copies, draft, conflict, version, type
   const run = async (work: () => Promise<void>) => { if (busy) return; setBusy(true); setError(null); setRoom(false); try { await work(); } finally { if (live.current) setBusy(false); } };
 
   // ── Forget (2.4) ──
-  const forgottenNotice = (answer: { derivedCleanup?: string; pending?: string[]; stored?: boolean } | null): Notice => {
-    const copies = rescueNotice(answer);
-    if (copies && answer && "rescueCopies" in answer && answer.rescueCopies) return { text: copies, stay: true };
-    return answer?.derivedCleanup === "pending" || answer?.pending?.length || answer?.stored === false ? { text: t("memoryPanel.forget.pending", { name }), clearing: true } : { text: t("memoryPanel.forget.done") };
+  const forgottenNotice = (answer: { derivedCleanup?: string; pending?: string[]; stored?: boolean; fluxOpen?: boolean } | null): Notice => {
+    const left = forgetLeft(answer, t("memoryPanel.forget.pending", { name }));
+    if (!left) return { text: t("memoryPanel.forget.done") };
+    const clearing = clearingHere(answer) && !(answer as { rescueCopies?: unknown } | null)?.rescueCopies;
+    return { text: left, stay: !clearing, clearing, about: { id: record.id, version: record.version } };
   };
   const finishForget = (notice?: Notice, notebook = false) => {
     markForget(botId, record, false);
-    announceForget(record.id, notebook);
+    const change = announceForget(record.id, notebook);
     if (live.current) onLeave(notice);
+    return change;
   };
   const forget = () => run(async () => {
     markForget(botId, record, true);
     try {
+      const before = memoryRevision();
       const answer = await askMemory(recordForget(inspection));
-      finishForget(forgottenNotice(answer));
+      const fresh = before === memoryRevision();
+      const change = finishForget(forgottenNotice(answer));
+      if (live.current && fresh) onSimilar(answer, record.text, change);
     } catch (cause) {
       const text = errorText(cause);
       if (/MEMORY_NOTEBOOK_NOT_CLEANED/.test(text)) { finishForget(undefined, true); return; }
@@ -154,7 +161,7 @@ export function MemoryDetail({ listedBot, copies, draft, conflict, version, type
         onChanged();
         if (!live.current) return;
         if (!now) setError(t("memoryPanel.waiting.unsure"));
-        else if (isForgotten(now)) finishForget({ text: t("memoryPanel.forget.done") });
+        else if (isForgotten(now)) finishForget(forgottenNotice(now as { fluxOpen?: boolean }));
         else if (now.record.state === "candidate" && refusedBy(cause)) setError(errorSentence(cause));
         else onShow(now, { text: now.record.state === "active" ? t("memoryReview.kept") : panelState(now.record.state), stay: true });
         return;

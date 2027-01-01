@@ -120,6 +120,7 @@ beforeEach(() => {
   fixture.api.mockReset(); fixture.dispatch.mockReset(); fixture.ask.mockReset();
   fixture.state.bots = [bot]; fixture.state.config = null;
   fixture.api.mockImplementation(async (path: string) => {
+    if (path === "/api/bots/bot-a?routineSetup=thread-a") return { setupModel: bot.modelSelection };
     if (path.startsWith("/api/inbox?")) return { items: [], routines: [], counts: {}, total: 0 };
     if (path === "/api/team-library/catalog") return { teams: [] };
     if (path.includes("/skills")) return { skills: [], hits: [], total: 0, facets: [] };

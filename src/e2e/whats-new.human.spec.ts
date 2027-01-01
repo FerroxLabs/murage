@@ -106,7 +106,7 @@ const DISPATCHED: Partial<Record<WhatsNewAction, unknown[]>> = {
   memory: [{ type: "toggleAppSettings", open: true, section: "memory" }],
   fuigo: [{ type: "toggleAppSettings", open: true, section: "engines" }],
   engines: [{ type: "toggleAppSettings", open: true, section: "engines" }],
-  gemini: [{ type: "toggleAppSettings", open: true, section: "models" }],
+  gemini: [{ type: "toggleAppSettings", open: true, section: "providers", anchor: "paste-any-keys" }],
   backups: [{ type: "toggleAppSettings", open: true, section: "backups" }],
   storage: [{ type: "toggleAppSettings", open: true, section: "storage" }],
   general: [{ type: "toggleAppSettings", open: true, section: "general" }],
@@ -135,7 +135,10 @@ async function walkCards(page: Page, skin: string, dir: string, width = "") {
     // every image decoded and the display font in use, before the picture
     await page.waitForFunction(() => [...document.querySelectorAll("dialog[data-whats-new] img")].every((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0));
     await page.evaluate(() => document.fonts.ready);
-    expect(await page.evaluate(() => document.fonts.check('42px "Instrument Serif"'))).toBe(true);
+    const heading = card(page, name).getByRole("heading", { level: 2 });
+    await expect(heading).toHaveCSS("font-family", /^"?Inter"?,/);
+    await expect(heading).toHaveCSS("font-size", "22px");
+    expect(await page.evaluate(() => document.fonts.check('600 22px "Inter"'))).toBe(true);
     await expect(dialog(page).getByRole("group", { name: `Card ${index + 1} of ${CARDS.length}` })).toBeVisible();
     expect(await axe(page)).toEqual([]);
     await page.mouse.move(0, 0);

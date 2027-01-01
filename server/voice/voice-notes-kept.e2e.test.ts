@@ -31,22 +31,9 @@ beforeAll(async () => {
   });
   await new Promise<void>(resolve => speech.listen(0, "127.0.0.1", resolve));
   const port = (speech.address() as { port: number }).port;
-  // Extend only the isolated fake CLI's finish gate: "fail" ends with an engine
-  // error after the real endpoint has saved the note. Production code is untouched.
-  const original = new URL("../testing/fake-claude-cli.ts", import.meta.url);
-  const anchor = 'out({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });';
-  let cli = readFileSync(original, "utf8").replace(/from "(\.[^"]+)"/g, (_match, path: string) => `from ${JSON.stringify(new URL(path, original).href)}`);
-  expect(cli).toContain(anchor);
-  cli = cli.replace('unlinkSync(gate);\n      clearInterval(timer);', 'const ending = readFileSync(gate, "utf8");\n      unlinkSync(gate);\n      clearInterval(timer);');
-  cli = cli.replace(anchor, 'out(ending === "fail" ? { type: "result", subtype: "error_during_execution", is_error: true, errors: ["fixture export failed"], stop_reason: "error", total_cost_usd: 0 } : { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", total_cost_usd: 0 });');
   fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, instrumentationSource: `
     process.env.MURAGE_FLUX_AUDIO_API=${JSON.stringify(`http://127.0.0.1:${port}/v1`)};
     process.env.FLUX_API_KEY=["sk","flux","fixture","voice"].join("-");
-    const {readFileSync,writeFileSync}=await import('node:fs');const {join}=await import('node:path');
-    const root=process.env.MURAGE_DATA_DIR;const cli=join(root,'voice-fixture-cli.ts');
-    writeFileSync(cli,${JSON.stringify(cli)},{mode:0o755});
-    const configFile=join(root,'config.json');const config=JSON.parse(readFileSync(configFile,'utf8'));
-    config.instances.verification.config.cli=cli;writeFileSync(configFile,JSON.stringify(config));
   ` });
   const proof = await api("GET", "/api/desktop-secret");
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
@@ -92,7 +79,7 @@ it.each(["failure", "stop"])("keeps a recorded voice note above its %s ending an
       expect(guarded.body.sent).not.toBe(true);
     }
     const turns = dispatches();
-    if (ending === "failure") writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "fail");
+    if (ending === "failure") writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "failed");
     else expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
     await expect.poll(() => busy(bot.id), { timeout: 30_000 }).toBe(false);
     let after: any[] = [];

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Advanced mode (SETTINGS-LOCKED-1019.md 2.5): one switch for the whole of Settings. Off is Simple, the default for a
-// new install; On shows every page and every card. A person flips it on General's first card; every "Set in Advanced"
-// line and every search or link that lands on an Advanced-only control flips it on for them (nothing is unreachable).
+// new install. Navigation reveals a destination without changing this preference.
 //
 // A per-device choice kept in this browser or window, like the sidebar density (lib/sidebar-preferences.ts); never read
 // on the first paint. An upgrader who had opened one of the old Advanced folds starts in Advanced: the fold's first
@@ -24,6 +23,7 @@ function writeKey(key: string, value: string): void {
 
 let session: SettingsMode | null = null;
 let installationDefault: SettingsMode = "simple";
+let revision = 0;
 const listeners = new Set<() => void>();
 
 /** The stored choice; with none, Advanced for an upgrader who opened an old fold, Simple for everyone else. */
@@ -38,8 +38,11 @@ export function setSettingsMode(mode: SettingsMode): void {
   if (settingsMode() === mode && readKey(SETTINGS_MODE_KEY) === mode) return;
   session = mode;
   writeKey(SETTINGS_MODE_KEY, mode);
+  revision++;
   for (const listener of [...listeners]) listener();
 }
+
+export function settingsModeRevision(): number { return revision; }
 
 /** A person opened one of the page folds (AdvancedSection): the one fact an upgrader's default is made from. */
 export function noteAdvancedFoldOpened(): void {

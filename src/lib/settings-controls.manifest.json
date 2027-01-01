@@ -5,6 +5,7 @@
     "calls.calls": "calls.off-today",
     "general.about-me": "general.about-you",
     "general.sidebar-density": "general.appearance",
+    "general.tips": "general.appearance",
     "general.language": "general.language-time",
     "general.time-zone": "general.language-time",
     "botDefaults.new-bot-effort": "models.defaults",
@@ -15,6 +16,8 @@
     "memory.procedures": "memoryUpkeep.procedures",
     "memory.reindex": "memoryUpkeep.reindex",
     "memory.health": "memoryUpkeep.health",
+    "subscriptions.signin": "models.accounts",
+    "whoPays.bots": "models.accounts",
     "models.providers": "models.accounts",
     "models.paste-keys": "models.accounts",
     "models.existing-keys": "models.accounts",
@@ -39,7 +42,8 @@
     "botDefaults.house-rules", "skills.library", "memory.overview", "memory.notes", "memory.learned",
     "models.flux", "models.accounts", "models.engines", "connections.apps", "connections.mcp",
     "channels.telegram", "channels.slack", "channels.discord", "channels.whatsapp",
-    "computer.browser", "companion.pairing", "usage.by-bot", "usage.spend-limit", "usage.by-routine", "about.version", "about.whats-new", "backups.backups"
+    "computer.browser", "companion.pairing", "usage.by-bot", "usage.spend-limit", "usage.by-routine", "about.version", "about.whats-new", "backups.backups",
+    "browser.extension", "browser.bot-options", "remote.pairing", "computer.permissions", "computer.default", "computer.stop", "about.health"
   ],
   "simpleBotSections": ["overview", "model", "permissions", "access", "identity", "voice"],
   "bot": {

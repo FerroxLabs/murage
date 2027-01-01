@@ -160,6 +160,23 @@ describe("the bot works in tabs of its own: the owner's tabs are out of the engi
     await ask("Target.createTarget", { url: "about:blank" });
     expect((await ask("Target.getTargets")).result.targetInfos).toEqual([{ targetId: "BOT1", type: "page" }]);
   });
+  it("the engine's startup page is local, cannot navigate and retires on the first real creation", async () => {
+    const { ask, proxy, chrome, engine } = await ready();
+    await ask("Target.setDiscoverTargets", { discover: true });
+    const pages = (await ask("Target.getTargets")).result.targetInfos;
+    expect(pages).toEqual([expect.objectContaining({ type: "page", url: "about:blank" })]);
+    const targetId = pages[0].targetId;
+    const { sessionId } = (await ask("Target.attachToTarget", { targetId, flatten: true })).result;
+    expect((await ask("Page.enable", {}, sessionId)).result).toEqual({});
+    expect((await ask("Page.navigate", { url: "about:blank" }, sessionId)).error).toBeTruthy();
+    expect((await ask("Runtime.evaluate", { expression: "document.title" }, sessionId)).error).toBeTruthy();
+    expect(chrome.state.received.map(m => m.method)).toEqual(["Browser.getVersion", "Target.setDiscoverTargets", "Target.getTargets"]);
+    expect(proxy.botScope()).toEqual({ targets: new Set(), closed: 0 });
+    await ask("Target.createTarget", { url: "about:blank" });
+    expect(engine.inbox).toContainEqual({ method: "Target.targetDestroyed", params: { targetId } });
+    expect((await ask("Page.enable", {}, sessionId)).error).toBeTruthy();
+    expect(proxy.botScope()).toEqual({ targets: new Set(["BOT1"]), closed: 0 });
+  });
   it("refuses, unsent, every command naming an owner's tab, a browser session and raw relays", async () => {
     const { chrome, ask } = await ready();
     for (const method of ["Target.attachToTarget", "Target.activateTarget", "Target.closeTarget", "Target.getTargetInfo", "Target.exposeDevToolsProtocol"]) {

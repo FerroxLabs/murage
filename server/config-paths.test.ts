@@ -99,3 +99,9 @@ it("fixture: the previous root has a lexical form on the host platform; a drive-
   expect(lexicalKey("C:\\gone\\old\\.murage/providers/claude2", "win32")).toBeDefined();
   expect(lexicalKey("/gone/old/.murage/providers/claude2", "win32")).toBeUndefined();
 });
+
+it.each(["claude-abcdef/.local/bin/claude", "npm/codex/build-abcdef/bin/codex"])("rebases a moved private launcher %s", tail => {
+  setup({ local: { driver: tail.startsWith("claude") ? "claudeAgent" : "codex", config: { cli: `${OLD}/managed-engines/${tail}` } } });
+  rebaseConfigPaths(() => {});
+  expect(saved().local.config.cli).toBe(join(DATA_DIR, "managed-engines", tail));
+});

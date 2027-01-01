@@ -106,7 +106,7 @@ export function FirstRunPhases() {
   }, [allSet, state.selectedId]);
 
   // A Cloud home draws no bar: its pills would name "what is here" and "Flux Router", steps a Cloud home passes over by itself.
-  if (isCloudHome()) return null;
+  if (isCloudHome() || view?.shortStart) return null;
   if (desktop !== true || !view || !firstRunPhasesVisible(view, bar)) return null;
   return <FirstRunPhasesBody view={view} online={online} onClose={closeFirstRun} macInset={capabilities.windowChrome === "mac-inset"} />;
 }

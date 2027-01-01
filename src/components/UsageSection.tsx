@@ -11,6 +11,8 @@ import { Card } from "./SettingsPrimitives";
 import { PlanUsageCard } from "./PlanUsageCard";
 import { Anchor } from "./SettingsAnchor";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
+import { usageMonthKey } from "../../shared/usage-month";
 import type { LocaleKey } from "@/locales";
 import { useAction } from "@/lib/use-action";
 import { learningConnectionLabel } from "@/lib/memory-learning";
@@ -62,11 +64,23 @@ const detail = (input: number, output: number, cached?: number) =>
   `${formatTokens(input)} in${typeof cached === "number" ? ` (${formatTokens(Math.min(cached, input))} cached)` : ""} \u00b7 ${formatTokens(output)} out`;
 
 /** This month by bot (usage.by-bot): replies and tokens per bot, with the CSV export. */
-export function UsageByBotCard() {
+interface UsageTableProps {
+  payer?: (botId: string) => string;
+  advanced?: boolean;
+}
+
+export function UsageByBotCard({ payer, advanced = false }: UsageTableProps = {}) {
   const { state } = useStore();
   const shown = state.bots.filter((b) => !b.hidden);
   const rows = monthUsageRows(shown);
   const total = rows.reduce((sum, r) => ({ replies: sum.replies + r.replies, tokens: sum.tokens + r.tokens }), { replies: 0, tokens: 0 });
+  const [all, setAll] = useState(false);
+  const tokensVisible = !payer || advanced;
+  if (payer) rows.sort((a, b) => b.replies - a.replies);
+  const visible = payer && !all ? rows.slice(0, 5) : rows;
+  const columns = `grid items-center gap-x-3 ${tokensVisible
+    ? payer ? "grid-cols-[minmax(0,1.25fr)_auto_minmax(0,1fr)_auto]" : "grid-cols-[minmax(0,1fr)_auto_auto]"
+    : "grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"}`;
   const countingFrom = monthCountingStart(rows);
   const cacheNote = monthCacheNote(rows);
   const exportCsv = useAction(
@@ -88,7 +102,7 @@ export function UsageByBotCard() {
   );
 
   return (
-      <Card title={t("settings.l6.usage.byBot")} subtitle={t("settings.l6.usage.byBotHint")}>
+      <Card title={payer ? sw("settings.usagePage.byBot") : t("settings.l6.usage.byBot")} subtitle={t("settings.l6.usage.byBotHint")}>
         {rows.length === 0 ? (
           <div className="text-[13px] text-ink-secondary">{t("settings.l6.usage.empty")}</div>
         ) : (
@@ -96,34 +110,40 @@ export function UsageByBotCard() {
             <div className="mb-2 flex justify-end">
               <ActionButton data-setting-control="usage-heading" action={exportCsv} className={button}>{t("settings.l6.usage.export")}</ActionButton>
             </div>
-            <div className="grid grid-cols-[1fr_auto_auto] gap-x-5 border-b border-hairline/40 pb-2 text-[11.5px] font-medium uppercase tracking-wide text-ink-secondary">
+            <div className={`${columns} border-b border-hairline/40 pb-2 text-[11.5px] font-medium text-ink-secondary`}>
               <span>{t("settings.l6.usage.colBot")}</span>
               <span className="text-right">{t("settings.l6.usage.colReplies")}</span>
-              <span className="text-right">{t(monthTokensLabelKey(rows))}</span>
+              {payer && <span className="text-right">{sw("settings.usagePage.paidToday")}</span>}
+              {tokensVisible && <span className="text-right">{t(monthTokensLabelKey(rows))}</span>}
             </div>
-            {rows.map(({ bot, replies, tokens, input, output, cachedInput }) => (
-              <div key={bot.id} className="grid grid-cols-[1fr_auto_auto] items-center gap-x-5 border-b border-hairline/20 py-2 text-[13px]">
+            {visible.map(({ bot, replies, tokens, input, output, cachedInput }) => (
+              <div key={bot.id} className={`${columns} border-b border-hairline/20 py-2 text-[13px]`}>
                 <span className="flex min-w-0 items-center gap-2 text-ink">
                   <BotAvatar bot={bot} state="idle" size={22} animated={false} />
                   <span className="truncate">{bot.name}</span>
                 </span>
                 <span className="text-right tabular-nums text-ink-secondary">{replies}</span>
-                <span className="text-right tabular-nums text-ink" title={detail(input, output, cachedInput)}>
+                {payer && <span className="break-words text-right text-ink-secondary">{payer(bot.id)}</span>}
+                {tokensVisible && <span className="text-right tabular-nums text-ink" title={detail(input, output, cachedInput)}>
                   {formatTokens(tokens)}
-                </span>
+                </span>}
               </div>
             ))}
-            <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-5 pt-2.5 text-[13px] font-medium text-ink">
+            <div className={`${columns} pt-2.5 text-[13px] font-medium text-ink`}>
               <span>{t("settings.l6.usage.allBots")}</span>
               <span className="text-right tabular-nums">{total.replies}</span>
-              <span className="text-right tabular-nums">{formatTokens(total.tokens)}</span>
+              {payer && <span />}
+              {tokensVisible && <span className="text-right tabular-nums">{formatTokens(total.tokens)}</span>}
             </div>
-            {cacheNote && (
+            {payer && rows.length > 5 && <button type="button" className="lk-btn mt-3 self-start" data-kind="quiet" aria-expanded={all} onClick={() => setAll(!all)}>
+              {sw(all ? "settings.usagePage.topFive" : "settings.usagePage.showBots", { n: rows.length })}
+            </button>}
+            {tokensVisible && cacheNote && (
               <div className="mt-3 text-[12px] leading-relaxed text-ink-secondary">
                 {t("settings.l6.usage.cachedNote", { cached: formatTokens(cacheNote.cached), total: formatTokens(cacheNote.total) })}
               </div>
             )}
-            {countingFrom !== null && (
+            {tokensVisible && countingFrom !== null && (
               <div className="mt-3 text-[12px] leading-relaxed text-ink-secondary">
                 {t("settings.l6.usage.sinceNote", { date: new Date(countingFrom).toLocaleDateString(undefined, { month: "long", day: "numeric" }) })}
               </div>
@@ -135,35 +155,46 @@ export function UsageByBotCard() {
 }
 
 /** This month by routine: a plain line when no routine ran this month (the card is never left out). */
-export function UsageByRoutineCard() {
+export function UsageByRoutineCard({ payer, advanced = false }: UsageTableProps = {}) {
   const { state } = useStore();
   const shown = state.bots.filter((b) => !b.hidden);
-  const rows = monthUsageRows(shown);
-  const byRoutine = monthRoutineUsage(shown);
+  const now = Date.now();
+  const rows = monthUsageRows(shown, now);
+  const byRoutine = monthRoutineUsage(shown, now);
+  const month = usageMonthKey(now);
+  const title = payer ? sw("settings.usagePage.byRoutine") : t("settings.l6.usage.byRoutine");
+  const columns = `grid items-center gap-x-3 ${!payer || advanced ? "grid-cols-[minmax(0,1.25fr)_auto_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"}`;
+  if (!byRoutine) return <Card title={title}><p className="text-[13px] text-ink-secondary">{t("settings.usage.noRoutine")}</p></Card>;
+  const source = (id: string, name: string | null) => {
+    if (!payer || !id || name === null) return sw("settings.usagePage.varies");
+    const labels = new Set(shown.filter((bot) => (bot.usageRoutineMonths?.[month]?.[id]?.replies ?? 0) > 0).map((bot) => payer(bot.id)));
+    return labels.size === 1 ? [...labels][0] : sw("settings.usagePage.varies");
+  };
+  if (payer) byRoutine.rows.sort((a, b) => Number(a.name === null) - Number(b.name === null) || b.replies - a.replies);
   return (
-    <>
-      {!byRoutine && <Card title={t("settings.l6.usage.byRoutine")}><p className="text-[13px] text-ink-secondary">{t("settings.usage.noRoutine")}</p></Card>}
-      {byRoutine && (
-        <Card title={t("settings.l6.usage.byRoutine")}>
-          <div className="flex flex-col" data-usage-by-routine="">
-            <div className="grid grid-cols-[1fr_auto_auto] gap-x-5 border-b border-hairline/40 pb-2 text-[11.5px] font-medium uppercase tracking-wide text-ink-secondary">
-              <span>{t("settings.l6.usage.colRoutine")}</span>
-              <span className="text-right">{t("settings.l6.usage.colReplies")}</span>
-              <span className="text-right">{t(monthTokensLabelKey(rows))}</span>
-            </div>
-            {[...byRoutine.rows, { id: "", name: "", replies: byRoutine.rest.replies, tokens: byRoutine.rest.tokens }].map((row) => (
-              <div key={row.id || "rest"} className="grid grid-cols-[1fr_auto_auto] items-center gap-x-5 border-b border-hairline/20 py-2 text-[13px] last:border-b-0">
-                <span className={`truncate ${row.id ? "text-ink" : "text-ink-secondary"}`}>
-                  {row.id ? (row.name ?? t("settings.l6.usage.otherRoutines")) : t("settings.l6.usage.notRoutine")}
-                </span>
-                <span className="text-right tabular-nums text-ink-secondary">{row.replies}</span>
-                <span className="text-right tabular-nums text-ink">{formatTokens(row.tokens)}</span>
-              </div>
-            ))}
+    <Card title={title}>
+      <div className="flex flex-col" data-usage-by-routine="">
+        <div className={`${columns} border-b border-hairline/40 pb-2 text-[11.5px] font-medium text-ink-secondary`}>
+          <span>{t("settings.l6.usage.colRoutine")}</span>
+          <span className="text-right">{t("settings.l6.usage.colReplies")}</span>
+          <span className="text-right">{payer ? sw("settings.usagePage.paidToday") : t(monthTokensLabelKey(rows))}
+            {payer && advanced && <span className="block">{t(monthTokensLabelKey(rows))}</span>}
+          </span>
+        </div>
+        {[...byRoutine.rows, { id: "", name: "", replies: byRoutine.rest.replies, tokens: byRoutine.rest.tokens }].map((row) => (
+          <div key={row.id || "rest"} className={`${columns} border-b border-hairline/20 py-2 text-[13px] last:border-b-0`}>
+            <span className={`break-words ${row.id ? "text-ink" : "text-ink-secondary"}`}>
+              {row.id ? (row.name ?? t("settings.l6.usage.otherRoutines")) : t("settings.l6.usage.notRoutine")}
+            </span>
+            <span className="text-right tabular-nums text-ink-secondary">{row.replies}</span>
+            <span className="break-words text-right text-ink-secondary">
+              {payer && source(row.id, row.name)}
+              {(!payer || advanced) && <span className="block tabular-nums text-ink">{formatTokens(row.tokens)}</span>}
+            </span>
           </div>
-        </Card>
-      )}
-    </>
+        ))}
+      </div>
+    </Card>
   );
 }
 

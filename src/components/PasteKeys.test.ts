@@ -61,8 +61,8 @@ const source = readFileSync(fileURLToPath(new URL("./PasteKeys.tsx", import.meta
 describe("no key ever reaches the screen", () => {
   it("routes a Flux row to Models without offering another save", () => {
     const html = render({ rows: [row(`FLUX_API_KEY=${FLUX}`)], scanned: true });
-    expect(html).toContain("Open Flux Router in Models");
-    expect(html).toContain("Opening Models clears this pasted copy");
+    expect(html).toContain("Open Flux Router");
+    expect(html).toContain("Opening it clears this pasted copy");
     expect(html).not.toContain("Save this key");
     expect(source).toContain('if (target === "flux") throw new Error');
     expect(source).toContain('controller.dismiss(id);');

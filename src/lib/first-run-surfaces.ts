@@ -27,6 +27,7 @@ import { SETUP_CARD_COPY } from "../../server/setup-conversation.ts";
 import { FIRST_RUN_PHASES } from "./first-run.ts";
 import { FIRST_RUN_WELCOME, welcomeFootLine } from "./first-run-welcome.ts";
 import { morningOffer } from "./first-run-flow.ts";
+import { SORT_LANGUAGES } from "./first-run-sort.ts";
 import {
   FIRST_RUN_BRIEF_TIME,
   FIRST_RUN_COPY,
@@ -72,6 +73,7 @@ export const FIRST_RUN_SURFACES = {
   CHIEF_CONFIRMATIONS,
   // THE WELCOME, the first screen of a brand-new install: two lines and one button.
   FIRST_RUN_WELCOME,
+  SORT_LANGUAGES,
 } as const;
 
 /**
@@ -93,6 +95,7 @@ export const FIRST_RUN_SURFACE_MODULES: Readonly<Record<string, string>> = {
   "first-run-gate.ts": "remembers whether the email step was answered; holds no readable copy",
   "first-run-jobs.ts": "job shapes and requirements; its words come from FIRST_RUN_COPY",
   "first-run-phone.ts": "pairing state; says nothing",
+  "first-run-sort.ts": "surface: SORT_LANGUAGES",
   "first-run-timing.ts": "press timing; logs numbers and step names only, holds no readable copy",
   "first-run.ts": "surface: FIRST_RUN_PHASES",
   "first-run-starter-team.ts": "the shipped starter agents' names and looks, not prose; first-run-starter-team.test.ts pins them to the packages",

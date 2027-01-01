@@ -16,8 +16,18 @@ it('R2 M9 raw-writer and per-file producer inventory pins all existing sites',()
  // stepsettled-history.ts writes an older build's file for two stepsettled tests; no product file imports it.
  // transcript-backfill.ts also takes the name an earlier build of 1.0.28 stored out of a step's row, once.
  // linkOmittedApprovals repairs parentId only in the extracted backup before activation.
- const allowed=new Set(['server/installation-restore-preparation.ts','server/test-support/stepsettled-history.ts','server/send-attempt-compat.ts','server/own-write-holds.ts','server/decision/records.ts','server/message-db.ts','server/restore-prep-core.ts','server/memory/lineage-backfill.ts','server/installation-database-snapshot.ts','server/transcript-backfill.ts','server/memory/lineage-warm-surface.ts']);
- for(const file of production()){const report=inventory(readFileSync(file,'utf8'));if(Object.keys(report.kinds).length)counts[file]=report.kinds;if(report.rawWriter)expect(allowed.has(file),file).toBe(true);expect(report.credentialCard,file).toBe(false);}
+ // A step back marks a held send steerUnconfirmed before the older app opens the file.
+ const allowed=new Set(['server/installation-memory-downgrade.ts','server/installation-restore-preparation.ts','server/test-support/stepsettled-history.ts','server/send-attempt-compat.ts','server/own-write-holds.ts','server/decision/records.ts','server/message-db.ts','server/restore-prep-core.ts','server/memory/lineage-backfill.ts','server/installation-database-snapshot.ts','server/transcript-backfill.ts','server/memory/lineage-warm-surface.ts']);
+ const restoredParentWrite="UPDATE messages SET json=json_set(json,'$.parentId',?) WHERE thread_id=? AND id=? RETURNING rowid,json";
+ for(const file of production()){
+  const source=readFileSync(file,'utf8');
+  const report=inventory(source);
+  if(Object.keys(report.kinds).length)counts[file]=report.kinds;
+  // The reviewed startup repair (1bee4eb51c4) may reconnect a parent, leaving every other raw write prohibited.
+  if(file==='server/restored-branches.ts')expect(inventory(source.replace(restoredParentWrite,'')).rawWriter,file).toBe(false);
+  else if(report.rawWriter)expect(allowed.has(file),file).toBe(true);
+  expect(report.credentialCard,file).toBe(false);
+ }
  // MAIN RULING INT-CONFLICT-DEFAULT c33d9c2544 / ee7826ac02: typed literal inventory includes the reviewed card-list metadata; credential-card and raw-writer checks above stay unchanged.
  expect(counts).toEqual(snapshot);
 });

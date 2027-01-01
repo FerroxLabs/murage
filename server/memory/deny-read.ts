@@ -1,5 +1,5 @@
 import { anchorRevokesSql, evidenceRevokesSql, evidenceTombstonedSql, keptOwnSource, recordImpliedSql, sourceImpliedSql } from "./deny-rule.ts";
-import { assertRecallView, lineageViewLive, recallViewHasScope } from './recall-view.ts';
+import { assertRecallView, lineageViewLive, recallViewHasScope, recallViewLateScope } from './recall-view.ts';
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -365,23 +365,21 @@ function lookupPage(db: DatabaseSync, threadId: string, lines: readonly PageLine
   const no = num(thread?.no);
   for (let at = 0; at < ids.length; at += BATCH) {
     const json = JSON.stringify(ids.slice(at, at + BATCH));
-    // Check both the captured source and any revision's tombstone by the stored message id.
+    // Seek the unique lineage row with its message. A missing lineage row must leave the message visible to the checks below.
     for (const row of all(db, `SELECT m.id,m.role,json_extract(m.json,'$.withheldFromBots') AS w,
+        l.lsn,l.turn_lsn,l.mem_lsn,l.footprint,${HIDDEN_INPUT},
         EXISTS(SELECT 1 FROM memory_sources s WHERE s.id=?||m.id AND (s.state='deleted' OR ${DENIED_SOURCE("s")})) OR
         EXISTS(SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=?||m.id) AS forgotten
-      FROM messages m WHERE m.thread_id=? AND m.id IN (SELECT value FROM json_each(?))`, prefix, prefix, threadId, json)) {
+      FROM messages m LEFT JOIN memory_line_lineage l INDEXED BY memory_line_lineage_msg ON l.thread_no=? AND l.message_id=m.id
+      WHERE m.thread_id=? AND m.id IN (SELECT value FROM json_each(?))`, threadId, prefix, prefix, no, threadId, json)) {
       chargeReleaseWork();
+      if (row.lsn !== null) lineage.set(String(row.id), { hidden: Boolean(row.hidden), lsn: Number(row.lsn), generated: row.turn_lsn !== null && row.turn_lsn !== undefined, turnLsn: num(row.turn_lsn), memLsn: num(row.mem_lsn), footprint: num(row.footprint) });
       if (Number(row.forgotten)) forgotten.add(String(row.id));
       const flag = row.w;
       // "checking" is never a stored verdict: a row left flagged "checking" on disk (1.0.2, an earlier 1.0.3 process) is read as no note and
       // judged live on its marks and windows below (REPLY-WITHHELD-CONTRACT R2). It once read itself back as "checking" for good (rehearsal 4).
       stored.set(String(row.id), { role: String(row.role), flagged: flag === "checking" ? false : flag !== null && flag !== undefined && flag !== 0 && flag !== "false" });
     }
-    // (a generated line is one with a turn_lsn: owner and person lines have none)
-    // The primary key starts with thread_no too, but would scan that thread's
-    // entire lineage for each page. Require the (thread_no,message_id) seeks.
-    if (no !== null) for (const row of all(db, `SELECT message_id,lsn,turn_lsn,mem_lsn,footprint,${HIDDEN_INPUT} FROM memory_line_lineage l INDEXED BY memory_line_lineage_msg WHERE thread_no=? AND message_id IN (SELECT value FROM json_each(?))`, threadId, no, json))
-      lineage.set(String(row.message_id), { hidden: Boolean(row.hidden), lsn: Number(row.lsn), generated: row.turn_lsn !== null && row.turn_lsn !== undefined, turnLsn: num(row.turn_lsn), memLsn: num(row.mem_lsn), footprint: num(row.footprint) });
   }
   const callerFlag = new Map<string, boolean>();
   const callerAuthor = new Map<string, PageLine["author"]>();
@@ -1515,7 +1513,8 @@ export function ownLineVerdicts(db: DatabaseSync, threadId: string, messageIds: 
 
 /** A bounded footprint supplies the probes. The reader's complete membership is never copied. */
 function lineageAudienceHasScope(db: DatabaseSync,audience: import('./lineage-types.ts').LineageAudience,scope: string): boolean {
-  if(audience.scopeCeiling && !audience.scopeCeiling.includes(scope))return false;
+  if(audience.scopeCeiling && !audience.scopeCeiling.includes(scope)
+    && (!audience.view||audience.personOnly||!recallViewLateScope(audience.view,scope)))return false;
   if(audience.view){assertRecallView(db,audience.view);return recallViewHasScope(db,audience.view,scope,audience.recallOnly!==true,audience.personOnly===true) && lineageViewLive(audience.view,scope,audience.recallOnly!==true,audience.personOnly===true);}
   return audience.scopeIds.includes(scope);
 }

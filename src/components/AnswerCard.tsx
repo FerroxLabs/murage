@@ -233,8 +233,8 @@ export default function AnswerCard({ rows, lostAnswers = [], desktop }: { rows?:
   }, [typedOf]);
   /** Read again: is it still waiting? No answer says nothing about it (undefined): the card stays as it is, with its error. */
   const lookAgain = useCallback(async (one: { ask: WaitingAsk; card: OptionCardData }) => {
-    const card = await requestCardNow(one.ask).catch(() => undefined);
-    if (card === undefined) return undefined;
+    let card: Awaited<ReturnType<typeof requestCardNow>>;
+    try { card = await requestCardNow(one.ask); } catch { return undefined; }
     if (answering.current === one.ask.id) return false;
     if (requestOpen(card)) return true;
     gone(one.ask, card, one.card);

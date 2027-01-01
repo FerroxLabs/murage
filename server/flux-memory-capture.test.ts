@@ -5,6 +5,8 @@
 // from Murage's process; a memory-off turn never is, on any engine.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { database } from "./database.ts";
+import { extension } from "./testing/flux-turn.ts";
 import { extractFunction } from "./testing/source-extract.ts";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,6 +82,16 @@ describe("Flux Memory capture after the turn", () => {
     expect(sent).toEqual([]);
   });
 
+  it("request policy / explicit capture", async () => {
+    const { capture, sent, settle } = rig({ database });
+    const mounted = { threadId: "connected", warmIdentity: owner, integrations: extension };
+    runTurn(capture, mounted);
+    await settle();
+    runTurn(capture, { threadId: mounted.threadId, warmIdentity: owner });
+    await settle();
+    expect(sent).toHaveLength(0);
+  });
+
   it("a memory-on owner turn posts exactly one capture: route, key, idempotency, body", async () => {
     const { capture, sent, settle } = rig();
     runTurn(capture, { threadId: "t1", warmIdentity: owner });
@@ -99,7 +111,7 @@ describe("Flux Memory capture after the turn", () => {
     expect(headers.get("x-flux-memory-capture")).toBeNull();
     const body = JSON.parse(String(init.body)) as { client_event_id: string; text: string; metadata: Record<string, string> };
     expect(body.client_event_id).toBe(headers.get("idempotency-key"));
-    expect(body.text).toBe("User: my sister is called Ana\n\nAssistant: Noted: your sister is Ana.");
+    expect(body.text).toBe("User: my sister is called Ana");
     expect(body.metadata).toEqual({ app: "murage", kind: "turn", thread: TAG });
     // nothing in the body names the key, the thread or the bot
     expect(String(init.body)).not.toContain(KEY);
@@ -166,14 +178,19 @@ describe("Flux Memory capture after the turn", () => {
     expect(sent).toEqual([]);
   });
 
-  it("Murage's own lines (origin murage) are not part of the captured reply", async () => {
+  it("the bot's reply is never part of a capture; Murage's own lines alone make no reply", async () => {
     const { capture, sent, settle } = rig();
     capture.begin({ threadId: "m", warmIdentity: owner });
     capture.observe({ type: "item.completed", itemType: "assistant_text", origin: "murage", text: "Murage: waiting", threadId: "m" });
     capture.observe({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Real reply", threadId: "m" });
     capture.observe({ type: "turn.completed", ok: true, threadId: "m" });
     await settle();
-    expect(JSON.parse(String(sent[0]!.init.body)).text).toBe("User: my sister is called Ana\n\nAssistant: Real reply");
+    expect(JSON.parse(String(sent[0]!.init.body)).text).toBe("User: my sister is called Ana");
+    capture.begin({ threadId: "own", warmIdentity: owner });
+    capture.observe({ type: "item.completed", itemType: "assistant_text", origin: "murage", text: "Murage: waiting", threadId: "own" });
+    capture.observe({ type: "turn.completed", ok: true, threadId: "own" });
+    await settle();
+    expect(sent).toHaveLength(1);
   });
 
   it("secrets in the turn are redacted before they leave, as Murage's own capture redacts them", async () => {
@@ -235,7 +252,7 @@ describe("every engine alike: memory on captures, memory off never does", () => 
       runTurn(capture, { threadId: `${provider}-bg`, warmIdentity: owner, background: true }, provider);
       await settle();
       expect(sent).toHaveLength(1);
-      expect(JSON.parse(String(sent[0]!.init.body)).text).toContain("Noted: your sister is Ana.");
+      expect(JSON.parse(String(sent[0]!.init.body)).text).toBe("User: my sister is called Ana");
       // the capture call is Murage's own request, never an envelope on the engine's traffic
       expect(String(sent[0]!.init.body)).not.toContain("flux_memory");
     });
@@ -263,10 +280,10 @@ describe("every engine alike: memory on captures, memory off never does", () => 
   });
 });
 
-it("marks a long turn as an excerpt and identifies which side was cut", async () => {
+it("marks a long message as an excerpt", async () => {
   const { capture, sent, settle } = rig({ userText: () => "word ".repeat(10000) });
   runTurn(capture, { threadId: "long", warmIdentity: owner }); await settle();
-  expect(JSON.parse(String(sent[0]!.init.body)).metadata).toMatchObject({ incomplete: true, user_truncated: true, assistant_truncated: false });
+  expect(JSON.parse(String(sent[0]!.init.body)).metadata).toEqual({ app: "murage", kind: "turn", thread: TAG, incomplete: true, user_truncated: true });
 });
 it("a failed receipt is reported without claiming capture success or disclosing payloads", async () => {
   const test = rig();

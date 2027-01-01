@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readPublishCard } from "../../shared/publish-card.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase } from "../database.ts";
 import { clearAllMcpServerSecrets, setMcpServerSecrets } from "../mcp-secrets.ts";
@@ -36,11 +37,19 @@ function groupChat() {
 
 it("in a group chat, Connect resumes the member that asked, once, and a second press does not resume again", async () => {
   const f = groupChat();
-  // The second member tries to publish with nothing connected: the chat gets one Connect Netlify card.
+  // An off attempt shows a notice. A card from an earlier installation can still be settled.
   const actor = { botId: f.second.id, threadId: f.group.threadId, generation: randomUUID(), signal: new AbortController().signal, assertActive: () => {} };
   await expect(f.operations.publish(actor, { folder: "site", name: "shop" })).rejects.toMatchObject({ code: "reconnect" });
-  const card = f.store.messagesFor(f.group.threadId).find(m => m.card?.publish?.action === "connect")!;
-  expect(card.card!.publish!.connect).toMatchObject({ state: "needed", botId: f.second.id });
+  expect(f.store.messagesFor(f.group.threadId).filter(m => m.card?.publish?.action === "connect")).toEqual([]);
+  const card = f.store.appendMessage(f.group.threadId, {
+    role: "bot", kind: "options", card: {
+      kind: "publish", tool: "publish_site", title: "Restored Netlify connection", subtitle: "Restore connection", answered: "Expired (upgrade)", options: [],
+      publish: { action: "connect", host: "netlify", url: "https://app.netlify.com", connect: { state: "needed", botId: f.second.id } },
+    },
+  });
+  expect(readPublishCard(f.store.messageById(f.group.threadId, card.id)?.card)).toMatchObject({
+    action: "connect", connect: { state: "needed", botId: f.second.id },
+  });
 
   // Pressed before anything is connected: no call to Netlify, the card stays, nobody is resumed.
   expect(await f.route({ threadId: f.group.threadId, messageId: card.id })).toEqual({ connected: false, reason: "none" });
@@ -52,7 +61,9 @@ it("in a group chat, Connect resumes the member that asked, once, and a second p
   const press = { botId: f.first.id, threadId: f.group.threadId, messageId: card.id };
   expect(await f.route(press)).toEqual({ connected: true, via: "token" });
   expect(f.resumed).toEqual([{ botId: f.second.id, threadId: f.group.threadId, resumeKey: `netlify-${card.id}`, labels: ["Netlify"], prompt: NETLIFY_CONNECTED_PROMPT }]);
-  expect(f.store.messagesFor(f.group.threadId).find(m => m.id === card.id)!.card!.publish!.connect!.state).toBe("connected");
+  expect(f.store.messageById(f.group.threadId, card.id)?.card).toMatchObject({
+    answered: "Connected", subtitle: "Netlify is connected.", publish: card.card!.publish,
+  });
 
   // A second press, and two presses at once, still resume nobody else.
   expect(await f.route(press)).toEqual({ connected: true, via: "token" });

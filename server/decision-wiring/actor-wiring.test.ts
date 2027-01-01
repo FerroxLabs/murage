@@ -94,6 +94,24 @@ describe('R4 real dispatch functions with isolated S0 dependencies', () => {
   });
 });
 
+it('keeps the 512 newest owner key cards: one more lets the oldest go',()=>{
+  const ownerRaisedSecretCards=new Map<string,unknown>();
+  const {noteOwnerRaisedSecretCard}=wiring(['ownerTypedTurnProof','noteOwnerRaisedSecretCard'],{ownerRaisedSecretCards,turnGenerationFor:()=>'g',
+    decisionProvenance:new Map([['g',{generation:'g',botId:'b',threadId:'t',principal:'owner',roomOwnerOnly:true,initiator:{k:'owner-typed'}}]])});
+  for(let card=0;card<513;card++) noteOwnerRaisedSecretCard('b','t',`card-${card}`);
+  expect(ownerRaisedSecretCards.size).toBe(512);
+  expect([ownerRaisedSecretCards.has('t:card-0'),ownerRaisedSecretCards.has('t:card-1'),ownerRaisedSecretCards.has('t:card-512')]).toEqual([false,true,true]);
+});
+it('a revoked thread lets go of what its turn went on from, and of no other turn’s',async()=>{
+  const ownerContinuationProvenance=new Map([['old',{}],['other',{}]]);
+  const {revokeInternalThread}=wiring(['revokeInternalThread'],{internalTurnOwners:new Map([['t',{generation:'old'}]]),ownerContinuationProvenance,
+    retireAttention:()=>{},cancelRequests:async()=>{},callSpeech:{invalidate:()=>{}},replyState:{invalidate:()=>{}},isLowDisk:()=>false,
+    phoneAuthorities:{revokeThread:()=>{}},phoneJobs:{turnEndedForThread:()=>{}},internalCapabilities:{revokeThread:()=>{}},endHostTurn:()=>{},retireInternalTurn:()=>{},botOutsideWrites:{release:()=>{}},botTurnOrigins:new Map(),projectTurnLeases:{abandon:()=>{}}});
+  revokeInternalThread('t');
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect([...ownerContinuationProvenance.keys()]).toEqual(['other']);
+});
+
 it('H13 verifies only genuine HTTP session proof in its own async scope and genuine tool capabilities',()=>{
   const request={},http={threadId:'t',botId:'b',generation:'http:1'};
   const decisionHttpProofs=new WeakMap([[request,http]]);
@@ -147,6 +165,19 @@ it('a wake cannot choose an owner parent when another input was restricted or un
   expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
   prior=undefined;
   expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
+});
+
+it('a wake rebuilt after its engine took it goes on as whose work it was, unless the chat has another person by then',()=>{
+  let principal='owner';
+  const {decisionContinuationInitiator}=wiring(['decisionContinuationInitiator'],{
+    store:{taskByThread:()=>({askerWakes:{wakes:[]}})},readContinuation:()=>undefined,threadHumanPrincipal:()=>principal,policyContinuationInitiator,
+  });
+  const accepted={initiator:{k:'owner-typed'},principal:'"owner"'};
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake',accepted)).toEqual({k:'owner-typed'});
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake',{...accepted,initiator:{k:'routine-wake',recipientGeneration:'old'}})).toEqual({k:'routine-wake',recipientGeneration:'new'});
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake')).toEqual({k:'other-human'});
+  principal='guest';
+  expect(decisionContinuationInitiator('t','b','new',undefined,'wake',accepted)).toEqual({k:'other-human'});
 });
 
 it('H-workflow project routine authority survives its own owner-wait and expires with the request',()=>{

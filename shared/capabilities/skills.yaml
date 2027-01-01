@@ -41,7 +41,7 @@ entries:
     limits: >
       Import works only after you review the list. Skills and tools arrive turned off. Keys are never copied: a
       tool that needs a key arrives without it and says so. Desktop app only.
-    settings_path: Settings → Connected apps → Advanced → Claude Code setup
+    settings_path: Settings → Skills → Advanced → Claude Code setup
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
@@ -50,5 +50,5 @@ entries:
       - 'file:server/claude-code-import.ts#const DISABLED_REASON = disabledReasonFor("Claude Code");'
     verified: 1.0.19
     since: 1.0.19
-    internal: 1.0.19 "Bring your Claude Code setup" (a9e405c196, 1692e65430, 401597398f; 2026-11-09/10, after the 1.0.18 bump). Windows reads through the engine-exclusion addon version 11 and refuses without it (server/claude-code-import.ts importPlatform); Mac needs Darwin 20 or later. A Cloud window gets the computer-only stub (ConnectionsPage.tsx ClaudeCodeCard).
+    internal: 1.0.19 "Bring your Claude Code setup" (a9e405c196, 1692e65430, 401597398f; 2026-11-09/10, after the 1.0.18 bump). Windows reads through the engine-exclusion addon version 11 and refuses without it (server/claude-code-import.ts importPlatform); Mac needs Darwin 20 or later. A Cloud window gets the computer-only stub (SkillsPage.tsx connections.claude-code).
 retired: []

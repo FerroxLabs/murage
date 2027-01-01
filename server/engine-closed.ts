@@ -173,7 +173,9 @@ export function processVerdict(engine: string, processes: readonly NativeProcess
     if (interpreter && argv === null) {
       const uid = proc.uid ?? null;
       const other = exclOps.mode === "posix" && uid !== null && uid !== 0 && uid !== exclOps.ownUid();
-      if (!other) unknownBy.push({ pid: proc.pid, name, uid, why: "arguments" });
+      // Even if this interpreter ran Fuigo, the scope check can prove its engine home is elsewhere.
+      const outsideFuigoHome = engine === "fuigo" && counts?.(proc) === false;
+      if (!other && !outsideFuigoHome) unknownBy.push({ pid: proc.pid, name, uid, why: "arguments" });
       continue;
     }
     // 3. neither the program nor its name can be read
@@ -191,7 +193,7 @@ export function processState(engine: string, processes: readonly NativeProcess[]
 const CLAUDE_LOCK_STALE_MS = 10_000;
 
 /** Is a file's whole-file lock taken by someone else? Probed by taking it and letting go at once. A file that is not there is not locked. */
-function lockHeld(path: string): ClosedState {
+function lockHeld(path: string, onUnknown?: (error: unknown) => void): ClosedState {
   try {
     if (exclOps.mtimeOf(path) === null) return "closed";
     if (exclOps.mode === "win32") {
@@ -202,7 +204,11 @@ function lockHeld(path: string): ClosedState {
     }
     const fd = mutOps.openRead(path);
     try { return exclOps.lock(fd) ? "closed" : "open"; } finally { mutOps.close(fd); }
-  } catch { return "unknown"; }
+  } catch (error) { onUnknown?.(error); return "unknown"; }
+}
+
+export function fuigoLogState(home: string, onUnknown?: (error: unknown) => void): ClosedState {
+  return lockHeld(nodePath.join(home, "logs", "unified.jsonl"), onUnknown);
 }
 
 /** A SQLite store another process is writing: BEGIN IMMEDIATE cannot be taken. */
@@ -466,18 +472,16 @@ function ownTree(processes: readonly NativeProcess[], ownPid: number): Set<numbe
 
 /** A cheap look before a deletion attempt holds anything (conversation-deletion.ts): is the engine open on `home` by a program Murage did
  * NOT start (the owner's own Claude Code, Grok or Codex in a terminal)? Counted with engineState's own rules (processVerdict and the same
- * home or scope gate), minus Murage's own process tree. "open" only when such a process was seen; anything else (closed, unknown, the list
- * could not be read) is "not-seen", and the attempt goes on to the full gate (engineState) as before. It only ever makes an attempt do
- * less: a home it calls open is left exactly as an engineState "open" leaves it. */
-export function foreignEngineHolders(engine: string, home: string, options: Pick<ClosedOptions, "identities" | "conversation"> = {}): { state: "open" | "not-seen"; app?: string; holders?: ProcessVerdict["holders"]; /** no process outside Murage's own tree counts: every one that holds the home (if any) is Murage's own */ ownOnly?: true; /** program|rule of every holder, sorted (holders keeps five) */ kinds?: string[];
+ * home or scope gate), minus Murage's own process tree. An unreadable process or list is unknown. The full gate still verifies any writes. */
+export function foreignEngineHolders(engine: string, home: string, options: Pick<ClosedOptions, "identities" | "conversation"> = {}): { state: "open" | "not-seen" | "unknown"; app?: string; holders?: ProcessVerdict["holders"]; /** no process outside Murage's own tree counts: every one that holds the home (if any) is Murage's own */ ownOnly?: true; /** program|rule of every holder, sorted (holders keeps five) */ kinds?: string[];
   /** DELETION-WHILE-OPEN-107: EVERY process that is the engine on this home (Murage's own and others', uncapped, with each one whose home
    * cannot be told), and every descendant of each (its shells and tool runs): what the open-home pass must prove has nothing of the
    * conversation open (engine-closed.ts holdersClearOf) */ pids?: number[] } {
   let processes: NativeProcess[];
   try {
     processes = exclOps.processes();
-    if (!Array.isArray(processes) || !sane(processes)) return { state: "not-seen" };
-  } catch { return { state: "not-seen" }; }
+    if (!Array.isArray(processes) || !sane(processes)) return { state: "unknown" };
+  } catch { return { state: "unknown" }; }
   const own = ownTree(processes, exclOps.ownPid());
   const gate = privateScopeHome(engine, home) ? namesScope(scopeKeys(home)) : homeScope(engine, home, [], options.identities, options.conversation);
   const engines = new Set<number>();
@@ -487,7 +491,7 @@ export function foreignEngineHolders(engine: string, home: string, options: Pick
     return own.has(proc.pid) ? false : onHome;
   };
   const seen = processVerdict(engine, processes, exclOps.ownPid(), options.identities, counts);
-  if (seen.state !== "open") return seen.state === "closed" ? { state: "not-seen", ownOnly: true } : { state: "not-seen" };
+  if (seen.state !== "open") return seen.state === "closed" ? { state: "not-seen", ownOnly: true } : { state: "unknown" };
   const kinds = (seen as { holderKinds?: string[] }).holderKinds;
   const pids = new Set<number>();
   for (const pid of engines) for (const item of ownTree(processes, pid)) pids.add(item);
@@ -510,11 +514,19 @@ export function anyProcessNames(needles: readonly string[]): boolean | null {
 /** Is `engine`, whose files are under `home`, closed right now? A PRIVATE scope (see above) has the private gate; any other home
  * counts only the engine processes on that home (homeScope). */
 export function engineState(engine: string, home: string, options: ClosedOptions = {}): EngineVerdict {
+  const unchecked = (via: EngineVerdict["via"], reason: string, unknownBy?: ProcessVerdict["unknownBy"]): EngineVerdict => {
+    if (engine === "fuigo") console.warn(`engine history: fuigo engine-unchecked: ${via} (${reason})`);
+    return { state: "unknown", via, ...(unknownBy ? { unknownBy } : {}) };
+  };
+  const errorCode = (error: unknown) => {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return typeof code === "string" && /^E[A-Z0-9_]{1,39}$/.test(code) ? code : "probe failed";
+  };
   let processes: NativeProcess[];
   try {
     processes = exclOps.processes();
-    if (!Array.isArray(processes) || !sane(processes)) return { state: "unknown", via: "enumeration" };
-  } catch { return { state: "unknown", via: "enumeration" }; }
+    if (!Array.isArray(processes) || !sane(processes)) return unchecked("enumeration", "incomplete process list");
+  } catch (error) { return unchecked("enumeration", errorCode(error)); }
   // the private gate: only an engine process whose arguments name this scope counts (the stated limit is at the rule above);
   // elsewhere only an engine process on THIS home counts (homeScope, ENGINE-CLOSED-SCOPE.md); one whose home cannot be told counts
   const counts = privateScopeHome(engine, home) ? namesScope(scopeKeys(home)) : homeScope(engine, home, options.dbs, options.identities, options.conversation);
@@ -529,6 +541,7 @@ export function engineState(engine: string, home: string, options: ClosedOptions
   }
   if (seen.state === "open") return withHolders({ state: "open", via: "process", ...(seen.app ? { app: seen.app } : {}) }, seen.holders ?? []);
   const states: ClosedState[] = [];
+  let lockError: unknown;
   const at = (...parts: string[]) => nodePath.join(home, ...parts);
   try {
     if (engine === "claude") {
@@ -547,14 +560,15 @@ export function engineState(engine: string, home: string, options: ClosedOptions
       const writers = at("thread-writer-locks");
       for (const name of exclOps.namesIn(writers).filter((item) => item.endsWith(".lock"))) states.push(lockHeld(nodePath.join(writers, name)));
     } else if (engine === "fuigo" || engine === "grok") {
-      states.push(lockHeld(at("logs", "unified.jsonl")));
+      states.push(fuigoLogState(home, error => { lockError = error; }));
     } else if (engine === "hermes" || engine === "opencode") {
       for (const db of options.dbs ?? []) states.push(databaseBusy(db));
     }
   } catch { states.push("unknown"); }
   const fromLocks = worst(...states);
   if (fromLocks === "open") return { state: "open", via: "lock" };
-  if (seen.state === "unknown" || fromLocks === "unknown") return { state: "unknown", via: seen.state === "unknown" ? "process" : "lock", ...(seen.unknownBy ? { unknownBy: seen.unknownBy } : {}) };
+  if (seen.state === "unknown") return unchecked("process", seen.unknownBy?.slice(0, 5).map(({ pid, why }) => `${pid}:${why}`).join(", ") || "unreadable process", seen.unknownBy);
+  if (fromLocks === "unknown") return unchecked("lock", errorCode(lockError));
   return { state: "closed", via: "process" };
 }
 

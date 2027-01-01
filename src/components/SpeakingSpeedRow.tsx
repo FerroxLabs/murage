@@ -3,12 +3,17 @@
 //
 // H64: "Speaking speed" on the voice settings card. One choice for the owner on this computer (src/lib/tts/speaking-speed.ts).
 import { useState } from "react";
+import { sw } from "@/lib/settings-words";
 import { setSpeakingSpeed, speakingSpeed, type SpeakingSpeed } from "@/lib/tts/speaking-speed";
 
 const CHOICES: Array<[SpeakingSpeed, string]> = [["slower", "Slower"], ["normal", "Normal"], ["faster", "Faster"]];
 
-export function SpeakingSpeedRow() {
+export function SpeakingSpeedRow({ select = false }: { select?: boolean }) {
   const [speed, setSpeed] = useState<SpeakingSpeed>(speakingSpeed);
+  if (select) return <select aria-label={sw("settings.calls.speed")} className="min-h-9 min-w-[8rem] rounded-lg border border-ink-secondary bg-card px-3 text-[13px] text-ink"
+    value={speed} onChange={(event) => { const next = event.target.value as SpeakingSpeed; setSpeakingSpeed(next); setSpeed(speakingSpeed()); }}>
+    {CHOICES.map(([value]) => <option key={value} value={value}>{sw(`settings.calls.${value}`)}</option>)}
+  </select>;
   return (
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[13px]">
       <span id="speaking-speed-label" className="text-ink">Speaking speed</span>

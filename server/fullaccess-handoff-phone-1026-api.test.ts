@@ -37,9 +37,9 @@ beforeAll(async () => {
     const {registerHooks}=await import('node:module');
     registerHooks({load(url,context,next){
       if(!url.endsWith('/server/index.ts'))return next(url,context);
-      const anchor='phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());';
+      const anchor='return phoneRegistryOnce ??= new PhoneRegistry(database(), () => Date.now());';
       let source=fs.readFileSync(new URL(url),'utf8');if(!source.includes(anchor))throw Error('fixture phone anchor missing');
-      source=source.replace(anchor,anchor+"phoneRegistryOnce.put('11111111-1111-4111-8111-111111111111',{...JSON.parse(fsForFixture.readFileSync(new URL('../apps/mobile/contract/phone-jobs.json',import.meta.url),'utf8')).registration.valid,name:'Fixture phone'});");
+      source=source.replace(anchor,"if (phoneRegistryOnce) return phoneRegistryOnce;phoneRegistryOnce = new PhoneRegistry(database(), () => Date.now());phoneRegistryOnce.put('11111111-1111-4111-8111-111111111111',{...JSON.parse(fsForFixture.readFileSync(new URL('../apps/mobile/contract/phone-jobs.json',import.meta.url),'utf8')).registration.valid,name:'Fixture phone'});return phoneRegistryOnce;");
       return {format:'module-typescript',shortCircuit:true,source:"import * as fsForFixture from 'node:fs';\\n"+source};
     }});
   ` });

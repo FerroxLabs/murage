@@ -737,6 +737,13 @@ export function turnOfProvider(threadId: string, providerTurnId: string | undefi
   return providerTurnId ? providerTurns.get(threadId)?.get(providerTurnId) : undefined;
 }
 
+/** What a line Murage writes for a turn rests on, handed with the write (store.ts appendMessage) for a text line: its row names no turn, since
+ * a turn's text rows are read as the bot's own reply (the closing answer, the images, a hand-off's result). */
+export function turnSources(threadId: string, providerTurnId: string | undefined): { parents?: readonly LineageRef[]; began?: number } {
+  const turn = turnOfProvider(threadId, providerTurnId);
+  return { parents: turn?.parents, began: turn?.turnLsn };
+}
+
 /** Every turn a provider turn id was bound to, in any conversation. A line Murage mirrors into another conversation (a room copy of a bot's
  * message) names the turn that wrote its words, which runs in the sender's conversation. Provider turn ids are unique, so this is one turn; if
  * an id ever repeats the line rests on all of them (an over-attribution only withholds more). */

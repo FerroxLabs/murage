@@ -632,15 +632,24 @@ describe("the owner is told on the first attempt that an engine has its files op
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
     const seen: Array<{ texts: string[]; rev: number }> = [];
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0, onOwed: (notices, rev) => seen.push({ texts: notices.map((item) => item.text), rev }) });
+    const paused: string[] = [], held: string[] = [];
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0,
+      pauseBackgroundRuns: async engines => { paused.push(...engines); return () => {}; },
+      holdHomes: async homes => { held.push(...homes.map(home => home.engine)); return { skipped: [], release: () => {} }; },
+      onOwed: (notices, rev) => seen.push({ texts: notices.map((item) => item.text), rev }) });
     engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
     const release = fake.keepLock(log);
     const first = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
     expect(first.report.failed).toContain(fx.homes[0]!.home); // the engine holds the log's lock: the home is open
-    const line = "Fuigo is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.";
+    const line = "Fuigo is still open. Close it and press Finish now, or Murage will try again at the next start.";
     expect(deletions.notices().map((item) => [item.text, item.tryAgain])).toEqual([[line, true]]);
     expect(seen.at(-1)!.texts).toEqual([line]);
     expect(deletions.pending()[0]!.owed?.items.map((item) => [item.engine, item.code, item.named])).toEqual(fx.homes.map(() => ["fuigo", "engine-open", true]));
+    const original = readFileSync(log);
+    await deletions.retryNow();
+    expect({ paused, held }).toEqual({ paused: [], held: [] });
+    expect(readFileSync(log)).toEqual(original);
+    expect(deletions.notices().map(item => item.text)).toEqual([line]);
     release();
     expect((await deletions.retryNow()).started).toBe(1);
     expect(deletions.pending()).toEqual([]);

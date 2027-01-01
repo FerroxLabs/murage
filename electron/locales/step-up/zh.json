@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "0937769841056414939ce182deb004b02eb48bbf",
   "label.cloudPairing": "向你的 Cloud 主页添加新设备",
   "label.cloudDevicesAccount": "更改你的 Cloud 主页上的设备或账户",
   "label.modelSigninStart": "在你的 Cloud 主页上开始模型登录",
@@ -37,6 +37,7 @@
   "label.cloudComputerControl": "控制机器人的云电脑",
   "label.botHostComputer": "控制机器人的主机电脑",
   "label.botBrowser": "更改机器人的浏览器访问权限",
+  "label.browserSetup": "连接我的浏览器",
   "label.browserClients": "开启或关闭外部应用对你的浏览器的访问，添加外部应用（这会添加一个机器人），或移除外部应用",
   "label.linuxSandbox": "在这台 Linux 电脑上启用机器人浏览器",
   "label.projectBudgetChange": "更改项目的预算",

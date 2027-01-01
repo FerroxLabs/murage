@@ -19,7 +19,17 @@ const counted={
   'lane/4/0':'81fe15a5022af664','lane/4/1':'190ab235dd79e9b3','lane/4/2':'d15b013385b44b0e',
   'lane/4/3':'28955713e6696bea','lane/4/4':'1756bd238fd35d35','lane/4/5':'df113ab1e678c6d6','lane/4/6':'18640c0342556cae',
 };
-const text={...counted,'generated/12/1/permanent/0':'62a1cedebf1565ad','generated/12/16/permanent/0':'300de2a6591d263f'};
+// The colon ends an eight-character bearer. Only its prefix is newly hidden (efbf5d9f0a0).
+const shortBearerTurn={
+  'generated/17/8/temporary/4':'da156bfc726e0fee','generated/17/8/permanent/4':'416f57faaa09c19e',
+  'generated/17/8/notion-old/4':'ced6ad802bfe16ea','generated/17/8/notion-new/4':'3b7f53f8d920bf20',
+  'generated/17/8/perplexity/4':'1bcb5d6dbfce6203',
+};
+const text={...counted,
+  'generated/17/8/temporary/4':'46d33ee5da1a8bd0','generated/17/8/permanent/4':'0814b51369cfe0f6',
+  'generated/17/8/notion-old/4':'a811f8549a10b306','generated/17/8/notion-new/4':'722c1b590fbc4ae1',
+  'generated/17/8/perplexity/4':'7855a5ac0900ef11',
+  'generated/12/1/permanent/0':'62a1cedebf1565ad','generated/12/16/permanent/0':'300de2a6591d263f'};
 const feedback={
   'lane/3/0':'8fe8270d084db7cc','lane/3/1':'a2bd277c88a4568e','lane/3/2':'4b180766bc9de916',
   'lane/3/3':'dc7fca3462de8bae','lane/3/4':'76f57219cb562ba2','lane/3/5':'debaeb702b55d4c8','lane/3/6':'0a98d89228534d42',
@@ -35,7 +45,7 @@ const turn={
 };
 export const RULED:Record<string,Record<string,string>>={
   chat:{...text,...longText},sink:text,diagnostic:{...text,...longText},preview:feedback,relay:feedback,
-  shared:turn,turn,'shared-default':{...counted,'lane/3/4':'b83036c4f5e300e4','lane/4/4':'82f4be13ceadc4a8'},
+  shared:turn,turn:{...turn,...shortBearerTurn},'shared-default':{...counted,'lane/3/4':'b83036c4f5e300e4','lane/4/4':'82f4be13ceadc4a8'},
 };
 
 // MAIN :25572. Each new compatibility pass charges exactly one input traversal.
@@ -59,6 +69,8 @@ for(const outer of ['0/12','1/16','2/16','3/16','4/16','5/16','6/16','7/16','8/1
 export function additionalWork(scanner:string,{id,text}:{id:string,text:string}){
   let extra=0;
   if(scanner==='turn'){
+    // One edit and the sort charge for 0 -> 1 spans, or 2 -> 3 for the already masked permanent key.
+    if(Object.hasOwn(shortBearerTurn,id)) extra+=id==='generated/17/8/permanent/4'?4:3;
     if(urlOrFlag.has(id)) extra+=text.length;
     if(secretLabel.has(id)) extra+=text.length;
   }

@@ -5,23 +5,31 @@
 // note a bot was asked to keep, forgets one, and keeps or turns down a save that waits for them, through the owner actions of
 // server/memcore/door.ts (src/lib/memory-notes.ts). Simple on the surface: the waiting saves first, then the notes, newest first.
 // Fine control: one bot at a time, older pages, the note's place and state. With the core switched off the card draws nothing.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api, useStore } from "@/state/store";
 import { t } from "@/lib/memory-words-pack";
-import { ForgetSimilar } from "./ForgetSimilar";
+import { ForgetSimilar, useSimilarForget } from "./ForgetSimilar";
 import { linesResult, coreSwitchedOff, decideHeld, forgetLines, forgetNotes, forgetSentence, listNotes, notePlace, noteReadback, type AlsoLine, type CoreNote, type HeldSave } from "@/lib/memory-notes";
 import { forgotten, memoryRevision, useMemoryRows } from "@/lib/memory-rows";
 import { Card } from "./SettingsPrimitives";
+import { landing, SetRow } from "./settings/SettingRows";
+import { Button } from "./ui/Button";
+import { sw } from "@/lib/settings-words";
 import { memoryButtonClass, memoryInputClass } from "./MemoryReview";
 
 const PAGE = 50;
 type Loaded = { notes: CoreNote[]; before?: number; waiting: HeldSave[] };
 
-export function MemoryNotesCard() {
+export function MemoryNotesCard({ row = false }: { row?: boolean } = {}) {
   const { state } = useStore();
+  const targeted = state.appSettingsAnchor === "memory-notes-heading";
+  const [open, setOpen] = useState(targeted);
+  const region = useId();
+  useLayoutEffect(() => { if (targeted) setOpen(true); }, [targeted]);
   const [loaded, setLoaded] = useMemoryRows<Loaded | null>(null), [off, setOff] = useState(false), [failed, setFailed] = useState(false);
   const [botId, setBotId] = useState(""), [busy, setBusy] = useState(false), [line, setLine] = useState<{ text: string; alert?: boolean } | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null), [also, setAlso] = useMemoryRows<AlsoLine[] | null>(null);
+  const similar = useSimilarForget(change => { if (also) setAlso(also, change); });
   const generation = useRef(0), mounted = useRef(true);
   // set again on every mount: StrictMode (src/main.tsx) runs mount, cleanup, mount, and a ref left false would drop every answer
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -58,7 +66,10 @@ export function MemoryNotesCard() {
     const fresh = before === memoryRevision();
     const change = forgotten(note.noteId);
     // section C: other lines that still hold its words are listed, with one action on exactly those; never removed without the owner
-    if (mounted.current && fresh) setAlso(answer.also?.length ? answer.also : null, change);
+    if (mounted.current && fresh) {
+      similar.present(answer, note.text, change);
+      setAlso(answer.also?.length ? answer.also : null, change);
+    }
     return forgetSentence(answer);
   }, note);
   const forgetToo = (lines: AlsoLine[]) => run(async () => {
@@ -82,11 +93,13 @@ export function MemoryNotesCard() {
     } catch { if (mounted.current) setLine({ text: t("memoryNotes.failed"), alert: true }); }
     finally { if (mounted.current) setBusy(false); }
   };
-  return <section aria-labelledby="memory-notes-title" data-testid="memory-notes"><Card>
-    <h2 id="memory-notes-title" data-setting-control="memory-notes-heading" tabIndex={-1} className="text-[15px] font-medium">{t("memoryNotes.title")}</h2>
+  const contents = <section aria-labelledby="memory-notes-title" data-testid="memory-notes"><Card>
+    <h2 id="memory-notes-title" data-setting-control={!row ? "memory-notes-heading" : undefined} tabIndex={-1} className="text-[15px] font-medium">{t("memoryNotes.title")}</h2>
     <p className="mt-1 text-[13px] text-ink-secondary">{t("memoryNotes.subtitle")}</p>
-    {line && <p role={line.alert ? "alert" : "status"} className={`mt-2 whitespace-pre-wrap break-words text-[13px] ${line.alert ? "text-danger" : "text-ink-secondary"}`}>{line.text}</p>}
-    {also && <div data-testid="memory-notes-also"><ForgetSimilar lines={also} busy={busy} said={line?.text} onKeep={() => setAlso(null)} onForget={forgetToo} /></div>}
+    {similar.dialog}
+    {similar.result}
+    {line && (!similar.result || line.text !== t("memoryNotes.forgotten")) && <p role={line.alert ? "alert" : "status"} className={`mt-2 whitespace-pre-wrap break-words text-[13px] ${line.alert ? "text-danger" : "text-ink-secondary"}`}>{line.text}</p>}
+    {also && !similar.dialog && <div data-testid="memory-notes-also"><ForgetSimilar lines={also} busy={busy} said={line?.text} onKeep={() => setAlso(null)} onForget={forgetToo} /></div>}
     {!loaded && !failed && <p role="status" className="mt-3 text-[13px] text-ink-secondary">{t("memoryNotes.loading")}</p>}
     {failed && <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px]"><p role="alert" className="text-danger">{t("memoryNotes.loadFailed")}</p><button type="button" className={memoryButtonClass} onClick={() => { setFailed(false); void load(botId); }}>{t("memoryNotes.tryAgain")}</button></div>}
     {loaded && <div className="mt-3 space-y-4 text-[13px]">
@@ -122,4 +135,11 @@ export function MemoryNotesCard() {
       {loaded.before !== undefined && <button type="button" className={memoryButtonClass} disabled={busy} onClick={() => void more()}>{t("memoryNotes.more")}</button>}
     </div>}
   </Card></section>;
+  const needsReview = (loaded?.waiting.length ?? 0) > 0;
+  return row ? <SetRow title={needsReview ? sw("settings.lookc.memory.notes") : t("memoryNotes.title")} actions={
+    <Button {...landing("memory-notes-heading")} aria-controls={region} aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? sw("settings.view.fewer") : needsReview ? sw("settings.skills.review") : sw("memorySettings.show")}
+    </Button>
+  }><div id={region} hidden={!open}>{contents}</div></SetRow> : contents;
+
 }

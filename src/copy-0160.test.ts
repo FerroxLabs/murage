@@ -30,7 +30,7 @@ describe("0.1.60 copy flags", () => {
 
   it("Settings, Engines says a Box key is missing without an em dash", () => {
     const box = source("../server/drivers/boxagent.ts");
-    expect(box).toContain('"No Box key yet. Add one in App Settings → Computer & browser."');
+    expect(box).toContain('"No Box key yet. Add one in Settings → Computer."');
   });
 
   it("the error screen never says safe", () => {
@@ -87,6 +87,6 @@ describe("0.1.60 copy flags", () => {
     expect(source("./components/LocalComputerSection.tsx")).not.toContain("Safety and storage");
     expect(source("./components/PushToTalk.tsx")).toContain('"Voice typing unavailable. Tap to find out why"');
     expect(source("./lib/local-models-view.ts")).toContain("`Looked for ${where}. Nothing answered.`");
-    expect(source("../server/drivers/openai-compat.ts")).toContain('"No API key yet. Add one in App Settings → Models."');
+    expect(source("../server/drivers/openai-compat.ts")).toContain('"No API key yet. Add one in Settings → API keys."');
   });
 });

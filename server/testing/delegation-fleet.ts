@@ -60,6 +60,7 @@ export async function bootFleet(instances: Record<string, unknown>, prefix: stri
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (c) => (stderr += c));
 
     const deadline = Date.now() + 25_000;

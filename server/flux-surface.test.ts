@@ -330,7 +330,7 @@ describe("fluxSelectionRefusal — the spawn backstop", () => {
 
   it("refuses a persisted flux-* selection on an engine with no Flux surface", () => {
     expect(fluxSelectionRefusal("flux-auto", "droidAgent", KEYED)).toBe(
-      "This bot's engine cannot use the model it is set to. Pick a different model for this bot in Settings → Models.",
+      "This bot's engine cannot use the model it is set to. Pick a different model for this bot in Settings.",
     );
   });
 
@@ -345,13 +345,13 @@ describe("fluxSelectionRefusal — the spawn backstop", () => {
 
   it("refuses when the key was removed after the selection was saved", () => {
     expect(fluxSelectionRefusal("flux-auto", "claudeAgent", UNKEYED)).toBe(
-      "This bot's model needs an AI provider connected first. Open Settings → Models to connect one, or pick a different model for this bot.",
+      "This bot's model needs an AI provider connected first. Open Settings to connect one, or pick a different model for this bot.",
     );
   });
 
   it("refuses a bare flux id on codex rather than POSTing it to api.openai.com", () => {
     expect(fluxSelectionRefusal("flux-auto", "codex", KEYED)).toBe(
-      'This bot\'s engine cannot use "flux-auto". Pick a different model for this bot in Settings → Models.',
+      'This bot\'s engine cannot use "flux-auto". Pick a different model for this bot in Settings.',
     );
     expect(fluxSelectionRefusal("flux::flux-auto", "codex", KEYED)).toBeNull();
   });
@@ -375,7 +375,7 @@ describe("fluxSelectionRefusal — the spawn backstop", () => {
       expect(prose).not.toMatch(/flux/i);
       expect(prose).not.toMatch(/config\.json|\.json\b|~\/|run [`"']?\w/i);
       // one place to go, named the way the app names it
-      expect(refusal).toContain("Settings → Models");
+      expect(refusal).toContain("Settings");
     }
   });
 

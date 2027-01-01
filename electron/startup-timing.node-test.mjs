@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import vm from "node:vm";
 import path from "node:path";
+import { guardSettingsWindowClose } from "./window-chrome.mjs";
 import {
   SPLASH_FADE_AT_MS, SPLASH_FADE_MS, SPLASH_GRACE_MS, SPLASH_MIN_DWELL_MS, createStartupSplash, splashMode,
 } from "./startup-splash.mjs";
@@ -197,6 +198,7 @@ function windowFixture({ quiet = false, onUserClose } = {}) {
     screen: { getPrimaryDisplay: () => ({ id: 1, workArea: {} }), getAllDisplays: () => [] },
     resolveWindowState: () => ({ bounds: {} }), readWindowState: noop, readPersistedSkin: noop,
     nativeTheme: {}, skinChrome: () => ({}), windowChromeOptions: () => ({}), APP_ICON: "",
+    guardSettingsWindowClose,
     path, __dirname: "/fixture", process: { platform: "linux", env: {} },
     rendererOriginArguments: () => [], trustedRendererOrigin: noop, cloudHome: null, cloudLive: {},
     slog: noop, desktopMark: (name) => marks.push([name, f.clock.now]), startupSplash: f.splash,

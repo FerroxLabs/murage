@@ -85,7 +85,7 @@ it("Try again now through POST /api/deletions/retry answers with the next start 
   expect(pressed.status).toBe(200);
   const body = await pressed.json() as { result: { started: number; line: string } };
   expect(body.result.started, "the press tried the pending deletion").toBe(1);
-  expect(body.result.line).toBe("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+  expect(body.result.line).toBe("Nothing changed yet. Murage will try again at the next start.");
 }, 150_000);
 
 it("finishes the pending deletion after the port opens, with no restart", async () => {

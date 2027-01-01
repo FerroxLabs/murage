@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { openSse, type SseRecorder } from "./testing/sse.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 import { fixtureDisplayApi } from "./testing/display-fixture.ts";
 
@@ -23,6 +24,10 @@ const SPEED = 120;
 /** Real milliseconds for simulated minutes. */
 const sim = (minutes: number) => minutes * 60_000 / SPEED;
 let fixture: VerificationServer;
+let stream: SseRecorder;
+const pendingLines = (threadId: string) => stream.frames
+  .filter(frame => frame.kind === "message" && frame.threadId === threadId && frame.message.tool?.name?.includes("no activity"))
+  .map(frame => frame.message.tool.name);
 let headers: Record<string, string>;
 // MAIN RULING INT-CONFLICT-DEFAULT: use the observed opaque approval controls while retaining every answer-time and silence assertion.
 const api = fixtureDisplayApi(() => join(fixture.info.dataDir, "messages.db"), async (method: string, path: string, body?: unknown) => {
@@ -61,8 +66,9 @@ beforeAll(async () => {
   ` });
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  stream = await openSse(fixture.info.url + "/api/events", headers);
 }, 30_000);
-afterAll(async () => { await fixture?.close(); });
+afterAll(async () => { stream?.close(); await fixture?.close(); });
 
 async function roomWith(name: string, instanceId: string) {
   const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId, model: "ollama-cloud/glm-5.2" } });
@@ -89,12 +95,13 @@ it("stops a silent room reply at the silence limit with the no activity line", a
   expect(config.rooms).toEqual({ turnTimeoutMinutes: 20 });
   const sentAt = Date.now();
   expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "Say nothing" })).status).toBe(202);
-  await expect.poll(() => stopLines(group.threadId), { timeout: sim(20) + 20_000, interval: 250 }).toEqual([
+  await expect.poll(() => pendingLines(group.threadId), { timeout: sim(20) + 20_000, interval: 250 }).toEqual([
     "error: no activity for 20 minutes: stopping; waiting for the engine to confirm close",
   ]);
   // twenty simulated minutes of silence, never the old five-minute ceiling
   expect(Date.now() - sentAt).toBeGreaterThanOrEqual(sim(19));
   await expect.poll(() => roomBusy(group.id), { timeout: 20_000 }).toBeNull();
+  expect(await stopLines(group.threadId)).toEqual(["error: no activity for 20 minutes: the turn was stopped"]);
 }, 70_000);
 
 it("does not count a person's answer time as silence", async () => {
@@ -110,6 +117,7 @@ it("does not count a person's answer time as silence", async () => {
   const answered = await api("POST", `/api/threads/${group.threadId}/respond`, { requestId: card.card.requestId, behavior: "answer", answers: [{ id: "q1", selected: ["Allow once"] }] });
   expect(answered.status).toBe(200);
   await expect.poll(() => roomBusy(group.id), { timeout: 20_000 }).toBeNull();
+  expect(pendingLines(group.threadId)).toEqual([]);
   expect(await stopLines(group.threadId)).toEqual([]);
 }, 80_000);
 
@@ -122,9 +130,10 @@ it("releases a silent room on an engine with no close receipt once its stopped t
   expect(made.status).toBe(201);
   const group = made.body.group as { id: string; threadId: string };
   expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "Say nothing" })).status).toBe(202);
-  await expect.poll(() => stopLines(group.threadId), { timeout: sim(20) + 20_000, interval: 250 }).toEqual([
+  await expect.poll(() => pendingLines(group.threadId), { timeout: sim(20) + 20_000, interval: 250 }).toEqual([
     "error: no activity for 20 minutes: stopping; waiting for the engine to confirm close",
   ]);
   await expect.poll(() => roomBusy(group.id), { timeout: 20_000 }).toBeNull();
+  expect(await stopLines(group.threadId)).toEqual(["error: no activity for 20 minutes: the turn was stopped"]);
   expect((await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: any) => candidate.id === bot.id)?.busy).toBe(false);
 }, 70_000);

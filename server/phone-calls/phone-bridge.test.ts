@@ -68,7 +68,7 @@ describe("tool bridge on every engine (item 3)", () => {
     });
     const render = (ownerAudience: boolean) => renderMurageTools(capabilitiesPrimer({ ...facts, ownerAudience }), NO_TOOL_SURFACE, {});
     expect(render(true)).toContain(PHONE_ENGINE_ABSENT);
-    expect(render(true)).toContain("Settings > Connected apps > Phone calls");
+    expect(render(true)).toContain("Settings > Voice and calls > Phone calls");
     expect(render(true)).not.toContain("Phone calls are set up");
     expect(render(true)).not.toMatch(/phone_call_place|phone_call_result/);
     expect(render(false)).not.toContain(PHONE_ENGINE_ABSENT);

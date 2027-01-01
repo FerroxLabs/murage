@@ -23,7 +23,7 @@ function orderedBoot<T>(start: () => Promise<T>): Promise<T> {
   return boot;
 }
 
-export async function world({ expect, onTestFailed }: Pick<TestContext, 'expect' | 'onTestFailed'>, engine: 'claude' | 'acp', forceRecovery: 'none' | 'readiness' | 'checking' = 'none', holdCapture = false) {
+export async function world({ expect, onTestFailed }: Pick<TestContext, 'expect' | 'onTestFailed'>, engine: 'claude' | 'acp', forceRecovery: 'none' | 'readiness' = 'none', holdCapture = false) {
   const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
   const fixture: VerificationServer = await orderedBoot(() => launchVerificationServer(process.env, undefined, { dumpLog: true, env: fixtureEnv, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
     const {registerHooks}=await import('node:module');

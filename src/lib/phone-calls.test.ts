@@ -217,6 +217,8 @@ const screenMocks = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn() }));
 vi.mock("@/state/store", () => ({ api: screenMocks.api, useStore: () => ({ state: { bots: [], config: {} }, dispatch: screenMocks.dispatch }) }));
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import "@/lib/settings-copy";
+import { SPEAKING_SPEED_KEY, speakingSpeed } from "@/lib/tts/speaking-speed";
 import PhoneCallsSettings from "../components/PhoneCallsSettings";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let screenRoot: ReturnType<typeof createRoot> | undefined;
@@ -239,6 +241,29 @@ async function mountPhoneScreen(read: (init?: RequestInit) => Promise<unknown>, 
   await act(async () => screenRoot!.render(createElement(PhoneCallsSettings)));
 }
 const liveCard = { id: "c-1", status: "ringing", to: "+15550123456", dashboard: "https://dashboard.vapi.ai/calls/v-1" };
+
+it("changes the saved read-aloud speed directly from Voice and calls", async () => {
+  const Page = (await import("../components/settings/pages/CallsPage")).default;
+  const node = document.createElement("div");
+  document.body.append(node);
+  screenRoot = createRoot(node);
+  const saved = localStorage.getItem(SPEAKING_SPEED_KEY);
+  try {
+    localStorage.removeItem(SPEAKING_SPEED_KEY);
+    screenMocks.api.mockResolvedValue({});
+    await act(async () => screenRoot!.render(createElement(Page, { page: "calls", mode: "simple", desktop: true, cloud: false, anchor: null })));
+    const speed = node.querySelector<HTMLSelectElement>('select[aria-label="Speaking speed"]');
+    expect(speed).toBeTruthy();
+    await act(async () => {
+      speed!.value = "slower";
+      speed!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(speakingSpeed()).toBe("slower");
+  } finally {
+    if (saved === null) localStorage.removeItem(SPEAKING_SPEED_KEY);
+    else localStorage.setItem(SPEAKING_SPEED_KEY, saved);
+  }
+});
 
 it("mounted connections carries no phone calls card, only the link to Calls", async () => {
   const Page = (await import("../components/settings/pages/ConnectionsPage")).default;
@@ -350,7 +375,7 @@ it("mounted phone setup shows a failed status read and retries without exposing 
   await act(async () => retry.click());
   expect(status).toHaveBeenCalledTimes(2);
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  expect(document.querySelector("details:not([open]) > summary")?.textContent).toBe(en["phoneCalls.title"]);
+  expect(document.querySelector("details:not([open]) > summary")?.textContent).toBe(en["phoneCalls.key.label"]);
 });
 
 it("mounted cards refresh completion and transcript at a bounded cadence", async () => {

@@ -1,3 +1,4 @@
+import * as pagePolicy from "../flux-page-policy.ts";
 // control: legacy cases retain their original assertions unless individually labelled red-at-4df086541 below.
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
@@ -20,6 +21,19 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 
+import { database, closeDatabase } from "../database.ts";
+import { dispatch, extension } from "../testing/flux-turn.ts";
+import { openLearningGate } from "../testing/open-learning-gate.ts";
+import { fixedPrompt } from "../memory/fixed-prompt.ts";
+import { createResolveRoute, type RouteHost } from "../memory/pip-reflect-host.ts";
+import { captureSource } from "../memory/capture.ts";
+import { captureWork } from "../memory/chunks.ts";
+import { consolidateMemorySource } from "../memory/consolidate.ts";
+import { resolveMemoryExtractor } from "../memory/extractor-connections.ts";
+import { claimMemoryJob, publishMemoryWork, resetMemoryClaimCursor } from "../memory/jobs.ts";
+import { reconcileMemoryRoster, type MemoryRoster } from "../memory/policy.ts";
+import { setMemoryMode } from "../memory/repository.ts";
+import { storeAnchorMessage } from "../memory/testing/anchor-message.ts";
 import { DATA_DIR, ensureDirs } from "../config.ts";
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import { fluxMemoryBreaker, setFluxMemorySettings } from "../flux-memory-headers.ts";
@@ -75,6 +89,7 @@ const tagged = (turn: Partial<SendTurnInput>, memory: Record<string, string>, th
 });
 
 beforeEach(() => {
+  vi.spyOn(pagePolicy, "fluxPageHeaderEnabled").mockReturnValue(true);
   ensureDirs();
   for (const file of [FAKE_CLAUDE, FAKE_CODEX, FAKE_ACP]) chmodSync(file, 0o755);
   scratch = mkdtempSync(join(tmpdir(), "murage-flux-hdr-"));
@@ -88,6 +103,7 @@ afterEach(async () => {
   delete process.env.FAKE_CLAUDE_DUMP;
   delete process.env.FAKE_CLAUDE_DUMP_EACH_TURN;
   delete process.env.FAKE_CODEX_DUMP;
+  vi.unstubAllEnvs();
   setFluxMemorySettings({});
   recorder?.stop();
   await instance?.dispose();
@@ -106,6 +122,45 @@ async function oneTurn(turn: Partial<SendTurnInput> & { threadId: string; model:
   await vi.waitFor(() => expect(completed()).toBeGreaterThan(before), { timeout: 10_000, interval: 25 });
 }
 
+const wireName = "x-flux-no-retain";
+let learningMinute = 0;
+async function learningHeaders(id: string) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + ++learningMinute * 60_000);
+  reconcileMemoryRoster({ bots: [{ id: "bot", threadId: id }], groups: [] } as unknown as MemoryRoster);
+  setMemoryMode("capture");
+  resetMemoryClaimCursor();
+  const text = "I prefer green tea in the morning.";
+  storeAnchorMessage(database(), id, "line", text);
+  captureSource(database(), { id, threadId: id, messageId: "line", origin: { kind: "attended" }, kind: "text", speaker: "owner", outcome: "recorded", text } as Parameters<typeof captureSource>[1]);
+  const work = claimMemoryJob("w")!;
+  publishMemoryWork(work, "w", captureWork(work));
+  const seen: Headers[] = [];
+  const stub = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    seen.push(new Headers(init?.headers));
+    return Response.json({ choices: [{ message: { content: "[]" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }, { headers: { [wireName]: "applied" } });
+  });
+  try {
+    await consolidateMemorySource(work.id, resolveMemoryExtractor("@murage/flux-fast", [], () => FLUX_KEY), new AbortController().signal);
+    return seen.map(h => h.get(wireName));
+  } finally { stub.mockRestore(); vi.useRealTimers(); }
+}
+
+function threadCases(run: (input: Partial<SendTurnInput>) => Promise<Record<string, string>>) {
+  it.each(["mounted", "reopened", "handover", "learning", "separate"])("request policy / %s", async phase => {
+    const id = threadId("first");
+    const first = dispatch(id, { integrations: extension });
+    if (phase === "reopened") closeDatabase();
+    const source = { fluxSourceThreads: [id], background: true };
+    const turn = phase === "mounted" || phase === "learning" ? first
+      : phase === "handover" ? dispatch(threadId("next"), source)
+      : dispatch(phase === "separate" ? threadId("other") : id, {});
+    const headers = await run(turn);
+    if (phase === "learning") expect(await learningHeaders(id)).toEqual(["1"]);
+    else expect(new Headers(headers).get(wireName)).toBe(phase === "separate" ? null : "1");
+  });
+}
+
 // ----------------------------------------------------------------- claude ----
 
 describe("claude: ANTHROPIC_CUSTOM_HEADERS in the spawn env", () => {
@@ -114,10 +169,11 @@ describe("claude: ANTHROPIC_CUSTOM_HEADERS in the spawn env", () => {
     process.env.FAKE_CLAUDE_DUMP = dump;
     instance = await ClaudeDriver.create({ instanceId: "claude-hdr", displayName: "Claude", environment: {}, enabled: true, config: { cli: FAKE_CLAUDE, permissionMode: "acceptEdits" } });
     recorder = recordEvents(instance.adapter);
-    await oneTurn({ ...turn, threadId: threadId("claude"), model });
+    await oneTurn({ ...turn, threadId: turn.threadId ?? threadId("claude"), model });
     return JSON.parse(readFileSync(dump, "utf8")) as { pid: number; env: Record<string, string | undefined> };
   };
 
+  threadCases(async turn => parseLines((await spawnFor(turn)).env.ANTHROPIC_CUSTOM_HEADERS));
   it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -130,7 +186,7 @@ describe("claude: ANTHROPIC_CUSTOM_HEADERS in the spawn env", () => {
     recorder?.stop();
     await instance?.dispose();
     delete process.env.FLUX_API_KEY;
-    expect((await spawnFor({ warmIdentity: CASES[2]!.turn.warmIdentity }, "claude-sonnet-4-5")).env.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
+    expect((await spawnFor({ warmIdentity: CASES[2]!.turn.warmIdentity }, "claude@claude-sonnet-4-5")).env.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
   });
 
   it("a user's own ANTHROPIC_CUSTOM_HEADERS never rides a Flux turn", async () => {
@@ -172,14 +228,21 @@ describe("claude: ANTHROPIC_CUSTOM_HEADERS in the spawn env", () => {
 describe("codex: three provider tables, one chosen per thread", () => {
   const spawnFor = async (turn: Partial<SendTurnInput>, model = "flux::flux-auto") => {
     const dump = join(scratch, `codex-${++seq}.json`);
+    // The guest rows require a Codex with the tool-call gate.
+    vi.stubEnv("FAKE_CODEX_VERSION", "codex-cli 0.150.0");
+    vi.stubEnv("FAKE_CODEX_TOOLS", "[]"); // A header check needs no interactive shell approval.
     process.env.FAKE_CODEX_DUMP = dump;
     instance = await CodexDriver.create({ instanceId: "codex-hdr", displayName: "Codex", environment: {}, enabled: true, config: { cli: FAKE_CODEX, fullAuto: false } });
     recorder = recordEvents(instance.adapter);
-    await oneTurn({ ...turn, threadId: threadId("codex"), model });
+    await oneTurn({ ...turn, threadId: turn.threadId ?? threadId("codex"), model });
     return JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: Record<string, unknown> | null }> };
   };
   const providerOf = (seen: { calls: Array<{ method: string; params: Record<string, unknown> | null }> }) => seen.calls.find((call) => call.method === "thread/start")?.params?.modelProvider;
 
+  threadCases(async turn => {
+    const config = (await spawnFor(turn)).calls.find(c => c.method === "thread/start")!.params!.config;
+    return Object.values(config as Record<string, Record<string, string>>)[0]!;
+  });
   it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -216,13 +279,14 @@ describe("ACP engines: the headers land in the spawn env after the route settles
     const dump = join(scratch, `acp-${++seq}.json`);
     instance = await create({ HOME: scratch, MURAGE_DATA_DIR: join(scratch, "state"), FAKE_ACP_DUMP: dump, ...extraEnv });
     recorder = recordEvents(instance.adapter);
-    await oneTurn({ ...turn, threadId: threadId("acp"), model });
+    await oneTurn({ ...turn, threadId: turn.threadId ?? threadId("acp"), model });
     return JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; env: Record<string, string> };
   };
   const overlayHeaders = (value: string | undefined) => (JSON.parse(value ?? "{}") as { models?: { extra_headers?: Record<string, string> } }).models?.extra_headers;
 
   describe("fuigo: FUIGO_CONFIG models.extra_headers", () => {
     const create = (environment: Record<string, string>) => FuigoAgentDriver.create({ instanceId: "fuigo-hdr", displayName: "Fuigo", environment, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
+    threadCases(async turn => overlayHeaders((await acpDump(create, turn, "flux-auto")).env.FUIGO_CONFIG)!);
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -237,6 +301,10 @@ describe("ACP engines: the headers land in the spawn env after the route settles
   describe("grok build: GROK_CONFIG models.extra_headers", () => {
     const route = { connectionId: "g1", revision: "r1", preset: "flux", protocol: "openai", baseUrl: "https://api.fluxrouter.ai/v1", apiKey: FLUX_KEY, model: "claude-opus-5-5" } as SendTurnInput["providerRoute"];
     const create = (environment: Record<string, string>) => GrokAgentDriver.create({ instanceId: "grok-hdr", displayName: "Grok", environment: { ...environment, GROK_HOME: join(scratch, "grok") }, enabled: true, config: GrokAgentDriver.decodeConfig({ cli: FAKE_ACP, fullAuto: true }) });
+    threadCases(async turn => {
+      mkdirSync(join(scratch, "grok"), { recursive: true });
+      return overlayHeaders((await acpDump(create, { ...turn, providerRoute: route }, "claude-opus-5-5")).env.GROK_CONFIG)!;
+    });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -247,6 +315,10 @@ describe("ACP engines: the headers land in the spawn env after the route settles
 
   describe("hermes: model.extra_headers in a per-turn managed overlay, one shared home", () => {
     const create = (environment: Record<string, string>) => HermesAgentDriver.create({ instanceId: "hermes-hdr", displayName: "Hermes", environment, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
+    threadCases(async turn => {
+      const seen = await acpDump(create, turn, "flux-auto", { FAKE_ACP_VERSION: "Hermes Agent v0.21.3 (2026.9.14)" });
+      return parseYaml(readFileSync(join(seen.env.HERMES_MANAGED_DIR!, "config.yaml"), "utf8"), { version: "1.1" }).model.extra_headers;
+    });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -274,6 +346,10 @@ describe("ACP engines: the headers land in the spawn env after the route settles
 
   describe("qwen: a system-settings file with model.generationConfig.customHeaders", () => {
     const create = (environment: Record<string, string>) => QwenAgentDriver.create({ instanceId: "qwen-hdr", displayName: "Qwen", environment, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
+    threadCases(async turn => {
+      const seen = await acpDump(create, turn, "flux-auto");
+      return JSON.parse(readFileSync(seen.env.QWEN_CODE_SYSTEM_SETTINGS_PATH!, "utf8")).model.generationConfig.customHeaders;
+    });
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -287,6 +363,7 @@ describe("ACP engines: the headers land in the spawn env after the route settles
 
   describe("opencode: OPENCODE_CONFIG_CONTENT provider.flux.options.headers", () => {
     const create = (environment: Record<string, string>) => OpenCodeGoDriver.create({ instanceId: "opencode-hdr", displayName: "OpenCode", environment: { ...environment, OPENCODE_API_KEY: "fixture-only-not-real" }, enabled: true, config: { cli: FAKE_ACP, fullAuto: true } });
+    threadCases(async turn => JSON.parse((await acpDump(create, turn, "flux-auto")).env.OPENCODE_CONFIG_CONTENT!).provider.flux.options.headers);
     it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });
@@ -344,11 +421,86 @@ describe("openai-compat and the other HTTP engines: the request headers", () => 
       nativeLog: { source: "t", outgoing: (_t, messages, model) => ({ model, messages }), incoming: ({ text, usage }) => ({ text, usage }) },
     });
     recorder = recordEvents(instance.adapter);
-    await oneTurn({ ...turn, threadId: threadId("compat"), model: "m" });
+    await oneTurn({ ...turn, threadId: turn.threadId ?? threadId("compat"), model: "m" });
     return seenHeaders.find((call) => call.url.endsWith("/chat/completions"))!.headers;
   };
   const memoryOf = (headers: Headers) => Object.fromEntries([...headers.entries()].filter(([name]) => name.startsWith("x-flux-memory")));
 
+  threadCases(async turn => Object.fromEntries(await run("https://api.fluxrouter.ai/v1", turn)));
+
+  it("keeps the page header and missing-echo notice off in the build", async () => {
+    const notice = vi.fn();
+    vi.mocked(pagePolicy.fluxPageHeaderEnabled).mockRestore();
+    const turn = dispatch(threadId("page"), { integrations: extension }, notice);
+    const headers = await run("https://api.fluxrouter.ai/v1", turn);
+    expect([headers.get(wireName), notice.mock.calls.length]).toEqual([null, 0]);
+    expect(headers.get("x-flux-memory-capture")).toBe("off");
+  });
+
+  it("request policy / unanswered option", async () => {
+    const notice = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const id = threadId("reply");
+    try {
+      for (let n = 0; n < 2; n++) {
+        await run("https://api.fluxrouter.ai/v1", dispatch(id, n ? {} : { integrations: extension }, notice));
+        recorder!.stop();
+        await instance!.dispose();
+        instance = undefined;
+      }
+      expect(notice.mock.calls).toEqual([[id]]);
+      expect(warn.mock.calls.filter(([line]) => String(line).includes(wireName))).toHaveLength(2);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("request policy / reflection", async () => {
+    const id = threadId("reflection");
+    await run("https://api.fluxrouter.ai/v1", dispatch(id, { integrations: extension }));
+    const resolve = createResolveRoute({
+      modelSelectionOf: () => ({ instanceId: "compat-hdr", model: "m" }),
+      turnRouting: () => ({ instance }),
+    } as unknown as RouteHost);
+    const route = await resolve({ id: "bot", threadIds: [id], continuity: true }, id);
+    const stub = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }],
+    }, { headers: { [wireName]: "applied" } }));
+    try {
+      await route.textOnlyTurn!({
+        system: fixedPrompt("Review"), text: "hi", model: route.model, signal: new AbortController().signal,
+        outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } }, additionalProperties: false },
+        maxOutputTokens: 1500, maxOutputBytes: 12000, context: { botId: "bot", runId: "r", family: "lived", attempt: 1 },
+        transport: { gate: openLearningGate() },
+      });
+      expect(new Headers(stub.mock.calls[0]![1]?.headers).get(wireName)).toBe("1");
+    } finally { stub.mockRestore(); }
+  });
+
+  it.each([200, 403])("request policy / reply %i", async status => {
+    const notice = vi.fn();
+    const id = threadId("reply");
+    const stub = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      seenHeaders.push({ url: String(url), headers: new Headers(init?.headers) });
+      const response = status === 200 ? reply() : Response.json({ error: { message: "refused" } }, { status });
+      if (status === 200) response.headers.set(wireName, "applied");
+      return response;
+    });
+    try {
+      const headers = await run("https://api.fluxrouter.ai/v1", dispatch(id, { integrations: extension }, notice));
+      expect(headers.get(wireName)).toBe("1");
+      expect(notice).not.toHaveBeenCalled();
+    } finally { stub.mockRestore(); }
+  });
+
+  it("request policy / built-in browser only", async () => {
+    const turn = dispatch(threadId("local"), { integrations: { browser: { ...extension.browser, env: {} } } });
+    expect((await run("https://api.fluxrouter.ai/v1", turn)).has(wireName)).toBe(false);
+  });
+
+  it("request policy / verified route", async () => {
+    const turn = dispatch(threadId("verified"), { integrations: extension });
+    const providerRoute = { connectionId: "c1", revision: "r1", preset: "flux", protocol: "openai", baseUrl: "https://api.fluxrouter.ai/v1", apiKey: FLUX_KEY, model: "flux-verified" } as SendTurnInput["providerRoute"];
+    expect((await run("https://api.fluxrouter.ai/v1", { ...turn, providerRoute })).has(wireName)).toBe(false);
+  });
   it.each(CASES)("$name", async ({ turn, headers, external }) => {
       // the switch as the decision reads it (a config load in the driver re-reads the saved value, so the override layer carries it here)
       setFluxMemorySettings({ external: external ?? true });

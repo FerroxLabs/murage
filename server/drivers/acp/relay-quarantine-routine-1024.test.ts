@@ -112,11 +112,13 @@ it.each(audiences)("q1024-relayquar (%s turn): a held connector never blocks a t
 
   // A newer stop of the same bot is held while the first one's proof is still out. That late proof ends only its own stop: the newer
   // hold stays, so the next turn still goes without the connector and starts no copy beside the newer live child.
+  // Told apart by the stop itself: on Windows the process Murage started and stops is a launcher, not the connector that logs its pid.
+  const older = [...stuck.unproven];
+  expect(older, "fixture: only the first stop is still out").toHaveLength(1);
   stuck.on = true;
   await bot.run();
-  const newer = bot.pids("metrics")[2];
-  await vi.waitFor(() => expect(stuck.unproven.has(newer), "fixture: the newer stop failed too").toBe(true), { timeout: 10_000 });
-  stuck.proveTree(heldPid);
+  await vi.waitFor(() => expect([...stuck.unproven].filter(pid => !older.includes(pid)), "fixture: the newer stop failed too").toHaveLength(1), { timeout: 10_000 });
+  stuck.proveTree(older[0]);
   await new Promise(resolve => setTimeout(resolve, 200));
   const fifth = await bot.run();
   expect(fifth.notice ?? "", "the older stop's late proof never ends the newer hold").toMatch(/metrics/);

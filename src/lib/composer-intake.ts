@@ -35,7 +35,7 @@ export interface ComposerFileIntake<T extends DroppedFile & { type: string }> {
   queueAudio?: (file: T) => void;
   fileError?: FileUploadErrorLine;
   uploadFile?: (file: T, line: FileUploadErrorLine) => Promise<FileAttachment>;
-  onAdd: (attachments: Attachment[]) => void;
+  onAdd: (attachments: Attachment[]) => void | Promise<void>;
   onNotice: (message: string) => void;
   /** The drop target listens on the window and can outlive its component.
    *  A notice is not written to a composer that has gone. */
@@ -63,7 +63,7 @@ export function composerFileIntake<T extends DroppedFile & { type: string }>(
       fileError: intake.fileError,
       uploadFile: intake.uploadFile,
     });
-    if (attachments.length) intake.onAdd(attachments);
+    if (attachments.length) await intake.onAdd(attachments);
     if (intake.stillListening && !intake.stillListening()) return;
     // Only a failure changes the notice. This keeps a concurrent successful
     // intake from clearing an error before the person can read it.
@@ -75,7 +75,7 @@ export interface ComposerPasteIntake<T> {
   threadId: string | undefined;
   files: readonly T[];
   uploadImage: (file: T) => Promise<Attachment | null>;
-  onAdd: (attachments: Attachment[]) => void;
+  onAdd: (attachments: Attachment[]) => void | Promise<void>;
   onError: (message: string) => void;
 }
 
@@ -95,7 +95,7 @@ export function composerPasteIntake<T>(intake: ComposerPasteIntake<T>): Promise<
     for (const file of intake.files) {
       try {
         const attachment = await intake.uploadImage(file);
-        if (attachment) intake.onAdd([attachment]);
+        if (attachment) await intake.onAdd([attachment]);
       } catch (err) {
         failures.push({ name: pastedName(file), message: err instanceof Error ? err.message : "image upload failed" });
       }

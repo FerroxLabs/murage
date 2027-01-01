@@ -1,3 +1,4 @@
+import { prepareWindowsAnchorFixture } from "../testing/windows-anchor-fixture.ts";
 import { expect, it, vi } from "vitest";
 import * as qualification from "./claude-s2-qualification.ts";
 vi.mock("./process-tree.ts", async original => ({ ...await original<typeof import("./process-tree.ts")>(), descendantBaseline: async () => new Set<number>(), untrackedDescendants: async () => new Set<number>() }));
@@ -22,6 +23,7 @@ it("T-S2-QUAL-EXACT receipt matching requires platform, architecture, version, b
 });
 
 it("T-S2-QUAL-BUILD fingerprints one open native artifact and never admits wrappers or absent files", async () => {
+  prepareWindowsAnchorFixture();
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");

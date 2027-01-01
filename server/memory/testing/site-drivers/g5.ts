@@ -3,7 +3,13 @@
 //
 // W-COMMIT per-site drivers (commit-site-harness.ts): the email restore files, the side stores with their own file (channel ledger, connected-app
 // journal, sentinel, web budget, stats worker), cloud sessions, push, phones, the card executor, restore prep and room requests.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, openSync, readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
+import { askTurnState } from "../../../ask-turn-state.ts";
+import { BriefTracker } from "../../../brief-tracker.ts";
+import { ownerInventory, ownerReader, packedOwnerPaths } from "../../../installation-owner-files.ts";
+import { SendAttemptStore } from "../../../send-attempt-state.ts";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DB_STATS_SCHEMA_VERSION, DB_STATS_TABLES } from "../../../../shared/health-protocol.mjs";
@@ -64,6 +70,47 @@ function pumpCards(db: DatabaseSync): void {
 }
 
 export const DRIVERS: Record<string, SiteDriver> = {
+  "brief-tracker.ts BriefTracker.atomic#1": {
+    conn: "own", why: "the brief has its own morning-brief.db",
+    run: () => {
+      const dir = folder("brief"), tracker = new BriefTracker(dir, "bot");
+      try { tracker.save("today", { cards: [] }, tracker.revision()); } finally { tracker.close(); }
+      const next = new BriefTracker(dir, "bot");
+      try { return next.build("today"); } finally { next.close(); }
+    },
+  },
+  "installation-owner-files.ts close#1": {
+    conn: "own", why: "the backup stage keeps its private inventory in inventory.sqlite",
+    run: () => {
+      const stage = folder("stage"), root = folder("source"), inventory = ownerInventory(stage, root);
+      try { inventory.folder(root, () => {}); } finally { inventory.close(); }
+      const check = new DatabaseSync(join(stage, "inventory.sqlite"), { readOnly: true });
+      try { return check.prepare("SELECT 1 FROM dirs WHERE path=?").get(root); } finally { check.close(); }
+    },
+  },
+  "installation-owner-files.ts finish#1": {
+    conn: "own", why: "the restore stage keeps packed paths in paths.sqlite",
+    run: () => {
+      const dir = folder("restore");
+      const reader = ownerReader(dir, 1, [], name => name === "note", name => openSync(join(dir, name), "wx"));
+      try { reader.consume(Buffer.from('["note",1]\nx')); reader.finish(); } finally { reader.close(); }
+      return [...packedOwnerPaths(dir)].join() === "note" && readFileSync(join(dir, "note"), "utf8") === "x";
+    },
+  },
+  "index.ts withReadSnapshot#1": {
+    conn: "main", noMark: "the direct turn status reads a snapshot without writing",
+    commit(db) {
+      // Preserve source positions for the commit tap while loading just the route, without starting another server.
+      const filename = join(import.meta.dirname, "../../../index.ts"), source = readFileSync(filename, "utf8");
+      const start = source.indexOf("function directTurnStateDeps("), end = source.indexOf("const ownerSendKey =", start);
+      if (start < 0 || end < 0) throw new Error("Missing direct turn status route");
+      const route = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\ndirectTurnState", {
+        askTurnState, database: () => db, store: { taskByThread: () => ({}) }, SEND_ACTION_CAPABILITIES: {},
+        sendStore: { attempts: () => new SendAttemptStore(db) },
+      }, { filename, lineOffset: source.slice(0, start).split("\n").length - 1 });
+      if (route("bot", "thread", "absent").status !== 200) throw new Error("Turn status read failed");
+    },
+  },
   "channels/delivery-ledger-store.ts LedgerStore.tx#1": {
     conn: "own", why: "the channel receipt ledger is its own file, delivery-ledger.db, on a handle the store opens",
     run: async () => {

@@ -77,6 +77,30 @@ it("a passive screen preview cannot reacquire the suspended browser", () => {
   expect(runs.claim(b, resources)).toBe(true);
 });
 
+it.each([["tools/list", false], ["tools/call", true]] as const)("browser %s without a seat cannot reserve it (passive %s)", (method, passive) => {
+  const { execution, runs, a, b, resources } = setup();
+  runs.releaseResources(a, resources);
+  expect(() => execution.begin(a, method, "agent_browser_screenshot", passive)).toThrow(/snapshot/i);
+  expect(runs.heldBy(a)).toEqual(["workspace:/a"]);
+  expect(runs.claim(b, resources)).toBe(true);
+});
+
+it("keeps the old browser view fenced when the host reclaims the screen after hand-back", () => {
+  const { execution, runs, a, b, resources: [, screen] } = setup();
+  execution.begin(a, "tools/call", "agent_browser_snapshot").finish(true);
+  execution.waiting(a, "q", true);
+  expect(runs.claim(b, [screen])).toBe(true);
+  runs.release(b);
+  expect(runs.claim(a, [screen])).toBe(true);
+  execution.retainResource(a, screen);
+  execution.waiting(a, "q", false);
+  expect(() => execution.begin(a, "tools/call", "agent_browser_click")).toThrow(/snapshot/i);
+  execution.begin(a, "tools/call", "agent_browser_snapshot").finish(true);
+  const next = execution.begin(a, "tools/call", "agent_browser_click");
+  expect(next.authorized()).toBe(true);
+  next.finish(true);
+});
+
 it("parks only the extension call awaiting approval; other calls still drain before a sibling acquires", async () => {
   const { runs, execution, a, b, resources } = setup();
   const approving = execution.begin(a, "tools/call", "agent_browser_click");

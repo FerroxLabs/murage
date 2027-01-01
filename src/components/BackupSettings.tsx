@@ -3,24 +3,32 @@
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { settingsCover } from "@/lib/settings-frame";
 import { leaveSettingsPage } from "@/lib/settings-leave";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Cloud, Folder, History, HardDrive, Archive, CircleAlert, CircleCheck, CircleX, Clock, Copy, Info, KeyRound, Package, Power, TriangleAlert, Undo2 } from "lucide-react";
 import type { BackupRemoteStatus } from "../../server/backup-remote-host";
 import { useCopyFeedback } from "@/lib/copy-text";
+import { formatClock, formatClockText } from "@/lib/clock-format";
 import type { SettingsMode } from "@/lib/settings-mode";
 import { AdvancedSection, HowThisWorks, SetInAdvancedButton, Switch } from "./SettingsPrimitives";
+import { SetFold, SetGroup, SetRow } from "./settings/SettingRows";
+import { StateBlock } from "./settings/StateBlock";
+import { Button } from "./ui/Button";
+import { Select } from "./ui/Field";
 import { MovingAdvice, OffsiteCleanup, OffsiteDetails, OffsiteRecover, OffsiteRefresh, OffsiteStatus, useBackupRemote } from "./BackupRemoteSettings";
 import { backupSwitchPress, enabledSchedule, scheduleCardNotice, scheduleDraft, scheduleError, scheduleNeedsReview, schedulePhase, closedJobLabel, closedResultLabel, type ScheduleDraft } from "./backup-schedule-ui";
-import { api, useStore } from "@/state/store";
+import { api, useStore, useStoreIfAny } from "@/state/store";
 import { HeldAfterRestore } from "./HeldAfterRestore";
 import { RestoreJobCard } from "./RestoreJobCard";
 import { openInboxLink } from "@/lib/open-inbox-link";
+import { ownerOfThread } from "@/lib/thread-owner";
 import { t } from "@/lib/face-last1-words";
+import { sw } from "@/lib/settings-words";
+import { backupSkippedLines } from "../../shared/backup-skipped.mjs";
 import { backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupWaitSentence, captureFailureSentence } from "../../shared/backup-capture-failure.mjs";
 import { backupWords } from "./backup-words";
 import { localeCode } from "@/lib/i18n";
-import { BACKUP_STALE_MS, backupFacts, backupFileName, backupHeadline, backupLeftOutLine, backupLeftOutView, backupRestoreMatch, backupSummary, backupWhen, closedJobBlockedReason, closedJobCanSetUp, closedJobNotice, cloudKeyMoved, cloudKeyNotice, cloudKeyNoticeText, completeBackupSetup, formatBackupSize, recoveryKeyError, recoveryKeyResult, runNowError, setUpClosedJob, timeZoneChoices, type BackupModeBridge, type BackupScheduleBridge, type BackupSummary } from "./backups-section-ui";
+import { BACKUP_STALE_MS, backupFacts, backupFileName, backupHeadline, backupLeftOutLine, backupLeftOutView, backupRestoreMatch, backupSummary, backupWhen, closedJobBlockedReason, closedJobCanSetUp, closedJobNotice, cloudKeyMoved, cloudKeyNotice, cloudKeyNoticeText, completeBackupSetup, formatBackupSize, recoveryKeyError, recoveryKeyResult, runNowError, setUpClosedJob, settingsCheckWhen, timeZoneChoices, type BackupModeBridge, type BackupScheduleBridge, type BackupSummary } from "./backups-section-ui";
 
 const card = "min-w-0 space-y-3 rounded-xl border border-hairline/40 bg-card p-4";
 const scheduleInput = "mt-1 min-h-11 w-full min-w-0 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink focus:ring-2 focus:ring-accent-border disabled:opacity-50";
@@ -128,9 +136,8 @@ export function useBackupSchedule() {
     return()=>{mounted.current=false;version.current++;};
   },[]);
   useEffect(()=>{
-    // Also while the backup tool is still being checked after a start, so
-    // the page turns ready without being reopened.
-    if(!status?.pending&&!status?.enabled&&!(status&&!status.supported&&status.checking))return;
+    // The host continues checking after a failure, even with daily backups off.
+    if(!status?.pending&&!status?.enabled&&status?.unavailable!=="tool"&&!(status&&!status.supported&&status.checking))return;
     let active=true,inFlight=false;
     const timer=window.setInterval(async()=>{
       if(gate.current||inFlight)return;
@@ -140,7 +147,7 @@ export function useBackupSchedule() {
       finally{inFlight=false;}
     },2000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[status?.pending,status?.enabled,status?.supported,status?.checking,bridge,closedBridge]);
+  },[status?.pending,status?.enabled,status?.supported,status?.checking,status?.unavailable,bridge,closedBridge]);
   const run=async(where:ScheduleArea,work:(expected:number)=>Promise<void>,describe:(cause:unknown)=>string=scheduleError)=>{
     if(gate.current||!bridge)return;
     gate.current=true;const expected=++version.current;setBusy(true);setError(null);setNotice(null);setArea(where);
@@ -210,8 +217,7 @@ export function useBackupSchedule() {
    * without a browser. */
   const setUp=bridge?.setUp?(options?:{existingKey?:boolean})=>void run("schedule",async expected=>{
     const guard=<T,>(apply:(value:T)=>void)=>(value:T)=>{if(mounted.current&&expected===version.current)apply(value);};
-    // A pre-update backup ticked under Advanced before setup is kept.
-    const pending=dirty.current?{preUpgrade:draft.preUpgrade}:undefined;
+    const pending=dirty.current?{preUpgrade:draft.preUpgrade,time:draft.time}:undefined;
     const outcome=await completeBackupSetup(bridge!,options,{
       applyStatus:next=>{dirty.current=false;apply(next,expected);setKeyCopy(null);if(options?.existingKey)setCreatedKey(null);},
       createdKey:guard(setCreatedKey),
@@ -294,9 +300,9 @@ function ScheduleState({s,attention,pageMode}:{s:ScheduleController;attention:re
   const {status,bridge,unavailable,stale,closedStale}=s;
   const local=s.area==="schedule"?s.error:null;
   const notice=scheduleCardNotice(local,status?.error,attention,status?.refs?.destinationLabel);
-  const compactOff=pageMode==="simple"&&status?.supported&&status.refs&&!status.enabled&&!status.pending&&status.phase==="idle";
+  const quietOff=pageMode==="simple"&&status?.supported&&!status.enabled&&!status.pending&&status.phase==="idle";
   return <>
-    <p role="status" className="text-[13px] font-medium text-ink">{status?<>{!compactOff&&`Daily backups are ${status.enabled?"on":"off"}. `}{schedulePhase(status.phase)}</>:bridge?"Checking schedule status…":"Scheduling unavailable in this window"}</p>
+    {!quietOff&&<p role="status" className="text-[13px] font-medium text-ink">{status?`Daily backups are ${status.enabled?"on":"off"}. ${schedulePhase(status.phase)}`:bridge?"Checking schedule status…":"Scheduling unavailable in this window"}</p>}
     {unavailable&&(!bridge||status)&&!status?.unavailable&&<p className="text-[13px] text-ink-secondary">Scheduled backups work in the Murage desktop app.</p>}
     {status?.pending&&<p role="status" className="text-[13px] text-ink-secondary">Backup work is pending. Settings are locked; status updates automatically.</p>}
     {stale&&<p role="alert" className="text-[13px] text-warning">Status refresh failed. The last confirmed state is shown; changes are locked. Refresh schedule status to try again.</p>}
@@ -372,18 +378,23 @@ export function ScheduleSetup({s,onSetLimits,attention=[],pageMode}:{s:ScheduleC
   const piped=pageMode!==undefined;
   const platform=typeof window!=="undefined"?window.muragebox?.platform:undefined;
   const closedUnsupported=!closedBridge||closed?.supported===false;
-  const closedReason=closedJobBlockedReason({bridge:Boolean(closedBridge),closed,stale:s.closedStale,setupFailed:s.closedSetupFailed,pageMode});
   const w=backupWords();
+  const closedReason=closedJobBlockedReason({bridge:Boolean(closedBridge),closed,stale:s.closedStale,setupFailed:s.closedSetupFailed,pageMode},w.appMovedShort);
   if(piped&&status?.supported&&!status.refs&&s.setUp)return <section className="space-y-3 text-[13px]">
     <ScheduleState s={s} attention={attention} pageMode={pageMode}/>
     <RecoveryKeyCloudNotice s={s}/><RecoveryKeyKeepsafe s={s} pageMode={pageMode}/>
-    <h3 className="font-medium text-ink-secondary">{w.first}</h3>
-    <ol className="divide-y divide-hairline rounded-2xl bg-card">
-      {[w.folder,w.createRecovery,w.confirmSetup].map((step,i)=><li className="flex items-center gap-3 p-4" key={step}><span className="grid size-6 shrink-0 place-items-center rounded-full border border-ink-secondary">{i+1}</span>{step}</li>)}
-    </ol>
+    {pageMode==="simple"?<p className="text-ink">{w.createRecovery}</p>:<>
+      <h3 className="font-medium text-ink-secondary">{w.first}</h3>
+      <ol className="divide-y divide-hairline rounded-2xl bg-card">
+        {[w.folder,w.createRecovery,w.confirmSetup].map((step,i)=><li className="flex items-center gap-3 p-4" key={step}><span className="grid size-6 shrink-0 place-items-center rounded-full border border-ink-secondary">{i+1}</span>{step}</li>)}
+      </ol>
+    </>}
     <button type="button" className={scheduleButton} disabled={editingLocked} onClick={()=>s.setUp?.({existingKey:true})}>{w.existingRecovery}</button>
     <PreUpgradeWarning s={s}/>
-    <HowThisWorks id="backup-setup-how-this-works" mode={pageMode}><ScheduleSetupHowThisWorks refsChosen={false} existingKeyFlow platform={platform} closedSupported={!closedUnsupported}/></HowThisWorks>
+    <HowThisWorks id="backup-setup-how-this-works" mode={pageMode}>
+      {pageMode==="simple"&&<ol className="list-decimal space-y-1 ps-4"><li>{w.folder}</li><li value={3}>{w.confirmSetup}</li></ol>}
+      <ScheduleSetupHowThisWorks refsChosen={false} existingKeyFlow platform={platform} closedSupported={!closedUnsupported}/>
+    </HowThisWorks>
   </section>;
   const limitsSet=Boolean(draft.catchup.trim()&&draft.size.trim()&&draft.duration.trim());
   return <section aria-labelledby="backup-setup-title" className={card}>
@@ -411,7 +422,7 @@ export function ScheduleSetup({s,onSetLimits,attention=[],pageMode}:{s:ScheduleC
       </div>}
       {status.refs&&<ol className="min-w-0 list-none space-y-4 p-0">
         <li className="space-y-2">
-          <h4 className="text-[13px] font-medium text-ink">1. Where your backups go</h4>
+          <h4 className="text-[13px] font-medium text-ink">{w.setupWhere}</h4>
           <p className="break-words text-[13px] text-ink-secondary">Backup folder: <span data-copy-value="path">{status.refs.destinationLabel}</span></p>
           <p className="break-words text-[13px] text-ink-secondary">Recovery key: <span data-copy-value="path">{status.refs.recoveryLabel}</span></p>
           {!piped&&<p className="text-[13px] text-ink-secondary">Your recovery key opens your backups. Keep a copy somewhere other than the backup folder: without it nobody, including you, can open them.</p>}
@@ -423,13 +434,13 @@ export function ScheduleSetup({s,onSetLimits,attention=[],pageMode}:{s:ScheduleC
         <li className="space-y-2">
           <h4 className="text-[13px] font-medium text-ink">2. When</h4>
           <fieldset disabled={editingLocked} className="min-w-0 space-y-3">
-            <legend className="sr-only">When to back up</legend>
+            <legend className="sr-only">{w.setupWhen}</legend>
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-[13px] text-ink-secondary">{w.time}<input type="time" value={draft.time} onChange={event=>s.edit("time",event.target.value)} className={scheduleInput}/></label>
               <label className="text-[13px] text-ink-secondary">{w.zone}<input value={draft.timezone} list="backup-timezones" maxLength={100} spellCheck={false} autoComplete="off" onChange={event=>s.edit("timezone",event.target.value)} className={scheduleInput} aria-describedby="backup-timezone-help"/></label>
               <datalist id="backup-timezones">{zones.map(zone=><option key={zone} value={zone}/>)}</datalist>
             </div>
-            <p id="backup-timezone-help" className="text-[12px] text-ink-secondary">{piped?"Filled in from your computer.":"Your computer's time zone is filled in. Start typing to pick another, such as Asia/Bangkok."}</p>
+            <p id="backup-timezone-help" className="text-[12px] text-ink-secondary">{piped?w.timezoneFromComputer:"Your computer's time zone is filled in. Start typing to pick another, such as Asia/Bangkok."}</p>
             {(closedBridge||draft.closedApp)&&<div className="flex min-h-11 items-center justify-between gap-3 py-2 text-[13px] text-ink">
               <span id="backup-closed-label">{w.job}</span>
               <Switch aria-labelledby="backup-closed-label" checked={draft.closedApp} disabled={editingLocked||(!draft.closedApp&&!closedAllowed)} onClick={()=>s.setClosedApp(!draft.closedApp)} className={switchFocus} aria-describedby={closedReason?"backup-closed-help backup-closed-reason":"backup-closed-help"}/>
@@ -438,11 +449,11 @@ export function ScheduleSetup({s,onSetLimits,attention=[],pageMode}:{s:ScheduleC
             {!piped&&(closedBridge||draft.closedApp)&&<p id="backup-closed-help" className="text-[12px] text-ink-secondary">Only while you're signed in to this computer; it won't wake a sleeping computer. Turning this on sets up a background job for your user account.</p>}
           </fieldset>
           {closedAction==="setup"&&<p role="status" className="text-[12px] text-ink-secondary">Setting up the background job…</p>}
-          {closedUnsupported&&piped&&<p className="text-[12px] text-ink-secondary">{platform==="win32"?"Not available on Windows yet. Backups while Murage is open work without it.":"Not available on this computer yet. Backups while Murage is open work without it."}</p>}
+          {closedUnsupported&&piped&&<p className="text-[12px] text-ink-secondary">{platform==="win32"?w.closedUnsupportedWindows:w.closedUnsupportedComputer}</p>}
           {closedUnsupported&&!piped&&<p className="text-[12px] text-ink-secondary">{typeof window!=="undefined"&&window.muragebox?.platform==="win32"?"Backing up while Murage is closed isn't available on Windows yet. Backups while Murage is open work without it.":"Backing up while Murage is closed needs a supported desktop app, backup tool and your signed-in session. Backups while Murage is open work without it."}</p>}
           {draft.closedApp&&(!closedRegistered||status.closedAppSupported!==true)&&<p className="text-[12px] text-warning">Your choice to back up while Murage is closed is saved, but the background job isn't registered. Untick and tick the box to set it up, or leave it unticked to back up only while Murage is open.</p>}
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-[12px] text-ink-secondary">{limitsSet?"Backup limits are set. You can change them under Advanced.":"Backup limits aren't set yet. They are required the first time."}</p>
+            <p className="text-[12px] text-ink-secondary">{limitsSet?w.limitsSetShort:w.limitsMissingShort}</p>
             <button type="button" className={scheduleButton} onClick={onSetLimits}>{limitsSet?"Review limits":"Set limits"}</button>
           </div>
         </li>
@@ -483,6 +494,7 @@ export function ScheduleCard({s,attention=[],keepsafe=true}:{s:ScheduleControlle
 
 /** Limits, pre-upgrade backup and the background job's manual controls. */
 function ScheduleAdvanced({s,panel}:{s:ScheduleController;panel:Panel|null}) {
+  const platform=typeof window!=="undefined"?window.muragebox?.platform:undefined;
   const {status,draft,editingLocked,locked,closed,closedBridge,closedStale,closedAction,lastClosed}=s;
   if(!status?.supported)return null;
   const w=backupWords();
@@ -493,7 +505,7 @@ function ScheduleAdvanced({s,panel}:{s:ScheduleController;panel:Panel|null}) {
       <label className="block text-[13px] text-ink-secondary">{w.late}<input id="backup-catchup" disabled={editingLocked} type="number" min={1/60} max={168} step="any" value={draft.catchup} onChange={event=>s.edit("catchup",event.target.value)} className={scheduleInput} aria-describedby="backup-catchup-help"/></label>
       <p id="backup-catchup-help" className="text-[12px] text-ink-secondary">{w.lateHelp}</p>
       <label className="block text-[13px] text-ink-secondary">{w.size}<input type="number" min={1/(1024**3)} max={1024} step="any" value={draft.size} onChange={event=>s.edit("size",event.target.value)} className={scheduleInput} aria-describedby="backup-size-help"/></label>
-      <p id="backup-size-help" className="text-[12px] text-ink-secondary">{w.sizeHelp}</p>
+      <p id="backup-size-help" className="text-[12px] text-ink-secondary">{w.sizeHelp}{platform==="win32"?" On Windows each backup must fit within 20 GiB, including its file list.":""}</p>
       <label className="block text-[13px] text-ink-secondary">{w.timeLimit}<input type="number" min={1/60} max={30} step="any" value={draft.duration} onChange={event=>s.edit("duration",event.target.value)} className={scheduleInput} aria-describedby="backup-duration-help"/></label>
       <p id="backup-duration-help" className="text-[12px] text-ink-secondary">{w.timeHelp}</p>
       {status.preUpgradeSupported===true&&<div className="flex min-h-11 items-center justify-between gap-3 py-2 text-[13px] text-ink">
@@ -516,7 +528,7 @@ function ScheduleAdvanced({s,panel}:{s:ScheduleController;panel:Panel|null}) {
         {["staged","installed","disabled-removal-pending","unavailable"].includes(closed.state)&&<button type="button" className={scheduleButton} disabled={locked} onClick={()=>void s.closedOperation("disable")}>{closedAction==="disable"?"Disabling schedules…":w.removeJob}</button>}
       </div>}
       {closed?.state==="disabled-removal-pending"&&<p className="text-[12px] text-warning">{status.enabled?"Check the current schedule above.":"All scheduled backups are disabled."} Job removal still needs attention. Use the disable-and-remove action again when no backup is running.</p>}
-      {lastClosed&&<p className="text-[12px] text-ink-secondary">Last closed-app result: {lastClosed.label} · {new Date(lastClosed.at).toLocaleString()}</p>}
+      {lastClosed&&<p className="text-[12px] text-ink-secondary">Last closed-app result: {lastClosed.label} · {settingsCheckWhen(lastClosed.at)}</p>}
       {panel&&closed?.supported&&["staged","installed","disabled-removal-pending","unavailable"].includes(closed.state)&&<p className="text-[13px] text-warning">{w.stopAll}</p>}
     </div>}
   </div>;
@@ -545,7 +557,10 @@ function WaitingActions({held,onChanged}:{held:NonNullable<BackupScheduleStatus[
   });
   const end=async(bot:BackupWaitingBot)=>{
     setWorking(true);setError(null);
-    try{await api(`/api/bots/${encodeURIComponent(bot.botId)}/interrupt`,{method:"POST",body:JSON.stringify({threadId:bot.threadId})});setConfirmEnd(null);onChanged();}
+    try{
+      // Only a direct chat's Stop names what may go on: a room's run is stopped by its thread alone.
+      const direct=Boolean((await ownerOfThread(state,bot.threadId))?.bot);
+      await api(`/api/bots/${encodeURIComponent(bot.botId)}/interrupt`,{method:"POST",body:JSON.stringify({threadId:bot.threadId,...(direct?{queueIds:[]}:{})})});setConfirmEnd(null);onChanged();}
     catch{setError(`${bot.name}'s run couldn't be ended here. Open the conversation and choose Cancel turn on the card.`);}
     finally{setWorking(false);}
   };
@@ -581,7 +596,9 @@ function CopyButton({text,label,className=scheduleButton}:{text:string;label:str
 }
 
 /** What the last checked backup left out, in three groups by what is known (Show details). `raw` is the list as Murage wrote it. */
-export function BackupLeftOutDetails({skipped,raw}:{skipped:unknown;raw:readonly string[]}) {
+export function BackupLeftOutDetails({skipped}:{skipped:unknown}) {
+  const state=useStoreIfAny()?.state;
+  const raw=backupSkippedLines(skipped,state?[...state.bots,...state.groups]:[]);
   const view=backupLeftOutView(skipped);
   if(!view)return null;
   const icons={unreadable:CircleAlert,other:CircleX,rebuildable:Package};
@@ -619,12 +636,12 @@ function pageHeadline(s: ScheduleController, simple: boolean) {
     status.lastClosedResult?.status==="needs-review"||s.closed?.lastClosedResult?.status==="needs-review"?w.review:
     age>=BACKUP_STALE_MS?w.twoDays:null;
   if(!reason)return head;
-  return {...head,title:reason,verified:false,tone:"warning" as const,lines:[w.last.replace("{when}",localeCode()==="en"?backupWhen(status.lastVerified!.verifiedAt,now):new Date(status.lastVerified!.verifiedAt).toLocaleString(localeCode()))]};
+  return {...head,title:reason,verified:false,tone:"warning" as const,lines:[w.last.replace("{when}",localeCode()==="en"?backupWhen(status.lastVerified!.verifiedAt,now):settingsCheckWhen(status.lastVerified!.verifiedAt))]};
 }
 
 /** The first card: one sentence with the last checked backup's own time, or what stops backups; what Murage does not know
  * beside it; what was left out; the next step when something needs attention, and Back up now. */
-export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRepair}:{summary:BackupSummary;s:ScheduleController;pageMode?:SettingsMode;remote?:BackupRemoteStatus|null;onSetUpCopy?:()=>void;onRepair?:()=>void}) {
+export function BackupHeadline({summary,s,pageMode,desktopRows,remote=null,onSetUpCopy,onRepair}:{summary:BackupSummary;s:ScheduleController;pageMode?:SettingsMode;desktopRows?:boolean;remote?:BackupRemoteStatus|null;onSetUpCopy?:()=>void;onRepair?:()=>void}) {
   const w=backupWords(),head=pageHeadline(s,pageMode==="simple");
   const [details,setDetails]=useState(false);
   const piped=pageMode!==undefined;
@@ -642,7 +659,7 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
     const date=new Date(ms),yesterday=new Date();
     yesterday.setDate(yesterday.getDate()-1);
     const label=date.toDateString()===new Date().toDateString()?w.today:date.toDateString()===yesterday.toDateString()?w.yesterday:null;
-    return label?label.replace("{time}",date.toLocaleTimeString(localeCode(),{hour:"2-digit",minute:"2-digit"})):w.dated.replace("{when}",date.toLocaleString(localeCode()));
+    return label?label.replace("{time}",formatClock(date)):w.dated.replace("{when}",settingsCheckWhen(ms));
   };
   const title=folderWait?w.folderWait:localized&&!s.status?.enabled&&s.status?.supported&&head.title.startsWith("Murage is not")?w.notSet:
     localized&&head.title.startsWith("Daily backups are off.")?w.dailyOff:
@@ -658,26 +675,14 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
   ]:localized&&title===w.notSet?[w.before]:localized&&plain?[w.made+" · "+formatBackupSize(s.status!.lastVerified!.bytes),...(s.status?.lastSkipped?.count?[w.missing.replace("{count}",String(s.status.lastSkipped.count))+" · "+w.rebuild]:[]),w.changes]:head.lines;
   const facts=made?backupFacts({status:s.status!,closed:s.closedStale||s.status?.closedAppSupported===false?null:s.closed,remote,keyCopy:s.keyCopy,canSaveKey:Boolean(s.saveKeyCopy&&s.status!.refs)}):[];
   // Restore can be pressed in every state with a checked backup, so what that backup left out is said in every one.
-  const leftOut=s.status?.lastVerified?backupLeftOutView(s.status.lastSkipped):null,leftOutLine=made?null:backupLeftOutLine(s.status);
+  const leftOut=s.status?.lastVerified?backupLeftOutView(s.status.lastSkipped):null,leftOutLine=made&&head.verified?null:backupLeftOutLine(s.status);
   // SIMPLE-COPY 10.2: the interrupted-run attention item repeats the headline line, so Simple keeps it only in How this works.
   // What "What to do" already says is not said again below it.
   const failure=s.status?.captureFailure,said=head.todo&&failure&&!failure.path?captureFailureSentence(failure,{folderName:s.status?.refs?.destinationLabel,translate:t}):null;
   const drive=s.status?.waiting?.cause==="drive"?backupWaitSentence(s.status.waiting,t):null;
   const shownAttention=summary.attention.filter(item=>item!==said&&!(head.todo&&item===drive)&&!(piped&&s.canClearReview&&item===schedulePhase("needs-review")));
   const missingJob=s.status?.schedule.closedApp&&(!s.closedRegistered||s.closed?.blocked||s.status.closedAppSupported===false);
-  return <section aria-label={!s.status?.supported?t("settings.page.backups"):s.status.enabled?w.switch:w.switchOff} data-backup-tone={head.tone} className={`@container min-w-0 space-y-3 rounded-2xl border p-5 ${look.block} ${piped?"@min-[500px]:[&>*:not(:first-child)]:ml-14":""}`}>
-    <div className="flex min-w-0 flex-wrap items-start gap-3 @min-[460px]:flex-nowrap">
-      <span aria-hidden="true" className={`flex size-11 shrink-0 items-center justify-center rounded-xl bg-raised ${look.sign}`}><look.Icon size={20}/></span>
-      <div role="status" className="min-w-0 flex-1 basis-44 space-y-1">
-        <h3 id="backups-title" className="break-words text-[16px] font-semibold text-ink">{title}</h3>
-        {lines.map(line=><p key={line} className={`break-words text-[13px] ${quiet}`}>{line}</p>)}
-      </div>
-      {s.status?.supported&&s.status.refs&&<div className="flex shrink-0 items-center gap-2"><span aria-hidden="true" className={`text-[13px] ${quiet}`}>{s.status.enabled?w.on:w.off}</span><Switch data-setting-control="backups-heading" aria-label={w.switch} checked={Boolean(s.status.enabled)} disabled={s.locked} onClick={s.toggleBackups} className={switchFocus}/></div>}
-    </div>
-    {piped&&s.status?.supported&&!s.status.enabled&&!s.status.refs&&s.setUp&&<button type="button" className={primaryButton} disabled={s.editingLocked} onClick={()=>s.setUp?.()}>{w.turnBackups}</button>}
-    {todo&&<p className="break-words rounded-lg bg-card p-3 text-[13px] text-ink"><span className="font-medium">{w.todo}:</span> {todo}</p>}
-    {!s.stale&&failure?.code==="DATABASE_INTEGRITY_FAILED"&&<DiagnosticsLink/>}
-    {facts.length>0&&<dl className="grid min-w-0 grid-cols-1 overflow-hidden rounded-lg bg-raised/60 @min-[500px]:grid-cols-3">
+  const factsCard = facts.length>0&&<dl className="grid min-w-0 grid-cols-1 overflow-hidden rounded-lg bg-raised/60 @min-[500px]:grid-cols-3">
       {facts.map((fact,index)=><div key={fact.label} className="min-w-0 border-hairline/40 p-3 border-t first:border-t-0 @min-[500px]:border-l @min-[500px]:border-t-0 @min-[500px]:first:border-l-0">
         <dt className="text-[12px] text-ink-secondary">{[w.next,fact.unknown?w.disk:w.elsewhere,w.apart][index]}</dt>
         <dd className="break-words text-[13px] font-medium text-ink">{fact.unknown&&<span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-warning"/>}{!localized?fact.value:fact.unknown?w.unknown:index===0?
@@ -686,20 +691,42 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
           {fact.action==="copy"&&onSetUpCopy&&<div><button type="button" className={smallLink} onClick={onSetUpCopy}>{w.setCopy}</button></div>}
           {fact.action==="key"&&<div><button type="button" className={smallLink} disabled={s.busy} onClick={s.saveKeyCopy}>{w.save}</button></div>}</dd>
       </div>)}
-    </dl>}
-    {leftOutLine&&<p className={`break-words text-[13px] ${quiet}`}>{leftOutLine}</p>}
-    {piped&&missingJob&&onRepair&&<button type="button" className={scheduleButton} onClick={onRepair}>{w.repair}</button>}
-    {piped&&s.status?.waiting?.cause==="space"&&s.status.waiting.drive==="data"&&<StorageLink/>}
-    {(leftOut||(s.bridge?.runNow&&(!piped||s.status?.refs)))&&<div className="flex flex-wrap items-center gap-2">
+    </dl>;
+  const actions = (leftOut||(s.bridge?.runNow&&(!piped||s.status?.refs)))&&<div className="flex flex-wrap items-center gap-2">
       {leftOut&&<button type="button" aria-expanded={details} aria-controls="backup-left-out" className={made&&toned&&!details?primaryButton:scheduleButton} onClick={()=>setDetails(open=>!open)}>{details?w.hide:w.show}</button>}
       {s.bridge?.runNow&&(s.confirmRun
         ?<><button type="button" className={primaryButton} disabled={!s.canRunNow} onClick={s.runNow}>{w.continue}</button><button type="button" className={scheduleButton} onClick={()=>s.setConfirmRun(false)}>{backupWords().cancel}</button></>
         :<button type="button" className={(made&&leftOut&&toned)||["changed","key-missing"].includes(s.status?.binding??"")||s.canClearReview||!s.status?.enabled?scheduleButton:primaryButton} disabled={!s.canRunNow} onClick={()=>s.setConfirmRun(true)}>{w.now}</button>)}
       {s.confirmRun?<p className="text-[13px] text-ink">{w.restart}</p>
-        :made&&s.bridge?.runNow&&<p className={`text-[13px] ${quiet}`}>{w.closes}</p>}
+        :made&&!desktopRows&&s.bridge?.runNow&&<p className={`text-[13px] ${quiet}`}>{w.closes}</p>}
+    </div>;
+  return <section aria-label={!s.status?.supported?t("settings.r5.backups"):s.status.enabled?w.switch:w.switchOff} data-backup-tone={head.tone} className={`@container min-w-0 space-y-3 ${desktopRows ? "" : `rounded-2xl border p-5 ${look.block} ${piped?"@min-[500px]:[&>*:not(:first-child)]:ml-14":""}`}`}>
+    {desktopRows ? <StateBlock icon={look.Icon} title={title} text={lines.join(" · ") || undefined} remedy={todo}
+      tone={head.tone==="ok" ? "ok" : head.tone==="need" ? "bad" : toned ? "warn" : undefined}
+      primary={actions} toggle={s.status?.supported && s.status.refs ? {
+        label: w.switch, word: s.status.enabled ? w.on : w.off, checked: s.status.enabled, disabled: s.locked, onChange: s.toggleBackups,
+      } : undefined}>
+        {factsCard && <div className="mt-3 w-full">{factsCard}
+          <p className={`mt-2 text-[12px] ${quiet}`}>{w.checked}</p>
+        </div>}
+      </StateBlock> : <div className="flex min-w-0 flex-wrap items-start gap-3 @min-[460px]:flex-nowrap">
+      <span aria-hidden="true" className={`flex size-11 shrink-0 items-center justify-center rounded-xl bg-raised ${look.sign}`}><look.Icon size={20}/></span>
+      <div role="status" className="min-w-0 flex-1 basis-44 space-y-1">
+        <h3 id="backups-title" className="break-words text-[16px] font-semibold text-ink">{title}</h3>
+        {lines.map(line=><p key={line} className={`break-words text-[13px] ${quiet}`}>{line}</p>)}
+      </div>
+      {s.status?.supported&&s.status.refs&&<div className="flex shrink-0 items-center gap-2"><span aria-hidden="true" className={`text-[13px] ${quiet}`}>{s.status.enabled?w.on:w.off}</span><Switch data-setting-control="backups-heading" aria-label={w.switch} checked={Boolean(s.status.enabled)} disabled={s.locked} onClick={s.toggleBackups} className={switchFocus}/></div>}
     </div>}
-    {leftOut&&details&&<div id="backup-left-out"><BackupLeftOutDetails skipped={s.status!.lastSkipped} raw={summary.skipped??[]}/></div>}
-    {made&&<p className={`text-[12px] ${quiet}`}>{w.checked}</p>}
+    {piped&&s.status?.supported&&!s.status.enabled&&!s.status.refs&&s.setUp&&<button type="button" className={primaryButton} disabled={s.editingLocked} onClick={()=>s.setUp?.()}>{w.turnBackups}</button>}
+    {!desktopRows&&todo&&<p className="break-words rounded-lg bg-card p-3 text-[13px] text-ink"><span className="font-medium">{w.todo}:</span> {todo}</p>}
+    {!s.stale&&failure?.code==="DATABASE_INTEGRITY_FAILED"&&<DiagnosticsLink/>}
+    {!desktopRows&&factsCard}
+    {leftOutLine&&<p className={`break-words text-[13px] ${quiet}`}>{leftOutLine}</p>}
+    {piped&&missingJob&&onRepair&&<button type="button" className={scheduleButton} onClick={onRepair}>{w.repair}</button>}
+    {piped&&s.status?.waiting?.cause==="space"&&s.status.waiting.drive==="data"&&<StorageLink/>}
+    {!desktopRows&&actions}
+    {leftOut&&details&&<div id="backup-left-out"><BackupLeftOutDetails skipped={s.status!.lastSkipped}/></div>}
+    {!desktopRows&&made&&<p className={`text-[12px] ${quiet}`}>{w.checked}</p>}
     {s.status?.supported&&s.status.refs&&!s.status.enabled&&(pageMode!=="simple"||pending||s.status.phase!=="idle")&&<p data-backup-consent className={`text-[12px] ${quiet}`}>{w.whileIdle}</p>}
     {pending&&<p role="status" className={`text-[13px] ${quiet}`}>{w.taking}</p>}
     {shownAttention.length>0&&<div role="status" data-fault className={`text-[13px] ${toned?"text-ink":"text-warning"}`}>
@@ -718,7 +745,7 @@ export function BackupHeadline({summary,s,pageMode,remote=null,onSetUpCopy,onRep
 /** `mismatch` says why today's folder and key are not named (backupRestoreMatch); null when the desktop app says they are the ones. */
 export function RestoreExplained({receipt,refs,mismatch,supported,busy,onRestart,onCancel,pageMode}:{receipt:NonNullable<BackupScheduleStatus["lastVerified"]>;refs?:BackupScheduleStatus["refs"];mismatch:string|null;supported:boolean;busy:boolean;onRestart:()=>void;onCancel:()=>void;pageMode?:SettingsMode}) {
   const w=backupWords();
-  const when=localeCode()==="en"?backupWhen(receipt.verifiedAt):new Date(receipt.verifiedAt).toLocaleString(localeCode()),file=backupFileName(receipt),here=mismatch===null&&Boolean(refs);
+  const when=localeCode()==="en"?backupWhen(receipt.verifiedAt):settingsCheckWhen(receipt.verifiedAt),file=backupFileName(receipt),here=mismatch===null&&Boolean(refs);
   const short=file?`${file.slice(0,8)}…${file.slice(60,64)}${pageMode==="simple"?"":".age"}`:null;
   const row="flex min-w-0 items-start gap-3 p-4",tile="flex size-9 shrink-0 items-center justify-center rounded-lg bg-raised text-ink-secondary";
   const does=[
@@ -774,7 +801,7 @@ export function LocalRestore({lastChecked,refs,mismatch=backupRestoreMatch(null)
 
 type Panel = "key" | "restore" | "copy" | "schedule" | "advanced";
 
-function BackupMenu({s, r, mode, open}: {s: ScheduleController; mode: ReturnType<typeof useBackupMode>; r: ReturnType<typeof useBackupRemote>; open: (panel: Panel) => void}) {
+function BackupMenu({s, r, mode, open, pageMode, more, onMore}: {s: ScheduleController; mode: ReturnType<typeof useBackupMode>; r: ReturnType<typeof useBackupRemote>; open: (panel: Panel) => void; pageMode: SettingsMode; more:boolean; onMore: (open:boolean)=>void}) {
   const w = backupWords(), status = s.status;
   const keyHint = s.keyCopy ? w.saved.replace("{name}",()=>s.keyCopy!) : w.recoveryHint;
   const row = (panel: Panel, Icon: typeof KeyRound, label: string, detail: string, action?: React.ReactNode) =>
@@ -789,6 +816,7 @@ function BackupMenu({s, r, mode, open}: {s: ScheduleController; mode: ReturnType
       {action}
     </div>;
   const [contents,setContents]=useState(false);
+  const moreId=useId();
   const group = "divide-y divide-hairline/50 overflow-hidden rounded-2xl bg-card text-[13px] text-ink";
   const caption = "mb-2 ml-1 text-[12px] font-medium text-ink-secondary";
   const action = "min-h-8 max-w-[33%] rounded-lg border border-hairline px-3 text-[13px] font-medium hover:bg-raised disabled:opacity-50";
@@ -815,16 +843,81 @@ function BackupMenu({s, r, mode, open}: {s: ScheduleController; mode: ReturnType
           <ChevronRight className={contents?"rotate-90":""} aria-hidden size={15}/>{w.what}
         </button>
         {contents&&<p className="px-4 py-3 text-ink-secondary">{w.contents}</p>}
-        {row("advanced", Folder, w.advanced, status?.refs?.destinationLabel || w.status)}
+        {pageMode==="simple"&&<button type="button" className="min-h-11 w-full px-4 text-start font-medium hover:bg-raised" data-settings-more aria-expanded={more} aria-controls={moreId} onClick={()=>onMore(!more)}>
+          {more?sw("settings.view.fewer"):t("artifactCard.showMore")}
+        </button>}
+        <div id={moreId} hidden={pageMode==="simple"&&!more}>{row("advanced", Folder, w.advanced, status?.refs?.destinationLabel || w.status)}</div>
       </div>
     </div>
   </>;
 }
 
+function DesktopBackupMenu({ s, r, mode, open, pageMode, more, onMore }: {
+  s: ScheduleController; r: ReturnType<typeof useBackupRemote>; mode: ReturnType<typeof useBackupMode>;
+  open: (panel: Panel) => void; pageMode: SettingsMode; more: boolean; onMore: (open: boolean) => void;
+}) {
+  const w = backupWords();
+  const status = s.status;
+  const last = status?.lastVerified?.verifiedAt;
+  const time = status?.schedule.time;
+  const times = [...new Set(["01:00", "03:00", "05:00", ...(time ? [time] : [])])].sort();
+  const everyDay = sw("settings.r5e.backups.everyDay");
+  const keyHint = s.keyCopy ? w.saved.replace("{name}", () => s.keyCopy!) : w.recoveryHint;
+  return <>
+    <SetGroup title={t("settings.section.backups")} aside={pageMode === "simple" && <Button kind="quiet"
+      data-settings-more aria-expanded={more} aria-controls="backup-extra-rows" onClick={() => onMore(!more)}>
+      {more ? sw("settings.view.fewer") : t("artifactCard.showMore")}
+    </Button>}>
+      {s.bridge?.runNow && status?.refs && <SetRow title={w.now}
+        text={last === undefined ? undefined : w.last.replace("{when}", settingsCheckWhen(last))} />}
+      {status?.refs?.destinationLabel && <SetRow id="backup-location" title={w.your} text={status.refs.destinationLabel} />}
+      {status?.supported && <SetRow title={everyDay} actions={
+        <Select id="backup-open-schedule" label={everyDay} value={status.enabled ? time ?? "schedule" : ""}
+          onChange={event => {
+            const selected = event.currentTarget.value;
+            if (!s.editingLocked && times.includes(selected)) s.edit("time", selected);
+            open("schedule");
+          }}>
+          <option value="">{w.off}</option>
+          {times.map(option => <option key={option} value={option} disabled={s.editingLocked && option !== time}>{formatClockText(option)}</option>)}
+          <option value="schedule">{w.limits}</option>
+        </Select>
+      } />}
+      {mode.supported && <SetRow title={sw("settings.r5e.backups.backupMode")} text={sw("settings.r5e.backups.backupModeNote")} actions={
+        <Button disabled={mode.busy} onClick={mode.restart}>{mode.busy ? w.preparing : sw("settings.r5e.backups.restartAction")}</Button>
+      } />}
+      {mode.error && <p role="alert" className="px-4 py-2 text-danger">{mode.error}</p>}
+    </SetGroup>
+    <SetGroup title={w.restore}>
+      <SetRow title={sw("settings.r5e.backups.restoreFrom")} actions={
+        <Button id="backup-open-restore" onClick={() => open("restore")}>{w.restore}</Button>
+      } />
+    </SetGroup>
+    <SetGroup title={w.elsewhere}>
+      <SetRow title={sw("settings.r5e.backups.copyTitle")} text={r.configured ? r.status?.label || w.manage : sw("settings.r5e.backups.copyNote")} actions={
+        <Button id="backup-open-copy" onClick={() => open("copy")}>{r.configured ? w.manage : w.setup}</Button>
+      } />
+    </SetGroup>
+    <div id="backup-extra-rows" hidden={pageMode === "simple" && !more}>
+      {(pageMode === "advanced" || more) && <SetGroup title={w.more}>
+        {status?.refs && <SetRow title={w.recovery} text={status.recoveryFolder ? `${keyHint} · ${t("settings.backups.recoveryFolder", { folder: status.recoveryFolder })}` : keyHint} actions={
+          <><Button id="backup-open-key" onClick={() => open("key")}>{t("settings.l1.open")}</Button>
+            {s.saveKeyCopy && <Button disabled={s.busy} onClick={s.saveKeyCopy}>{w.save}</Button>}</>
+        } />}
+        <SetFold title={w.what}>{w.contents}</SetFold>
+        <SetRow title={w.advanced} text={status?.refs?.destinationLabel} actions={
+          <Button id="backup-open-advanced" onClick={() => open("advanced")}>{t("settings.l1.open")}</Button>
+        } />
+      </SetGroup>}
+    </div>
+  </>;
+}
+
 /** The page opens its own panels in either mode. Standalone cards keep the Advanced fold. */
-export function BackupSettings({ mode: pageMode }: { mode?: SettingsMode } = {}) {
+export function BackupSettings({ mode: pageMode, desktopRows }: { mode?: SettingsMode; desktopRows?: boolean } = {}) {
   const mode=useBackupMode(),s=useBackupSchedule(),r=useBackupRemote();
   const [advancedOpen,setAdvancedOpen]=useState(false);
+  const [more,setMore]=useState(false);
   const [focus,setFocus]=useState<string|null>(null);
   useEffect(()=>{
     if(!focus)return;const target=document.getElementById(focus);
@@ -840,6 +933,7 @@ export function BackupSettings({ mode: pageMode }: { mode?: SettingsMode } = {})
   const [other,setOther]=useState(false);
   const open=(next:Panel|null)=>{
     setFocus(next?"backup-panel":`backup-open-${panel}`);
+    if(next==="advanced")setMore(true);
     setPanel(next);setOther(!lastChecked);
   };
   const page=Boolean(pageMode);
@@ -852,11 +946,11 @@ export function BackupSettings({ mode: pageMode }: { mode?: SettingsMode } = {})
   const headings={key:w.recovery,restore:w.whole,copy:w.elsewhere,schedule:w.limits,advanced:w.advanced};
   return <div className="@container min-w-0 space-y-4 text-ink [overflow-wrap:anywhere]">
     {panel&&<div id="backup-panel" tabIndex={-1} className="space-y-2 outline-none">
-      <button type="button" className="flex min-h-8 items-center gap-1 text-[13px] font-medium text-ink-secondary hover:text-ink" onClick={()=>open(null)}><ArrowLeft size={15} aria-hidden/>{t("settings.page.backups")}</button>
+      <button type="button" className="flex min-h-8 items-center gap-1 text-[13px] font-medium text-ink-secondary hover:text-ink" onClick={()=>open(null)}><ArrowLeft size={15} aria-hidden/>{t("settings.r5.backups")}</button>
       <h2 className="[font:var(--lk-t-page)]">{headings[panel]}</h2>
     </div>}
-    {page&&home&&<p className="-mt-3 text-ink-secondary [font:var(--lk-t-lead)]">{w.subtitle}</p>}
-    {home&&<BackupHeadline summary={summary} s={s} pageMode={pageMode} remote={r.stale?null:r.status} onSetUpCopy={()=>{if(page)open("copy");else{setAdvancedOpen(true);setFocus("backup-offsite-details");}}} onRepair={()=>open("advanced")}/>}
+    {page&&home&&<p className="-mt-3 text-ink-secondary [font:var(--lk-t-lead)]">{desktopRows ? sw("settings.r5e.backups.note") : w.subtitle}</p>}
+    {home&&<BackupHeadline summary={summary} s={s} pageMode={pageMode} desktopRows={desktopRows} remote={r.stale?null:r.status} onSetUpCopy={()=>{if(page)open("copy");else{setAdvancedOpen(true);setFocus("backup-offsite-details");}}} onRepair={()=>open("advanced")}/>}
     {s.closed?.state==="disabled-removal-pending"&&<p role="status" className="text-[13px] text-warning">{t("settings.backups.removalPending")}</p>}
     {s.status?.enabled&&s.status.schedule.closedApp===undefined&&s.closed?.state==="unconfigured"&&s.closed.supported&&!s.closed.blocked&&
       <button type="button" className={scheduleButton} disabled={s.locked||!s.closedBridge?.applyDefault||s.closedStale} onClick={s.enableClosed}>{t("settings.backups.closedOffer")}</button>}
@@ -869,10 +963,11 @@ export function BackupSettings({ mode: pageMode }: { mode?: SettingsMode } = {})
     {(s.status?.enabled||(!home&&!schedule))&&<RecoveryKeyCloudNotice s={s}/>}
     {!schedule&&(!home||s.status?.enabled)&&<ScheduleMessages s={s} area="schedule" attention={summary.attention}/>}
     {panel==="schedule"&&s.status?.supported&&!s.status.refs&&s.setUp&&<button type="button" className={primaryButton} disabled={s.editingLocked} onClick={()=>s.setUp?.()}>{w.turnBackups}</button>}
-    {page&&home&&<>
+    {pageMode&&home&&<>
       {s.status?.enabled&&s.createdKey&&<RecoveryKeyKeepsafe s={s} pageMode={pageMode}/>}
       {(r.stale||r.status?.blocked||r.status?.pending||r.error||r.notice||r.configured)&&<OffsiteStatus r={r} mode={pageMode}/>}
-      <BackupMenu s={s} r={r} mode={mode} open={open}/>
+      {desktopRows ? <DesktopBackupMenu s={s} r={r} mode={mode} open={open} pageMode={pageMode} more={more} onMore={setMore} />
+        : <BackupMenu s={s} r={r} mode={mode} open={open} pageMode={pageMode} more={more} onMore={setMore}/>}
     </>}
     {((!page&&s.status?.enabled)||panel==="key")&&<>
       <RecoveryKeyKeepsafe s={s} pageMode={pageMode}/>

@@ -8,13 +8,13 @@ import { FOCUS_COMPOSER_EVENT } from "./useTrayIntents";
 import { takeDictationRequest, useDictationRequest } from "@/lib/composer-focus";
 import { APPEND_COMPOSER_EVENT, appendToDraft } from "../lib/composer-focus";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { Suspense, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type SetStateAction } from "react";
+import { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type SetStateAction } from "react";
 import { ArrowUp, BookOpen, ChevronDown, Clock, ListChecks, Megaphone, Mic, Paperclip, Sparkles, Target, Terminal, Users, X } from "lucide-react";
 import { POST_IN_LABEL, postInOffered, postInTooltip, postPickFields, type VenuePickState } from "@/lib/venue-post-pick";
 import { useWarmIntent } from "@/hooks/use-warm-intent";
 import { SuggestedNext, useSuggestedNext } from "./SuggestedNext";
 import { api, olderOpenCards, openIntakeQuestion, useStore, visibleMessages, type Bot, type Group, type Message } from "@/state/store";
-import { isDiskFullRefusal } from "@/state/send-delivery";
+import { isDiskFullRefusal, isStartChanged, type PressedStart } from "@/state/send-delivery";
 import { cn } from "@/lib/cn";
 import { ComposerAttachMenu } from "./ComposerAttachMenu";
 import { ComposerMenuRow } from "./ComposerMenuRow";
@@ -44,6 +44,7 @@ import {
   keptSendAllowed,
   beginCommandDraft,
   readComposerDraft,
+  restoreComposerDraftIfEmpty,
   persistDraft,
   releaseRecoveredSend,
   subscribeDraftHeld,
@@ -86,7 +87,7 @@ import { chatLevelName } from "@/lib/fold-words";
 import { useGrantOpener, type GrantPress } from "./approval/grant-press";
 import { RefreshPermissionsButton } from "./ThreadFollowControls";
 import { computerHere } from "@/lib/computer-surface";
-import { fullAccessRefusalMessage, needsLevelConfirm, permissionModeOf, routineEffectiveMode, routineOfConversation, type PermissionMode } from "@/lib/permission-mode";
+import { fullAccessRefusalMessage, levelRank, needsLevelConfirm, permissionModeOf, routineEffectiveMode, routineOfConversation, type PermissionMode } from "@/lib/permission-mode";
 import {
   engineAcceptsImages,
   appendPastedText,
@@ -109,6 +110,8 @@ import { composerUploadsPending, subscribeComposerUploads } from "@/lib/composer
 import { composerSendGate } from "@/lib/composer-send-gate";
 import { normalizeState } from "@/lib/mascot";
 import { goalCoordinatorForComposer, groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
+import { pressOnly } from "../../shared/press-only";
+import { severalOpen } from "../../shared/questions";
 import { openQuestions, pendingApprovals, type Pending } from "@/lib/pending-approval";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { autoMountsThisComputer, autoNeedsLocalComputerWarning, localAutoHostPlatform } from "@/lib/local-computer";
@@ -426,6 +429,8 @@ function AccountComposer({
   onConsumeReply,
   locked: setupLocked = false,
   compact,
+  awaitingConnection,
+  sendAction,
   onSent,
   teachOffer,
   onAddFromPrivateChat,
@@ -438,6 +443,8 @@ function AccountComposer({
    *  no toolbar, no attaching, and no slash menu (so none of the menu's reads). */
   compact?: { placeholder: string; sendLabel: string };
   /** Called once the server has acknowledged a send from this box (`watchDraftSend` outcome `acked`), never before. */
+  awaitingConnection?: () => void;
+  sendAction?: React.Ref<(originalStamp?: string, pressed?: PressedStart, held?: () => void) => void>;
   onSent?: () => void;
   bot?: Bot;
   group?: Group;
@@ -452,9 +459,11 @@ function AccountComposer({
 }) {
   // A closed work thread is kept for reading (SPEC-X 10.1): nothing to send.
   const closedWork = !group && bot ? closedComposerLine(bot) : null;
-  const locked = setupLocked || Boolean(bot?.awaitingThreadSnapshot) || closedWork !== null;
+  const { state, dispatch, refreshAfterKey, threadWrites } = useStore();
+  const threadId = group?.threadId ?? bot?.threadId ?? "";
+  const openingChat = state.openingChats?.includes(threadId) ?? false;
+  const locked = setupLocked || Boolean(bot?.awaitingThreadSnapshot) || closedWork !== null || openingChat;
   const firstStartAsking = firstStartCardShows(bot);
-  const { state, dispatch, refreshAfterKey } = useStore();
   // TEACH-ENTRY D9.1: with no task in the words, the chat's own task title (never the default "New chat"), else empty.
   const teachTaskFromChat = (task: string): string => {
     if (task) return task;
@@ -498,9 +507,16 @@ function AccountComposer({
   const canSteer =
     !group && Boolean(bot) && state.instances.find((i) => i.instanceId === bot!.modelSelection.instanceId)?.capabilities?.queueing === true;
   // a pending approval blocks the prompt until it is answered
-  const threadId = group?.threadId ?? bot?.threadId ?? "";
   const visible = group ? group.messages : bot ? visibleMessages(bot) : [];
   const newestRow = visible.findLast(row => row.role === "user" || row.kind === "text");
+  // The server can acknowledge a direct send before the engine refuses its model.
+  const refused = !group && newestRow?.role === "user" && newestRow.sendId &&
+    visible.findLast(row => row.tool?.sourceMessageId === newestRow.id)?.tool?.errorKind === "model_unavailable" ? newestRow : undefined;
+  useEffect(() => {
+    if (sendPending || busy || !refused?.sendId || !refused.text) return;
+    const { text, sendId } = refused;
+    void restoreComposerDraftIfEmpty(draftId, () => ({ text, attachments: [] }), sendId);
+  }, [busy, draftId, refused, sendPending]);
   const speaker = group ? newestRow?.from : bot;
   const replyId = !compact && speaker?.name && newestRow?.role === "bot" && newestRow.turnTerminal ? newestRow.id : undefined;
   const setting = replyId ? state.bots.find(candidate => candidate.id === (group ? newestRow?.from?.botId : bot?.id))?.suggestNextSteps : undefined;
@@ -523,7 +539,17 @@ function AccountComposer({
   const shared = "-mx-1.5 -mt-1.5 max-h-[calc(0.4*var(--vvh,100dvh))] min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain px-1.5 pt-1.5";
   // H209: a setup question (I7) and an engine question (the server answers it with the next message) take the message box's text as their
   // answer, so while one is open /delete is text, never the delete window. Question cards are not in `approvals`: the box stays on screen.
-  const questionOpen = Boolean(bot && !group && (openIntakeQuestion(bot) || openQuestions(olderOpenCards(bot, visibleMessages(bot))).length));
+  // A compact box shows no card, so its words answer none.
+  const cards = bot && !group ? olderOpenCards(bot, visible) : [];
+  const waiting = openQuestions(cards).filter(message => !message.card?.expired);
+  const questions = compact ? [] : waiting;
+  const questionOpen = Boolean(bot && !group && (openIntakeQuestion(bot) || questions.length));
+  // A card that grants something is answered by a press on it, never from this box.
+  const typed = questions.filter(message => !message.card?.kind && !pressOnly(message.card));
+  // With a second card of any kind open, only a Reply says which question the words are for.
+  const several = severalOpen(cards.map(message => message.card));
+  const shownQuestion = compact ? "none" : typed.length === 1 && !several ? typed[0].card?.requestHandle : undefined;
+  const secrets = waiting.filter(message => message.card?.questions?.some(question => question.secret));
   // Rule 83b: who asked comes from the card's own sender, never the member that happens to be busy.
   const approvalBotFor = (pending: Pending): Bot | undefined =>
     group ? members?.find((member) => member.id === pending.message.from?.botId) : bot;
@@ -544,7 +570,7 @@ function AccountComposer({
   const sendKeyLabel = sendKeyName(sendKey, isMacPlatform());
   // Per-thread draft: switching bots unmounts this component, so both the
   // text and its attachment chips have to outlive it (see lib/drafts).
-  const [text, setText, attachments, setAttachments] = useComposerDraft(draftId);
+  const [text, setText, attachments, setAttachments, typedQuestion] = useComposerDraft(draftId);
   // F5-T4: while this conversation's composer is open, "Use as reference"
   // on one of its images adds the image to this draft (never another's).
   const referenceBotId = group ? undefined : bot?.id;
@@ -581,13 +607,17 @@ function AccountComposer({
   }, [uploadsPending]);
   // Compact (Today's Tell box): no passive warming or typing beats from Today; opening Today never wakes an engine.
   useWarmIntent(compact ? undefined : bot?.id, threadId, text);
+  const secretOpen = secrets.length > 0;
+  const secretHandles = secrets.map(message => ` ${message.card?.requestHandle} `).join("");
   const editText = useCallback(
-    (next: string) => {
+    (next: string, handle = compact ? "none" : typedQuestion) => {
       if (isDraftHeld(draftId)) return;
       setSendNotice(null);
-      setText(next);
+      // Words written beside a secret question may be its answer: they keep that mark after it closes and never become chat.
+      const kept = secretOpen && !secretHandles.includes(` ${handle} `) ? "secret" : handle;
+      setText(next, next.trim() ? kept : undefined);
     },
-    [draftId, setText],
+    [compact, draftId, secretHandles, secretOpen, setText, typedQuestion],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -601,7 +631,7 @@ function AccountComposer({
   const addUploadedAttachments = useCallback((next: Attachment[], at: number) => {
     // While a send is out these join the next draft (the record's `later`); true only once they are stored.
     // keepInTab: storage refusing the write keeps the chips in this tab's draft, as typed words are (1.0.4 kept them too).
-    void appendComposerDraftAttachments(draftId, next, { keepInTab: true, at }).then((stored) => {
+    return appendComposerDraftAttachments(draftId, next, { keepInTab: true, at }).then((stored) => {
       if (!stored && currentDraft(profile?.subject, at)) dispatch({ type: "error", message: t("imageReference.notSaved") });
     });
   }, [draftId, dispatch, profile?.subject]);
@@ -684,14 +714,19 @@ function AccountComposer({
   // 7A-DF D2: "Send again" fills this draft (empty: the text; typed words: after them); the owner presses Send.
   useEffect(() => {
     const append = (event: Event) => {
-      const detail = (event as CustomEvent<{ botId?: string; text?: string }>).detail;
+      const detail = (event as CustomEvent<{ botId?: string; threadId?: string; text?: string }>).detail;
       if (!detail?.text || (detail.botId && bot && bot.id !== detail.botId)) return;
-      editText(appendToDraft(text, detail.text));
+      if (detail.threadId) {
+        if (detail.threadId !== threadId || compact) return;
+        const draft = asDraft(detail.text);
+        if (draft.words) editText(appendToDraft(text, draft.words));
+        if (draft.attachments.length) editAttachments(current => [...current, ...draft.attachments]);
+      } else editText(appendToDraft(text, detail.text));
       inputRef.current?.focus();
     };
     window.addEventListener(APPEND_COMPOSER_EVENT, append);
     return () => window.removeEventListener(APPEND_COMPOSER_EVENT, append);
-  }, [bot, editText, text]);
+  }, [bot, compact, editAttachments, editText, text, threadId]);
   /** Returns keyboard focus to the draft, keeping the caret where it was. */
   const refocusInput = useCallback(() => {
     requestAnimationFrame(() => {
@@ -709,6 +744,7 @@ function AccountComposer({
   useEffect(() => {
     // Compact (Today's Tell box): opening Today never takes the caret; FOCUS_COMPOSER_EVENT still can.
     if (compact) return;
+    if (openingChat) return;
     if (globalThis.matchMedia?.(COARSE_POINTER_QUERY).matches) return;
     const frame = requestAnimationFrame(() => {
       const input = inputRef.current;
@@ -717,7 +753,7 @@ function AccountComposer({
       input.setSelectionRange(input.value.length, input.value.length);
     });
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [openingChat]);
   // Choosing a message to reply to means typing the reply comes next, so the
   // caret follows the new target the same way it does when a thread opens
   // (same touch and dialog guards). A reply restored with the thread is the
@@ -1115,7 +1151,7 @@ function AccountComposer({
         if (removed === "unknown") break;
         const current = readComposerDraft(draftId);
         if (removed === "late" && current.text === restored && !isDraftHeld(draftId)) {
-          setText(before.text);
+          setText(before.text, before.questionHandle);
           setAttachments(current.att.filter(file => !attachments.some(added => added.id === file.id)));
         }
       }
@@ -1202,8 +1238,19 @@ function AccountComposer({
     // works here at it (server/routines.ts). The server asks for the bot's
     // one-time Full access or No limits warning first, and says so.
     if (conversationRoutine) {
-      void api(`/api/routines/${encodeURIComponent(conversationRoutine.id)}`, { method: "PATCH", body: JSON.stringify({ permissionMode: mode }) })
-        .then((response) => { if (response?.routine) dispatch({ type: "routinePatched", routine: response.routine }); })
+      const path = `/api/routines/${encodeURIComponent(conversationRoutine.id)}`;
+      const save = async () => {
+        const response = await api(path, { method: "PATCH", body: JSON.stringify({ permissionMode: mode }) });
+        if (response?.routine?.permissionMode !== mode) throw new Error(t("updates.early.saveError"));
+        dispatch({ type: "routinePatched", routine: response.routine });
+      };
+      const work = threadWrites ? threadWrites.write(threadId, save, async () => {
+        const { routines } = await api("/api/routines");
+        const routine = routines?.find((item: { id: string }) => item.id === conversationRoutine.id);
+        if (!routine) throw new Error(t("updates.early.saveError"));
+        dispatch({ type: "routinePatched", routine });
+      }, levelRank(mode) < levelRank(current) ? "lower" : "raise", conversationRoutine.id) : save();
+      void work
         .catch((error) => dispatch({ type: "error", message: fullAccessRefusalMessage({ [mode === "unlimited" ? "noLimits" : "fullAccess"]: mode === "full" || mode === "unlimited" }, error) ?? (error instanceof Error ? error.message : String(error)) }));
       return;
     }
@@ -1250,7 +1297,8 @@ function AccountComposer({
       dispatch({ type: "send", botId: bot.id, ...retry });
     }
   };
-  const send = () => {
+  const send = (originalStamp?: string, pressed?: PressedStart, held?: () => void) => {
+    if (awaitingConnection && originalStamp === undefined) return awaitingConnection();
     if (locked || sendingRef.current || isDraftHeld(draftId) || commandSending) return;
     if (replyTo?.unread) { setReplyWaits(true); return; }
     setShowCleanupNotice(false);
@@ -1343,6 +1391,12 @@ function AccountComposer({
       setSendNotice({ kind: "too-large", sizeBytes: messageTextBytes(t) });
       return;
     }
+    // Not clear which question these words are for: they stay in the box. A plain "stop" still stops the work.
+    if (bot && !group && !/^stop[.!]*$/i.test(t.trim())) {
+      const target = compact ? undefined : replyTo ? typed.find(message => message.id === replyTo.id) : typed.find(message => message.card?.requestHandle === typedQuestion);
+      if (several && !target) return setSendNotice({ kind: "questionsOpen" });
+      if (!target && (secretOpen || typedQuestion === "secret")) return setSendNotice({ kind: "answerNotUsed" });
+    }
     // The harness can still answer 413 (a different bound, or a body JSON
     // escaping pushed past it). That failure is shown here, beside the text
     // it kept, instead of as a passing toast.
@@ -1359,18 +1413,26 @@ function AccountComposer({
     if (!profile?.subject) return;
     const draftOwner = { account: profile.subject, at: Date.now() };
     const current = () => currentDraft(draftOwner.account, draftOwner.at);
-    const shown = { text, att: [...attachments], mode: channelMode, ...(replyTo === undefined ? {} : { reply: replyTo?.id ?? null }) };
+    const shown = { text, questionHandle: typedQuestion, att: [...attachments], mode: channelMode, ...(replyTo === undefined ? {} : { reply: replyTo?.id ?? null }) };
+    // A Reply answers the message it names: that question, or none.
+    const questionFor = (reply: string | undefined, written: string | undefined) =>
+      compact ? "none" : !reply ? written ?? "" : typed.find(message => message.id === reply)?.card?.requestHandle ?? "none";
     const requestText = t;
     const groupMode = effectiveChannelMode;
+    // The pending room write may disappear on reload. Keep the pick on this send alone.
+    const routing = group?.pendingResponder ? { defaultResponder: group.pendingResponder } : {};
     const pickFields = !group ? postPickFields(postPickRef.current, replyTo ? { id: replyTo.id, fromBot: Boolean(replyTo.from?.botId) } : null) : {};
     const dispatchSend = (sendId: string, attemptId: string, replyToId: string | undefined) => {
     sendingRef.current = sendId;
     setSendingId(sendId);
-    setSendNotice((prev) => (prev?.kind === "disk-full" ? null : prev)); // this press asks again
+    setSendNotice((prev) => (prev?.kind === "disk-full" || prev?.kind === "not-sent" ? null : prev)); // this press asks again
     // UI only: the record is the state. Settled once, however the attempt ends (here, another tab, a reload).
     watchDraftSend(draftId, sendId, attemptId, (outcome) => {
       if (!current()) return;
+      // The words are the owner's again: a job's card comes back beside them.
+      if (outcome === "failed") held?.();
       if (sendingRef.current === sendId) { sendingRef.current = null; setSendingId(null); }
+      if (outcome === "failed" && level) setSendNotice({ kind: "not-sent" });
       if (outcome === "acked" && pickFields.postTo) setPostPick((current) => (current?.venueId === pickFields.postTo?.venueId ? null : current));
       if (outcome === "acked") onSent?.();
       if (outcome === "acked" || outcome === "refused") {
@@ -1393,9 +1455,16 @@ function AccountComposer({
       setSendNotice({ kind: "disk-full" });
       return true;
     };
-    const failedSend = (error: unknown) => refusedForSize(error) || refusedPending(error) || refusedForDisk(error);
+    const refusedForQuestion = (error: unknown) => {
+      const kind = (error as { body?: { noticeCode?: unknown } } | null)?.body?.noticeCode;
+      if (kind !== "questionsOpen" && kind !== "answerNotUsed") return false;
+      setSendNotice({ kind });
+      return true;
+    };
+    const failedSend = (error: unknown) => isStartChanged(error) || refusedForQuestion(error) || refusedForSize(error) || refusedPending(error) || refusedForDisk(error);
     const outboxDraft = {
       draftId,
+      automatic: originalStamp !== undefined,
       attemptId,
       text,
       requestText,
@@ -1413,6 +1482,7 @@ function AccountComposer({
         replyToId,
         threadId,
         mode: groupMode,
+        ...routing,
         onError: failedSend,
       });
     } else if (bot) {
@@ -1448,19 +1518,21 @@ function AccountComposer({
       // an error on a message that did. Through the browser door there is no
       // alongside answer at all (PHONE-INTAKE-NOTICE, replyAlongside): the
       // door refuses the intake POST, so it could only fail.
-      const question = openIntakeQuestion(bot);
+      const question = secretOpen ? null : openIntakeQuestion(bot);
       // The card is drawn under this message only on the Mac desktop app; the flag says so, and only when it was drawn.
       const teachCard = teach?.via === "phrase" && teachOffer?.available === true && teachOffer.onOffer(teachTaskFromChat(teach.task), "phrase", sendId);
       dispatch({
         type: "send",
         botId: bot.id,
         text: requestText,
+        questionHandle: questionFor(replyToId, typedQuestion),
         sendId,
         ...(teachCard ? { teachCard: true as const } : {}),
         outboxDraft, draftOwner,
         replyToId,
         ...pickFields,
         threadId,
+        ...(pressed ? { pressed } : {}),
         onError: failedSend,
       });
       if (question) {
@@ -1476,16 +1548,20 @@ function AccountComposer({
     }
     };
     // H211 (b2) C2: the Forget stamp held at this press, taken now, before the draft record's lock and lookup waits
-    const pressStamp = heldForgetStamp();
+    const pressStamp = originalStamp ?? heldForgetStamp();
+    const level = group ? undefined : threadWrites?.levelPending(threadId);
     void beginDraftSend(draftId, shown, (sendId, content): DraftOutboxEntry => ({
       sendId,
-      ...(group ? { kind: "group" as const, groupId: group.id, mode: groupMode } : { kind: "bot" as const, botId: bot?.id ?? "" }),
+      ...(group ? { kind: "group" as const, groupId: group.id, mode: groupMode, ...routing } : { kind: "bot" as const, botId: bot?.id ?? "" }),
       threadId,
       text: requestText,
+      ...(!group ? { questionHandle: questionFor(content.reply, content.questionHandle) } : {}),
       ...(content.reply ? { replyToId: content.reply } : {}),
       ...pickFields,
+      ...(pressed ? { pressed } : {}),
       at: Date.now(),
       attempts: 0,
+      level,
     }), pressStamp).then((begun) => {
       if (!current()) return;
       if (!begun.ok) {
@@ -1513,11 +1589,13 @@ function AccountComposer({
   const cover = useLayerCover();
   const dictationKind = dictation.state.kind;
   const ownsDictation = dictation.state.owner === draftId;
+  const dictatedQuestion = useRef("");
   const editTextRef = useRef(editText);
   editTextRef.current = editText;
   // A tapped next step goes out through send() like typed words, once they are in the box (and only by that tap).
   const sendRef = useRef(send);
   sendRef.current = send;
+  useImperativeHandle(sendAction, () => send);
   useEffect(() => {
     const picked = pickedStep.current;
     pickedStep.current = null;
@@ -1530,7 +1608,7 @@ function AccountComposer({
   useEffect(
     () =>
       registerDictationSink(draftId, {
-        write: (next) => editTextRef.current(next),
+        write: (next) => editTextRef.current(next, dictatedQuestion.current),
         read: () => readComposerDraft(draftIdRef.current).text,
         target: () => targetRef.current,
         onCleanupStart,
@@ -1621,6 +1699,7 @@ function AccountComposer({
     }
     setSpeechError(null);
     setShowCleanupNotice(false);
+    if (!ownsDictation) dictatedQuestion.current = (text.trim() ? typedQuestion : shownQuestion) ?? "";
     dictationPress(draftId, text.trim());
   };
   // N12/N13: Dictate from the pill, the edge dock or the bubble presses this mic once it can start.
@@ -1777,7 +1856,7 @@ function AccountComposer({
         )}
       <div data-composer-above className={cn("pointer-events-auto", approval ? "flex min-h-0 flex-col" : shared)}>
       <div className={approval ? "contents" : undefined}>
-      {bot && <div className="pointer-events-auto mb-2 empty:hidden"><LazyBoundary inline onRetry={SpendPauseChunk.retry}><Suspense fallback={null}><SpendPauseChunk.Component model={bot.modelSelection.model} connectionId={bot.modelSelection.connectionId} onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></Suspense></LazyBoundary></div>}
+      {bot && <div className="pointer-events-auto mb-2 empty:hidden"><LazyBoundary inline onRetry={SpendPauseChunk.retry}><Suspense fallback={null}><SpendPauseChunk.Component bot={bot} model={bot.modelSelection.model} connectionId={bot.modelSelection.connectionId} onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></Suspense></LazyBoundary></div>}
       {/* No fill or hairline on this wrapper — those were the black frame
           in the pill's top corners. The dock overlays the transcript. */}
       {replyId && !approval && !postPick && !selectedEngineCommand && channelMode === "chat" && !text.trim() && !attachments.length && (
@@ -1869,6 +1948,7 @@ function AccountComposer({
             )}
           </div>
         )}
+        {openingChat && <p role="status" className="text-[13px] text-ink-secondary">{t("newConversation.opening")}</p>}
         {draftStatus === "waiting" && <p role="status" className="text-[13px] text-ink-secondary">{t("composer.draftWaiting")}</p>}
         {draftStatus === "dirty" && <p role="alert" className="text-[13px] text-danger">{t("composer.draftUnsaved")}</p>}
         <ComposerSendNotice id={sendNoticeId} notice={sendNotice} onDismiss={() => setSendNotice(null)} />
@@ -1988,7 +2068,10 @@ function AccountComposer({
           enterKeyHint={coarsePointer ? "enter" : "send"}
           value={text}
           onChange={(e) => {
-            editText(e.target.value);
+            // Only a new draft or a complete insertion replaces the question along with the words.
+            const inserted = (e.nativeEvent as InputEvent).data;
+            const fresh = !text.trim() || inserted === e.target.value;
+            editText(e.target.value, fresh ? shownQuestion ?? "" : typedQuestion);
             setCaret(e.target.selectionStart ?? e.target.value.length);
             setDismissedAt(null);
             setDismissedSlashAt(null);
@@ -2123,7 +2206,7 @@ function AccountComposer({
           }}
           disabled={Boolean(approval) || locked}
           hidden={Boolean(approval)}
-          readOnly={sendPending}
+          readOnly={setupLocked || sendPending}
           aria-busy={bot?.awaitingThreadSnapshot || sendPending || undefined}
           placeholder={((placeholder: { lead: string; hint?: string }) => compactPlaceholder(placeholder.lead, placeholder.hint, narrowPlaceholder))(
             closedWork
@@ -2267,12 +2350,14 @@ function AccountComposer({
             The native helper streams partials into the composer as the person
             speaks, so unmounting it loses at most the last word. This path is
             a batch round trip: one character typed while a clip is in flight
-            would unmount the button and throw away up to two minutes of
+            would unmount the button and throw away the recorded
             speech, and so would the bot going busy from another surface. The
             button stays, the spinner stays visible, and dictation appends to
             whatever is already in the draft. */}
         {!locked && !capabilities.dictation.available && (
           <PushToTalk
+            key={draftId}
+            draftId={draftId}
             facts={browserPushToTalkFacts({
               nativeDictation: capabilities.dictation.available,
               fluxConfigured: Boolean(state.config?.flux?.configured),
@@ -2299,7 +2384,7 @@ function AccountComposer({
           <button
             type="button"
             data-tell-send
-            onClick={send}
+            onClick={() => send()}
             disabled={sendPending || !hasContent}
             className="min-h-11 shrink-0 rounded-lg bg-accent px-4 text-[13px] font-medium text-accent-ink hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-default disabled:opacity-50"
           >
@@ -2308,7 +2393,7 @@ function AccountComposer({
         )}
         {!compact && hasContent && !locked && (
           <button
-            onClick={send}
+            onClick={() => send()}
             disabled={sendPending}
             aria-disabled={replyTo?.unread || undefined}
             aria-label={

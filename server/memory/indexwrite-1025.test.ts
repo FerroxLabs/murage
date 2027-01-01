@@ -13,6 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { holdDatabasesUntilExit } from "../testing/left-open-databases.ts";
 import { MEMW_C_BYTES } from "./index-wal.ts";
 
 vi.mock("./embeddings.ts", () => ({ MemoryEmbeddings: class { identity = "fixture"; backend = "native"; embed(texts: string[]) { return Promise.resolve(texts.map(() => [1])); } } }));
@@ -53,6 +54,7 @@ async function helper(run: (h: { dir: string; sent: Sent[]; receive(event: unkno
     exit: { value: vi.fn() },
   });
   vi.stubGlobal("process", workerProcess);
+  const exited = holdDatabasesUntilExit();
   const logged: string[] = [];
   const errors = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { logged.push(args.map(String).join(" ")); });
   try {
@@ -63,7 +65,7 @@ async function helper(run: (h: { dir: string; sent: Sent[]; receive(event: unkno
     await run({ dir, sent, receive, acked: requestId => sent.find(message => message.type === "index-result" && message.requestId === requestId), errors: () => logged });
   } finally {
     try { await listeners.get("disconnect")?.(undefined); } catch { /* the helper is ending */ }
-    errors.mockRestore(); vi.unstubAllGlobals(); vi.resetModules(); authority.close(); removeTempDirSync(dir);
+    errors.mockRestore(); vi.unstubAllGlobals(); vi.resetModules(); exited(); authority.close(); removeTempDirSync(dir);
   }
 }
 /** What the index file holds once the batch is answered: its entries, their words (a word every fixture note carries) and their vectors. */

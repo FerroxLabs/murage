@@ -12,10 +12,10 @@ import type { SettingsAddress } from "./settings-address";
 import type { AppSettingsSection } from "./settings-sections";
 import { leaveBotPage } from "./settings-leave";
 import { resolveSettingsCard } from "./settings-card-registry";
-import { settingsMode, setSettingsMode } from "./settings-mode";
+import { settingsMode, settingsModeRevision, setSettingsMode } from "./settings-mode";
 import { lastBotSection } from "./last-bot-section";
 
-let returnTo: { mode: "simple"; botId: string | null; section: BotSettingsSection } | null = null;
+let returnTo: { botId: string | null; section: BotSettingsSection; temporaryModeRevision?: number } | null = null;
 let botLocation: { botId: string; section: BotSettingsSection } | null = null;
 /** A pane replacement keeps the origin; leaving Settings drops it. No stored last-used bot is guessed. */
 export function registerBotSettingsLocation(botId: string, section: BotSettingsSection): () => void {
@@ -30,12 +30,12 @@ export function registerBotSettingsLocation(botId: string, section: BotSettingsS
 export function botSettingsLocation(): { botId: string; section: BotSettingsSection } | null { return botLocation; }
 export function hasBotSettingsReturn(): boolean { return returnTo !== null; }
 export function clearBotSettingsReturn(): void { returnTo = null; }
-/** Called only inside the pane's accepted leave guard. Mode is restored before bot/section dispatch. */
+/** Called only inside the pane's accepted leave guard. */
 export function restoreBotSettingsReturn(dispatch: (action: Action) => void): boolean {
   const previous = returnTo;
   if (!previous) return false;
   returnTo = null;
-  setSettingsMode(previous.mode);
+  if (previous.temporaryModeRevision === settingsModeRevision()) setSettingsMode("simple");
   if (previous.botId) dispatch({ type: "toggleSettings", open: true, botId: previous.botId, intent: { section: previous.section } });
   else dispatch({ type: "toggleSettings", open: false });
   return true;
@@ -72,7 +72,7 @@ export function settingsAddressActions(address: SettingsAddress, context: Addres
 }
 
 /** Opens an address. False when it could not open, so the caller can say so. */
-export function openSettingsAddress(address: SettingsAddress, context: AddressContext, dispatch: (action: Action) => void): boolean {
+export function openSettingsAddress(address: SettingsAddress, context: AddressContext, dispatch: (action: Action) => void, explicitMode?: "advanced"): boolean {
   const actions = settingsAddressActions(address, context);
   if (!actions) return false;
   // One question for the whole open: a "No" on a bot page's unsaved edits leaves the chat and the window as they were.
@@ -80,11 +80,13 @@ export function openSettingsAddress(address: SettingsAddress, context: AddressCo
     const entry = address.scope === "bot" && address.name
       ? SETTINGS_INDEX.find(item => item.id === `bot.${address.section}.${address.name}`)
       : undefined;
-    if (entry?.advanced && settingsMode() === "simple") {
-      returnTo = { mode: "simple", botId: context.selectedBotId,
-        section: botLocation?.section ?? lastBotSection(BOT_SETTINGS_SECTIONS.map(item => item.id)) ?? BOT_SETTINGS_SECTIONS[0].id };
-      setSettingsMode("advanced");
-    }
+    const remember = entry?.advanced && settingsMode() === "simple";
+    if (explicitMode) setSettingsMode(explicitMode);
+    if (remember) returnTo = {
+      botId: context.selectedBotId,
+      section: botLocation?.section ?? lastBotSection(BOT_SETTINGS_SECTIONS.map(item => item.id)) ?? BOT_SETTINGS_SECTIONS[0].id,
+      ...(explicitMode ? { temporaryModeRevision: settingsModeRevision() } : {}),
+    };
     for (const action of actions) dispatch(action);
   });
   return true;

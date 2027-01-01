@@ -233,18 +233,20 @@ export async function guardTurnDispatch<T>(
   cancelled: () => boolean,
   stopAfterSetup: (value: T) => Promise<void>,
   accepted?: (value: T) => void,
+  /** Runs the check and the acceptance once its records can be written (hand-over.ts); true: a Stop took the turn first. */
+  whenWritable?: (value: T, record: () => void) => Promise<boolean>,
 ): Promise<{ value: T; cancelled: boolean }> {
   const value = await started;
-  if (!cancelled()) {
-    try { accepted?.(value); }
-    catch (error) {
-      // A provider may already own a process/retry. Validation failure must
-      // not release its caller's busy/lease state before exact-turn teardown.
-      await stopAfterSetup(value);
-      throw error;
-    }
-    return { value, cancelled: false };
+  let stopped = false;
+  const record = () => { if (cancelled()) stopped = true; else accepted?.(value); };
+  try { if (!whenWritable) record(); else if (await whenWritable(value, record)) stopped = true; }
+  catch (error) {
+    // A provider may already own a process/retry. Validation failure must
+    // not release its caller's busy/lease state before exact-turn teardown.
+    await stopAfterSetup(value);
+    throw error;
   }
+  if (!stopped) return { value, cancelled: false };
   await stopAfterSetup(value);
   return { value, cancelled: true };
 }

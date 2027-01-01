@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
-const TAGS = ["A", "B", "C", "D", "E", "F", "G", "H"];
+const TAGS = ["A", "B", "C", "D", "E", "F", "G", "H", "I"];
 let fixture: VerificationServer;
 let headers: Record<string, string> = {};
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -139,6 +139,23 @@ describe("F3 02-3: a shared worker's chain is derived from its request tree", ()
     for (const abort of aborts) abort.abort();
     for (const tag of ["A", "B", "C"]) writeFileSync(dataFile("gate" + tag), "go");
   }, 180_000);
+
+  it("a shared worker returns its answer alongside a saved file", async () => {
+    const w = await world("files", [
+      { key: "Asker", tag: "I", section: "Sales" }, { key: "Worker", section: "Design", shared: true },
+    ]);
+    const created = await api("POST", "/api/routines", { name: "Report", prompt: "HOLDI report", botId: w.Asker.id, enabled: false,
+      schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() }, timeoutMinutes: 20, permissionMode: "ask" });
+    expect((await api("POST", `/api/routines/${created.body.routine.id}/run`)).status).toBe(201);
+    const asker = await until(() => dumpToken("I", w.Asker.id, "HOLDI report"));
+    try {
+      const result = await answer(await call(asker, "/api/internal/ask-bot", { toBotId: w.Worker.id,
+        message: "Report __fixture_finish_turn__ __fixture_file_tool__ __fixture_managed_desk__ __fixture_write_output__:report.md" }));
+      expect(result.status).toBe(200);
+      expect(result.body.text).toContain("hello from fake claude");
+      expect((await api("GET", `/api/artifacts?botId=${w.Worker.id}`)).body.items).toContainEqual(expect.objectContaining({ name: "report.md" }));
+    } finally { writeFileSync(dataFile("gateI"), "go"); }
+  });
 
   it("direct-chat asker -> shared worker (sync ask): one more hop under the asker's generation root, a cycle back to the asker refused", async () => {
     const w = await world("direct", [

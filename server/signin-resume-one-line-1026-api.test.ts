@@ -221,6 +221,9 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201: a line stopped by a 
       expect(originalSend).toBeTruthy();
       const originalState = () => ok("GET", `/api/bots/${bot.id}/turn-state?threadId=${encodeURIComponent(bot.threadId)}&sendId=${encodeURIComponent(originalSend!)}`);
       expect((await originalState()).messageId).toBe(lineId);
+      const failures = async () => ((await ok("GET", "/api/inbox?view=decisions")).failedReplies ?? [])
+        .filter((row: any) => row.link.threadId === bot.threadId);
+      expect(await failures()).toHaveLength(1);
       const before = handed(bot.threadId);
       expect(before).toBe(1);
       rmSync(flag());
@@ -235,6 +238,9 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201: a line stopped by a 
       expect((await ownerLines()).length, shape(all)).toBe(1);
       const replies = all.filter(m => m.role === "bot" && m.text === REPLY);
       expect([handed(bot.threadId) - before, replies.length], shape(all)).toEqual([1, 1]);
+      expect(await failures()).toEqual([]);
+      const inbox = await ok("GET", "/api/inbox?view=all");
+      expect(inbox.items.filter((item: any) => item.link.threadId === bot.threadId && item.status === "failed")).toEqual([]);
       expect(notes(all), shape(all)).toBe(1);
       // W16: the stored state. The re-run's attempt holds the line, the stopped attempt keeps its outcome with no line, the one-attempt-per-line
       // index stands, no exclusion is left on the line, and the original send id still names the line.

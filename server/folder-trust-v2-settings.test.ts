@@ -234,7 +234,7 @@ describe("what Settings promises, through the harness", () => {
     // own home's persisted grant), and the home that never trusted it used to be carded and skipped; it now runs withheld.
     const owner = await makeBot("Owner", "own");
     expect(stored()[K("forgotten")]).toMatchObject({ decision: "trust", consent: 2 });
-    expect(readFileSync(trustFile("own"), "utf8")).toContain(K("forgotten"));
+    expect(readFileSync(trustFile("own"), "utf8")).toContain(JSON.stringify(K("forgotten")));
     // the row's copy reads these: consent 2, own home, the real file
     const note = (await noteFor(owner)).body;
     expect(note).toMatchObject({ upstreamStore: "own", upstreamTrustFile: trustFile("own"), trustGeneration: 2 });
