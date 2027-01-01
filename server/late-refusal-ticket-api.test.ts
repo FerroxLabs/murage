@@ -125,6 +125,7 @@ describe.skipIf(process.platform === "win32")("a late-refused turn owns one tick
       cfg.instances.iso=each('iso');
       // the one engine here that does not declare fenced writes (it also acts before the id is handed back)
       cfg.instances.unfenced=each('unfenced',{FAKE_LATE_UNKNOWN_ACTION:'1'});
+      cfg.instances.locked=each('locked',{FAKE_LATE_UNKNOWN_ACTION:'1',FAKE_LATE_TEARDOWN:'1',FAKE_LATE_TEARDOWN_HOLD:path.join(dir,'locked-teardown')});
       cfg.instances.stop=each('stop',{FAKE_LATE_TEARDOWN:'1',FAKE_LATE_TEARDOWN_HOLD:path.join(dir,'stop-teardown')});
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
@@ -312,6 +313,33 @@ describe.skipIf(process.platform === "win32")("a late-refused turn owns one tick
     expect(all.filter(blocked)).toHaveLength(1);
     expect(rowsOf(join(dir, "stop-dump")).filter(row => row.threadId === threadId && !row.prompt)).toHaveLength(1);
     expect(existsSync(join(dir, "stop-gate.waiting"))).toBe(false);
+  }, 120000);
+
+  it("a failed Stop during refusal teardown leaves one refusal after the writer releases", async () => {
+    const bot = await newBot("Garden", "locked"), { threadId } = bot;
+    const gate = join(dir, "locked-gate"), teardown = join(dir, "locked-teardown");
+    writeFileSync(teardown, "");
+    const { id, priorRows } = await seedOwnerReplay(bot, gate);
+    const dump = () => rowsOf(join(dir, "locked-dump")).filter(row => row.threadId === threadId);
+    const before = dump().length;
+    rmSync(teardown);
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "Check the garden", sendId: "fixture-garden-turn" })).status).toBe(202);
+    await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 30000 }).toBe(true);
+    await changeReplayEpoch(threadId, id);
+    writeFileSync(gate, "");
+    await expect.poll(() => existsSync(teardown + ".waiting"), { timeout: 30000 }).toBe(true);
+    const db = new DatabaseSync(join(dir, "messages.db"));
+    try {
+      db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+      expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true })).status).toBe(503);
+      writeFileSync(teardown, "");
+      await expect.poll(() => busy(bot.id), { timeout: 10000 }).toBe(false);
+    } finally { db.close(); writeFileSync(teardown, ""); }
+    await new Promise(resolve => setTimeout(resolve, 32000)); // one sweep after unlock
+    const rows = (await messages(threadId)).filter(row => !priorRows.has(row.id));
+    expect(rows.filter(blocked)).toHaveLength(1);
+    expect(rows.filter(row => row.tool?.name === "Stopped by you" || isReply(row))).toEqual([]);
+    expect(dump().slice(before).map(row => !!row.prompt)).toEqual([false]);
   }, 120000);
 
   // The ticket's own canRetry is the only layer that stops this rebuild: the engine cannot prove its refused write sent nothing, so the turn is

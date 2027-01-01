@@ -31,3 +31,13 @@ export function accountOption(option: string, choice: { selection?: { instanceId
   const instance = id && instances?.find(item => item.instanceId === id);
   return instance ? option.replace(/^[^(]+/, () => instance.displayName + " ") : option;
 }
+
+/** Only engines with a non-interactive identity check and a matching logout. */
+export function engineAccountCommands(driver: string) {
+  switch (driver) {
+    case "claudeAgent": return { status: ["auth", "status", "--json"], logout: ["auth", "logout"] };
+    case "cursorAgent": return { status: ["status", "--format", "json"], logout: ["logout"] };
+    case "codex": return { status: ["login", "status"], logout: ["logout"] };
+    case "kiroAgent": return { status: ["whoami"], logout: ["logout"] };
+  }
+}

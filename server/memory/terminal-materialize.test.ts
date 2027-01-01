@@ -129,6 +129,24 @@ it.each(['transaction', 'native-grant'])('cannot borrow an enclosing %s or its a
   expect(jobs()[0]).toMatchObject({ status: 'pending', cursor: 0 });
 });
 
+it('a deadline that runs out during the COMMIT of finished work keeps that work', () => {
+  const t = turn(), db = database(), exec = db.exec.bind(db);
+  let stalled = 0;
+  const spy = vi.spyOn(db, 'exec').mockImplementation(sql => {
+    if (sql === 'COMMIT' && db.isTransaction && db.prepare("SELECT 1 FROM memory_checkpoint_publications").get() && !stalled) {
+      stalled = 1;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); // (longer than the 25 ms the whole claim has)
+    }
+    return exec(sql);
+  });
+  try { expect(materializeTerminalMemory(t.registry, t.claim, 'terminal')).toBe('complete'); }
+  finally { spy.mockRestore(); }
+  expect(stalled).toBe(1);
+  expect(jobs()[0]).toMatchObject({ status: 'complete' });
+  expect(db.prepare('SELECT count(*) AS n FROM memory_checkpoint_publications').get()!.n).toBe(1);
+  expect(ioGrantSnapshot().live).toBeFalsy();
+});
+
 it('even tiny claim slices cannot acquire a third slice', () => {
   const t = turn('abc'), db = database(), prepare = db.prepare.bind(db);
   const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => prepare(sql === MEMORY_CLAIM_SQL.payload ? sql.replace('65536', '1') : sql));

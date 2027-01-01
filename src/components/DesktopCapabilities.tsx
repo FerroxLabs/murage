@@ -1,9 +1,11 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { cacheDesktopCapabilities, initialDesktopCapabilities, loadDesktopCapabilities } from "@/lib/desktop";
 
 type DesktopState = {
   capabilities: DesktopCapabilities;
   ready: boolean;
+  /** Asks the computer again. */
+  reload?: () => void;
 };
 
 const DesktopContext = createContext<DesktopState>({
@@ -16,6 +18,8 @@ export function DesktopCapabilitiesProvider({ children }: { children: ReactNode 
     capabilities: initialDesktopCapabilities(),
     ready: !window.muragebox,
   }));
+  const [windowChrome, setWindowChrome] = useState<DesktopCapabilities["windowChrome"]>();
+  useEffect(() => window.muragebox?.onWindowChromeChanged?.(setWindowChrome), []);
 
   useEffect(() => {
     let alive = true;
@@ -36,7 +40,12 @@ export function DesktopCapabilitiesProvider({ children }: { children: ReactNode 
     };
   }, []);
 
-  return <DesktopContext.Provider value={state}>{children}</DesktopContext.Provider>;
+  const value = useMemo(() => ({
+    ...state,
+    capabilities: windowChrome ? { ...state.capabilities, windowChrome } : state.capabilities,
+    reload: () => void loadDesktopCapabilities().then(capabilities => setState({ capabilities, ready: true })),
+  }), [state, windowChrome]);
+  return <DesktopContext.Provider value={value}>{children}</DesktopContext.Provider>;
 }
 
 export function useDesktopCapabilities(): DesktopState {

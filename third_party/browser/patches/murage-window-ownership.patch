@@ -3612,7 +3612,7 @@ new file mode 100644
 index 0000000..835c6d3
 --- /dev/null
 +++ b/cli/src/native/ownership/close/tests.rs
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,529 @@
 +use super::*;
 +use std::cell::{Cell, RefCell};
 +const A: &str = "0123456789abcdef";
@@ -3620,7 +3620,7 @@ index 0000000..835c6d3
 +fn owner(windows: bool, id: &str) -> Value {
 +    json!({"v":1,"session":"fixture","launchId":id,"daemon":{"pid":123,"start":"1","exe":"engine"},
 +        "group":if windows {json!({"kind":"job","name":format!("Local\\agent-browser-{id}")})} else {json!({"kind":"sid","id":123})},
-+        "observationDir":"/launch/a"})
++        "observationDir":if cfg!(windows) {"C:\\launch\\a"} else {"/launch/a"}})
 +}
 +fn exhaustion(id: &str) -> Value {
 +    json!({"launchId":id,"closed":true,"groupExhausted":true,"treeExhausted":true,"outsideSeen":0,"unconfirmed":null,"saveStatus":"saved"})
@@ -3950,11 +3950,12 @@ index 0000000..835c6d3
 +    assert!(!f.log.borrow().iter().any(|s| s.contains("/launch/b")));
 +    *f.owner.borrow_mut() = None;
 +    assert!(close_session(&e, &f).is_ok());
++    let endpoint = Path::new("/socket/a").join("fixture.sock");
 +    assert!(f
 +        .log
 +        .borrow()
 +        .iter()
-+        .any(|s| s == "close:/socket/a/fixture.sock"));
++        .any(|s| *s == format!("close:{}", endpoint.display())));
 +}
 +#[test]
 +fn ownership_n1_confirmation_bounded() {
@@ -4241,7 +4242,7 @@ new file mode 100644
 index 0000000..e6a4241
 --- /dev/null
 +++ b/cli/src/native/ownership/macos.rs
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,213 @@
 +// Modified by Ferrox Labs: macOS owns only the unreaped Chrome group.
 +use super::*;
 +
@@ -4336,9 +4337,12 @@ index 0000000..e6a4241
 +    result
 +}
 +
++// <sys/proc_info.h> PROC_ALL_PIDS. The libc crate binds proc_listpids but not its selectors.
++const PROC_ALL_PIDS: u32 = 1;
++
 +fn all_pids() -> io::Result<Vec<u32>> {
 +    super::platform_contract::list_all(|pids, size| unsafe {
-+        libc::proc_listpids(libc::PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), size)
++        libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), size)
 +    })
 +}
 +
@@ -4599,10 +4603,10 @@ index 0000000..f36e123
 +}
 diff --git a/cli/src/native/ownership/windows.rs b/cli/src/native/ownership/windows.rs
 new file mode 100644
-index 0000000..896709f
+index 0000000..3bebbd5
 --- /dev/null
 +++ b/cli/src/native/ownership/windows.rs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,328 @@
 +// Modified by Ferrox Labs: named, non-breakaway job ownership for every child.
 +use super::*;
 +use std::os::windows::ffi::OsStrExt;
@@ -4738,12 +4742,70 @@ index 0000000..896709f
 +        count *= 2;
 +    }
 +}
++
++/// A killed process leaves the job's list and count before it has finished exiting.
++/// Only its own handle reports the end, so every member seen is held until then.
++/// A held handle also keeps its pid from being reused.
++#[derive(Default)]
++struct Members(Vec<(u32, Handle)>);
++impl Members {
++    fn hold(&mut self, job: HANDLE, pid: u32) -> io::Result<()> {
++        if self.0.iter().any(|(held, _)| *held == pid) {
++            return Ok(());
++        }
++        let raw = unsafe {
++            OpenProcess(
++                PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
++                0,
++                pid,
++            )
++        };
++        if raw == 0 {
++            let error = io::Error::last_os_error();
++            // No such process: the listed member is already gone.
++            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
++                return Ok(());
++            }
++            return Err(error);
++        }
++        let process = Handle(raw);
++        let mut member = 0;
++        if unsafe { IsProcessInJob(process.0, job, &mut member) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        // Not a member: the listed process is gone and its pid was reused.
++        if member != 0 {
++            self.0.push((pid, process));
++        }
++        Ok(())
++    }
++    fn hold_all(&mut self, job: HANDLE) -> io::Result<()> {
++        for pid in members(job)? {
++            self.hold(job, pid)?;
++        }
++        Ok(())
++    }
++    /// Releases every member that has exited and counts the rest.
++    fn running(&mut self) -> usize {
++        self.0
++            .retain(|(_, process)| unsafe { WaitForSingleObject(process.0, 0) } != WAIT_OBJECT_0);
++        self.0.len()
++    }
++}
++/// Kept across stop attempts: a later attempt must still wait for what an earlier one killed.
++static STOPPED: Mutex<Members> = Mutex::new(Members(Vec::new()));
++fn stopped() -> std::sync::MutexGuard<'static, Members> {
++    STOPPED.lock().unwrap_or_else(|poison| poison.into_inner())
++}
++
 +pub(super) fn stop(held: &mut HeldChild) -> Exhaustion {
 +    let mut result = Exhaustion::pending("tree_lingering");
 +    let Some(job) = JOB.get() else {
 +        return result;
 +    };
 +    let deadline = Instant::now() + Duration::from_secs(10);
++    let mut stopped = stopped();
++    let mut unseen = false;
 +    while Instant::now() < deadline {
 +        let pids = match members(*job) {
 +            Ok(pids) => pids,
@@ -4753,7 +4815,11 @@ index 0000000..896709f
 +            .into_iter()
 +            .filter(|pid| *pid != std::process::id())
 +            .collect();
-+        if others.is_empty() {
++        if others.is_empty() && unseen {
++            // A member that could not be opened left the list: its exit is unproven.
++            return result;
++        }
++        if others.is_empty() && stopped.running() == 0 {
 +            // Only the daemon remains in its own job; the last handle closes on exit.
 +            let _ = held.child.wait();
 +            held.pgid = None;
@@ -4766,23 +4832,12 @@ index 0000000..896709f
 +            if Instant::now() >= deadline {
 +                break;
 +            }
-+            let raw = unsafe {
-+                OpenProcess(
-+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-+                    0,
-+                    pid,
-+                )
-+            };
-+            if raw == 0 {
-+                continue;
-+            }
-+            let process = Handle(raw);
-+            let mut member = 0;
-+            // The opened handle pins the identity through membership check and termination.
-+            if unsafe { IsProcessInJob(process.0, *job, &mut member) } != 0 && member != 0 {
-+                unsafe {
-+                    TerminateProcess(process.0, 1);
-+                }
++            unseen |= stopped.hold(*job, pid).is_err();
++        }
++        for (_, process) in &stopped.0 {
++            // The held handle pins the identity from the membership check to termination.
++            unsafe {
++                TerminateProcess(process.0, 1);
 +            }
 +        }
 +        std::thread::sleep(Duration::from_millis(10));
@@ -4817,6 +4872,14 @@ index 0000000..896709f
 +    Ok(json!({"jobGone":false,"members":processes}))
 +}
 +
++struct CloseJob {
++    job: Handle,
++    members: Members,
++}
++/// The value is a CloseJob made by open_close_job and not yet released.
++fn close_job<'a>(job: usize) -> &'a mut CloseJob {
++    unsafe { &mut *(job as *mut CloseJob) }
++}
 +pub(super) fn open_close_job(name: &str) -> io::Result<Option<usize>> {
 +    let name = wide(std::ffi::OsStr::new(name));
 +    let raw = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
@@ -4827,19 +4890,28 @@ index 0000000..896709f
 +        }
 +        return Err(error);
 +    }
-+    Ok(Some(raw as usize))
++    Ok(Some(Box::into_raw(Box::new(CloseJob {
++        job: Handle(raw),
++        members: Members::default(),
++    })) as usize))
 +}
 +pub(super) fn terminate_close_job(job: usize) -> io::Result<()> {
-+    if unsafe { TerminateJobObject(job as HANDLE, 1) } == 0 {
++    let close = close_job(job);
++    // Hold the members first: once killed they may no longer be listed.
++    let held = close.members.hold_all(close.job.0);
++    if unsafe { TerminateJobObject(close.job.0, 1) } == 0 {
 +        return Err(io::Error::last_os_error());
 +    }
-+    Ok(())
++    held
 +}
++/// Members the job still counts, or that have left it without having finished exiting.
 +pub(super) fn close_job_active(job: usize) -> io::Result<u32> {
++    let close = close_job(job);
++    close.members.hold_all(close.job.0)?;
 +    let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
 +    if unsafe {
 +        QueryInformationJobObject(
-+            job as HANDLE,
++            close.job.0,
 +            JobObjectBasicAccountingInformation,
 +            &mut accounting as *mut _ as *mut _,
 +            std::mem::size_of_val(&accounting) as u32,
@@ -4849,17 +4921,18 @@ index 0000000..896709f
 +    {
 +        return Err(io::Error::last_os_error());
 +    }
-+    Ok(accounting.ActiveProcesses)
++    Ok(accounting
++        .ActiveProcesses
++        .max(close.members.running() as u32))
 +}
 +pub(super) fn release_close_job(job: usize) {
-+    unsafe {
-+        CloseHandle(job as HANDLE);
-+    }
++    drop(unsafe { Box::from_raw(job as *mut CloseJob) });
 +}
 +
 +pub(super) fn only_daemon_remains() -> bool {
 +    JOB.get().is_some_and(|job| {
 +        members(*job).is_ok_and(|pids| pids.iter().all(|pid| *pid == std::process::id()))
++            && stopped().running() == 0
 +    })
 +}
 diff --git a/cli/src/native/ownership_tests.rs b/cli/src/native/ownership_tests.rs

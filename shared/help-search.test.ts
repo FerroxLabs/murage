@@ -18,14 +18,14 @@ function botHelp(question: string, id: string): string {
 it("points the saved Flux picture model notice to Image generation", () => {
   const advice = botHelp("FLUX.2 fast pictures", "features/bot-tools#files-images-and-voice");
   expect(advice).toContain("It costs more per picture.");
-  expect(advice).toContain("Settings → Search, images and dictation → Image generation");
+  expect(advice).toContain("Settings → Web, images and built-in tools → Image generation");
 });
 
 it.each([
   ["Notify me where Murage reaches you", "features/voice-and-memory#where-murage-reaches-you", "General"],
   ["Notification sounds", "features/voice-and-memory#notification-sounds", "General"],
   ["Turn the quick panel on or off", "features/whats-new-and-tray#turn-the-quick-panel-on-or-off", "General"],
-  ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Models & engines"],
+  ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Connected apps"],
 ])("shows the Settings page for %s", (query, id, page) => {
   const match = searchHelp(query, { limit: 5 }).find(entry => entry.id === id);
   expect(match?.where).toBe(`Settings → ${page}`);
@@ -203,7 +203,7 @@ describe("the shipped index", () => {
     }
     const page = HELP_INDEX.filter((entry) => entry.id.startsWith("features/mcp-servers#"));
     expect(page.length).toBeGreaterThan(3);
-    expect(page.map((entry) => entry.where).join(" ")).toContain("Connected apps → Connected tools");
+    expect(page.map((entry) => entry.where).join(" ")).toContain("Settings → MCP servers");
   });
 
   it("names proxy and certificate settings as values to add to a command server", () => {
@@ -218,7 +218,7 @@ describe("the shipped index", () => {
   });
 
   it.each([
-    ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Settings → Models & engines"],
+    ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Settings → Connected apps"],
     ["Notification sounds", "features/voice-and-memory#notification-sounds", "Settings → General"],
     ["Turn the quick panel on or off", "features/whats-new-and-tray#turn-the-quick-panel-on-or-off", "Settings → General"],
   ])("shows the Settings destination for %s", (query, id, where) => {
@@ -227,7 +227,7 @@ describe("the shipped index", () => {
 
   it("places the graduated browser and recorder in regular Settings with their defaults", () => {
     for (const [id, where] of [
-      ["built-in-browser", "Settings → Computer & browser → Built-in browser"],
+      ["built-in-browser", "Settings → Browser → Built-in browser"],
       ["teach-a-skill", "Settings → Skills → Teach a skill"],
     ]) {
       const entry = HELP_INDEX.find((item) => item.id === `features/settings-guide#${id}`);
@@ -281,12 +281,19 @@ describe("the shipped index", () => {
     expect(text).not.toContain("…");
   });
 
-  it.each([
-    ["what does Flux Router do in Models and engines", "providers#sign-in-with-flux"],
-    ["do I need Flux Router for connected apps and are app allowances separate", "connected-apps#flux-router-and-connected-apps"],
-  ])("answers %s in Help", (question, id) => {
-    const text = botHelp(question, id);
+  it("answers what Flux Router does in Models and engines", () => {
+    const text = botHelp("what does Flux Router do in Models and engines", "providers#sign-in-with-flux");
     expect(text).toContain("Connected apps need Flux Router");
+    expect(text).toContain("App allowances and model charges are separate");
+  });
+
+  it("directs app questions to the saved list and explains when sign-in is required", () => {
+    const result = searchHelpForBot("do I need Flux Router for connected apps and are app allowances separate")
+      .find(entry => entry.id === "connected-apps#flux-router-and-connected-apps");
+    expect(result?.where).toBe("Settings → Connected apps");
+    const { text } = helpResultForBot(result!);
+    expect(text).toContain("browse the saved app list in Settings → Connected apps without a key");
+    expect(text).toContain("Apps connect only through Flux Router");
     expect(text).toContain("App allowances and model charges are separate");
   });
 });

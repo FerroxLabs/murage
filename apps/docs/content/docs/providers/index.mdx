@@ -31,13 +31,15 @@ The "common AI app connection" is a shared language Murage uses to talk to many 
 
 ## Use a plan you already have
 
-Sign in with the plan you already pay for and your bots can use the models that come with it. Open **Settings → Models & engines** in the Murage desktop app and press Continue with ChatGPT or Continue with Grok under Use a plan you already have. Plan limits apply. On a phone or in a browser, finish sign-in on the computer running Murage. The Grok sign-in is marked Unofficial: xAI has not published it for other apps yet, it needs a SuperGrok or X Premium plan, and an xAI API key works instead if it is ever turned off.
+Sign in with the plan you already pay for and your bots can use the models that come with it. Open **Settings → AI subscriptions** in the Murage desktop app and press Continue with ChatGPT or Continue with Grok under Use a plan you already have. Plan limits apply. On a phone or in a browser, finish sign-in on the computer running Murage. The Grok sign-in is marked Unofficial: xAI has not published it for other apps yet, it needs a SuperGrok or X Premium plan, and an xAI API key works instead if it is ever turned off.
 
 ## Sign in with Flux
 
-Open **Settings → Models & engines** in the Murage desktop app and press **Sign in with Flux Router** on the Flux Router card. Your browser opens, you sign in there, and Murage saves the connection. It is on by default, and pasting a Flux Router key on the same card works too. Flux models use your Flux Router balance.
+Open **Settings → Flux Router** in the Murage desktop app and press **Sign in with Flux Router** on the Flux Router card. Your browser opens, you sign in there, and Murage saves the connection. It is on by default, and pasting a Flux Router key on the same card works too. Flux models use your Flux Router balance.
 
 Connected apps need Flux Router, even if your bots use another engine. App allowances and model charges are separate.
+
+When you use Claude Code with Flux Router, your chosen model handles Sonnet, Opus and Fable requests. Claude Code uses Flux Fast for Haiku and background tasks when your key lists it. Otherwise it uses your chosen model for those tasks too. Your own model mappings in Claude Code settings still take precedence.
 
 ## Muse Code
 
@@ -51,13 +53,13 @@ Grok starts on the model you picked. If Grok's model list is still loading, Mura
 
 ## Grok images
 
-Bots can make and edit images with Grok. Add an xAI key under Models & engines, then open **Settings → Search, images and dictation → Image generation**, pick the xAI connection and choose Grok Imagine Image 2.0. xAI has no default image model, so choose it yourself.
+Bots can make and edit images with Grok. Add an xAI key under API keys, then open **Settings → Web, images and built-in tools → Image generation**, pick the xAI connection and choose Grok Imagine Image 2.0. xAI has no default image model, so choose it yourself.
 
 ## Detection
 
 Murage looks for your AI apps in the usual places, in the background. After you install an AI app or sign in to it, restart Murage.
 
-If Murage still cannot find one, open **Settings → Models & engines** and use **Choose location…** on that engine to point it at the app. This works for every engine and helps when you keep several versions, use a version manager or a wrapper, or installed the app somewhere unusual on Windows.
+If Murage still cannot find one, open **Settings → Engines** and use **Choose location…** on that engine to point it at the app. This works for every engine and helps when you keep several versions, use a version manager or a wrapper, or installed the app somewhere unusual on Windows.
 
 ## Model selection
 

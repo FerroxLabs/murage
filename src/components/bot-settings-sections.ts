@@ -28,7 +28,7 @@ export type BotSettingsSection = typeof BOT_SETTINGS_SECTIONS[number]["id"];
  *  (BOT_SETTINGS_SECTIONS[0]) are the same; who sees a section is the caller's rule, as in the plain list. */
 export const BOT_SETTINGS_GROUPS = [
   { id: "who", sections: ["overview", "identity", "voice", "shapes"] },
-  { id: "uses", sections: ["access", "model", "permissions", "email"] },
+  { id: "uses", sections: ["model", "permissions", "access", "email"] },
   { id: "knows", sections: ["skills", "learning", "memory"] },
   { id: "work", sections: ["routines", "teams", "history", "usage"] },
 ] as const satisfies ReadonlyArray<{ id: string; sections: readonly BotSettingsSection[] }>;
@@ -62,10 +62,8 @@ export function botSettingsSectionWords(section: typeof BOT_SETTINGS_SECTIONS[nu
 /** Sections that read or change desktop-only routes: not offered elsewhere. */
 export const DESKTOP_ONLY_BOT_SETTINGS: ReadonlySet<BotSettingsSection> = new Set(["shapes", "teams", "learning"]);
 /** Sections that depend on a server feature: `email` on bot email's status route (dark launch). They are always listed
- *  (SETTINGS-UX-1011 S1); while the feature is off the row is marked "Off" and the section body renders its stub. */
+ *  (SETTINGS-UX-1011 S1); the address gets a Coming soon mark until the feature is available. */
 export const GATED_BOT_SETTINGS: ReadonlySet<BotSettingsSection> = new Set(["email"]);
-/** The mark a gated row carries while its feature is not on; null while on or still checking. */
-export const GATED_ROW_MARK = "Off";
 export function filterBotSettingsSections(query: string) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   return BOT_SETTINGS_SECTIONS.filter(section => words.every(word => `${botSettingsSectionWords(section)} ${section.keywords}`.toLowerCase().includes(word)));

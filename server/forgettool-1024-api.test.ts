@@ -20,15 +20,20 @@
 // the answer and the next forget cleans it; a bot edit made while a forget runs survives a forget whose commit fails; FW30 a repeated
 // {id} forget after a failed notebook write says so and names the words call that cleans it.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
+import { dataDirLeasePaths } from './data-dir-lease.ts';
+import { requireWindowsAddon } from './engine-exclusion.ts';
+import { projectUpdateCopyDir, projectUpdateCopyPlaces } from './project-update-copy.ts';
 import { memorySystemPrompt } from './workspace.ts';
 import { forgottenLineKeys } from './memory/line-keys.ts';
+
+import { openSetAsidePlace, SET_ASIDE_FILE, SET_ASIDE_KEY } from './memory/set-aside.ts';
 
 let fixture: VerificationServer;
 let headers: Record<string, string>;
@@ -66,6 +71,22 @@ async function startServer(version = '0.100.0', coreOn = false) {
           if (step.wait) { await new Promise(resolve => setTimeout(resolve, step.wait)); continue; }
           // say: the engine's reply text, sent while the turn keeps running (FW40: the server stops before the turn ends)
           if (step.say) { emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text:step.say,threadId:turn.threadId,turnId}); continue; }
+          if (step.topicRead) {
+            const report = result => removeFs.appendFileSync(removePath.join(process.env.MURAGE_DATA_DIR, 'memremove-results.jsonl'), JSON.stringify({status:0,result})+'\\n');
+            const {spawn} = await import('node:child_process');
+            const script = "process.stdout.write('ready');process.stdin.once('data',()=>process.stdout.write(require('node:fs').readFileSync('pond.md')))";
+            const child = spawn(process.execPath,['-e',script],{cwd:turn.cwd,env:{},stdio:['pipe','pipe','pipe']});
+            const ready = await new Promise((resolve,reject)=>{child.stdout.once('data',chunk=>resolve(String(chunk)));child.once('error',reject);});
+            report({ready,chosen:turn.cwd===step.dir});
+            let body='';
+            child.stdout.on('data',chunk=>{body+=String(chunk);});
+            const done=new Promise(resolve=>child.once('close',code=>resolve(code)));
+            const until=Date.now()+30000;
+            while(!removeFs.existsSync(step.go)&&Date.now()<until)await new Promise(r=>setTimeout(r,25));
+            child.stdin.end('go');
+            report({code:await done,body});
+            continue;
+          }
           if (step.frame) {
             removeFs.appendFileSync(removePath.join(process.env.MURAGE_DATA_DIR, 'memremove-results.jsonl'), JSON.stringify({status: 0, result: {frame: String(turn.text ?? ''), sessionReset: turn.sessionReset === true, resumed: Boolean(turn.resumeCursor)}}) + '\\n');
             continue;
@@ -122,6 +143,16 @@ async function startServer(version = '0.100.0', coreOn = false) {
       if (fs.existsSync(kill)) { fs.rmSync(kill); process.kill(process.pid, 'SIGKILL'); }
       return fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'fw-notebook-fail'));
     };
+    globalThis.__copyBusy = () => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'cycle-lock'));
+    globalThis.__fwDisk = () => {
+      const marker = path.join(process.env.MURAGE_DATA_DIR, 'fw-away');
+      if (!fs.existsSync(marker)) return;
+      const root = path.join(process.env.MURAGE_DATA_DIR, 'workspaces');
+      for (const name of fs.readdirSync(root)) fs.renameSync(path.join(root, name), path.join(process.env.MURAGE_DATA_DIR, 'aside', name));
+      if (fs.readFileSync(marker, 'utf8') === 'other') fs.mkdirSync(path.join(root, 'other'));
+      fs.writeFileSync(marker + '-entries', JSON.stringify(fs.readdirSync(root)));
+      fs.rmSync(marker);
+    };
     // FW29: the bot's own engine edits its notebook file while a forget transaction is open (just before its COMMIT): only inside the
     // transaction whose commit the test made fail (fw_child holds its deferred row), once
     globalThis.__fwBotEdit = (db) => {
@@ -136,7 +167,17 @@ async function startServer(version = '0.100.0', coreOn = false) {
     // an anchor is a string, or a regular expression where a signature may grow (it still has to match exactly once)
     const hits = (source, anchor) => typeof anchor === 'string' ? source.split(anchor).length - 1 : (source.match(new RegExp(anchor.source, anchor.flags + 'g')) ?? []).length;
     const patch = (url, pairs) => { let source = fs.readFileSync(new URL(url),'utf8'); for (const [anchor, add] of pairs) { if (hits(source, anchor) !== 1) throw Error('revoke park fixture anchor changed: ' + String(anchor).slice(0, 60)); source = source.replace(anchor, found => found + add); } return {format:'module-typescript',shortCircuit:true,source}; };
+    const clockFile = path.join(process.env.MURAGE_DATA_DIR, 'fixture-uptime');
+    const clock = fs.existsSync(clockFile) && JSON.parse(fs.readFileSync(clockFile, 'utf8'));
+    if (clock) {
+      const os = (await import('node:os')).default;
+      os.uptime = () => { if (clock.seconds === null) throw Error('unavailable'); return clock.seconds; };
+      (await import('node:module')).syncBuiltinESMExports();
+    }
     registerHooks({load(url, context, next) {
+      if (clock && url.endsWith('/channels/boot-id.ts')) {
+        return {format:'module', shortCircuit:true, source:'export function bootId() { return ' + JSON.stringify(clock.boot) + '; }'};
+      }
       if (url.endsWith('/memory/forget-one.ts')) {
         const loaded = patch(url, [['return { already: Number(known.n)', '']]);
         const before = 'const known = db.prepare';
@@ -152,9 +193,16 @@ async function startServer(version = '0.100.0', coreOn = false) {
       if (url.endsWith('/email/external-marks.ts')) return patch(url, [['export function engineSeenInFull(driverKind: string | undefined): boolean { return ', "(driverKind === 'fakeLateTerminal' && !globalThis.__memremoveUnseen()) || "], ['export function turnEmailDerived(threadId: string): boolean { return ', "globalThis.__memremoveMail() || "]]);
       // every notebook save (the notebook and its topic notes, the bot's own and a Forget's cleaning pass) goes through saveNotebookFile: its
       // first statement fails while fw-notebook-fail exists, whatever its parameters are
-      if (url.endsWith('/server/workspace.ts')) return patch(url, [[/^function saveNotebookFile\\(.*\\{$/m, " if(globalThis.__fwNotebookFail())throw Object.assign(new Error('injected notebook write failure'),{code:'EIO'});"]]);
+      if (url.endsWith('/server/project-update-copy.ts')) return patch(url, [
+        ['export function removeProjectUpdateCopy(dir: string = DATA_DIR): void {', " if (globalThis.__copyBusy()) throw Object.assign(Error('busy'), {code:'EBUSY'});"],
+      ]);
+      if (url.endsWith('/server/workspace.ts')) return patch(url, [
+        [/^function saveNotebookFile\\(.*\\{$/m, " if(globalThis.__fwNotebookFail())throw Object.assign(new Error('injected notebook write failure'),{code:'EIO'});"],
+        [/^export function forgetNotebookLines\\(.*\\{$/m, " globalThis.__fwDisk();"],
+      ]);
       if (url.endsWith('/server/database.ts')) return patch(url, [['const result = operation(db);', ' if(!nested)globalThis.__fwBotEdit(db);']]);
       if (url.endsWith('/memory/memory-revocation.ts')) return patch(url, [
+        ['export function startRevocationJob(db: DatabaseSync, job: RevocationJob, inline: { rows: number; ms: number }): boolean {', ' if(globalThis.__memremovePark())inline={rows:1,ms:0};'],
         ['export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {', ' if(globalThis.__memremovePark())return;'],
         ['export function drainRevokeMarkerBounded(db: DatabaseSync, budget: { rows: number; ms: number } = SEND_FENCE_DRAIN, options: { background?: boolean } = {}): boolean {', ' if(globalThis.__memremovePark())return false;'],
       ]);
@@ -232,6 +280,24 @@ async function forgetNow(b: Bot, line: string, step: Record<string, unknown>, mo
   return results()[before]!;
 }
 
+it('F1b the tool reports the state of a saved record', async () => {
+  const b = await bot('Record fixture', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My kite is orange.', 'My kite is orange.', 'kite-record');
+  expect(x.result.state).toBe('active');
+  const target = { id: x.result.candidateId, version: 1 };
+  const park = dataFile('memremove-park');
+  writeFileSync(park, '');
+  try {
+    for (const line of ['Forget my kite.', 'Forget my kite again.']) {
+      const reply = await ordered(b, line, '/api/internal/memory/forget', target);
+      expect(reply.status).toBe(200);
+      expect(tombstoned(target.id)).toBe(true);
+      expect(row("SELECT 1 AS owed FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='memory-revocation' AND state IN ('granted','revoked') LIMIT 1")).toMatchObject({ owed: 1 });
+      expect(reply.result).toMatchObject({ forgotten: false, stored: true, done: false, pending: ['engine-sessions', 'derived-cleanup'] });
+    }
+  } finally { rmSync(park, { force: true }); }
+}, 120000);
+
 it('F1-OWNER the owner asks the bot to forget one memory: that one is forgotten, the other stays', async () => {
   const b = await bot('Forgettool owner', { fullAccess: true, acknowledgeFullAccess: true });
   const x = await save(b, 'My locker code is 4417.', 'My locker code is 4417.', 'f1-x');
@@ -239,8 +305,8 @@ it('F1-OWNER the owner asks the bot to forget one memory: that one is forgotten,
   expect([x.result?.state, y.result?.state], 'setup: both owner lines are active memories').toEqual(['active', 'active']);
   expect(await searchIds(b, 'What is my locker code?', 'locker code'), 'setup: X is recalled before the forget').toContain(x.result.candidateId);
   const forgot = await forgetNow(b, 'Please forget my locker code.', { body: { id: x.result.candidateId, version: 1 } });
-  // read right after the door's answer, the asking turn still running: X is already forgotten (FORGET-SIMPLE S1)
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId) }, 'F1-OWNER memory_forget, forgotten when it answers').toEqual({ status: 200, forgotten: true, error: undefined, tombstoned: true });
+  // read right after the door's answer, the asking turn still running: X is already excluded (FORGET-SIMPLE S1)
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId) }, 'F1-OWNER memory_forget, excluded when it answers').toEqual({ status: 200, forgotten: false, stored: true, done: false, error: undefined, tombstoned: true });
   expect(await busy(b), 'F1-OWNER the asking turn was still running at that read').toBe(true);
   await idleBot(b);
   expect(await searchIds(b, 'Do you remember my locker code?', 'locker code'), 'F1-OWNER X is no longer recalled').not.toContain(x.result.candidateId);
@@ -362,7 +428,7 @@ it('F2-HANDLE the bot forgets the line it was shown by its turn-local handle', a
   // the next owner turn is framed with the remembered line as m1 (MEMJSON2) and names it by that handle
   const forgot = await forgetNow(b, 'Forget who my dentist is.', { handleFor: 'Dr Okafor' });
   // the handle the frame gave the dentist line, resolved through this turn's frame: that one memory is forgotten, when the door answers
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, handle: /^m\d+$/.test(String(forgot.result?.handle)), id: forgot.result?.record?.id, tombstoned: tombstoned(x.result.candidateId) }, 'F2-HANDLE memory_forget by handle').toEqual({ status: 200, forgotten: true, handle: true, id: x.result.candidateId, tombstoned: true });
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, handle: /^m\d+$/.test(String(forgot.result?.handle)), id: forgot.result?.record?.id, tombstoned: tombstoned(x.result.candidateId) }, 'F2-HANDLE memory_forget by handle').toEqual({ status: 200, forgotten: false, stored: true, done: false, handle: true, id: x.result.candidateId, tombstoned: true });
   await idleBot(b);
 }, 300000);
 
@@ -386,7 +452,7 @@ it('F3-ROOM control: the owner\'s line in a room never forgets a memory', async 
 // (<data>/backups/projects-before-1.0.26, made by the start-up update: server/project-update-1026-api.test.ts W-P04B-COPY) goes first
 // (memory/routes.ts after the owner and outside gates); a forget refused at those gates (the owner's line in a room) never removes it.
 it('W-P04B-TOOLFORGET the owner\'s own forget turn removes the project update copy; a refused room forget leaves it', async () => {
-  const copy = join(fixture.info.dataDir, 'backups', 'projects-before-1.0.26');
+  const copy = join(dataDirLeasePaths(fixture.info.dataDir).canonicalDataDir, 'backups', 'projects-before-1.0.26');
   mkdirSync(copy, { recursive: true, mode: 0o700 });
   writeFileSync(join(copy, 'project-updates.json'), '{}\n');
   const b = await bot('Forgettool copy', { fullAccess: true, acknowledgeFullAccess: true });
@@ -402,16 +468,28 @@ it('W-P04B-TOOLFORGET the owner\'s own forget turn removes the project update co
   expect(existsSync(join(copy, 'project-updates.json')) && readFileSync(join(copy, 'project-updates.json'), 'utf8'), 'W-P04B-TOOL403 keeps the copy bytes').toBe('{}\n');
   expect({ status: refused.status, code: String(refused.result?.error ?? '').split(':')[0], copy: existsSync(join(copy, 'project-updates.json')) }, 'W-P04B-TOOLFORGET a refused room forget keeps the copy').toEqual({ status: 403, code: 'MEMORY_FORGET_OWNER_ONLY', copy: true });
   const forgot = await forgetNow(b, 'Please forget my boat.', { body: { id: x.result.candidateId, version: 1 } });
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId), copy: existsSync(copy), aside: existsSync(`${copy}.removing`) },
-    'W-P04B-TOOLFORGET the owner\'s forget removes the copy and answers forgotten').toEqual({ status: 200, forgotten: true, error: undefined, tombstoned: true, copy: false, aside: false });
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, error: forgot.result?.error, tombstoned: tombstoned(x.result.candidateId), copy: existsSync(copy), aside: existsSync(`${copy}.removing`) },
+    'W-P04B-TOOLFORGET the owner\'s forget removes the copy and records the removal').toEqual({ status: 200, forgotten: false, stored: true, done: false, error: undefined, tombstoned: true, copy: false, aside: false });
   await idleBot(b);
-  // a copy that cannot go (its backups folder read-only): the owner's forget answers Not finished: rescue-copy naming it, and the copy stays whole
+  // The blocked copy must stay whole and the reply must name it.
   const y = await save(b, 'My kayak is the Thornbeck.', 'My kayak is the Thornbeck.', 'p04b-y');
   mkdirSync(copy, { recursive: true, mode: 0o700 });
   writeFileSync(join(copy, 'project-updates.json'), '{}\n');
   const backups = join(fixture.info.dataDir, 'backups');
-  chmodSync(backups, 0o555);
-  const held = await (async () => { try { return await forgetNow(b, 'Please forget my kayak.', { body: { id: y.result.candidateId, version: 1 } }); } finally { chmodSync(backups, 0o755); } })();
+  const addon = process.platform === 'win32' ? requireWindowsAddon() : undefined;
+  const lock = addon?.openFile!(join(copy, 'project-updates.json'), 0);
+  let held;
+  try {
+    if (addon) expect(lock).toBeTruthy();
+    else chmodSync(backups, 0o555);
+    expect(() => renameSync(copy, `${copy}.removing`), 'the copy cannot move').toThrow();
+    held = await forgetNow(b, 'Please forget my kayak.', { body: { id: y.result.candidateId, version: 1 } });
+  } finally {
+    if (lock) addon!.handleClose!(lock);
+    if (!addon) chmodSync(backups, 0o755);
+  }
+  expect(held.result).toMatchObject({ forgotten: false, finished: false, note: expect.stringMatching(/^Not finished/) });
+  expect(readFileSync(join(copy, 'project-updates.json'), 'utf8')).toBe('{}\n');
   expect({ status: held.status, tombstoned: tombstoned(y.result.candidateId), pending: (held.result?.pending ?? []).includes('rescue-copy'), places: (held.result?.rescueCopies ?? []).map((entry: { place: string }) => entry.place).filter((place: string) => place.includes('projects-before-1.0.26')), copy: existsSync(join(copy, 'project-updates.json')) },
     'W-P04B-TOOLFORGET a copy that cannot go makes the owner\'s forget Not finished: rescue-copy naming it').toEqual({ status: 200, tombstoned: true, pending: true, places: [copy], copy: true });
   await idleBot(b);
@@ -707,8 +785,8 @@ it('FW26 the {handle} forget also takes the memory\'s line out of the bot\'s own
   await setNotebook(b, '- My dentist is Dr Okafor.\n- Bike: green Brompton\n');
   const forgot = await forgetNow(b, 'Forget who my dentist is.', { handleFor: 'Dr Okafor' });
   const text = await notebookText(b);
-  expect({ forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Okafor'), notebookY: text.includes('green Brompton') },
-    'FW26 by handle, when the door answers').toEqual({ forgotten: true, tombstoned: true, notebookX: false, notebookY: true });
+  expect({ forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Okafor'), notebookY: text.includes('green Brompton') },
+    'FW26 by handle, when the door answers').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, notebookX: false, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -720,8 +798,8 @@ it('FW26b the {handle}/{id} forget of a short memory (a name) also takes the not
   // the {handle} and {id} forms share this path after the handle is resolved (memory/routes.ts)
   const forgot = await forgetNow(b, 'Forget my brother\'s name.', { body: { id: x.result.candidateId, version: 1 } });
   const text = await notebookText(b);
-  expect({ forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Kai Lund'), notebookY: text.includes('green Brompton') },
-    'FW26b by handle, a short memory, when the door answers').toEqual({ forgotten: true, tombstoned: true, notebookX: false, notebookY: true });
+  expect({ forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Kai Lund'), notebookY: text.includes('green Brompton') },
+    'FW26b by handle, a short memory, when the door answers').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, notebookX: false, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -732,8 +810,8 @@ it('FW26c the {id} forget of a memory under 3 characters (a name) also takes the
   await setNotebook(b, '- Brother: Li\n- Friend: Lisa\n- Bike: green Brompton\n');
   const forgot = await forgetNow(b, 'Forget my brother\'s name.', { body: { id: x.result.candidateId, version: 1 } });
   const text = await notebookText(b);
-  expect({ forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Brother: Li\n'), lisa: text.includes('Friend: Lisa'), notebookY: text.includes('green Brompton') },
-    'FW26c by id, a two-letter memory, when the door answers').toEqual({ forgotten: true, tombstoned: true, notebookX: false, lisa: true, notebookY: true });
+  expect({ forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookX: text.includes('Brother: Li\n'), lisa: text.includes('Friend: Lisa'), notebookY: text.includes('green Brompton') },
+    'FW26c by id, a two-letter memory, when the door answers').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, notebookX: false, lisa: true, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -741,6 +819,43 @@ it('FW26c the {id} forget of a memory under 3 characters (a name) also takes the
 // notebook that could not be cleaned is said plainly; a failure between the commit and the rename leaves X only in the notebook and the next
 // forget with the same words cleans it.
 const failNotebook = (on: boolean) => on ? writeFileSync(dataFile('fw-notebook-fail'), '1') : rmSync(dataFile('fw-notebook-fail'), { force: true });
+it('FW26d a Forget by id of a two-letter memory keeps a set-aside record that also holds another fact, and says it is left', async () => {
+  const b = await bot('Forgettool id set aside', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My brother is Li.', 'Li', 'fw26d-x');
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const copies = ['Brother: Li. Bike: green Brompton.', 'Li'].map((text, i) => JSON.stringify({ id: 'fw26d-' + i, version: 1, state: 'active', text }));
+  const place = openSetAsidePlace(dataFile(SET_ASIDE_FILE));
+  try { copies.forEach((body, i) => place.prepare("INSERT INTO set_aside(code,tbl,row_id,body) VALUES('INVALID_MEMORY_ASSERTION','memory_records',?,?)").run(2600 + i, body)); } finally { place.close(); }
+  const left = () => { const db = new DatabaseSync(dataFile(SET_ASIDE_FILE), { readOnly: true }); try { return db.prepare("SELECT body FROM set_aside WHERE row_id IN (2600,2601) ORDER BY row_id").all().map(entry => entry.body); } finally { db.close(); } };
+  const forgot = await forgetNow(b, 'Forget my brother\'s name.', { body: { id: x.result.candidateId, version: 1 } });
+  await idleBot(b);
+  await expect.poll(left, { timeout: 15000 }).not.toContain(copies[1]);
+  expect.soft(left(), 'the mixed record stays').toEqual([copies[0]]);
+  expect.soft(forgot.result, 'the answer says a copy is left').toMatchObject({ forgotten: false, done: false, pending: expect.arrayContaining(['set-aside-copy']) });
+}, 300000);
+
+it('FW26e a Settings Forget of a record that begins with a number also takes the notebook line quoting it', async () => {
+  const b = await bot('Forgettool numbered record', { fullAccess: true, acknowledgeFullAccess: true });
+  const saved = await api('POST', '/api/memory/action', { action: 'remember', actionId: 'fw26e-address', text: '123 Main Street Springfield Ohio' });
+  expect(saved.status).toBe(200);
+  await setNotebook(b, '- Address: 123 Main Street Springfield Ohio\n- Office: 45 Main Street Springfield Ohio\n- Bike: green Brompton\n');
+  expect((await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: saved.body.record.id })).status).toBe(200);
+  const text = await notebookText(b);
+  expect({ quoted: text.includes('123 Main'), office: text.includes('45 Main Street Springfield Ohio'), bike: text.includes('green Brompton') }).toEqual({ quoted: false, office: true, bike: true });
+}, 300000);
+
+it('FW26f a Settings Forget of a line that begins with a long number keeps a set-aside record with the same words after another number', async () => {
+  const saved = await api('POST', '/api/memory/action', { action: 'remember', actionId: 'fw26f-gate', text: '60418. Gate code' });
+  expect(saved.status).toBe(200);
+  const copies = ['317. Gate code', '60418. Gate code'].map((text, i) => JSON.stringify({ id: 'fw26f-' + i, version: 1, state: 'active', text }));
+  const place = openSetAsidePlace(dataFile(SET_ASIDE_FILE));
+  try { copies.forEach((body, i) => place.prepare("INSERT INTO set_aside(code,tbl,row_id,body) VALUES('INVALID_MEMORY_ASSERTION','memory_records',?,?)").run(2610 + i, body)); } finally { place.close(); }
+  const left = () => { const db = new DatabaseSync(dataFile(SET_ASIDE_FILE), { readOnly: true }); try { return db.prepare("SELECT body FROM set_aside WHERE row_id IN (2610,2611) ORDER BY row_id").all().map(entry => entry.body); } finally { db.close(); } };
+  expect((await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: saved.body.record.id })).status).toBe(200);
+  await expect.poll(left, { timeout: 15000 }).not.toContain(copies[1]);
+  expect(left(), 'the other number stays').toEqual([copies[0]]);
+}, 300000);
+
 it('FW27 a words forget whose notebook write fails: the store is forgotten, the answer says the notebook was not cleaned; the next forget cleans it', async () => {
   const b = await bot('Forgettool notebook fails', { fullAccess: true, acknowledgeFullAccess: true });
   const x = await save(b, 'My locker code is 5582.', 'My locker code is 5582.', 'fw27-x');
@@ -771,8 +886,8 @@ it('FW28 a {handle} forget whose notebook write fails: the memory is forgotten a
   let forgot: { status: number; result: any };
   try { forgot = await forgetNow(b, 'Forget who my dentist is.', { handleFor: 'Dr Mbeki' }); } finally { failNotebook(false); }
   const text = await notebookText(b);
-  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebookCleaned: forgot.result?.notebookCleaned, said: /could not be cleaned/.test(String(forgot.result?.note)), notebookY: text.includes('green Brompton') },
-    'FW28 a failed notebook write after the commit, by handle').toEqual({ status: 200, forgotten: true, tombstoned: true, notebookCleaned: false, said: true, notebookY: true });
+  expect({ status: forgot.status, forgotten: forgot.result?.forgotten, stored: forgot.result?.stored, done: forgot.result?.done, tombstoned: tombstoned(x.result.candidateId), notebookCleaned: forgot.result?.notebookCleaned, said: /could not be cleaned/.test(String(forgot.result?.note)), notebookY: text.includes('green Brompton') },
+    'FW28 a failed notebook write after the commit, by handle').toEqual({ status: 200, forgotten: false, stored: false, done: false, tombstoned: true, notebookCleaned: false, said: true, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -806,8 +921,8 @@ it('FW29 a bot edit of the notebook made while a forget runs survives a forget w
   await idleBot(b);
   const again = await forgetNow(b, 'Please forget my safe code, again.', { body: { id: x.result.candidateId, version: 1 } });
   const after = await notebookText(b);
-  expect({ forgotten: again.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), botEdit: after.includes('Gym: Thursdays at seven'), notebookX: after.includes('6093'), notebookY: after.includes('green Brompton') },
-    'FW29 the next forget: X gone, the bot edit stays').toEqual({ forgotten: true, tombstoned: true, botEdit: true, notebookX: false, notebookY: true });
+  expect({ forgotten: again.result?.forgotten, stored: again.result?.stored, done: again.result?.done, tombstoned: tombstoned(x.result.candidateId), botEdit: after.includes('Gym: Thursdays at seven'), notebookX: after.includes('6093'), notebookY: after.includes('green Brompton') },
+    'FW29 the next forget: X gone, the bot edit stays').toEqual({ forgotten: false, stored: true, done: false, tombstoned: true, botEdit: true, notebookX: false, notebookY: true });
   await idleBot(b);
 }, 300000);
 
@@ -817,14 +932,24 @@ it('FW30 a {id} forget repeated after its notebook write failed says plainly the
   expect(x.result?.state, 'setup: active').toBe('active');
   await setNotebook(b, '- My dentist is Dr Achebe.\n- Bike: green Brompton\n');
   failNotebook(true);
-  try { await forgetNow(b, 'Forget who my dentist is.', { body: { id: x.result.candidateId, version: 1 } }); } finally { failNotebook(false); }
+  try {
+    const before = results().length, body = { id: x.result.candidateId, version: 1 };
+    const first = await forgetNow(b, 'Forget who my dentist is.', { body }, [{ path: '/api/internal/memory/forget', body }]);
+    expect(first.result).toMatchObject({ notebookCleaned: false, stored: false, done: false, forgotten: false });
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 2);
+    expect(results()[before + 1]).toMatchObject({ status: 200, result: { stored: false, done: false, forgotten: false, notebookCleaned: false, pending: expect.arrayContaining(['notebook']) } });
+    expect(await notebookText(b)).toContain('Achebe');
+  } finally { failNotebook(false); }
   await idleBot(b);
-  // the store forgot it and the notebook still holds it (a crash between the commit and the notebook write leaves the same state)
+  // The turn's final pass now has a writable notebook.
+  expect(await notebookText(b)).toBe('- Bike: green Brompton\n');
   const repeat = await forgetNow(b, 'Forget who my dentist is, again.', { body: { id: x.result.candidateId, version: 1 } });
-  expect({ status: repeat.status, forgotten: repeat.result?.forgotten, tombstoned: tombstoned(x.result.candidateId), notebook: /already forgotten\. .*may still be in your notebook\./.test(String(repeat.result?.note)), namesWords: /memory_forget with words/.test(String(repeat.result?.note)) },
-    'FW30 the repeated forget answer (FORGETOFFER :32233: no words call with the core off)').toEqual({ status: 200, forgotten: true, tombstoned: true, notebook: true, namesWords: false });
+  expect({ status: repeat.status, forgotten: repeat.result?.forgotten, stored: repeat.result?.stored, done: repeat.result?.done, tombstoned: tombstoned(x.result.candidateId), notebook: /already removed\. .*may still be in your notebook\./.test(String(repeat.result?.note)), namesWords: /memory_forget with words/.test(String(repeat.result?.note)) },
+    'FW30 the repeated forget answer after the notebook was cleaned (FORGETOFFER :32233)').toEqual({ status: 200, forgotten: false, stored: true, done: false, tombstoned: true, notebook: true, namesWords: false });
   await idleBot(b);
-  // and the words call is refused there (forget-one.ts:216): the notebook keeps the line until the owner removes it in Settings > Memory
+  expect((await api('POST', '/api/memory/action', { action: 'forget-retry' })).status).toBe(200);
+  await setNotebook(b, '- My dentist is Dr Achebe.\n- Bike: green Brompton\n');
+  // A refused words call preserves the owner's later edit.
   const words = await forgetWordsNow(b, 'Please forget my dentist\'s name.', ['Achebe']);
   const text = await notebookText(b);
   expect({ ...refusal(words), notebookX: text.includes('Achebe'), notebookY: text.includes('green Brompton') }, 'FW30 a words forget is refused with the core off').toEqual({ ...NEEDS_CORE, notebookX: true, notebookY: true });
@@ -903,15 +1028,16 @@ for (const kind of ['record', 'empty', 'replay']) {
       finally { db.close(); }
     }
     const ask = () => ordered(b, 'Forget the paint colour.', '/api/internal/memory/forget', { id, version: 1 });
-    if (kind === 'replay') expect((await ask()).result?.forgotten).toBe(true);
-    const place = dataFile('memcore.db.corrupt-1740000000000');
+    if (kind === 'replay') expect((await ask()).result).toMatchObject({ stored: true, done: false, forgotten: false });
+    const place = join(dataDirLeasePaths(fixture.info.dataDir).canonicalDataDir, 'memcore.db.corrupt-1740000000000');
     writeFileSync(place, text);
     try {
       const reply = await ask();
-      expect({ status: reply.status, gone: tombstoned(id), replay: /already forgotten/.test(reply.result?.note) })
+      expect({ status: reply.status, gone: tombstoned(id), replay: /already removed/.test(reply.result?.note) })
         .toEqual({ status: 200, gone: true, replay: kind === 'replay' });
-      expect({ pending: reply.result?.pending, copies: reply.result?.rescueCopies, original: readFileSync(place, 'utf8') }, `H130-legacy-${kind}`)
-        .toEqual({ pending: ['rescue-copy'], copies: [{ place }], original: text });
+      expect([['engine-sessions', 'rescue-copy'], ['engine-sessions', 'derived-cleanup', 'rescue-copy']]).toContainEqual(reply.result?.pending);
+      expect({ stored: reply.result?.stored, done: reply.result?.done, forgotten: reply.result?.forgotten, copies: reply.result?.rescueCopies, original: readFileSync(place, 'utf8') }, `H130-legacy-${kind}`)
+        .toEqual({ stored: false, done: false, forgotten: false, copies: [{ place }], original: text });
     } finally { rmSync(place, { force: true }); await api('DELETE', `/api/bots/${b.id}`); }
   }, 120000);
 }
@@ -923,6 +1049,46 @@ const restarted = async () => {
   const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
   headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret };
 };
+it('notebook turn 2', async () => {
+  const b = await bot('Garden bed', { fullAccess: true, acknowledgeFullAccess: true });
+  const line = 'The garden pond is below the gate.', rest = 'The garden fence is low.\n';
+  const saved = await api('POST', '/api/memory/action', { action: 'remember', actionId: 'fixture-pond', text: line });
+  expect(saved.status).toBe(200);
+  await setNotebook(b, line + '\n' + rest);
+  const file = notebookFile(rest), aside = dataFile('pond.md');
+  renameSync(file, aside);
+  const press = await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: saved.body.record.id });
+  expect.soft(press.status).toBe(503);
+  const retry = () => api('POST', '/api/memory/action', { action: 'forget-retry' });
+  await nextTurn(b, 'Describe the fence.');
+  expect.soft((await retry()).body.forget.bots.map((bot: Bot) => bot.id)).toContain(b.id);
+  renameSync(aside, file);
+  expect((await retry()).status).toBe(200);
+  expect(readFileSync(file, 'utf8')).toBe(rest);
+}, 300000);
+
+it('notebook turn 1', async () => {
+  const b = await bot('Garden turn', { fullAccess: true, acknowledgeFullAccess: true });
+  const line = 'The garden bench is under the cedar.', rest = 'The garden gate is green.\n';
+  const saved = await api('POST', '/api/memory/action', { action: 'remember', actionId: 'fixture-cedar', text: line });
+  expect(saved.status).toBe(200);
+  await setNotebook(b, line + '\n' + rest);
+  const file = notebookFile(rest), before = results().length;
+  writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ steps: [{ frame: true }, { wait: 8000 }] }));
+  expect((await api('POST', `/api/bots/${b.id}/messages`, { threadId: b.threadId, text: 'Describe the garden.' })).status).toBe(202);
+  await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+  const answer = await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: saved.body.record.id, revision: 1 });
+  expect(answer.status).toBe(200);
+  expect(answer.body).toMatchObject({ stored: false, derivedCleanup: 'pending', pending: expect.arrayContaining(['turn']) });
+  expect(readFileSync(file, 'utf8')).toBe(rest);
+  expect(await busy(b)).toBe(true);
+  writeFileSync(file, rest + line + '\nGarden notes. ' + line + '\n');
+  await idleBot(b);
+  expect.soft(readFileSync(file, 'utf8')).toBe(rest + 'Garden notes.\n');
+  await restarted();
+  expect(readFileSync(file, 'utf8')).toBe(rest + 'Garden notes.\n');
+}, 300000);
+
 const CUT_OFF = [
   { name: 'a sentence, as a heading and inside a longer line too', said: 'My dentist is Dr Soyinka.', text: 'My dentist is Dr Soyinka.',
     gone: ['- My dentist is Dr Soyinka.', '- MY DENTIST IS DR SOYINKA', '## My dentist is Dr Soyinka.', '- Note: my dentist is Dr Soyinka, call on Tuesday'], kept: ['- Bike: green Brompton fw41a'] },
@@ -950,6 +1116,9 @@ for (const [index, shape] of CUT_OFF.entries()) it(`FW41 the server dies between
     .toEqual({ armed: false, tombstoned: true, topic: full });
   await restarted();
   expect(await notes(), 'FW41 the next start finishes the forget in the asking bot\'s notes only').toEqual({ book: clean, topic: clean, other: full });
+  const pending = (await api('GET', '/api/memory/status')).body.forget;
+  expect(pending.pending).toContain('turn');
+  expect(pending.bots.map((bot: Bot) => bot.id)).not.toContain(b.id);
   // once: a line written again later is not taken by a later start
   await setNotebook(b, full);
   await restarted();
@@ -1027,6 +1196,516 @@ it('FW43 a forget whose commit fails leaves no mark: the memory stays, and no la
 }, 300000);
 
 // last of this server: its folder is a restored one after it
+it.each(['1', 'other'])('notebook restart 6 %s', async mode => {
+  const previous = fixture;
+  await startServer();
+  const root = dataFile('workspaces'), disk = mkdtempSync(fixture.info.dataDir + '-notes-'), aside = dataFile('aside');
+  try {
+    await fixture.stop();
+    if (existsSync(root)) renameSync(root, join(disk, 'initial'));
+    symlinkSync(disk, root, 'junction');
+    mkdirSync(aside);
+    await restarted();
+    const b = await bot('Garden notes', { fullAccess: true, acknowledgeFullAccess: true });
+    const line = 'My garden tools are beside the oak.', rest = 'The bench is green.\n';
+    const x = await save(b, line, line, 'fixture-garden');
+    expect(x.result?.state).toBe('active');
+    await setNotebook(b, line + '\n' + rest);
+    writeFileSync(dataFile('fw-away'), mode);
+    const call = await forgetNow(b, 'Forget the location of my tools.', { body: { id: x.result.candidateId, version: 1 } });
+    expect([call.status, tombstoned(x.result.candidateId)]).toEqual([200, true]);
+    expect(call.result).toMatchObject({ forgotten: false, finished: false, notebookCleaned: false, note: expect.stringMatching(/^Not finished/) });
+    expect(JSON.parse(readFileSync(dataFile('fw-away-entries'), 'utf8'))).toEqual(mode === 'other' ? ['other'] : []);
+    await fixture.stop();
+    mkdirSync(dataFile('while-away'));
+    for (const name of readdirSync(disk)) renameSync(join(disk, name), join(dataFile('while-away'), name));
+    for (const name of readdirSync(aside)) renameSync(join(aside, name), join(disk, name));
+    expect(readFileSync(join(disk, b.id, 'MEMORY.md'), 'utf8')).toBe(line + '\n' + rest);
+    await restarted();
+    expect({ cleaned: call.result.notebookCleaned, book: await notebookText(b) }).toEqual({ cleaned: false, book: rest });
+  } finally {
+    await fixture.close();
+    fixture = previous;
+    rmSync(disk, { recursive: true, force: true });
+  }
+}, 300000);
+
+it('notebook topic second pass', async () => {
+  const prior = fixture;
+  await startServer();
+  try {
+    await restarted();
+    const b = await bot('Garden paths', { fullAccess: true, acknowledgeFullAccess: true });
+    const first = 'The gate is behind the roses.', second = 'The shed is near the fountain.', rest = 'The pond is round.\n';
+    const action = (body: object) => api('POST', '/api/memory/action', body);
+    const remember = async (text: string, actionId: string) => (await action({ action: 'remember', text, actionId })).body.record.id;
+    const one = await remember(first, 'fixture-gate'), two = await remember(second, 'fixture-shed');
+    const forget = (id: string) => action({ action: 'forget', kind: 'record', id });
+    const send = () => api('POST', '/api/bots/' + b.id + '/messages', { threadId: b.threadId, text: 'Describe the garden.' });
+    await setNotebook(b, rest);
+    const dir = join(dataFile('workspaces'), b.id, 'memory');
+    mkdirSync(dir, { recursive: true });
+    const topic = join(dir, 'paths.md'), other = join(dir, 'pond.md'), aside = dataFile('paths.md');
+    writeFileSync(topic, first + '\n' + second + '\n' + rest);
+    const before = results().length;
+    writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ steps: [{ frame: true }, { wait: 8000 }] }));
+    expect((await send()).status).toBe(202);
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    expect((await forget(one)).body.pending).toContain('turn');
+    expect(readFileSync(topic, 'utf8')).toBe(second + '\n' + rest);
+    renameSync(topic, aside);
+    // A hard link exercises the same plain-file check on Windows without symlink privileges.
+    if (process.platform === 'win32') linkSync(aside, topic); else symlinkSync(aside, topic);
+    writeFileSync(other, second + '\n' + rest);
+    expect((await forget(two)).status).toBe(503);
+    expect(await busy(b)).toBe(true);
+    expect(readFileSync(other, 'utf8')).toBe(rest);
+    rmSync(other);
+    rmSync(topic);
+    await idleBot(b);
+    expect((await send()).status).toBe(409);
+    const retry = async () => (await action({ action: 'forget-retry' })).body.forget;
+    for (const restart of [false, true]) {
+      if (restart) await restarted();
+      const state = await retry();
+      expect.soft(state.finished).toBe(false);
+      expect.soft(state.bots).toContainEqual(expect.objectContaining({ id: b.id, part: 'editor' }));
+      expect.soft((await send()).status).toBe(202);
+      await idleBot(b);
+    }
+    renameSync(aside, topic);
+    expect.soft((await retry()).bots.map((bot: Bot) => bot.id)).not.toContain(b.id);
+    expect(readFileSync(topic, 'utf8')).toBe(rest);
+  } finally { await fixture.close(); fixture = prior; }
+}, 300000);
+
+it.each(['end delete', 'end rename', 'restart delete', 'restart rename'])('notebook topic %s', async mode => {
+  const prior = fixture;
+  await startServer();
+  try {
+    await restarted();
+    const b = await bot('Garden journal', { fullAccess: true, acknowledgeFullAccess: true });
+    const line = 'The garden pond is beside the bench.', rest = 'The gate is green.\n';
+    const action = (body: object) => api('POST', '/api/memory/action', body);
+    const saved = await action({ action: 'remember', actionId: 'fixture-journal', text: line });
+    expect(saved.status).toBe(200);
+    await setNotebook(b, rest);
+    const root = join(dataFile('workspaces'), b.id), dir = join(root, 'memory');
+    mkdirSync(dir, { recursive: true });
+    const old = join(dir, 'garden.md'), main = join(root, 'MEMORY.md');
+    writeFileSync(old, line + '\n' + rest);
+    const before = results().length;
+    writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ steps: [{ frame: true }, { wait: 8000 }] }));
+    const send = () => api('POST', '/api/bots/' + b.id + '/messages', { threadId: b.threadId, text: 'Describe the garden.' });
+    expect((await send()).status).toBe(202);
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    const forgot = await action({ action: 'forget', kind: 'record', id: saved.body.record.id });
+    expect(forgot.body.pending).toContain('turn');
+    expect(readFileSync(old, 'utf8')).toBe(rest);
+    expect(await busy(b)).toBe(true);
+    const state = async () => (await api('GET', '/api/memory/status')).body.forget;
+    if (mode.startsWith('restart')) {
+      process.kill(fixture.info.pid, 'SIGKILL');
+      await restarted();
+      expect((await state()).pending).toContain('turn');
+    }
+    const target = mode.endsWith('rename') ? join(dir, 'notes.md') : main;
+    if (target === main) rmSync(old);
+    else renameSync(old, target);
+    writeFileSync(target, rest + line + '\n');
+    await idleBot(b);
+    await expect.poll(() => readFileSync(target, 'utf8'), { timeout: 15000 }).toBe(rest);
+    const check = async () => {
+      const current = await state();
+      expect.soft(current.bots.map((bot: Bot) => bot.id)).not.toContain(b.id);
+      if (mode.startsWith('restart')) expect.soft(current.finished).toBe(false);
+      else expect.soft(current.pending).not.toContain('turn');
+      expect.soft((await send()).status).toBe(202);
+      await idleBot(b);
+      expect(existsSync(old)).toBe(false);
+    };
+    await check();
+    await restarted();
+    await check();
+  } finally { await fixture.close(); fixture = prior; }
+}, 300000);
+
+it.each(['read', 'read pending', 'retry', 'import', 'edit', 'restart', 'copies', 'copies blank', 'copies lines', 'copies idle', 'retry turn', 'repeat turn', 'retry moved', 'restart owed', 'later local', 'later twice', 'later reboot', 'lower uptime', 'later lower uptime', 'desktop cycle', 'equal uptime', 'higher uptime', 'no uptime', 'same session'])('notebook finish %s', async mode => {
+  const prior = fixture, oldHeaders = headers;
+  await startServer();
+  const go = dataFile('read-now');
+  try {
+    const line = 'The pond is beside the yellow bench.', rest = 'The gate is green.\n';
+    // The last one holds only the line.
+    const other = mode === 'copies blank' ? ' \n\n' : mode === 'copies lines' ? line + '\n\nThe shed is near the fountain.' : line + ' The shed is near the fountain.';
+    const copies = [other, mode === 'copies lines' ? line + '\n\n- ' + line : line].map((text, i) =>
+      JSON.stringify({ id: 'garden-' + i, version: 1, state: 'active', text }));
+    if (mode.startsWith('copies')) {
+      const place = openSetAsidePlace(dataFile(SET_ASIDE_FILE));
+      try {
+        const put = place.prepare("INSERT INTO set_aside(code,tbl,row_id,body) VALUES('INVALID_MEMORY_ASSERTION','memory_records',?,?)");
+        copies.forEach((body, i) => put.run(i + 1, body));
+      } finally { place.close(); }
+    }
+    const clock = (seconds: number | null, boot: string | null = null) =>
+      writeFileSync(dataFile('fixture-uptime'), JSON.stringify({ seconds, boot }));
+    const firstBoot = '11111111-2222-4333-8444-555555555555';
+    // On a Windows test PC the two halves can be separated by a real Restart. Only fixture files cross the boundary.
+    const cycle = mode === 'desktop cycle';
+    const stage = cycle && process.platform === 'win32' && process.env.NOTEBOOK_PC_STAGE;
+    const directory = process.env.NOTEBOOK_PC_DIR;
+    const sample = () => row<{ cursor: number }>("SELECT cursor FROM transcript_index_state WHERE name='notebook_run:unknown'")?.cursor;
+    const copy = projectUpdateCopyDir(fixture.info.dataDir);
+    const copyGone = () => projectUpdateCopyPlaces(fixture.info.dataDir).every(path => !existsSync(path));
+    const laterEdit = async (main: string, topic: string) => {
+      for (const path of [main, topic]) writeFileSync(path, line + '\n' + rest);
+      await restarted();
+      for (const path of [main, topic]) expect(readFileSync(path, 'utf8')).toBe(line + '\n' + rest);
+      expect(copyGone()).toBe(true);
+    };
+    const transfer = async (id: string, save: boolean) => {
+      const fs = await import('node:fs');
+      if (!directory || !/^[a-zA-Z0-9_-]+$/.test(id)) throw Error('fixture folder or bot missing');
+      const from = save ? fixture.info.dataDir : directory, to = save ? directory : fixture.info.dataDir;
+      mkdirSync(join(to, 'workspaces', id, 'memory'), { recursive: true });
+      mkdirSync(projectUpdateCopyDir(to), { recursive: true });
+      fs.copyFileSync(join(projectUpdateCopyDir(from), 'garden.txt'), join(projectUpdateCopyDir(to), 'garden.txt'));
+      for (const name of ['bots.json', 'messages.db', 'messages.db-wal', join('workspaces', id, 'MEMORY.md'), join('workspaces', id, 'memory', 'pond.md')]) {
+        if (name.endsWith('-wal') && !existsSync(join(from, name))) continue;
+        fs.copyFileSync(join(from, name), join(to, name));
+      }
+    };
+    if ((stage === 'open' || stage === 'power') && directory) {
+      const saved = JSON.parse(readFileSync(join(directory, 'cycle.json'), 'utf8'));
+      await fixture.stop();
+      for (const suffix of ['-shm', '-wal']) rmSync(dataFile('messages.db' + suffix), { force: true });
+      await transfer(saved.id, false);
+      const main = join(dataFile('workspaces'), saved.id, 'MEMORY.md'), topic = join(dataFile('workspaces'), saved.id, 'memory', 'pond.md');
+      expect(readFileSync(join(copy, 'garden.txt'), 'utf8')).toBe(rest);
+      for (const path of [main, topic]) expect(readFileSync(path, 'utf8')).toBe(line + '\n' + rest);
+      if (stage === 'power') writeFileSync(join(directory, 'inspection.json'), JSON.stringify({ dir: fixture.info.dataDir, id: saved.id }));
+      await restarted();
+      const now = sample();
+      expect(now).toBeDefined();
+      const held = (await api('GET', '/api/memory/status')).body.forget;
+      const wait = now! < 0 || saved.before < 0 || now! >= saved.before;
+      const clean = readFileSync(topic, 'utf8') === rest, mainClean = readFileSync(main, 'utf8') === rest;
+      const report = { beforeMs: saved.before, nowMs: now, turn: held.pending.includes('turn'), restart: held.restartRequired, clean, mainClean, copyGone: copyGone() };
+      expect([clean, mainClean, report.copyGone, held.pending.includes('rescue-copy')]).toEqual([true, true, true, false]);
+      expect(held.pending.includes('turn')).toBe(wait);
+      expect(held.restartRequired).toBe(wait);
+      if (stage === 'power') {
+        expect(wait).toBe(false);
+        console.log('PC-CYCLE power', JSON.stringify(report));
+        await new Promise(resolve => setTimeout(resolve, 60000));
+        throw Error('Power check expired');
+      }
+      if (wait) {
+        expect(held.finished).toBe(false);
+        expect((await api('POST', '/api/memory/action', { action: 'forget-retry' })).body.forget.pending).toContain('turn');
+      } else {
+        await laterEdit(main, topic);
+        expect((await api('GET', '/api/memory/status')).body.forget.pending).not.toContain('turn');
+      }
+      console.log('PC-CYCLE open', JSON.stringify({ ...report, laterEdit: wait ? 'waiting' : 'kept' }));
+      return;
+    }
+    if (stage && (stage !== 'start' || !directory)) throw Error('fixture stage or folder missing');
+    if (mode.endsWith('uptime')) clock(900);
+    if (mode === 'later reboot' || mode === 'same session') clock(900, firstBoot);
+    await restarted();
+    const b = await bot('Garden paths', { fullAccess: true, acknowledgeFullAccess: true });
+    const root = join(dataFile('workspaces'), b.id), dir = join(root, 'memory');
+    const main = join(root, 'MEMORY.md'), topic = join(dir, 'pond.md');
+    const action = (body: object) => api('POST', '/api/memory/action', body);
+    const saveLine = async (text: string, actionId: string) => {
+      const saved = await action({ action: 'remember', actionId, text });
+      expect(saved.status).toBe(200);
+      return saved.body.record.id;
+    };
+    const forget = (id: string) => action({ action: 'forget', kind: 'record', id });
+    const state = async () => (await api('GET', '/api/memory/status')).body.forget;
+    await setNotebook(b, rest);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(topic, line + '\n' + rest);
+    if (mode === 'restart') {
+      const { randomUUID } = await import('node:crypto');
+      const staged = join(root, '.MEMORY.md.123.' + randomUUID() + '.save');
+      const later = join(dir, '.pond.md.123.' + randomUUID() + '.save');
+      const unrelated = join(dir, '.pond.md.save');
+      writeFileSync(staged, line);
+      writeFileSync(unrelated, rest);
+      await restarted();
+      expect.soft(existsSync(staged)).toBe(false);
+      writeFileSync(later, line);
+      expect((await forget(await saveLine(line, 'fixture-pond'))).status).toBe(200);
+      expect.soft(existsSync(later)).toBe(false);
+      expect(readFileSync(unrelated, 'utf8')).toBe(rest);
+      expect(readFileSync(main, 'utf8')).toBe(rest);
+      return;
+    }
+    const read = mode.startsWith('read'), failed = mode === 'read pending';
+    const task = await api('POST', '/api/bots/' + b.id + '/tasks', { title: 'Check a note', cwd: dir });
+    expect(task.status).toBe(201);
+    const before = results().length;
+    const steps = read ? [{ topicRead: true, dir, go }, { wait: 2500 }] : [{ frame: true }, { wait: 8000 }];
+    writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ steps }));
+    expect((await api('POST', '/api/bots/' + b.id + '/messages', { threadId: task.body.task.threadId, text: 'Check the notes.' })).status).toBe(202);
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    if (read) expect(results()[before]!.result).toEqual({ ready: 'ready', chosen: true });
+    const id = await saveLine(line, 'fixture-pond');
+    const check = (expected: string[]) => {
+      const place = new DatabaseSync(dataFile(SET_ASIDE_FILE), { readOnly: true });
+      try {
+        expect.soft(place.prepare("SELECT body FROM set_aside WHERE tbl='memory_records' ORDER BY row_id").all().map(r => r.body)).toEqual(expected);
+      } finally { place.close(); }
+      for (const body of copies) {
+        const mirror = row('SELECT 1 FROM transcript_index_state WHERE name GLOB ? AND instr(name,json_quote(?))', SET_ASIDE_KEY + '*', body);
+        expect.soft(!!mirror).toBe(expected.includes(body));
+      }
+    };
+    if (mode === 'copies idle') {
+      await idleBot(b);
+      expect((await forget(id)).status).toBe(200);
+      check(copies.slice(0, 1));
+      await restarted();
+      check(copies.slice(0, 1));
+      return;
+    }
+    if (mode === 'retry turn' || mode === 'repeat turn' || mode === 'retry moved' || mode === 'restart owed') {
+      const retry = async () => (await action({ action: 'forget-retry' })).body.forget;
+      const aside = dataFile('aside.md');
+      if (mode !== 'retry moved') {
+        await idleBot(b);
+        failNotebook(true);
+        expect((await forget(id)).status).toBe(503);
+        failNotebook(false);
+      } else {
+        expect((await forget(id)).status).toBe(200);
+        // The end of the turn cannot clean the file, and then the file is away.
+        writeFileSync(topic, line + '\n' + rest);
+        failNotebook(true);
+        await idleBot(b);
+        await expect.poll(async () => (await state()).bots.map((bot: Bot) => bot.id), { timeout: 15000 }).toContain(b.id);
+        renameSync(topic, aside);
+        failNotebook(false);
+        expect((await retry()).finished).toBe(false);
+      }
+      const seen = results().length;
+      writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ steps: [{ frame: true }, { wait: 8000 }] }));
+      expect((await api('POST', '/api/bots/' + b.id + '/messages', { threadId: task.body.task.threadId, text: 'Look again.' })).status).toBe(202);
+      await expect.poll(() => results().length, { timeout: 60000 }).toBe(seen + 1);
+      if (mode === 'restart owed') {
+        // This fixture worker keeps the bytes it read in the second turn across the server's death.
+        const { spawn } = await import('node:child_process');
+        const { once } = await import('node:events');
+        const writer = spawn(process.execPath, ['-e', `
+          const fs = require('node:fs'), text = fs.readFileSync('pond.md');
+          process.stdin.once('data', () => { fs.writeFileSync('pond.md', text); process.stdout.write('done'); });
+          process.stdout.write('ready');
+        `], { cwd: dir, env: {}, stdio: 'pipe' });
+        try {
+          expect(String((await once(writer.stdout, 'data'))[0])).toBe('ready');
+          expect(readFileSync(topic, 'utf8')).toContain(line);
+          expect(await busy(b)).toBe(true);
+          process.kill(fixture.info.pid, 'SIGKILL');
+          await expect.poll(() => fixture.child.signalCode !== null || fixture.child.exitCode !== null, { timeout: 15000 }).toBe(true);
+          await restarted();
+          expect(await state()).toMatchObject({ finished: false, pending: expect.arrayContaining(['turn']) });
+          await expect.poll(() => readFileSync(topic, 'utf8'), { timeout: 15000 }).toBe(rest);
+          const wrote = once(writer.stdout, 'data');
+          writer.stdin.end('go');
+          expect(String((await wrote)[0])).toBe('done');
+          await expect.poll(() => readFileSync(topic, 'utf8'), { timeout: 15000 }).toBe(rest);
+          await restarted();
+          expect((await state()).pending).toContain('turn');
+        } finally {
+          if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+        }
+        return;
+      }
+      if (mode === 'retry moved') renameSync(aside, topic);
+      const owed = mode === 'repeat turn' ? (await forget(id)).body : await retry();
+      expect(await busy(b)).toBe(true);
+      expect.soft(owed).toMatchObject({ finished: false, pending: expect.arrayContaining(['turn']) });
+      if (mode === 'retry moved') {
+        writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ steps: [{ frame: true }], reply: 'Garden answer.' }));
+        const queued = await api('POST', '/api/bots/' + b.id + '/messages', {
+          threadId: task.body.task.threadId, text: 'Describe the garden.', sendId: 'garden-followup-01',
+        });
+        expect(queued.status).toBe(202);
+        expect(queued.body).toMatchObject({ ok: true, queued: true });
+      }
+      writeFileSync(topic, line + '\n' + rest);
+      await idleBot(b);
+      await expect.poll(() => readFileSync(topic, 'utf8'), { timeout: 15000 }).toBe(rest);
+      await expect.poll(async () => (await state()).pending, { timeout: 15000 }).not.toContain('turn');
+      if (mode === 'retry moved') {
+        await expect.poll(async () => {
+          const thread = await api('GET', '/api/threads/' + task.body.task.threadId + '/messages?limit=100');
+          return thread.body.messages.filter((m: { text: string }) => m.text === 'Garden answer.').length;
+        }, { timeout: 30000 }).toBe(1);
+      }
+      return;
+    }
+    if (cycle || mode.startsWith('later ') && mode !== 'later local' || mode.endsWith('uptime') || mode === 'same session') {
+      const later = mode.startsWith('later ');
+      if (cycle) {
+        writeFileSync(main, line + '\n' + rest);
+        mkdirSync(copy, { recursive: true });
+        writeFileSync(join(copy, 'garden.txt'), rest);
+        writeFileSync(dataFile('cycle-lock'), '1');
+      }
+      if (!later) {
+        const answer = (await forget(id)).body;
+        expect(answer.pending).toContain('turn');
+        if (cycle) {
+          expect(answer.pending).toContain('rescue-copy');
+          expect(readFileSync(main, 'utf8')).toBe(rest);
+          expect(readFileSync(topic, 'utf8')).toBe(rest);
+          writeFileSync(main, line + '\n' + rest);
+        }
+        writeFileSync(topic, line + '\n' + rest);
+      }
+      expect(await busy(b)).toBe(true);
+      process.kill(fixture.info.pid, 'SIGKILL');
+      await expect.poll(() => fixture.child.signalCode !== null || fixture.child.exitCode !== null, { timeout: 15000 }).toBe(true);
+      if (cycle) {
+        rmSync(dataFile('cycle-lock'));
+        expect(readFileSync(join(copy, 'garden.txt'), 'utf8')).toBe(rest);
+        for (const path of [main, topic]) expect(readFileSync(path, 'utf8')).toBe(line + '\n' + rest);
+      }
+      if (stage === 'start' && directory) {
+        const before = sample();
+        expect(before).toBeDefined();
+        mkdirSync(directory);
+        await transfer(b.id, true);
+        writeFileSync(join(directory, 'cycle.json'), JSON.stringify({ before, id: b.id }));
+        console.log('PC-CYCLE start', JSON.stringify({ beforeMs: before, turn: true, stopped: true, main: true, topic: true, project: true }));
+        return;
+      }
+      if (mode === 'later lower uptime') {
+        await restarted();
+        expect(row('SELECT name FROM transcript_index_state WHERE name=?', 'notebook_writer:' + b.id)).toBeDefined();
+      }
+      if (mode === 'later reboot') clock(950, '22222222-3333-4444-8555-666666666666');
+      if (mode === 'same session') clock(20, firstBoot);
+      if (mode.endsWith('uptime')) clock(mode === 'no uptime' ? null : mode === 'equal uptime' ? 900 : mode === 'higher uptime' ? 1500 : 20);
+      await restarted();
+      if (later) {
+        await restarted();
+        expect((await forget(id)).status).toBe(200);
+      }
+      expect(readFileSync(topic, 'utf8')).toBe(rest);
+      if (cycle) {
+        expect(readFileSync(main, 'utf8')).toBe(rest);
+        expect(copyGone()).toBe(true);
+      }
+      const pending = mode !== 'later reboot' && !mode.endsWith('lower uptime');
+      const current = await state();
+      expect(current.pending.includes('turn')).toBe(pending);
+      if (pending) {
+        expect(current.finished).toBe(false);
+        expect(current.restartRequired).toBe(true);
+        expect((await action({ action: 'forget-retry' })).body.forget.pending).toContain('turn');
+      } else {
+        expect(current.restartRequired).not.toBe(true);
+        writeFileSync(topic, line + '\n' + rest);
+        await restarted();
+        expect(readFileSync(topic, 'utf8')).toBe(line + '\n' + rest);
+      }
+      return;
+    }
+    if (mode === 'later local') {
+      expect(await busy(b)).toBe(true);
+      process.kill(fixture.info.pid, 'SIGKILL');
+      await restarted();
+      const answer = await forget(id);
+      expect(answer.status).toBe(200);
+      expect.soft(answer.body.pending).toContain('turn');
+      expect(readFileSync(topic, 'utf8')).toBe(rest);
+      writeFileSync(topic, line + '\n' + rest);
+      const retry = await action({ action: 'forget-retry' });
+      expect.soft(retry.body.forget).toMatchObject({ finished: false, pending: expect.arrayContaining(['turn']) });
+      expect.soft((await api('GET', '/api/bots/' + b.id + '/memory/topics/pond.md')).body.text).toBe(rest);
+      await restarted();
+      await expect.poll(() => readFileSync(topic, 'utf8'), { timeout: 15000 }).toBe(rest);
+      expect((await state()).finished).toBe(false);
+      return;
+    }
+    if (failed) failNotebook(true);
+    const answer = await forget(id);
+    expect(answer.status).toBe(failed ? 503 : 200);
+    expect(await state()).toMatchObject({ finished: false, pending: expect.arrayContaining(['turn']) });
+    expect(await busy(b)).toBe(true);
+    if (read) {
+      const shown = await api('GET', '/api/bots/' + b.id + '/memory/topics/pond.md');
+      expect(shown.body.text).toBe(rest);
+      writeFileSync(go, '1');
+      await expect.poll(() => results().length, { timeout: 6000, interval: 25 }).toBe(before + 2);
+      expect(results()[before + 1]!.result).toEqual({ code: 0, body: failed ? line + '\n' + rest : rest });
+      expect(await busy(b)).toBe(true);
+      if (failed) failNotebook(false);
+      await idleBot(b);
+      expect(readFileSync(topic, 'utf8')).toBe(rest);
+      expect((await state()).bots.map((bot: Bot) => bot.id)).not.toContain(b.id);
+      return;
+    }
+    expect(readFileSync(topic, 'utf8')).toBe(rest);
+    if (mode.startsWith('copies')) {
+      expect((await forget(await saveLine('active', 'fixture-state'))).status).toBe(200);
+      expect(await busy(b)).toBe(true);
+      check(copies.slice(0, 1));
+      // Set aside again while the turn runs: the end of the turn takes it.
+      const place = openSetAsidePlace(dataFile(SET_ASIDE_FILE));
+      try { place.prepare("INSERT INTO set_aside(code,tbl,row_id,body) VALUES('INVALID_MEMORY_ASSERTION','memory_records',2,?)").run(copies[1]!); } finally { place.close(); }
+      await idleBot(b);
+      check(copies.slice(0, 1));
+      await restarted();
+      check(copies.slice(0, 1));
+    } else if (mode === 'retry') {
+      writeFileSync(topic, line + '\n' + rest);
+      failNotebook(true);
+      await idleBot(b);
+      expect((await state()).bots.map((bot: Bot) => bot.id)).toContain(b.id);
+      const aside = dataFile('aside.md');
+      renameSync(topic, aside);
+      failNotebook(false);
+      const retry = async () => (await action({ action: 'forget-retry' })).body.forget;
+      const owed = await retry();
+      expect.soft(owed.finished).toBe(false);
+      expect.soft(owed.bots.map((bot: Bot) => bot.id)).toContain(b.id);
+      renameSync(aside, topic);
+      await retry();
+      expect(readFileSync(topic, 'utf8')).toBe(rest);
+    } else if (mode === 'import') {
+      writeFileSync(topic, '(' + line + ')\n');
+      const preview = await action({ action: 'import-preview', selections: [{ kind: 'bot', botId: b.id, topic: 'pond.md' }] });
+      expect(preview.status).toBe(200);
+      expect((await action({ action: 'import-commit', previewId: preview.body.previewId, track: true })).status).toBe(200);
+      expect(await busy(b)).toBe(true);
+      await idleBot(b);
+      expect(readFileSync(topic, 'utf8').trim()).toBe('');
+      expect(row("SELECT 1 FROM memory_records WHERE id LIKE 'legacy:%' AND state='active' AND instr(text,?)", line)).toBeUndefined();
+    } else {
+      const second = 'The shed is near the fountain.';
+      const next = await saveLine(second, 'fixture-shed');
+      await setNotebook(b, line + ' ' + second + '\n' + rest);
+      expect((await forget(next)).status).toBe(200);
+      expect(await busy(b)).toBe(true);
+      expect(readFileSync(main, 'utf8')).toBe(line + '\n' + rest);
+      await idleBot(b);
+      expect(readFileSync(main, 'utf8')).toBe(line + '\n' + rest);
+    }
+  } finally {
+    writeFileSync(go, '1');
+    failNotebook(false);
+    await fixture.close();
+    fixture = prior;
+    headers = oldHeaders;
+  }
+}, 300000);
+
 it('FW46 a finished forget of a number, then an older backup restored: its longer line stays out, and a line that differs from it only by its number stays', async () => {
   const b = await bot('Forgettool then restore', { fullAccess: true, acknowledgeFullAccess: true });
   const x = await save(b, 'My gate code is 60418.', '60418', 'fw46-x');
@@ -1045,11 +1724,11 @@ it('FW46 a finished forget of a number, then an older backup restored: its longe
     const { sha256 } = recovery('backup', '--output', backup);
     await restarted();
     const forgot = await forgetNow(b, 'Forget my gate code.', { body: { id: x.result.candidateId, version: 1 } });
-    expect(forgot.result?.forgotten, 'setup: forgotten').toBe(true);
+    expect(forgot.result, 'setup: record removed').toMatchObject({ stored: true, done: false, forgotten: false });
     await idleBot(b);
     expect(await notebookText(b), 'setup: the live notebook').toBe(rest);
-    // what 1.0.26 needs to keep the longer line out of a restore after a step back (downgrade-1026-gate.test.ts runs that restore)
-    expect(row('SELECT name FROM transcript_index_state WHERE name=?', `forgotten_requester_1026:${JSON.stringify(['line', ...forgottenLineKeys('60418. Gate code'), b.id, 'longer'])}`), 'FW46 the longer line is saved for 1.0.26').toBeTruthy();
+    // what keeps the longer line out of a restore
+    expect(row('SELECT name FROM transcript_index_state WHERE name=?', `forgotten_requester_1026:${JSON.stringify(['line', ...forgottenLineKeys('60418. Gate code'), b.id, 'longer'])}`), 'FW46 the longer line is saved').toBeTruthy();
     await fixture.stop();
     recovery('restore', '--archive', backup, '--sha256', sha256);
     expect(readFileSync(file, 'utf8'), 'FW46 the restored notebook').toBe(rest);
@@ -1101,4 +1780,24 @@ describe('P04b words Forget', () => {
         .toBe(erased ? null : '{}\n');
     } finally { rmSync(marker, { force: true }); }
   }, 120_000);
+});
+
+describe('Record quotations', () => {
+  beforeAll(async () => {
+    await fixture.close();
+    await startServer();
+  }, 120_000);
+
+  it.each([true, false])('escaped break before a record quotation keeps the other fact, JSON %s', async structured => {
+    const b = await bot('Garden notebook');
+    const action = (body: object) => api('POST', '/api/memory/action', body);
+    const text = structured ? 'The pond is beside the yellow bench.' : 'The path is by the stone wall.';
+    const saved = await action({ action: 'remember', actionId: 'pond-quote-' + structured, text });
+    expect(saved.status).toBe(200);
+    const keep = (structured ? '{"text":"' : '') + 'The gate is green.\\n';
+    const suffix = structured ? '"}\n' : '\n';
+    await setNotebook(b, keep + text + suffix);
+    expect((await action({ action: 'forget', kind: 'record', id: saved.body.record.id })).status).toBe(structured ? 200 : 503);
+    expect(await notebookText(b)).toBe(keep + (structured ? '' : text) + suffix);
+  });
 });

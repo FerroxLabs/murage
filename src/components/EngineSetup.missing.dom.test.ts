@@ -6,11 +6,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import type { InstanceInfo } from "@/state/store";
 
-const { request, dispatch } = vi.hoisted(() => ({ request: vi.fn(), dispatch: vi.fn() }));
+const { request, dispatch, refreshInstances } = vi.hoisted(() => ({ request: vi.fn(), dispatch: vi.fn(), refreshInstances: vi.fn() }));
 vi.mock("@/state/store", async original => ({
   ...await original<typeof import("@/state/store")>(),
   api: request,
-  useStore: () => ({ dispatch }),
+  useStore: () => ({ dispatch, refreshInstances }),
 }));
 import { EngineSetup } from "./EngineSetup";
 
@@ -37,6 +37,18 @@ function expectCalmCard() {
   expect(document.querySelector('[class*="danger"], [class*="warning"], .lucide-triangle-alert, .lucide-circle-alert')).toBeNull();
   expect(document.body.textContent).not.toMatch(/power block|power protection|launch refused/i);
 }
+
+it("offers Check again when Codex could not answer its version check", async () => {
+  const instance: InstanceInfo = { ...missing, instanceId: "codex", displayName: "Codex", driverKind: "codex",
+    snapshot: { state: "unavailable", authUnverified: true } };
+  request.mockResolvedValue({ instances: [instance] });
+  const onReady = vi.fn();
+  mount(createElement(EngineSetup, { instance, onReady }));
+  expect(document.body.textContent).toMatch(/could.*check.*Codex/i);
+  await checkAgain();
+  expect(document.body.textContent).not.toMatch(/install|repair|not detected/i);
+  expect(onReady).not.toHaveBeenCalled();
+});
 
 describe("missing Muse setup card", () => {
   it("renders a calm not-installed result when Check again still finds no engine", async () => {
@@ -69,4 +81,44 @@ describe("missing Muse setup card", () => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe("Engine detected. Select a model to test it with a task.");
     expectCalmCard();
   });
+});
+
+it("offers engine repair without asking for a bundled app reinstall", async () => {
+  await import("@/lib/settings-copy");
+  const instance: InstanceInfo = { ...missing, instanceId: "codex", displayName: "Codex", driverKind: "codex",
+    snapshot: { state: "unavailable", setupAction: "repair", reason: "Codex did not start" } };
+  mount(createElement(EngineSetup, { instance }));
+  expect(document.body.textContent).toContain("Repair Codex");
+  expect(document.body.textContent).not.toMatch(/bundled|reinstall the official Murage/i);
+});
+
+it("explains how to find an engine installed while Murage was running", async () => {
+  const instance: InstanceInfo = { ...missing, instanceId: "agy", driverKind: "antigravityAgent",
+    displayName: "Antigravity", snapshot: { state: "unavailable", reason: "agy CLI not found" } };
+  request.mockResolvedValue({ instances: [instance] });
+  mount(createElement(EngineSetup, { instance }));
+  await checkAgain();
+  expect(document.body.textContent).toMatch(/restart Murage/i);
+});
+
+it("a finished native install replaces the missing result without another check", async () => {
+  const instance: InstanceInfo = { ...missing, instanceId: "codex", driverKind: "codex", displayName: "Codex",
+    install: { native: true, signInCommand: "codex login" },
+    snapshot: { state: "unavailable", reason: "codex CLI not found" } };
+  vi.stubGlobal("muragebox", { openEngineSetupTerminal: vi.fn(), localEngineLogin: {} });
+  request.mockImplementation(async (path: string) => path.startsWith("/api/instances")
+    ? { instances: [instance] } : { supported: true, busy: false, message: "" });
+  try {
+    const view = mount(createElement(EngineSetup, { instance }));
+    refreshInstances.mockImplementationOnce(async () => view.rerender(createElement(EngineSetup, {
+      instance: { ...instance, snapshot: { state: "available", authenticated: false } },
+    })));
+    await checkAgain();
+    expect(document.body.textContent).toContain("codex CLI not found");
+    const install = () => [...document.querySelectorAll("button")].find(node => node.textContent === "Install Codex");
+    await vi.waitFor(() => expect(install()).toBeDefined());
+    await act(async () => install()!.click());
+    expect(document.body.textContent).toContain("Sign in to Codex");
+    expect(document.body.textContent).not.toContain("codex CLI not found");
+  } finally { vi.unstubAllGlobals(); }
 });

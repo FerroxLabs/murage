@@ -43,7 +43,7 @@ const FORMAL: Record<string, RegExp> = {
 };
 
 // Reviewed exceptions, keyed "locale:key". Keep this list tiny and justify each entry.
-// All five are German "Sie" meaning "she/it/they" at the start of a sentence.
+// These are German "Sie" meaning "she/it/they" at the start of a sentence.
 const FORMAL_ALLOWLIST = new Set<string>([
   "de:markdownEditor.saveError.tooLarge",
   "de:hostStop.midDesktopAction",
@@ -68,7 +68,11 @@ describe("locale copy rules", () => {
     if (!pattern) continue;
     it(`${id} uses informal address only`, () => {
       const offenders = Object.entries(read())
-        .filter(([key, value]) => pattern.test(value) && !FORMAL_ALLOWLIST.has(`${code}:${key}`))
+        .filter(([key, value]) => {
+          // "Sie" refers to the message. Still check the rest of the copy for formal address.
+          const copy = id === "de" && key === "sendNotice.forgetUnreadable" ? value.replace(/ Sie wird nicht gesendet\.$/u, "") : value;
+          return pattern.test(copy) && !FORMAL_ALLOWLIST.has(`${code}:${key}`);
+        })
         .map(([key, value]) => `${key}: ${value}`);
       expect(offenders).toEqual([]);
     });

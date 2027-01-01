@@ -39,6 +39,11 @@ type Role = "engine" | "guard";
 type Pending = { role: Role | "proxy"; id: number; method: string; targetId?: string; resolve?: (value: unknown) => void; reject?: (error: Error) => void };
 type Message = { id?: unknown; method?: unknown; params?: Record<string, unknown>; sessionId?: unknown; result?: Record<string, unknown>; error?: unknown };
 type TargetInfo = { targetId?: unknown; type?: unknown; openerId?: unknown };
+// The pinned daemon insists on a page during discovery, before it creates its own
+// pinned tab. Keep that fallback entirely local. Chrome ids are hexadecimal.
+export const EMPTY_TARGET_ID = "murage-empty";
+const EMPTY_TARGET = { targetId: EMPTY_TARGET_ID, type: "page", title: "", url: "about:blank", attached: false, canAccessOpener: false };
+const SETUP = new Set(["Page.enable", "Runtime.enable", "Network.enable", "WebMCP.enable", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]);
 const NO_TARGET = { code: -32602, message: "No target with given id found" };
 /** The target a browser-level message is about, if any. */
 const targetOf = (params: Record<string, unknown> | undefined): string | undefined => {
@@ -63,6 +68,7 @@ export class UserChromeProxy {
   private readonly botTargetIds = new Set<string>();
   /** Browser-level events about unknown targets, held while an engine Target.createTarget is in flight. */
   private creating: Message[] = [];
+  private startup?: "discovering" | "empty";
   /** How many of the bot's tabs have closed: the page check cannot look at a closed tab, so it refuses once (browser-document-guard.ts). */
   private closedBotTabs = 0;
   private readonly clients = new Map<Role, WebSocket>();
@@ -187,6 +193,7 @@ export class UserChromeProxy {
   }
 
   private attachClient(role: Role, client: WebSocket) {
+    if (role === "engine") this.startup = undefined;
     this.clients.set(role, client);
     client.on("message", (raw) => this.fromClient(role, client, raw));
     client.on("close", () => { if (this.clients.get(role) === client) this.clientGone(role); });
@@ -199,11 +206,24 @@ export class UserChromeProxy {
     if (!message || typeof message !== "object" || !Number.isSafeInteger(message.id) || typeof message.method !== "string") { closeSocketQuietly(client); return; }
     const id = message.id as number, method = message.method;
     const sessionId = typeof message.sessionId === "string" ? message.sessionId : undefined;
+    if (role === "engine" && this.startup === "empty") {
+      if (!sessionId && method === "Target.attachToTarget" && message.params?.targetId === EMPTY_TARGET.targetId) {
+        client.send(JSON.stringify({ id, result: { sessionId: EMPTY_TARGET.targetId } })); return;
+      }
+      if (sessionId === EMPTY_TARGET.targetId) {
+        const probe = method === "Runtime.evaluate" && message.params?.expression === "1";
+        const result = probe ? { result: { type: "number", value: 1 } }
+          : method === "Page.addScriptToEvaluateOnNewDocument" ? { identifier: "local" }
+          : SETUP.has(method) ? {} : undefined;
+        client.send(JSON.stringify({ id, sessionId, ...(result ? { result } : { error: NO_TARGET }) })); return;
+      }
+    }
     // A client acts only in the sessions it opened (the engine also at Chrome level).
     if (sessionId && this.sessions.get(sessionId) !== role) {
       client.send(JSON.stringify({ id, error: { code: -32001, message: "Session not found" } })); return;
     }
     if (role === "engine") {
+      if (method === "Target.setDiscoverTargets" && !sessionId) this.startup = message.params?.discover === true ? "discovering" : undefined;
       // The engine never reaches a tab of the owner's: a command naming one is refused unsent,
       // and no browser session (it would see every target) or raw message relay is given.
       const named = typeof message.params?.targetId === "string" ? message.params.targetId : undefined;
@@ -233,10 +253,21 @@ export class UserChromeProxy {
       if (pending.role === "proxy") { if (message.error) pending.reject?.(new Error("Chrome refused")); else pending.resolve?.(message.result); return; }
       if (pending.role === "engine" && !message.sessionId) {
         if (pending.method === "Target.getTargets" && Array.isArray(message.result?.targetInfos)) {
-          message = { ...message, result: { ...message.result, targetInfos: (message.result.targetInfos as TargetInfo[]).filter((info) => typeof info.targetId === "string" && this.botTargetIds.has(info.targetId)) } };
+          const targets = (message.result.targetInfos as TargetInfo[]).filter(info => typeof info.targetId === "string" && this.botTargetIds.has(info.targetId));
+          if (this.startup === "discovering") {
+            this.startup = targets.length ? undefined : "empty";
+            if (!targets.length) targets.push(EMPTY_TARGET);
+          }
+          message = { ...message, result: { ...message.result, targetInfos: targets } };
         }
         if (pending.method === "Target.createTarget") {
-          if (typeof message.result?.targetId === "string") this.botTargetIds.add(message.result.targetId);
+          if (typeof message.result?.targetId === "string") {
+            this.botTargetIds.add(message.result.targetId);
+            if (this.startup === "empty") {
+              this.startup = undefined;
+              this.deliver("engine", { method: "Target.targetDestroyed", params: { targetId: EMPTY_TARGET.targetId } });
+            }
+          }
           this.releaseCreating();
         }
       }

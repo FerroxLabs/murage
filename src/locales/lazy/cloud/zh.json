@@ -1,0 +1,20 @@
+{
+  "pick": "请选择适合你的方式。",
+  "have": "我已有 Cloud",
+  "connect": "连接我的 Cloud",
+  "signIn": "登录你已有的 Cloud。",
+  "badge": "暂未开放",
+  "join": "加入等候名单",
+  "closed": "Murage Cloud 暂未开放新用户注册。",
+  "description": "请留下你的邮箱地址，等你可以设置自己的 Cloud 时，我们会发邮件通知你。",
+  "consent": "当我的 Murage Cloud 名额准备好时，以及 Team 和 Business 套餐开放时，请发邮件通知我",
+  "privacy": "现在会收到一封简短的确认邮件，之后只会收到上述通知。上线日期确定后才会公布。",
+  "email": "邮箱地址",
+  "joining": "正在加入…",
+  "invalid": "这个邮箱地址的格式似乎不正确。",
+  "error": "无法连接到 Murage Cloud。请重试。",
+  "limit": "尝试次数过多。请稍等几分钟再试。",
+  "joined": "你已加入等候名单",
+  "confirmed": "等你可以设置自己的 Cloud 时，我们会发邮件到 {email}。",
+  "leave": "如需退出，请使用等候名单邮件中的链接。如需更改地址，请先退出再重新加入。"
+}

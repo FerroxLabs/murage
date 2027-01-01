@@ -1,0 +1,1017 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "cl-1029-train",
+  "date": "2026-12-31",
+  "base": "e9aef4839b314bbef613f07fa79ab2a981923768",
+  "scope": "Settings directions",
+  "strings": {
+    "en:ux.face-g6b.pair.later": {
+      "text": "You can resume anytime from Settings → Your phone.",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.doc.fluxKey.step": {
+      "text": "Enter a working key in Settings, Flux Router on your computer.",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.do.backupHere": {
+      "text": "Back up from Settings, Backups and storage on your computer.",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "en:settings.backups.oneSkipped": {
+      "text": "1 item was left out. Settings → Backups and storage lists it.",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "en:settings.backups.manySkipped": {
+      "text": "{count} items were left out. Settings → Backups and storage lists them.",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "en:providerError.credits.resolution": {
+      "text": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:providerError.spend-cap.resolution": {
+      "text": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:providerError.authentication.resolution": {
+      "text": "Check the sign-in or key in Settings, then try again.",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "en:providerError.permission.resolution": {
+      "text": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:providerError.rate-limit.resolution": {
+      "text": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:providerError.unavailable.resolution": {
+      "text": "Wait a moment, then try again, or pick another AI in Settings.",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:providerError.unknown.resolution": {
+      "text": "Try again. If it happens again, check the AI you picked in Settings.",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "en:providerError.settings": {
+      "text": "Open Settings",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "en:providerError.named.signIn.resolution": {
+      "text": "Sign in to {service} again in Settings, then press Retry.",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "en:providerError.named.key.resolution": {
+      "text": "Paste a working {service} key in Settings, then press Retry.",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "en:gatewayBusy.modelUnknown.title": {
+      "text": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:gatewayBusy.modelAccess.title": {
+      "text": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:gatewayBusy.accountDisputed.store": {
+      "text": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:gatewayBusy.creditReview.store": {
+      "text": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "en:connectedApps.flux.tokenReconnect": {
+      "text": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "en:settings.stub.openModels": {
+      "text": "Open Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "en:settings.bot.browser.featureOff": {
+      "text": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "en:calls.botSettings.needsVoice": {
+      "text": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "en:updateRecovery.update-not-applied": {
+      "text": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "en:setup.deepSeekHelp": {
+      "text": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    },
+    "de:settings.backups.oneSkipped": {
+      "text": "1 Eintrag wurde ausgelassen. Du findest ihn unter Einstellungen → Backups und Speicher.",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "de:settings.backups.manySkipped": {
+      "text": "{count} Einträge wurden ausgelassen. Du findest sie unter Einstellungen → Backups und Speicher.",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "de:providerError.credits.resolution": {
+      "text": "Wenn du gerade Guthaben aufgeladen hast, versuche es gleich noch einmal. Du kannst auch in den Einstellungen eine andere AI wählen.",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:providerError.spend-cap.resolution": {
+      "text": "Das Limit steigt automatisch, sobald das Konto eine Zahlungshistorie aufgebaut hat. Guthaben aufzuladen hebt es also nicht an. Bitte deinen AI-Dienst, es früher zu erhöhen, oder wähle in den Einstellungen eine andere AI.",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:providerError.authentication.resolution": {
+      "text": "Prüfe die Anmeldung oder den Schlüssel in den Einstellungen und versuche es dann erneut.",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "de:providerError.permission.resolution": {
+      "text": "Prüfe, ob dein Konto das gewählte Modell nutzen darf, oder wähle in den Einstellungen eine andere AI.",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:providerError.rate-limit.resolution": {
+      "text": "Prüfe das Limit deines AI-Dienstes und wann es zurückgesetzt wird. Versuche es dann erneut oder wähle in den Einstellungen eine andere AI.",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:providerError.unavailable.resolution": {
+      "text": "Warte einen Moment und versuche es dann erneut, oder wähle in den Einstellungen eine andere AI.",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:providerError.unknown.resolution": {
+      "text": "Versuche es erneut. Wenn es wieder passiert, prüfe die gewählte AI in den Einstellungen.",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "de:providerError.settings": {
+      "text": "Einstellungen öffnen",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "de:providerError.named.signIn.resolution": {
+      "text": "Melde dich in den Einstellungen erneut bei {service} an und tippe dann auf Erneut versuchen.",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "de:providerError.named.key.resolution": {
+      "text": "Füge in den Einstellungen einen funktionierenden {service}-Schlüssel ein und tippe dann auf Erneut versuchen.",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "de:connectedApps.flux.tokenReconnect": {
+      "text": "Verbinde Flux Router unter Einstellungen → Flux Router erneut, um verbundene Apps zu nutzen.",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "de:settings.stub.openModels": {
+      "text": "Flux Router öffnen",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "de:settings.bot.browser.featureOff": {
+      "text": "Aktiviere den integrierten Browser unter App-Einstellungen → Browser → Integrierter Browser.",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "de:calls.botSettings.needsVoice": {
+      "text": "Anrufe brauchen eine Stimme. Verbinde Flux unter Einstellungen > Flux Router oder füge in den Stimme-Einstellungen dieses Bots einen Stimmschlüssel hinzu.",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.doc.fluxKey.step": {
+      "text": "Gib an deinem Computer unter Einstellungen, Flux Router einen funktionierenden Schlüssel ein.",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.do.backupHere": {
+      "text": "Sichere an deinem Computer unter Einstellungen, Backups und Speicher.",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "de:updateRecovery.update-not-applied": {
+      "text": "Das Update wurde nicht installiert, daher hat Murage die Version geöffnet, die du schon hattest. Deine Daten sind unverändert. Wähle „Return to workspace“, dann Einstellungen, Über Murage und Updates, Nach Updates suchen, um das Update erneut zu versuchen. Wenn es hier wieder anhält, wähle „Open diagnostics folder“. Code: UPDATE_NOT_APPLIED.",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g6b.pair.later": {
+      "text": "Unter Einstellungen → Dein Handy kannst du jederzeit fortfahren.",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "de:gatewayBusy.modelUnknown.title": {
+      "text": "Flux kennt dieses Modell nicht. Deine Nachricht bleibt erhalten. Du kannst auch in den Einstellungen eine andere KI wählen.",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:gatewayBusy.modelAccess.title": {
+      "text": "Dieser Flux-Schlüssel erlaubt keinen Zugriff auf dieses Modell. Deine Nachricht bleibt erhalten. Du kannst auch in den Einstellungen eine andere KI wählen.",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:gatewayBusy.accountDisputed.store": {
+      "text": "Dein Flux-Konto ist vorübergehend gesperrt, weil eine Zahlung geprüft wird. Deine Nachricht bleibt erhalten. Du kannst auch in den Einstellungen eine andere KI wählen.",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:gatewayBusy.creditReview.store": {
+      "text": "Flux konnte eine frühere Abbuchung nicht bestätigen. Deine Nachricht bleibt erhalten. Du kannst auch in den Einstellungen eine andere KI wählen.",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "de:setup.deepSeekHelp": {
+      "text": "Öffne den Link, den DeepSeek anzeigt. Speichere deinen DeepSeek-API-Schlüssel unter Einstellungen → API-Schlüssel.",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    },
+    "es:settings.backups.oneSkipped": {
+      "text": "Se omitió 1 elemento. Consulta Ajustes → Copias y almacenamiento.",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "es:settings.backups.manySkipped": {
+      "text": "Se omitieron {count} elementos. Consulta Ajustes → Copias y almacenamiento.",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "es:providerError.credits.resolution": {
+      "text": "Si acabas de añadir crédito, vuelve a intentarlo en un momento. También puedes elegir otra AI en Ajustes.",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:providerError.spend-cap.resolution": {
+      "text": "El límite sube por sí solo a medida que la cuenta acumula historial de pagos, así que añadir crédito no lo aumentará. Pide a tu servicio de AI que lo suba antes o elige otra AI en Ajustes.",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:providerError.authentication.resolution": {
+      "text": "Comprueba el inicio de sesión o la clave en Ajustes y vuelve a intentarlo.",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "es:providerError.permission.resolution": {
+      "text": "Comprueba que tu cuenta pueda usar el modelo que elegiste o elige otra AI en Ajustes.",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:providerError.rate-limit.resolution": {
+      "text": "Consulta el límite de tu servicio de AI y cuándo se restablece, y vuelve a intentarlo, o elige otra AI en Ajustes.",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:providerError.unavailable.resolution": {
+      "text": "Espera un momento y vuelve a intentarlo, o elige otra AI en Ajustes.",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:providerError.unknown.resolution": {
+      "text": "Vuelve a intentarlo. Si ocurre de nuevo, revisa la AI que elegiste en Ajustes.",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "es:providerError.settings": {
+      "text": "Abrir los ajustes",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "es:providerError.named.signIn.resolution": {
+      "text": "Vuelve a iniciar sesión en {service} desde Ajustes y luego pulsa Reintentar.",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "es:providerError.named.key.resolution": {
+      "text": "Pega una clave de {service} que funcione en Ajustes y luego pulsa Reintentar.",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "es:connectedApps.flux.tokenReconnect": {
+      "text": "Vuelve a conectar Flux Router en Ajustes → Flux Router para usar las aplicaciones conectadas.",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "es:settings.stub.openModels": {
+      "text": "Abrir Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "es:settings.bot.browser.featureOff": {
+      "text": "Activa el navegador integrado en Ajustes de la aplicación → Navegador → Navegador integrado.",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "es:calls.botSettings.needsVoice": {
+      "text": "Las llamadas necesitan una voz. Conecta Flux en Ajustes > Flux Router, o añade una clave de voz en los ajustes de Voz de este bot.",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.doc.fluxKey.step": {
+      "text": "Introduce una clave que funcione en tu ordenador, en Ajustes, Flux Router.",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.do.backupHere": {
+      "text": "Haz la copia en tu ordenador, en Ajustes, Copias y almacenamiento.",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "es:updateRecovery.update-not-applied": {
+      "text": "La actualización no se instaló, así que Murage abrió la versión que ya tenías. Tus datos no han cambiado. Elige “Return to workspace” y luego Ajustes, Información y actualizaciones, Buscar actualizaciones para intentar la actualización de nuevo. Si vuelve a detenerse aquí, elige “Open diagnostics folder”. Código: UPDATE_NOT_APPLIED.",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g6b.pair.later": {
+      "text": "Puedes continuar cuando quieras en Ajustes → Tu teléfono.",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "es:gatewayBusy.modelUnknown.title": {
+      "text": "Flux no reconoce este modelo. Tu mensaje se conserva. También puedes elegir otra IA en Ajustes.",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:gatewayBusy.modelAccess.title": {
+      "text": "Esta clave de Flux no da acceso a ese modelo. Tu mensaje se conserva. También puedes elegir otra IA en Ajustes.",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:gatewayBusy.accountDisputed.store": {
+      "text": "Tu cuenta de Flux está en pausa mientras se revisa un pago. Tu mensaje se conserva. También puedes elegir otra IA en Ajustes.",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:gatewayBusy.creditReview.store": {
+      "text": "Flux no pudo confirmar un cargo anterior. Tu mensaje se conserva. También puedes elegir otra IA en Ajustes.",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "es:setup.deepSeekHelp": {
+      "text": "Abre el enlace que muestra DeepSeek. En Ajustes → Claves de API, guarda tu clave de API de DeepSeek.",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    },
+    "fr:settings.backups.oneSkipped": {
+      "text": "1 élément a été exclu. Consulte Réglages → Sauvegardes et stockage.",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "fr:settings.backups.manySkipped": {
+      "text": "{count} éléments ont été exclus. Consulte Réglages → Sauvegardes et stockage.",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "fr:providerError.credits.resolution": {
+      "text": "Si tu viens d'ajouter du crédit, réessaie dans un instant. Tu peux aussi choisir une autre IA dans Réglages.",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:providerError.spend-cap.resolution": {
+      "text": "Cette limite augmente d'elle-même à mesure que le compte accumule un historique de paiement : ajouter du crédit ne la lèvera donc pas. Demande à ton service d'IA de la relever plus tôt, ou choisis une autre IA dans Réglages.",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:providerError.authentication.resolution": {
+      "text": "Vérifie la connexion ou la clé dans Réglages, puis réessaie.",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "fr:providerError.permission.resolution": {
+      "text": "Vérifie que ton compte peut utiliser le modèle choisi, ou choisis une autre IA dans Réglages.",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:providerError.rate-limit.resolution": {
+      "text": "Vérifie la limite de ton service d'IA et le moment où elle est réinitialisée, puis réessaie, ou choisis une autre IA dans Réglages.",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:providerError.unavailable.resolution": {
+      "text": "Patiente un instant, puis réessaie, ou choisis une autre IA dans Réglages.",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:providerError.unknown.resolution": {
+      "text": "Réessaie. Si le problème se reproduit, vérifie l'IA choisie dans Réglages.",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "fr:providerError.settings": {
+      "text": "Ouvrir les réglages",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "fr:providerError.named.signIn.resolution": {
+      "text": "Reconnecte-toi à {service} dans Réglages, puis appuie sur Réessayer.",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "fr:providerError.named.key.resolution": {
+      "text": "Colle une clé {service} qui fonctionne dans Réglages, puis appuie sur Réessayer.",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "fr:connectedApps.flux.tokenReconnect": {
+      "text": "Reconnecte Flux Router dans Réglages → Flux Router pour utiliser les applications connectées.",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "fr:settings.stub.openModels": {
+      "text": "Ouvrir Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "fr:settings.bot.browser.featureOff": {
+      "text": "Active le navigateur intégré dans Réglages de l’application → Navigateur → Navigateur intégré.",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "fr:calls.botSettings.needsVoice": {
+      "text": "Les appels ont besoin d'une voix. Connecte Flux dans Réglages > Flux Router, ou ajoute une clé vocale dans les réglages Voix de ce bot.",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.doc.fluxKey.step": {
+      "text": "Entre une clé valide dans Réglages, Flux Router sur ton ordinateur.",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.do.backupHere": {
+      "text": "Sauvegarde depuis Réglages, Sauvegardes et stockage sur ton ordinateur.",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "fr:updateRecovery.update-not-applied": {
+      "text": "La mise à jour ne s’est pas installée, donc Murage a ouvert la version que tu avais déjà. Tes données sont inchangées. Choisis « Return to workspace », puis Réglages, À propos et mises à jour, Rechercher des mises à jour pour réessayer la mise à jour. Si elle s’arrête encore ici, choisis « Open diagnostics folder ». Code : UPDATE_NOT_APPLIED.",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g6b.pair.later": {
+      "text": "Tu peux reprendre à tout moment dans Réglages → Ton téléphone.",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "fr:gatewayBusy.modelUnknown.title": {
+      "text": "Flux ne reconnaît pas ce modèle. Ton message est conservé. Tu peux aussi choisir une autre IA dans Réglages.",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:gatewayBusy.modelAccess.title": {
+      "text": "Cette clé Flux ne donne pas accès à ce modèle. Ton message est conservé. Tu peux aussi choisir une autre IA dans Réglages.",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:gatewayBusy.accountDisputed.store": {
+      "text": "Ton compte Flux est suspendu le temps de vérifier un paiement. Ton message est conservé. Tu peux aussi choisir une autre IA dans Réglages.",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:gatewayBusy.creditReview.store": {
+      "text": "Flux n’a pas pu confirmer un débit antérieur. Ton message est conservé. Tu peux aussi choisir une autre IA dans Réglages.",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "fr:setup.deepSeekHelp": {
+      "text": "Ouvre le lien affiché par DeepSeek. Dans Réglages → Clés API, enregistre ta clé API DeepSeek.",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    },
+    "hi:settings.backups.oneSkipped": {
+      "text": "1 आइटम छूट गया। सेटिंग्स → बैकअप और स्टोरेज में देखें।",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "hi:settings.backups.manySkipped": {
+      "text": "{count} आइटम छूट गए। सेटिंग्स → बैकअप और स्टोरेज में देखें।",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "hi:providerError.credits.resolution": {
+      "text": "अगर आपने अभी क्रेडिट जोड़ा है, तो थोड़ी देर में दोबारा कोशिश करें। आप सेटिंग में कोई दूसरा AI भी चुन सकते हैं।",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:providerError.spend-cap.resolution": {
+      "text": "जैसे-जैसे खाते का भुगतान इतिहास बनता है, यह सीमा अपने आप बढ़ती है, इसलिए क्रेडिट जोड़ने से यह नहीं हटेगी। इसे जल्दी बढ़वाने के लिए अपनी AI सेवा से अनुरोध करें, या सेटिंग में कोई दूसरा AI चुनें।",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:providerError.authentication.resolution": {
+      "text": "सेटिंग में साइन-इन या कुंजी जाँचें, फिर दोबारा कोशिश करें।",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "hi:providerError.permission.resolution": {
+      "text": "जाँचें कि आपका खाता चुना गया मॉडल इस्तेमाल कर सकता है, या सेटिंग में कोई दूसरा AI चुनें।",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:providerError.rate-limit.resolution": {
+      "text": "अपनी AI सेवा की सीमा और उसके रीसेट होने का समय जाँचें, फिर दोबारा कोशिश करें, या सेटिंग में कोई दूसरा AI चुनें।",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:providerError.unavailable.resolution": {
+      "text": "थोड़ी देर रुककर दोबारा कोशिश करें, या सेटिंग में कोई दूसरा AI चुनें।",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:providerError.unknown.resolution": {
+      "text": "दोबारा कोशिश करें। अगर फिर से ऐसा हो, तो सेटिंग में अपना चुना हुआ AI जाँचें।",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "hi:providerError.settings": {
+      "text": "सेटिंग खोलें",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "hi:providerError.named.signIn.resolution": {
+      "text": "सेटिंग में {service} में फिर से साइन इन करें, फिर फिर से कोशिश करें दबाएं।",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "hi:providerError.named.key.resolution": {
+      "text": "सेटिंग में काम करने वाली {service} कुंजी चिपकाएं, फिर फिर से कोशिश करें दबाएं।",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "hi:connectedApps.flux.tokenReconnect": {
+      "text": "कनेक्टेड ऐप्स का उपयोग करने के लिए सेटिंग्स → Flux Router में Flux Router को दोबारा कनेक्ट करें।",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "hi:settings.stub.openModels": {
+      "text": "Flux Router खोलें",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "hi:settings.bot.browser.featureOff": {
+      "text": "ऐप सेटिंग → ब्राउज़र → बिल्ट-इन ब्राउज़र में ब्राउज़र चालू करें।",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "hi:calls.botSettings.needsVoice": {
+      "text": "कॉल के लिए एक आवाज़ चाहिए। सेटिंग > Flux Router में Flux कनेक्ट करें, या इस बॉट की आवाज़ सेटिंग में एक आवाज़ कुंजी जोड़ें।",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.doc.fluxKey.step": {
+      "text": "अपने कंप्यूटर पर सेटिंग, Flux Router में काम करने वाली कुंजी डालें।",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.do.backupHere": {
+      "text": "अपने कंप्यूटर पर सेटिंग, बैकअप और स्टोरेज से बैकअप लें।",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "hi:updateRecovery.update-not-applied": {
+      "text": "अपडेट इंस्टॉल नहीं हुआ, इसलिए Murage ने वही संस्करण खोला जो आपके पास पहले से था। आपका डेटा नहीं बदला है। “Return to workspace” चुनें, फिर सेटिंग, जानकारी और अपडेट, अपडेट जाँचें से अपडेट दोबारा आज़माएँ। अगर यह फिर यहीं रुके, तो “Open diagnostics folder” चुनें। कोड: UPDATE_NOT_APPLIED.",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g6b.pair.later": {
+      "text": "सेटिंग → “आपका फ़ोन” पेज से आप कभी भी जारी रख सकते हैं।",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass",
+      "note": "replacement text given by the reader"
+    },
+    "hi:gatewayBusy.modelUnknown.title": {
+      "text": "Flux इस मॉडल को नहीं पहचानता। आपका संदेश रखा गया है। आप सेटिंग में कोई दूसरा AI भी चुन सकते हैं।",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:gatewayBusy.modelAccess.title": {
+      "text": "इस Flux कुंजी से उस मॉडल का इस्तेमाल नहीं कर सकते। आपका संदेश रखा गया है। आप सेटिंग में कोई दूसरा AI भी चुन सकते हैं।",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:gatewayBusy.accountDisputed.store": {
+      "text": "भुगतान की जाँच के लिए आपका Flux खाता फ़िलहाल रोक दिया गया है। आपका संदेश रखा गया है। आप सेटिंग में कोई दूसरा AI भी चुन सकते हैं।",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:gatewayBusy.creditReview.store": {
+      "text": "Flux पहले लगाए गए शुल्क की पुष्टि नहीं कर सका। आपका संदेश रखा गया है। आप सेटिंग में कोई दूसरा AI भी चुन सकते हैं।",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "hi:setup.deepSeekHelp": {
+      "text": "DeepSeek में दिखाया गया लिंक खोलें। सेटिंग्स → “API कुंजियाँ” पेज पर अपनी DeepSeek API कुंजी सहेजें।",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass",
+      "note": "replacement text given by the reader"
+    },
+    "ja:settings.backups.oneSkipped": {
+      "text": "1 件が除外されました。設定 → バックアップとストレージで確認できます。",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "ja:settings.backups.manySkipped": {
+      "text": "{count} 件が除外されました。設定 → バックアップとストレージで確認できます。",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "ja:providerError.credits.resolution": {
+      "text": "クレジットを追加したばかりの場合は、少し待ってからもう一度お試しください。「設定」で別の AI を選択することもできます。",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:providerError.spend-cap.resolution": {
+      "text": "この上限は、アカウントの支払い履歴が積み重なると自動的に引き上げられるため、クレジットを追加しても解除されません。早めに引き上げたい場合は AI サービスに依頼するか、「設定」で別の AI を選択してください。",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:providerError.authentication.resolution": {
+      "text": "「設定」でサインイン情報またはキーを確認してから、もう一度お試しください。",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "ja:providerError.permission.resolution": {
+      "text": "選択したモデルをアカウントで利用できるか確認するか、「設定」で別の AI を選択してください。",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:providerError.rate-limit.resolution": {
+      "text": "AI サービスの上限とリセット時期を確認してからもう一度お試しいただくか、「設定」で別の AI を選択してください。",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:providerError.unavailable.resolution": {
+      "text": "少し待ってからもう一度お試しいただくか、「設定」で別の AI を選択してください。",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:providerError.unknown.resolution": {
+      "text": "もう一度お試しください。再度発生する場合は、「設定」で選択中の AI を確認してください。",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "ja:providerError.settings": {
+      "text": "設定を開く",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "ja:providerError.named.signIn.resolution": {
+      "text": "「設定」で {service} にもう一度サインインしてから、再試行を押してください。",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "ja:providerError.named.key.resolution": {
+      "text": "「設定」で使える {service} のキーを貼り付けてから、再試行を押してください。",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "ja:connectedApps.flux.tokenReconnect": {
+      "text": "連携アプリを使用するには、設定 → Flux Router で Flux Router を再接続してください。",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "ja:settings.stub.openModels": {
+      "text": "Flux Router を開く",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "ja:settings.bot.browser.featureOff": {
+      "text": "［アプリの設定］→［ブラウザー］→［内蔵ブラウザー］でブラウザーをオンにできます。",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "ja:calls.botSettings.needsVoice": {
+      "text": "通話には音声が必要です。「設定 > Flux Router」で Flux を接続するか、このボットの音声設定で音声キーを追加してください。",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.doc.fluxKey.step": {
+      "text": "お使いのコンピューターの設定 › Flux Routerで、有効なキーを入力してください。",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.do.backupHere": {
+      "text": "お使いのコンピューターの設定 › バックアップとストレージからバックアップしてください。",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "ja:updateRecovery.update-not-applied": {
+      "text": "アップデートがインストールされなかったため、Murage は以前のバージョンを開きました。データは変更されていません。「Return to workspace」を選び、設定、アプリ情報と更新、「アップデートを確認」からもう一度アップデートしてください。ここでまた止まる場合は「Open diagnostics folder」を選んでください。コード: UPDATE_NOT_APPLIED。",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g6b.pair.later": {
+      "text": "「設定」→「あなたのスマートフォン」からいつでも再開できます。",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "ja:gatewayBusy.modelUnknown.title": {
+      "text": "Flux はこのモデルを認識できません。メッセージは保存されています。「設定」で別の AI を選ぶこともできます。",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:gatewayBusy.modelAccess.title": {
+      "text": "この Flux キーではそのモデルを使えません。メッセージは保存されています。「設定」で別の AI を選ぶこともできます。",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:gatewayBusy.accountDisputed.store": {
+      "text": "お支払いの確認のため、Flux アカウントの利用は一時停止されています。メッセージは保存されています。「設定」で別の AI を選ぶこともできます。",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:gatewayBusy.creditReview.store": {
+      "text": "Flux は以前の請求を確認できませんでした。メッセージは保存されています。「設定」で別の AI を選ぶこともできます。",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "ja:setup.deepSeekHelp": {
+      "text": "DeepSeek に表示されたリンクを開き、「設定」→「API キー」で DeepSeek の API キーを保存してください。",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.backups.oneSkipped": {
+      "text": "1 item ficou de fora. Veja em Configurações → Backups e armazenamento.",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.backups.manySkipped": {
+      "text": "{count} itens ficaram de fora. Veja em Configurações → Backups e armazenamento.",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.credits.resolution": {
+      "text": "Se você acabou de adicionar crédito, tente novamente em instantes. Você também pode escolher outra AI em Configurações.",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.spend-cap.resolution": {
+      "text": "O limite aumenta automaticamente à medida que a conta acumula histórico de pagamentos, portanto adicionar crédito não vai elevá-lo. Peça ao seu serviço de AI para aumentá-lo antes disso ou escolha outra AI em Configurações.",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.authentication.resolution": {
+      "text": "Verifique o login ou a chave em Configurações e tente novamente.",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.permission.resolution": {
+      "text": "Verifique se sua conta pode usar o modelo escolhido ou escolha outra AI em Configurações.",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.rate-limit.resolution": {
+      "text": "Verifique o limite do seu serviço de AI e quando ele é renovado. Depois, tente novamente ou escolha outra AI em Configurações.",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.unavailable.resolution": {
+      "text": "Aguarde um momento e tente novamente ou escolha outra AI em Configurações.",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.unknown.resolution": {
+      "text": "Tente novamente. Se o problema persistir, verifique a AI escolhida em Configurações.",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.settings": {
+      "text": "Abrir as configurações",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.named.signIn.resolution": {
+      "text": "Entre de novo no {service} em Configurações e depois toque em Tentar novamente.",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "pt-br:providerError.named.key.resolution": {
+      "text": "Cole uma chave do {service} que funcione em Configurações e depois toque em Tentar novamente.",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "pt-br:connectedApps.flux.tokenReconnect": {
+      "text": "Reconecte o Flux Router em Configurações → Flux Router para usar os apps conectados.",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.stub.openModels": {
+      "text": "Abrir Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "pt-br:settings.bot.browser.featureOff": {
+      "text": "Ative o navegador integrado em Configurações do app → Navegador → Navegador integrado.",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "pt-br:calls.botSettings.needsVoice": {
+      "text": "As ligações precisam de uma voz. Conecte o Flux em Configurações > Flux Router ou adicione uma chave de voz nas configurações de Voz deste bot.",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.doc.fluxKey.step": {
+      "text": "Digite uma chave válida em Configurações, Flux Router no seu computador.",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.do.backupHere": {
+      "text": "Faça o backup em Configurações, Backups e armazenamento no seu computador.",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "pt-br:updateRecovery.update-not-applied": {
+      "text": "A atualização não foi instalada, então o Murage abriu a versão que você já tinha. Seus dados não foram alterados. Escolha “Return to workspace” e depois Configurações, Sobre e atualizações, Verificar atualizações para tentar a atualização de novo. Se parar aqui de novo, escolha “Open diagnostics folder”. Código: UPDATE_NOT_APPLIED.",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g6b.pair.later": {
+      "text": "Retome quando quiser em Configurações → Seu celular.",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "pt-br:gatewayBusy.modelUnknown.title": {
+      "text": "O Flux não reconhece este modelo. Sua mensagem foi mantida. Você também pode escolher outra IA em Configurações.",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:gatewayBusy.modelAccess.title": {
+      "text": "Esta chave do Flux não dá acesso a esse modelo. Sua mensagem foi mantida. Você também pode escolher outra IA em Configurações.",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:gatewayBusy.accountDisputed.store": {
+      "text": "Sua conta do Flux está suspensa enquanto um pagamento é analisado. Sua mensagem foi mantida. Você também pode escolher outra IA em Configurações.",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:gatewayBusy.creditReview.store": {
+      "text": "O Flux não conseguiu confirmar uma cobrança anterior. Sua mensagem foi mantida. Você também pode escolher outra IA em Configurações.",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "pt-br:setup.deepSeekHelp": {
+      "text": "Abra o link exibido pelo DeepSeek. Em Configurações → Chaves de API, salve sua chave de API do DeepSeek.",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    },
+    "zh:settings.backups.oneSkipped": {
+      "text": "已跳过 1 项。请在设置 → 备份和存储中查看。",
+      "en": "1 item was left out. Settings → Backups and storage lists it.",
+      "verdict": "pass"
+    },
+    "zh:settings.backups.manySkipped": {
+      "text": "已跳过 {count} 项。请在设置 → 备份和存储中查看。",
+      "en": "{count} items were left out. Settings → Backups and storage lists them.",
+      "verdict": "pass"
+    },
+    "zh:providerError.credits.resolution": {
+      "text": "如果你刚刚充值，请稍后重试。你也可以在“设置”中选择其他 AI。",
+      "en": "If you just added credit, try again in a moment. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:providerError.spend-cap.resolution": {
+      "text": "随着账户付款记录的积累，此限额会自动提高，因此充值并不能解除限制。你可以请 AI 服务提前提高限额，或在“设置”中选择其他 AI。",
+      "en": "The limit rises on its own as the account builds up payment history, so adding credit will not lift it. Ask your AI service to raise it sooner, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:providerError.authentication.resolution": {
+      "text": "请在“设置”中检查登录信息或密钥，然后重试。",
+      "en": "Check the sign-in or key in Settings, then try again.",
+      "verdict": "pass"
+    },
+    "zh:providerError.permission.resolution": {
+      "text": "请确认你的账户可以使用所选模型，或在“设置”中选择其他 AI。",
+      "en": "Check that your account can use the model you picked, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:providerError.rate-limit.resolution": {
+      "text": "请查看 AI 服务的限额及其重置时间，然后重试，或在“设置”中选择其他 AI。",
+      "en": "Check your AI service's limit and when it resets, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:providerError.unavailable.resolution": {
+      "text": "请稍候重试，或在“设置”中选择其他 AI。",
+      "en": "Wait a moment, then try again, or pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:providerError.unknown.resolution": {
+      "text": "请重试。如果问题再次出现，请在“设置”中检查所选的 AI。",
+      "en": "Try again. If it happens again, check the AI you picked in Settings.",
+      "verdict": "pass"
+    },
+    "zh:providerError.settings": {
+      "text": "打开设置",
+      "en": "Open Settings",
+      "verdict": "pass"
+    },
+    "zh:providerError.named.signIn.resolution": {
+      "text": "在“设置”中重新登录 {service}，然后点重试。",
+      "en": "Sign in to {service} again in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "zh:providerError.named.key.resolution": {
+      "text": "在“设置”中粘贴一个可用的 {service} 密钥，然后点重试。",
+      "en": "Paste a working {service} key in Settings, then press Retry.",
+      "verdict": "pass"
+    },
+    "zh:connectedApps.flux.tokenReconnect": {
+      "text": "请在“设置 → Flux Router”中重新连接 Flux Router，以使用已连接应用。",
+      "en": "Reconnect Flux Router in Settings → Flux Router to use connected apps.",
+      "verdict": "pass"
+    },
+    "zh:settings.stub.openModels": {
+      "text": "打开 Flux Router",
+      "en": "Open Flux Router",
+      "verdict": "pass"
+    },
+    "zh:settings.bot.browser.featureOff": {
+      "text": "可在“应用设置 → 浏览器 → 内置浏览器”中开启浏览器。",
+      "en": "Turn on the built-in browser in App settings → Browser → Built-in browser.",
+      "verdict": "pass"
+    },
+    "zh:calls.botSettings.needsVoice": {
+      "text": "通话需要语音。在“设置 > Flux Router”中连接 Flux，或在此机器人的语音设置中添加语音密钥。",
+      "en": "Calls need a voice. Connect Flux in Settings > Flux Router, or add a voice key in this bot's Voice settings.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.doc.fluxKey.step": {
+      "text": "请在你电脑上的“设置 › Flux Router”中输入可用的密钥。",
+      "en": "Enter a working key in Settings, Flux Router on your computer.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.do.backupHere": {
+      "text": "请在你电脑上的“设置 › 备份和存储”中进行备份。",
+      "en": "Back up from Settings, Backups and storage on your computer.",
+      "verdict": "pass"
+    },
+    "zh:updateRecovery.update-not-applied": {
+      "text": "更新没有安装，因此 Murage 打开了你原来的版本。你的数据没有改变。请选择“Return to workspace”，然后在设置、关于和更新中选择“检查更新”再次尝试更新。如果再次停在这里，请选择“Open diagnostics folder”。代码：UPDATE_NOT_APPLIED。",
+      "en": "The update did not install, so Murage opened the version you already had. Your data is unchanged. Choose Return to workspace, then Settings, About and updates, Check for updates to try the update again. If it stops here again, choose Open diagnostics folder. Code: UPDATE_NOT_APPLIED.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g6b.pair.later": {
+      "text": "随时可在“设置”→“你的手机”中继续。",
+      "en": "You can resume anytime from Settings → Your phone.",
+      "verdict": "pass"
+    },
+    "zh:gatewayBusy.modelUnknown.title": {
+      "text": "Flux 无法识别这个模型。你的消息已保留。你也可以在“设置”中选择其他 AI。",
+      "en": "Flux doesn't recognize this model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:gatewayBusy.modelAccess.title": {
+      "text": "这个 Flux 密钥不能使用该模型。你的消息已保留。你也可以在“设置”中选择其他 AI。",
+      "en": "This Flux key doesn't include that model. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:gatewayBusy.accountDisputed.store": {
+      "text": "由于付款正在审核中，你的 Flux 账户已暂停使用。你的消息已保留。你也可以在“设置”中选择其他 AI。",
+      "en": "Your Flux account is on hold for a payment review. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:gatewayBusy.creditReview.store": {
+      "text": "Flux 无法确认之前的一笔扣款。你的消息已保留。你也可以在“设置”中选择其他 AI。",
+      "en": "Flux couldn't confirm an earlier charge. Your message is kept. You can also pick another AI in Settings.",
+      "verdict": "pass"
+    },
+    "zh:setup.deepSeekHelp": {
+      "text": "打开 DeepSeek 显示的链接。在“设置”→“API 密钥”中保存 DeepSeek API 密钥。",
+      "en": "Open the link shown by DeepSeek. In Settings → API keys, save your DeepSeek API key.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

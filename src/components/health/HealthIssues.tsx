@@ -134,7 +134,7 @@ export function DeletionRetry({ onChanged }: { onChanged?: () => void }) {
     try {
       const answer = await api("/api/deletions/retry", { method: "POST", body: "{}" }) as { result?: unknown; notices?: unknown; rev?: unknown };
       dispatch({ type: "deletionOwed", notices: answer?.notices, rev: answer?.rev, answer: true });
-      setSaid(retryResultLine(answer?.result));
+      setSaid(retryResultLine(answer?.result, t));
       onChanged?.();
     } catch { setSaid(t("ux.l2b.health.deletion.retryFailed")); } finally { setBusy(false); }
   };
@@ -146,10 +146,10 @@ export function DeletionRetry({ onChanged }: { onChanged?: () => void }) {
   </>;
 }
 
-/** What is left of deleted conversations, in Murage's own words, and Try again now while a retry can change something. */
+/** What is left of deleted conversations, with Finish now while another pass can help. */
 function DeletionState({ fold, onChanged }: { fold: HealthFold<HealthIssue>; onChanged?: () => void }) {
   const { state } = useStore();
-  const lines = owedSettingsLines(state.owedNote);
+  const lines = owedSettingsLines(state.owedNote, t);
   const { pending, oldestHours } = deletionFigures(fold.rows);
   return <>
     {lines.length > 0

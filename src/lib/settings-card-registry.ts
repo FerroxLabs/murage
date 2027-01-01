@@ -46,6 +46,7 @@ const GENERAL: SettingsCard[] = [
   card("time-zone", "general", "time-zone-heading", { keywords: ["time zone", "timezone", "zone", "clock", "daylight saving", "dst", "calendar times"] }),
   card("send-key", "general", "send-key-heading", { keywords: ["sending messages", "send", "enter", "shift enter", "return key", "new line", "newline", "keyboard"], surface: "any" }),
   card("notifications", "general", "notifications-heading", { keywords: ["notifications", "sound", "sounds", "mute", "chime", "quiet hours", "at night", "night", "do not disturb", "privacy", "previews", "alert", "alerts", "notify", "ping", "badge"] }),
+  card("tips", "general", "tips-heading", { keywords: ["tips", "hints", "suggestions", "helpers"], surface: "any" }),
   card("startup", "general", "startup-heading", { keywords: ["startup", "background", "tray", "login", "sign in", "launch", "autostart", "open at login"], advanced: true }),
   card("about-me", "general", "about-me-heading", { keywords: ["about me", "profile", "who i am", "my name", "myself", "time zone", "preferences", "every bot"] }),
   card("bring-your-ai", "general", "bring-your-ai-heading", { keywords: ["bring what you already use", "bring your ai", "import", "grok bot", "chatgpt", "claude", "dots", "duet", "learn about me", "export"] }),
@@ -74,6 +75,7 @@ const SKILLS: SettingsCard[] = [
   card("recorder", "skills", "skill-recorder-heading", { keywords: ["teach", "teach a skill", "skill recorder", "record", "workflow", "learn", "early", "experimental"] }),
   card("library", "skills", "skills-settings-title", { keywords: ["skills", "skill", "import", "library", "instructions"] }),
   card("scan-rules", "skills", "skill-scan-rules-heading", { keywords: ["scan", "scan rules", "import check"], advanced: true }),
+  card("claude-code", "skills", "claude-code-import-heading", { idSection: "connections", keywords: ["claude code", "claude code setup", "import", "copy", "bring", "sync"], advanced: true }),
 ];
 
 // ---- Memory (L2) ----
@@ -96,36 +98,39 @@ const MEMORY: SettingsCard[] = [
 
 // ---- Models & engines (L4) ----
 const MODELS: SettingsCard[] = [
-  card("providers", "models", "models-heading", { keywords: ["models", "providers", "keys", "api key", "catalog", "flux", "pricing", "openai", "anthropic", "gemini", "google", "local models", "secret", "ai", "provider key"] }),
-  card("engines", "models", "engines-heading", { keywords: ["models", "claude", "grok", "providers", "cli", "flux", "flux router", "router", "opencode", "keys", "accounts", "engines", "ai"] }),
-  card("paste-keys", "models", "paste-any-keys", { keywords: ["paste", "paste keys", "env", "add keys", "add a key", "replace keys", "api key", "secret"] }),
-  card("existing-keys", "models", "existing-keys-heading", { keywords: ["existing keys", "default keys", "opencode", "default connections"] }),
-  card("catalogs", "models", "model-catalogs-heading", { keywords: ["model catalogs", "catalog", "model list", "search models", "context", "chat models"], advanced: true }),
-  card("local-servers", "models", "local-models-heading", { keywords: ["local models", "local servers", "ollama", "llama", "lm studio", "model server", "vllm", "offline", "on this computer", "local ai"], advanced: true }),
-  card("claude-accounts", "models", "claude-accounts-heading", { keywords: ["claude accounts", "several claude accounts", "second account", "config directory", "work account"], advanced: true }),
+  card("flux", "models", "flux-router-heading", { keywords: ["flux router", "flux", "router", "models & engines", "monthly limit", "i have a key", "monatslimit", "ich habe einen schlüssel"] }),
+  card("signin", "subscriptions", "signin-heading", { keywords: ["subscriptions", "sign in", "chatgpt", "claude", "grok", "plan", "accounts"] }),
+  card("bots", "whoPays", "who-pays-heading", { keywords: ["who pays", "payer", "account", "per bot", "new bot payer", "new bot account", "a new bot is paid by", "konto für neue bots"] }),
+  card("providers", "providers", "models-heading", { idSection: "models", keywords: ["model", "models", "providers", "keys", "api key", "catalog", "flux", "pricing", "openai", "anthropic", "gemini", "google", "local models", "secret", "ai", "provider key"] }),
+  card("engines", "engines", "engines-heading", { idSection: "models", keywords: ["models", "claude", "grok", "providers", "cli", "flux", "flux router", "router", "opencode", "keys", "accounts", "engines", "ai"] }),
+  card("paste-keys", "providers", "paste-any-keys", { idSection: "models", keywords: ["paste", "paste keys", "env", "add keys", "add a key", "replace keys", "api key", "secret"] }),
+  card("existing-keys", "providers", "existing-keys-heading", { idSection: "models", keywords: ["existing keys", "default keys", "opencode", "default connections"] }),
+  card("catalogs", "engines", "model-catalogs-heading", { idSection: "models", keywords: ["model catalogs", "catalog", "model list", "search models", "context", "chat models"], advanced: true }),
+  card("local-servers", "localModels", "local-models-heading", { idSection: "models", keywords: ["local model servers", "local models", "local servers", "ollama", "llama", "lm studio", "model server", "vllm", "offline", "on this computer", "local ai"] }),
+  card("claude-accounts", "subscriptions", "claude-accounts-heading", { idSection: "models", keywords: ["claude accounts", "several claude accounts", "second account", "config directory", "work account"], advanced: true }),
   // Moved here from How every bot behaves (1.0.19 page 6); the id stays botDefaults.new-bot-effort.
-  card("new-bot-effort", "models", "new-bot-effort-heading", { idSection: "botDefaults", keywords: ["new bots", "effort", "default", "defaults"], advanced: true }),
-  card("command-lines", "models", "engine-command-lines-heading", { keywords: ["command line", "set cli", "cli", "binary", "path", "reset", "wrapper"], advanced: true }),
+  card("new-bot-effort", "whoPays", "new-bot-effort-heading", { idSection: "botDefaults", keywords: ["new bots", "effort", "default", "defaults"], advanced: true }),
+  card("command-lines", "engines", "engine-command-lines-heading", { idSection: "models", keywords: ["command line", "set cli", "cli", "binary", "path", "reset", "wrapper"], advanced: true }),
 ];
 
 // ---- Tools (L4) ----
 const TOOLS: SettingsCard[] = [
-  card("search", "webSearch", "search-settings-heading", { keywords: ["search", "web search", "web", "internet", "tavily", "exa", "brave", "look up", "lookup", "google"] }),
-  card("images", "webSearch", "image-settings-heading", { keywords: ["images", "image", "picture", "pictures", "photo", "photos", "gpt image", "image generation", "generate", "draw", "reference", "references", "reference packs", "packs", "prompt blocks", "blocks", "library"] }),
-  card("voice", "webSearch", "voice-settings-heading", { keywords: ["voice", "transcription", "transcribe", "assemblyai", "voice notes", "speech", "dictation", "narration", "dictate", "speak", "talk"] }),
-  card("provider-keys", "webSearch", "search-keys-heading", { keywords: ["search keys", "provider keys", "tavily", "exa", "firecrawl", "api key", "web search key"], advanced: true }),
-  card("daily-check", "webSearch", "image-daily-check-heading", { keywords: ["daily check", "image check", "daily image check", "probe", "test image model"], advanced: true }),
+  card("search", "tools", "search-settings-heading", { idSection: "webSearch", keywords: ["search", "web search", "web", "internet", "tavily", "exa", "brave", "look up", "lookup", "google"] }),
+  card("images", "tools", "image-settings-heading", { idSection: "webSearch", keywords: ["images", "image", "picture", "pictures", "photo", "photos", "gpt image", "image generation", "generate", "draw", "reference", "references", "reference packs", "packs", "prompt blocks", "blocks", "library"] }),
+  card("voice", "tools", "voice-settings-heading", { idSection: "webSearch", keywords: ["voice", "transcription", "transcribe", "assemblyai", "voice notes", "speech", "dictation", "narration", "dictate", "speak", "talk"] }),
+  card("provider-keys", "tools", "search-keys-heading", { idSection: "webSearch", keywords: ["search keys", "provider keys", "tavily", "exa", "firecrawl", "api key", "web search key"], advanced: true }),
+  card("daily-check", "tools", "image-daily-check-heading", { idSection: "webSearch", keywords: ["daily check", "image check", "daily image check", "probe", "test image model"], advanced: true }),
   // A transcription key saved by an older version (Sean 11-06): Advanced, rendered only while it is in use with no engine
   // that transcribes, and never a search result (OWN_TRANSCRIPTION_KEY_ANCHOR in settings-search).
-  card("voice-key", "webSearch", "voice-key-heading", { keywords: ["own transcription key"], advanced: true }),
+  card("voice-key", "tools", "voice-key-heading", { idSection: "webSearch", keywords: ["own transcription key"], advanced: true }),
 ];
 
 // ---- Connected apps and Messaging apps (L1) ----
 const REACH: SettingsCard[] = [
   card("apps", "connections", "connections-heading", { keywords: ["connected apps", "apps", "connections", "integrations", "gmail", "notion", "keys", "api"] }),
   card("bot-email", "connections", "bot-email-heading", { keywords: ["bot email", "email", "mail", "inbox", "address", "agentmail", "send email", "flux"] }),
-  card("mcp", "connections", "mcp-servers-heading", { keywords: ["mcp", "mcp servers", "servers"], advanced: true }),
-  card("claude-code", "connections", "claude-code-import-heading", { keywords: ["claude code", "claude code setup", "import", "copy", "bring", "sync"], advanced: true }),
+  card("mcp", "mcp", "mcp-servers-heading", { idSection: "connections", keywords: ["mcp", "mcp servers", "servers", "connected tools details"] }),
+  card("manual", "mcp", "mcp-manual-heading", { keywords: ["mcp command", "mcp arguments", "mcp environment", "key header"], advanced: true }),
   card("telegram", "messaging", "telegram-settings-title", { idSection: "channels", keywords: ["telegram", "bot token", "botfather", "pair", "messaging", "channels"] }),
   card("slack", "messaging", "slack-settings-title", { idSection: "channels", keywords: ["slack", "bot token", "app token", "app keys", "messaging", "channels"] }),
   card("discord", "messaging", "discord-settings-title", { idSection: "channels", keywords: ["discord", "messaging", "channels"] }),
@@ -139,11 +144,20 @@ const REACH: SettingsCard[] = [
 
 // ---- Phone and other devices, and Computer & browser (L4; the shell gave the computer cards a page of their own, ids kept) ----
 const DEVICES: SettingsCard[] = [
-  card("browser", "computer", "browser-settings-heading", { idSection: "companion", keywords: ["built-in browser", "browser", "browser switch", "browser access"] }),
-  card("pairing", "companion", "companion-heading", { keywords: ["companion", "phone", "pair", "mobile", "devices", "tablet", "laptop", "browser", "webui", "qr", "code", "tailscale", "remote access", "iphone", "android", "phone pairing"] }),
+  card("browser", "browser", "browser-settings-heading", { idSection: "companion", keywords: ["built-in browser", "browser", "browser switch", "browser access", "computer and browser"] }),
+  card("pairing", "companion", "companion-heading", { keywords: ["companion", "phone", "phone and other devices", "pair", "mobile", "devices", "tablet", "laptop", "browser", "webui", "qr", "code", "tailscale", "remote access", "iphone", "android", "phone pairing"] }),
+  card("extension", "browser", "browser-extension-heading", { keywords: ["murage for chrome", "chrome extension", "add chrome", "connect browser", "remove browser helper"] }),
+  card("bot-options", "browser", "browser-bot-options-heading", { keywords: ["which browser", "my chrome", "your chrome", "ask each step", "ask once per task", "approved sites", "browser activity", "share a tab", "browser choice"] }),
+  card("profiles", "browser", "browser-profiles-heading", { keywords: ["browser profiles", "browser sessions", "profile names", "sign-in"], advanced: true }),
+  card("external", "browser", "browser-external-heading", { keywords: ["browser access for other agents", "external browser tools", "pair a program", "browser mcp"], advanced: true }),
+  card("pairing", "remote", "remote-pairing-heading", { keywords: ["laptop", "other computer", "pair browser", "six numbers", "sign-in code", "remote access", "paired devices"] }),
+  card("permissions", "computer", "computer-permissions-heading", { keywords: ["screen recording", "accessibility", "windows", "linux", "control this computer"] }),
+  card("stop", "computer", "computer-stop-heading", { keywords: ["stop", "stop using this computer", "emergency stop", "screen", "keyboard", "mouse"] }),
+  card("default", "computer", "default-computer-heading", { keywords: ["default computer", "new bot", "where bots work", "hosted desktops"] }),
+  card("folders", "computer", "computer-folders-heading", { keywords: ["folders", "trusted folder", "saved folder decisions"], advanced: true }),
   card("script-access", "computer", "script-access-heading", { idSection: "companion", keywords: ["script access", "scripts", "script"], advanced: true }),
   card("vps", "computer", "vps-heading", { idSection: "companion", keywords: ["vps", "remote computer", "server", "ssh", "box", "cloud computer", "remote"], advanced: true }),
-  card("computer", "computer", "computer-settings-heading", { idSection: "companion", keywords: ["computer", "vm", "virtual", "desktop", "local vm", "vps", "server", "ssh", "box", "cloud computer", "browser", "browser profiles", "sign-in", "browser access", "other agents", "extension", "sandbox"] }),
+  card("computer", "computer", "computer-settings-heading", { idSection: "companion", keywords: ["computer", "vm", "virtual", "desktop", "local vm", "vps", "server", "ssh", "box", "cloud computer", "folders", "trusted folders", "sandbox"] }),
 ];
 
 // ---- Backups (L5) ----
@@ -159,7 +173,7 @@ const USAGE: SettingsCard[] = [
   card("learning", "usage", "usage-learning-heading", { keywords: ["learning", "memory learning", "limit", "learning limit", "monthly limit", "tokens read", "tokens written"] }),
   // Moved from Memory (SETTINGS-LOCKED-1019.md 3.16, "Monthly learning limit"): it keeps its id, its address and its anchor.
   card("limit", "usage", "memory-limit-heading", { keywords: ["monthly limit", "learning limit", "ceiling", "tokens", "usage", "spend", "flux balance"], advanced: true, idSection: "memory" }),
-  card("spend-limit", "usage", "spend-limit-heading", { keywords: ["spending notice", "monthly spend", "monthly amount", "flux chat spend", "budget", "heads up", "dollars", "usd", "spend", "spent", "what have i spent", "how much have i spent", "cost", "billing", "money", "bill"], surface: "any" }),
+  card("spend-limit", "usage", "spend-limit-heading", { keywords: ["warn me when a limit is close", "limit warnings", "warnen wenn ein limit nah ist", "spending notice", "monthly spend", "monthly amount", "flux chat spend", "budget", "heads up", "dollars", "usd", "spend", "spent", "what have i spent", "how much have i spent", "cost", "billing", "money", "bill"], surface: "any" }),
   card("by-routine", "usage", "usage-by-routine-heading", { keywords: ["by routine", "routines", "routine usage", "routine tokens", "routine replies"], surface: "any" }),
   card("account", "usage", "plan-usage-heading", { keywords: ["account usage", "plan usage", "plan", "window", "reset", "subscription", "claude usage", "codex usage"], surface: "any" }),
 ];
@@ -173,7 +187,7 @@ const ABOUT: SettingsCard[] = [
   card("setup", "about", "setup-heading", { keywords: ["setup", "first run", "get set up", "walkthrough"] }),
   card("shortcuts", "about", "shortcuts-heading", { keywords: ["keyboard", "shortcuts"], surface: "any" }),
   card("news", "about", "news-heading", { keywords: ["news", "newsletter", "setup guide", "release emails", "new releases", "subscribe", "email me", "announcements", "notices"] }),
-  card("health", "about", "health-heading", { keywords: ["health", "status", "problems", "issues", "is it working", "checks", "sentinel", "recovered"], surface: "any" }),
+  card("health", "repair", "health-heading", { idSection: "about", keywords: ["health", "status", "problems", "issues", "is it working", "checks", "sentinel", "recovered"], surface: "any" }),
 ];
 
 export const SETTINGS_CARDS: readonly SettingsCard[] = [
@@ -183,11 +197,11 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
 /** Anchors of rows that now sit inside a merged card (About: Updates and Previous version inside Version and updates,
  *  Announcements inside News from us). A stub reads the merged card; an opener keeps the inner row's anchor. */
 export const MERGED_CARD_ANCHORS: Readonly<Record<string, string>> = {
+  "flux-router-key": "flux-router-heading",
+  "external-browser-title": "browser-external-heading",
   "updates-heading": "about-version-heading",
   "previous-version-heading": "about-version-heading",
   "announcements-heading": "news-heading",
-  // Computer and browser: the default-computer row sits inside the computer card, above Browser profiles.
-  "default-computer-heading": "computer-settings-heading",
   // Phone and other devices is one card; these are its rows people look for by name.
   "phone-secure-link": "companion-heading",
   "phone-wifi-pairing": "companion-heading",
@@ -215,12 +229,20 @@ export const MERGED_ROW_WORDS: Readonly<Record<string, { keywords: readonly stri
   "companion.phone-tools": { advanced: true, keywords: ["share and ask", "new on your phone", "preview"] },
 };
 
+const LEGACY_BROWSER_CARD_IDS: Readonly<Record<string, string>> = {
+  "computer.browser": "browser-settings-heading",
+  "browser.browser": "browser-settings-heading",
+  "computer.browser-profiles": "browser-profiles-heading",
+  "computer.browser-external": "browser-external-heading",
+};
+
 /** Resolve a card id or DOM anchor, retaining the inner row and its owning card's visibility rules. */
 export function resolveSettingsCard(idOrAnchor: string): SettingsCard | undefined {
   const direct = SETTINGS_CARDS.find((card) => card.id === idOrAnchor || card.anchor === idOrAnchor);
   if (direct) return direct;
-  const anchor = Object.hasOwn(SETTINGS_CARD_ALIASES, idOrAnchor) ? SETTINGS_CARD_ALIASES[idOrAnchor] : idOrAnchor;
-  const parent = Object.hasOwn(MERGED_CARD_ANCHORS, anchor) ? MERGED_CARD_ANCHORS[anchor] : undefined;
+  const anchor = Object.hasOwn(SETTINGS_CARD_ALIASES, idOrAnchor) ? SETTINGS_CARD_ALIASES[idOrAnchor]
+    : Object.hasOwn(LEGACY_BROWSER_CARD_IDS, idOrAnchor) ? LEGACY_BROWSER_CARD_IDS[idOrAnchor] : idOrAnchor;
+  const parent = Object.hasOwn(MERGED_CARD_ANCHORS, anchor) ? MERGED_CARD_ANCHORS[anchor] : anchor;
   const card = SETTINGS_CARDS.find((entry) => entry.anchor === parent);
   return card ? { ...card, anchor } : undefined;
 }
@@ -231,12 +253,27 @@ export const ANCHORS_OWED: Readonly<Record<string, string>> = {};
 
 /** Cards whose name already lives with the card's own copy (SETTINGS-UX-1011 S2), read from there so the two never drift. */
 const CARD_NAMES: Readonly<Record<string, () => string>> = {
+  "computer.permissions": () => t("settings.computer.this" as LocaleKey),
+  "computer.stop": () => t("settings.computer.stop" as LocaleKey),
+  "computer.default": () => t("settings.computer.defaultTitle" as LocaleKey),
+  "computer.folders": () => t("settings.computer.folders" as LocaleKey),
+  "browser.extension": () => t("settings.chrome.name" as LocaleKey),
+  "browser.bot-options": () => t("settings.chrome.botTitle" as LocaleKey),
+  "browser.profiles": () => t("browser.BrowserChoice.11"),
+  "browser.external": () => t("settings.chrome.external" as LocaleKey),
+  "remote.pairing": () => t("settings.devices.laptop.title" as LocaleKey),
+  "models.local-servers": () => t("settings.ai.servers"),
+  "models.flux": () => t("settings.ai.models"),
+  "subscriptions.signin": () => t("settings.ai.subscriptions"),
+  "whoPays.bots": () => t("settings.ai.whoPays"),
   "botDefaults.file-display": () => t("fileDisplay.title"),
   "memory.browser": () => t("memorySettings.openMemory"),
   "channels.signal": () => "Signal",
+  "mcp.manual": () => t("settings.l1.mcp.title"),
   "connections.bot-email": () => EMAIL_OWNER_COPY.sectionTitle,
   // The screen's own words load with it (src/locales/lazy/phone-calls); search names the card in English, as Bot email does.
   "connections.phone-calls": () => "Phone calls",
+  "general.tips": () => t("ux.helpers.tips"),
   "general.send-key": () => t("settings.sendKey.title"),
   "usage.spend-limit": () => t("ux.l2c.usage.title"),
   "usage.by-routine": () => t("settings.l6.usage.byRoutine"),
@@ -250,11 +287,12 @@ const CARD_NAMES: Readonly<Record<string, () => string>> = {
  *  `keywords`. Matched, never shown; under `keywords` for the same reason as the registry's. */
 const CARD_NAME_WORDS: Readonly<Record<string, { keywords: readonly string[] }>> = {
   "connections.mcp": { keywords: ["mcp"] },
+  "models.providers": { keywords: ["model"] },
   // A bot's Model row is its engine (MURAGE-UX-BAR: "engine" stays the plain word): "rex engine" opens it, not the
   // "When this engine is at its limit" row below it.
   "bot.model.model": { keywords: ["engine"] },
   // Approvals is whether a bot asks: "stop asking me" (the bar's own example) opens it, not "Ask before contacting peers".
-  "bot.permissions.level": { keywords: ["ask"] },
+  "bot.permissions.level": { keywords: ["ask", "no limits"] },
 };
 
 export const cardNameWords = (id: string): readonly string[] => CARD_NAME_WORDS[id]?.keywords ?? [];

@@ -150,3 +150,9 @@ it.each([{ error: { code: "key_budget_reached" } }, { error: "key_budget_reached
   expect(isBudgetReached({ via: "flux", label: "Flux", baseUrl: "http://fixture.invalid/v1", key: "fixture", model: "host" })).toBe(true);
   expect(fetcher).toHaveBeenCalledOnce();
 });
+
+it("Flux credit header on a tool ends on a check", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 402, headers: { "X-Flux-Hold-Reason": "credit_unresolved" } }));
+  await expect(searchFlux({ baseUrl: "http://fixture.invalid/v1", apiKey: "fixture", query: "weather" }, { fetch: fetcher })).rejects.toThrow("Flux couldn't check your credit just now.");
+  expect(fetcher).toHaveBeenCalledOnce();
+});

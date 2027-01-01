@@ -42,7 +42,7 @@ const profilePatchSchema = z.object({
     .optional(),
   description: z
     .string({ error: "description must be a string" })
-    .max(BOT_PROFILE_LIMITS.description, { error: "description must be at most 4000 characters" })
+    .max(BOT_PROFILE_LIMITS.description, { error: `description must be at most ${BOT_PROFILE_LIMITS.description} characters` })
     .optional(),
   // The voice note. Deliberately the SHORTEST profile field: it is appended
   // to the persona string on every turn and read by nothing that routes,

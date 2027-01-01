@@ -11,9 +11,11 @@ export interface SegmentedProps<T extends string> {
   options: readonly { value: T; label: string }[];
   value: T;
   onPick: (value: T) => void;
+  /** The settings card whose landing focuses the chosen one. */
+  control?: string;
 }
 
-export function Segmented<T extends string>({ label, options, value, onPick }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ label, options, value, onPick, control }: SegmentedProps<T>) {
   const group = useRef<HTMLDivElement>(null);
   const onKey = (event: KeyboardEvent) => {
     const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
@@ -27,7 +29,7 @@ export function Segmented<T extends string>({ label, options, value, onPick }: S
     <div ref={group} role="radiogroup" aria-label={label} className="lk-seg" onKeyDown={onKey}>
       {options.map((option) => {
         const on = option.value === value;
-        return <button key={option.value} type="button" role="radio" aria-checked={on} tabIndex={on ? 0 : -1} onClick={() => { if (!on) onPick(option.value); }}>{option.label}</button>;
+        return <button key={option.value} type="button" role="radio" aria-checked={on} tabIndex={on ? 0 : -1} {...(on && control ? { "data-setting-control": control } : {})} onClick={() => { if (!on) onPick(option.value); }}>{option.label}</button>;
       })}
     </div>
   );

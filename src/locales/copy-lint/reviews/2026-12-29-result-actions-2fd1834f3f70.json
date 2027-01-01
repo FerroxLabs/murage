@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "startconnect-copy-reader",
+    "account": "Independent review of the Ember first start screens by the connection card lane"
+  },
+  "author": "startui",
+  "date": "2026-12-29",
+  "base": "64c42b7a4e3bcaefab4c150a09ee15f5a7676d7b",
+  "scope": "emberStart",
+  "strings": {
+    "en:emberStart.saveF": {
+      "text": "Save to Files",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "en:emberStart.refine": {
+      "text": "Make it shorter",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "de:emberStart.saveF": {
+      "text": "In Dateien speichern",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "de:emberStart.refine": {
+      "text": "Mach es kürzer",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "es:emberStart.saveF": {
+      "text": "Guardar en Archivos",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "es:emberStart.refine": {
+      "text": "Acórtalo",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "fr:emberStart.saveF": {
+      "text": "Enregistrer dans Fichiers",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "fr:emberStart.refine": {
+      "text": "Fais plus court",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "hi:emberStart.saveF": {
+      "text": "फ़ाइलों में सेव करो",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "hi:emberStart.refine": {
+      "text": "इसे छोटा करो",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "ja:emberStart.saveF": {
+      "text": "ファイルに保存",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "ja:emberStart.refine": {
+      "text": "もっと短くして",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "pt-br:emberStart.saveF": {
+      "text": "Salvar em Arquivos",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "pt-br:emberStart.refine": {
+      "text": "Deixe mais curto",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    },
+    "zh:emberStart.saveF": {
+      "text": "保存到文件",
+      "en": "Save to Files",
+      "verdict": "pass"
+    },
+    "zh:emberStart.refine": {
+      "text": "再简短一点",
+      "en": "Make it shorter",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

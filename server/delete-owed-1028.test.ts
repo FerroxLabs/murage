@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { resetDataRootsForTest } from "./data-roots.ts";
 import { closeDatabase, database } from "./database.ts";
+import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
 import { recordOwnerDeletion } from "./owner-deletions.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
@@ -162,4 +163,111 @@ it("a room that could not be deleted keeps what was shared with it", { timeout: 
     expect(JSON.parse(readFileSync(at("groups.json"), "utf8")).map((item: any) => item.id)).toEqual(["room"]);
     expect([state("share-old"), state("share-1")]).toEqual(["unavailable", "pending"]);
   });
+});
+
+it("chat cleanup finishes without a restart after deleting a conversation", { timeout: 120_000 }, async () => {
+  await home();
+  await onServer(async call => {
+    const answer = await call("DELETE", "/api/bots/finch/tasks/finch-old");
+    expect([answer.status, rows("finch-old"), rows("finch-main")]).toEqual([200, 0, 1]);
+    expect(answer.body.leftovers).not.toContainEqual(expect.objectContaining({ where: expect.stringContaining("local memory") }));
+    await expect.poll(async () => (await call("GET", "/api/deletions/owed?cleanup=1")).body.cleanup, { timeout: 12_000 }).toEqual({ memory: false, search: false });
+    expect(pending()).toBe(0);
+  });
+});
+
+it.each(["restart", "try again", "unrelated history"])("an unreadable process list only holds the chat's own history (%s)", { timeout: 120_000 }, async how => {
+  await home();
+  const root = at("profile"), desk = at("workspaces", "finch", "threads", "finch-old");
+  mkdirSync(desk, { recursive: true });
+  const history = join(root, ".claude", "history.jsonl");
+  const kept = JSON.stringify({ project: at("elsewhere"), display: "different chat" }) + "\n";
+  const unrelated = how === "unrelated history";
+  put(history, unrelated ? kept : kept + JSON.stringify({ project: desk, display: "deleted chat" }) + "\n");
+  put(join(root, ".gemini", "projects.json"), JSON.stringify({ projects: { elsewhere: "other" } }));
+  const hook = at("fixture-check.mjs"), blocked = at("unavailable");
+  put(blocked, "");
+  put(hook, `import { existsSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
+if (isMainThread) {
+  const now = Date.now;
+  Date.now = () => now() + (existsSync(${JSON.stringify(at("after-grace"))}) ? 180000 : 0);
+} else {
+  const { exclOps } = await import(${JSON.stringify(new URL("./engine-fs.ts", import.meta.url).href)});
+  const list = exclOps.processes;
+  exclOps.processes = () => {
+    if (existsSync(${JSON.stringify(blocked)})) throw new Error("process list unavailable");
+    return list();
+  };
+}`);
+  const env = { HOME: root, USERPROFILE: root, NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` };
+  const notices = async (call: Call) => (await call("GET", "/api/deletions/owed")).body.notices.map((notice: { id: string }) => notice.id);
+  await onServer(async call => {
+    const answer = await call("DELETE", "/api/bots/finch/tasks/finch-old");
+    expect([answer.status, rows("finch-old")]).toEqual([200, 0]);
+    put(at("after-grace"), "");
+    if (unrelated) {
+      expect([pending(), await notices(call)]).toEqual([0, []]);
+      return;
+    }
+    expect(pending()).toBe(1);
+    expect(readFileSync(history, "utf8")).toContain("deleted chat");
+    expect.soft(await notices(call)).toEqual(["owed:claude"]);
+    if (how === "try again") {
+      const held = await call("POST", "/api/deletions/retry");
+      expect.soft(held.body.result.still).toEqual([expect.objectContaining({ engine: "claude", code: "engine-unchecked" })]);
+      expect(held.body.result.finished).toEqual([]);
+      expect(readFileSync(history, "utf8")).toContain("deleted chat");
+      rmSync(blocked);
+      const retried = await call("POST", "/api/deletions/retry");
+      expect(retried.body.result.started).toBe(1);
+      expect(await notices(call)).toEqual([]);
+    }
+  }, env);
+  if (how === "restart") {
+    rmSync(blocked);
+    await onServer(async call => {
+      await expect.poll(() => pending(), { timeout: 12_000 }).toBe(0);
+      expect(await notices(call)).toEqual([]);
+    }, env);
+  }
+  expect(pending()).toBe(0);
+  expect(readFileSync(history, "utf8")).toContain(kept);
+  expect(readFileSync(history, "utf8")).not.toContain("deleted chat");
+});
+
+it("keeps cleanup visible between dropping the last search table and scrubbing its log", async () => {
+  await home();
+  const hook = at("search-admission.mjs"), held = at("held"), release = at("release");
+  // Pause only the admission after the last DROP, as when an owner turn takes priority.
+  put(hook, `import { existsSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { isMainThread } from "node:worker_threads";
+if (isMainThread) {
+  const { ownerFirst } = await import(${JSON.stringify(new URL("./owner-first.ts", import.meta.url).href)});
+  const wait = ownerFirst.wait.bind(ownerFirst);
+  ownerFirst.wait = async (kind, signal) => {
+    if (kind === "search-removal") {
+      const db = new DatabaseSync(${JSON.stringify(at("messages.db"))}, { readOnly: true });
+      const left = db.prepare("SELECT 1 FROM sqlite_schema WHERE name GLOB 'messages_fts*'").get();
+      db.close();
+      if (!left) {
+        writeFileSync(${JSON.stringify(held)}, "");
+        while (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    return wait(kind, signal);
+  };
+}`);
+  await onServer(async call => {
+    sql(db => db.exec(MESSAGE_SEARCH_DDL + "; INSERT INTO messages_fts(rowid,t) SELECT rowid,text FROM messages"));
+    const answer = await call("DELETE", "/api/bots/finch/tasks/finch-old");
+    expect(answer.body.leftovers).toContainEqual({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
+    const status = async () => (await call("GET", "/api/deletions/owed?cleanup=1")).body.cleanup;
+    try {
+      await expect.poll(() => existsSync(held), { timeout: 12_000 }).toBe(true);
+      expect(await status()).toEqual({ memory: false, search: true });
+    } finally { put(release, ""); }
+    await expect.poll(status, { timeout: 12_000 }).toEqual({ memory: false, search: false });
+  }, { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` });
 });

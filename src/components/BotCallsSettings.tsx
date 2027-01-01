@@ -58,7 +58,7 @@ export function BotCallsSettings({ botId, botName }: { botId: string; botName: s
   // design 3: no voice source, the switch is disabled (it can still be turned off)
   const noVoice = view !== null && !view.voice;
   return (
-    <section id="bot-setting-calls" data-setting="bot.voice.calls" aria-labelledby={`bot-calls-${botId}`} className="rounded-xl bg-card p-4">
+    <section id="bot-setting-calls" data-setting="bot.voice.calls" aria-labelledby={`bot-calls-${botId}`} className="bot-look-card p-4">
       <div className="flex items-start justify-between gap-4">
         <div>
           <div id={`bot-calls-${botId}`} className="text-[15px] font-medium text-ink">{BOT_CALL_WORDS.canCallMe(botName)}</div>
@@ -69,7 +69,7 @@ export function BotCallsSettings({ botId, botName }: { botId: string; botName: s
           aria-labelledby={`bot-calls-${botId}`}
           disabled={view === null || saving || (noVoice && !on)}
           onClick={() => void put(switchBody(!on, view?.rules))}
-          className={focus}
+          className={`settings-switch ${focus}`}
         />
       </div>
       {on && (
@@ -84,7 +84,7 @@ export function BotCallsSettings({ botId, botName }: { botId: string; botName: s
               aria-labelledby={`bot-calls-urgent-${botId}`}
               disabled={saving}
               onClick={() => void put({ neededNow: !urgent })}
-              className={focus}
+              className={`settings-switch ${focus}`}
             />
           </div>
           {emergencyRules(view?.rules).length > 0 && (
@@ -99,7 +99,7 @@ export function BotCallsSettings({ botId, botName }: { botId: string; botName: s
                     aria-label={t("ux.callscards.emergency.switch", { rule: ruleName(rule) })}
                     disabled={saving}
                     onClick={() => void put({ emergency: { ruleId: rule.id, on: rule.emergency !== true } })}
-                    className={focus}
+                    className={`settings-switch ${focus}`}
                   />
                 </div>
               ))}

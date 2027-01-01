@@ -111,6 +111,7 @@ export const commandCodeSupport: AcpSupport = {
   pickAuthMethod: () => null,
   authFailure: "continue",
   isAuthenticated: (env) => commandCodeSignedIn(env),
+  loginFiles: env => [commandCodeAuthFile(env)],
   classifyError: classifyCommandCodeError,
   async configureSession({ request, sessionId }) {
     try {

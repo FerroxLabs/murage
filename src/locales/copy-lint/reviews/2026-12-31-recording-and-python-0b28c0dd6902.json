@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "desktop-copy",
+  "date": "2026-12-31",
+  "base": "e48b8c3a2a6df01a676a60e7c483bd31646b0178",
+  "scope": "Recording discard warning and private Python approval messages",
+  "strings": {
+    "en:ux.face-g5.skill.discardFailed": {
+      "text": "Recording may still be running. Try “Discard recording” again.",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.why.privatePython": {
+      "text": "This script uses the private copy of Python in this bot’s folder.",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.why.privatePythonChanged": {
+      "text": "The script or its private copy of Python has changed.",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "de:ux.face-g5.skill.discardFailed": {
+      "text": "Die Aufnahme läuft möglicherweise noch. Klicke erneut auf „Aufnahme verwerfen“.",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.why.privatePython": {
+      "text": "Dieses Skript verwendet die private Python-Kopie im Ordner dieses Bots.",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.why.privatePythonChanged": {
+      "text": "Das Skript oder seine private Python-Kopie hat sich geändert.",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "es:ux.face-g5.skill.discardFailed": {
+      "text": "Puede que la grabación siga en curso. Vuelve a pulsar «Descartar grabación».",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.why.privatePython": {
+      "text": "Este script usa la copia privada de Python que está en la carpeta de este bot.",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.why.privatePythonChanged": {
+      "text": "Ha cambiado el script o su copia privada de Python.",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "fr:ux.face-g5.skill.discardFailed": {
+      "text": "L’enregistrement est peut-être encore en cours. Clique à nouveau sur « Supprimer l’enregistrement ».",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.why.privatePython": {
+      "text": "Ce script utilise la copie privée de Python qui se trouve dans le dossier de ce bot.",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.why.privatePythonChanged": {
+      "text": "Le script ou sa copie privée de Python a changé.",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "hi:ux.face-g5.skill.discardFailed": {
+      "text": "हो सकता है कि रिकॉर्डिंग अभी भी चल रही हो। “रिकॉर्डिंग छोड़ें” पर फिर से क्लिक करें।",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.why.privatePython": {
+      "text": "यह स्क्रिप्ट इस बॉट के फ़ोल्डर में मौजूद Python की निजी कॉपी का इस्तेमाल करती है।",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.why.privatePythonChanged": {
+      "text": "स्क्रिप्ट या Python की निजी कॉपी बदल गई है।",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "ja:ux.face-g5.skill.discardFailed": {
+      "text": "まだ記録が続いている可能性があります。もう一度「記録を破棄」を選んでください。",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.why.privatePython": {
+      "text": "このスクリプトは、このボットのフォルダーにある専用の Python を使います。",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.why.privatePythonChanged": {
+      "text": "スクリプトまたは専用の Python が変更されました。",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.face-g5.skill.discardFailed": {
+      "text": "A gravação ainda pode estar em andamento. Clique de novo em “Descartar gravação”.",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.why.privatePython": {
+      "text": "Este script usa a cópia privada do Python na pasta deste bot.",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.why.privatePythonChanged": {
+      "text": "O script ou a cópia privada do Python mudou.",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    },
+    "zh:ux.face-g5.skill.discardFailed": {
+      "text": "录制可能仍在进行。请再次点击“丢弃录制内容”。",
+      "en": "Recording may still be running. Try “Discard recording” again.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.why.privatePython": {
+      "text": "此脚本使用这个机器人的文件夹中的专用 Python 副本。",
+      "en": "This script uses the private copy of Python in this bot’s folder.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.why.privatePythonChanged": {
+      "text": "脚本或其专用 Python 副本已更改。",
+      "en": "The script or its private copy of Python has changed.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

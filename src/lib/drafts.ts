@@ -132,6 +132,9 @@ export type DraftOutcome = "acked" | "refused" | "failed" | "cancelled";
 /** An outbox entry (send-delivery.ts OutboxEntry) as the record keeps it: the draft is the record itself. Declared
  * here, structurally, so this module stays free of the store's path aliases (the server tests import it). */
 export interface DraftOutboxEntry {
+  /** This tab alone can confirm the pending reduction. Never publish its send until then. */
+  level?: Promise<void>;
+  questionHandle?: string;
   account?: string;
   sendId: string;
   kind: "bot" | "group";
@@ -143,8 +146,11 @@ export interface DraftOutboxEntry {
   /** VENUE-POST-1017: the Post in… pick (send-delivery.ts VenuePostPick), kept with the send so a retry or a reload carries it. */
   postTo?: { venueId: string; venueThreadId?: string };
   quoteMessageId?: string;
+  /** What a waiting job's press connected (send-delivery.ts PressedStart), so a retry or a reload is held to it too. */
+  pressed?: { way?: string; account?: string | null; flux?: string; own?: true };
   mode?: "chat" | "goal";
   responderId?: string;
+  defaultResponder?: import("../../shared/group-responder.ts").GroupDefaultResponder;
   resend?: true;
   restoreGen?: string;
   stopGen?: string;
@@ -164,8 +170,18 @@ export interface DraftJournalEntry extends DraftOutboxEntry {
   draft?: { draftId: string; attemptId: string; text: string; requestText: string; attachments: Attachment[]; channelMode?: ChannelMode; replyToId?: string };
 }
 /** The content C of a draft. */
-export interface DraftContent { text: string; att: Attachment[]; mode: ChannelMode; reply?: string }
+export interface DraftContent { text: string; questionHandle?: string; att: Attachment[]; mode: ChannelMode; reply?: string }
+export interface CalendarApproval {
+  withoutApp?: string;
+  slug: "googlecalendar" | "outlook";
+  alias: string;
+  revision: string;
+  stamp: string;
+  until: number;
+}
 export interface DraftRecord extends DraftContent {
+  calendar?: CalendarApproval;
+  calendarStarter?: true;
   at?: number;
   v: 3;
   /** Send cycle: +1 at every Send; an edit made against an older n is dropped. */
@@ -243,10 +259,10 @@ function cyrb53(str: string, seed = 0): string {
 
 /** fp(C): the fingerprint that ties a send id to exactly this content. */
 export function draftFingerprint(content: DraftContent): string {
-  return cyrb53(JSON.stringify([content.text, content.att.map((item) => item.id).sort(), content.mode, content.reply ?? null]));
+  return cyrb53(JSON.stringify([content.text, content.att.map((item) => item.id).sort(), content.mode, content.reply ?? null, ...(content.questionHandle ? [content.questionHandle] : [])]));
 }
 
-const contentOf = (rec: DraftContent): DraftContent => ({ text: rec.text, att: rec.att, mode: rec.mode, ...(rec.reply ? { reply: rec.reply } : {}) });
+const contentOf = (rec: DraftContent): DraftContent => ({ text: rec.text, questionHandle: rec.questionHandle, att: rec.att, mode: rec.mode, ...(rec.reply ? { reply: rec.reply } : {}) });
 const emptyRecord = (): DraftRecord => ({ v: 3, n: 0, ...EMPTY });
 
 function isEntryShape(value: unknown): value is DraftOutboxEntry {
@@ -267,10 +283,17 @@ function parseRecord(raw: string | null): DraftRecord | null {
       n: value.n,
       at: value.at,
       text: value.text,
+      ...(typeof value.questionHandle === "string" && value.questionHandle ? { questionHandle: value.questionHandle } : {}),
       att: Array.isArray(value.att) ? value.att.filter(isAttachment) : [],
       mode: value.mode === "goal" ? "goal" : "chat",
       ...(typeof value.reply === "string" ? { reply: value.reply } : {}),
     };
+    if (value.calendarStarter === true) rec.calendarStarter = true;
+    const wait = value.calendar;
+    if (wait && (wait.slug === "googlecalendar" || wait.slug === "outlook")
+      && (wait.withoutApp === undefined || typeof wait.withoutApp === "string")
+      && typeof wait.alias === "string" && wait.alias.trim() && typeof wait.revision === "string"
+      && typeof wait.stamp === "string" && wait.stamp && Number.isFinite(wait.until)) rec.calendar = wait;
     if (value.pin && typeof value.pin.s === "string" && typeof value.pin.fp === "string") rec.pin = { s: value.pin.s, fp: value.pin.fp, at: Number(value.pin.at) || 0 };
     if (value.out && typeof value.out.a === "string" && typeof value.out.fp === "string" && isEntryShape(value.out.entry)) rec.out = { a: value.out.a, fp: value.out.fp, entry: value.out.entry };
     if (Array.isArray(value.later)) { const later = value.later.filter(isAttachment); if (later.length) rec.later = later; }
@@ -299,6 +322,9 @@ function readStoredRecord(id: string): DraftRecord | null {
     if (raw === null) { knownStored.delete(id); return emptyRecord(); }
     const rec = parseRecord(raw);
     if (!rec || !draftAllowed(account, rec.at ?? 0)) return null;
+    const local = live.get(id)?.rec;
+    if (!rec.out && local?.out?.entry.level && local.n === rec.n && rec.pin?.s === local.out.entry.sendId
+      && rec.last?.a !== local.out.a && draftFingerprint(rec) === local.out.fp) rec.out = local.out;
     if (rec.out) {
       const e = rec.out.entry;
       if (e.account !== account || !draftAllowed(account, e.at) || !rec.out.a ||
@@ -374,7 +400,8 @@ function writeRecord(id: string, rec: DraftRecord): boolean {
   rec.at ??= Date.now();
   if (blocked(id) || !draftAllowed(ownerOf(id), rec.at)) return false;
   try {
-    getStore()!.setItem(DRAFT_RECORD_PREFIX + id, JSON.stringify(rec));
+    // Older tabs replay every stored out. Keep the words and pin durable, the attempt local.
+    getStore()!.setItem(DRAFT_RECORD_PREFIX + id, JSON.stringify(rec.out?.entry.level ? { ...rec, out: undefined } : rec));
     knownStored.add(id);
     return true;
   } catch {
@@ -424,9 +451,9 @@ async function confirmed(id: string, next: DraftRecord): Promise<boolean> {
 
 // ---------------------------------------------------------------- live state, per tab
 
-interface Pending { at: number; warn?: boolean; warningTimer?: ReturnType<typeof setTimeout>; text?: string; mode?: ChannelMode; reply?: { value: string | undefined }; adds: Map<string, Attachment>; removes: Set<string> }
-export interface DraftView extends DraftContent { held: boolean }
-interface Live { command?: string; ready: boolean; rec: DraftRecord; pending: Pending | null; view: DraftView }
+interface Pending { calendarStarter?: true; questionHandle?: string; at: number; warn?: boolean; warningTimer?: ReturnType<typeof setTimeout>; text?: string; mode?: ChannelMode; reply?: { value: string | undefined }; adds: Map<string, Attachment>; removes: Set<string> }
+export interface DraftView extends DraftContent { held: boolean; calendarStarter?: true }
+interface Live { recording?: { clip: Blob; sending: boolean }; command?: string; ready: boolean; rec: DraftRecord; pending: Pending | null; view: DraftView }
 
 const EMPTY_VIEW: DraftView = { ...EMPTY, held: false };
 const live = new Map<string, Live>();
@@ -450,6 +477,8 @@ function computeView(id: string, rec: DraftRecord, pending: Pending | null): Dra
   const reply = pending?.reply ? pending.reply.value : rec.reply;
   return {
     text: pending?.text ?? rec.text,
+    calendarStarter: pending?.text === undefined ? rec.calendarStarter : pending.calendarStarter,
+    questionHandle: pending?.text === undefined ? rec.questionHandle : pending.questionHandle,
     att: applyOps(rec.att, pending),
     mode: pending?.mode ?? rec.mode,
     ...(reply ? { reply } : {}),
@@ -499,6 +528,18 @@ function changed(id: string): void {
   adopt(id, readStoredRecord(id));
 }
 
+// Audio stays only in this tab's live draft, which sign-out and conversation deletion evict.
+export function useDraftRecording(id: string) {
+  const entry = id && mine(id) ? ensureLive(id) : undefined;
+  const recording = useSyncExternalStore(subscribeDraftHeld, () => entry?.recording, () => undefined);
+  const setRecording = useCallback((next?: Live["recording"]) => {
+    if (!entry || live.get(id) !== entry || !mine(id)) return;
+    entry.recording = next;
+    notify(id);
+  }, [entry, id]);
+  return [recording, setRecording] as const;
+}
+
 export function useDraftStatus(id: string) {
   return useSyncExternalStore(subscribeDraftHeld, () => {
     const entry = ensureLive(id);
@@ -521,6 +562,27 @@ export function subscribeDraft(id: string, listener: () => void): () => void {
 export function readComposerDraft(id: string): DraftView {
   id = draftKey(id);
   return mine(id) ? ensureLive(id).view : EMPTY_VIEW;
+}
+
+/** Only this account's unchanged, unsent calendar request can resume after a restart. */
+export function calendarApproval(id: string): CalendarApproval | undefined {
+  if (!id || !mine(id)) return;
+  const entry = ensureLive(id);
+  if (!entry.pending && !entry.view.held) return entry.rec.calendar;
+}
+
+export function changeCalendarApproval(id: string, text: string, expected?: CalendarApproval, next?: CalendarApproval): Promise<boolean> {
+  return withDraftLock(() => {
+    if (!mine(id) || isDraftHeld(id)) return false;
+    const entry = ensureLive(id);
+    const rec = lockedRecord(id);
+    if (!rec || entry.pending || rec.out || rec.text !== text || conflicts(entry, rec)
+      || JSON.stringify(rec.calendar) !== JSON.stringify(expected)) return false;
+    if (next) rec.calendar = next; else delete rec.calendar;
+    if (!writeRecord(id, rec)) return false;
+    adopt(id, rec);
+    return true;
+  });
 }
 
 /** Held: a send of this draft is out (in this tab, another tab, or before a reload). Read-only until it settles. */
@@ -588,8 +650,8 @@ export function beginCommandDraft(id: string, sendId: string, text: string) {
   };
 }
 
-export function setComposerDraftText(id: string, text: string): boolean {
-  return edit(id, (pending) => { pending.text = text; });
+export function setComposerDraftText(id: string, text: string, calendarStarter = false, questionHandle?: string): boolean {
+  return edit(id, (pending) => { pending.text = text; pending.questionHandle = questionHandle; pending.calendarStarter = calendarStarter || undefined; });
 }
 
 export function setComposerDraftMode(id: string, mode: ChannelMode): boolean {
@@ -623,6 +685,11 @@ function drained(entry: Live, rec: DraftRecord): DraftRecord {
   if (!pending) return rec;
   const reply = pending.reply ? pending.reply.value : rec.reply;
   const next: DraftRecord = { ...rec, at: pending.at, text: pending.text ?? rec.text, mode: pending.mode ?? rec.mode, att: applyOps(rec.att, pending) };
+  delete next.calendar;
+  if (pending.text !== undefined) {
+    next.questionHandle = pending.questionHandle;
+    if (pending.calendarStarter) next.calendarStarter = true; else delete next.calendarStarter;
+  }
   if (reply) next.reply = reply; else delete next.reply;
   return next;
 }
@@ -636,8 +703,9 @@ export async function persistDraft(id: string): Promise<boolean> {
     saved = await withDraftLock(async () => {
       const entry = live.get(id);
       pending = entry?.pending;
-      if (!entry || !pending || blocked(id)) return false;
+      if (!entry || blocked(id)) return false;
       const rec = lockedRecord(id);
+      if (!pending) return !!rec && !rec.out && !pressing.has(id) && !conflicts(entry, rec);
       // Attachments are operations on the fresh list. A press still checks the entire visible draft.
       if (!rec || rec.out || rec.n !== entry.rec.n || rec.text !== entry.rec.text
         || rec.reply !== entry.rec.reply || rec.mode !== entry.rec.mode) return false;
@@ -675,6 +743,7 @@ export async function persistPendingDrafts(): Promise<void> {
 export function restoreComposerDraftIfEmpty(
   id: string,
   decide: (current: DraftContent) => { text: string; attachments: Attachment[]; channelMode?: ChannelMode } | null,
+  acknowledgedSend?: string,
 ): Promise<boolean> {
   id = draftKey(id);
   const at = Date.now();
@@ -682,12 +751,14 @@ export function restoreComposerDraftIfEmpty(
     if (blocked(id) || !draftAllowed(ownerOf(id), at)) return false;
     const rec = lockedRecord(id);
     if (!rec || rec.out || pressing.has(id)) return false;
+    if (acknowledgedSend && (rec.last?.o !== "acked" || rec.last.s !== acknowledgedSend)) return false;
     const entry = live.get(id);
     if (entry?.pending || rec.reply || rec.mode === "goal" || rec.text || rec.att.length || rec.later?.length) return true;
     const current = contentOf(rec);
     const draft = decide(current);
     if (!draft) return true;
     const next: DraftRecord = { ...rec, at, text: draft.text, att: draft.attachments, mode: draft.channelMode ?? "chat" };
+    if (acknowledgedSend) delete next.last;
     if (!writeRecord(id, next)) return false;
     if (entry) entry.pending = null;
     adopt(id, next);
@@ -835,6 +906,8 @@ export function settleDraftSend(id: string | undefined, s: string, a: string | u
         const next = rec && transition(rec, s, a, o);
         if (!next) break;
         if (!writeRecord(draftId, next)) {
+          // A local attempt is already absent on disk. A full device must not keep its box locked.
+          if (rec?.out?.entry.level && o === "failed") adopt(draftId, next);
           unsettled.set(`${draftId}\u0000${s}\u0000${a ?? ""}\u0000${o}`, { id: draftId, s, a, o });
           armRetry();
           break;
@@ -901,7 +974,7 @@ export type BeginDraftSendResult =
   | { ok: true; sendId: string; attemptId: string; content: DraftContent }
   | { ok: false; reason: "held" | "changed" | "notSaved" | "earlierArrived" | "checkFailed" | "gone" };
 
-type ShownDraft = Pick<DraftContent, "text" | "att" | "mode"> & { reply?: string | null };
+type ShownDraft = Pick<DraftContent, "text" | "att" | "mode" | "questionHandle"> & { reply?: string | null };
 
 const newAttemptId = (): string => newSendId();
 
@@ -966,7 +1039,7 @@ async function pressOnce(
         return { ok: false, reason: rec.out ? "held" : "changed" };
       }
       const content = contentOf(drained(entry, rec));
-      if (content.text !== expect.text || content.mode !== expect.mode || draftFingerprint({ ...content, reply: undefined }) !== draftFingerprint({ text: expect.text, att: expect.att, mode: expect.mode })) {
+      if (content.text !== expect.text || content.mode !== expect.mode || draftFingerprint({ ...content, reply: undefined }) !== draftFingerprint({ text: expect.text, att: expect.att, mode: expect.mode, questionHandle: expect.questionHandle })) {
         return { ok: false, reason: "changed" };
       }
       const fp = draftFingerprint(content);
@@ -987,6 +1060,7 @@ async function pressOnce(
       };
       if (!writeRecord(id, next)) return { ok: false, reason: "notSaved" }; // nothing posted; the words stay where they are
       entry.pending = null;
+      if (next.out?.entry.level) entry.rec = next;
       if (!webLocks() && getStore()) {
         // No Web Locks (A1, C3): after the verify window the press is ours only if the stored record still holds THIS
         // attempt (s, a). Another tab's append to `later` keeps it, and the fresh record (with that attachment) is adopted.
@@ -1054,6 +1128,17 @@ export function watchDraftSend(id: string, s: string, a: string, settle: (outcom
 // ---------------------------------------------------------------- the journal the send delivery reads (send-delivery.ts)
 
 export const draftJournal = {
+  /** Under the delivery lock, publish only the exact attempt still held by this draft. */
+  publish(entry: DraftJournalEntry): boolean {
+    const id = entry.draft?.draftId;
+    if (!id || !mine(id)) return false;
+    const rec = lockedRecord(id);
+    if (!rec?.out || rec.out.a !== entry.draft?.attemptId || rec.out.entry.sendId !== entry.sendId) return false;
+    const next = { ...rec, out: { ...rec.out, entry: { ...rec.out.entry, level: undefined } } };
+    if (!writeRecord(id, next)) return false;
+    adopt(id, next);
+    return true;
+  },
   /** Every record's send in flight, read fresh. */
   entries(): DraftJournalEntry[] {
     const out: DraftJournalEntry[] = [];
@@ -1264,6 +1349,9 @@ export interface FailedComposerSend {
 
 // Only writes refused by storage live in this map. All stored rows are read fresh.
 const unstoredFailedSends = new Map<string, FailedComposerSend[]>();
+export function hasUnstoredFailedSends(): boolean {
+  return unstoredFailedSends.size > 0;
+}
 const signOutFences = new Map<string, number>();
 const failedSendListeners = new Set<() => void>();
 let failedSendRevision = 0;
@@ -1808,15 +1896,15 @@ function useDraftView(id: string): DraftView {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** A conversation's complete composer draft: [text, setText, attachments, setAttachments]. Edits go to this tab's live
+/** A conversation's complete composer draft: [text, setText, attachments, setAttachments, questionHandle]. Edits go to this tab's live
  * draft synchronously (functional updates read it, never a stale render) and are persisted under the lock. */
 export function useComposerDraft(
   id: string,
-): [string, (next: string) => void, Attachment[], (next: SetStateAction<Attachment[]>) => void] {
+): [string, (next: string, handle?: string) => void, Attachment[], (next: SetStateAction<Attachment[]>) => void, string?] {
   const view = useDraftView(id);
-  const setText = useCallback((next: string) => { setComposerDraftText(id, next); }, [id]);
+  const setText = useCallback((next: string, handle?: string) => { setComposerDraftText(id, next, false, handle); }, [id]);
   const setAttachments = useCallback((next: SetStateAction<Attachment[]>) => { setComposerDraftAttachments(id, next); }, [id]);
-  return [view.text, setText, view.att, setAttachments];
+  return [view.text, setText, view.att, setAttachments, view.questionHandle];
 }
 
 /** Goal mode belongs to the draft (its record), so every tab and a reload agree. */

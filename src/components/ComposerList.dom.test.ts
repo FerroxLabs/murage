@@ -6,7 +6,7 @@
 import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, frame, installDOMHarness, mount, press, settle } from "../testing/dom-harness";
-import { setDraftSubject } from "../lib/drafts";
+import { beginDraftSend, readComposerDraft, setDraftSubject, settleDraftSend } from "../lib/drafts";
 import { initialState, type Bot } from "../state/store";
 import { Composer } from "./Composer";
 
@@ -51,7 +51,7 @@ function start() {
   const chat = fresh("Fixture");
   setDraftSubject("owner");
   fixture.state = { ...initialState, config: { profile: { subject: "owner" } }, instances: [], bots: [chat], selectedId: chat.id };
-  mount(h(Composer, { key: chat.threadId, bot: chat }));
+  return { chat, view: mount(h(Composer, { key: chat.threadId, bot: chat })) };
 }
 /** The box as the owner left it: `|` is the caret. */
 async function write(marked: string) {
@@ -90,6 +90,30 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   document.body.replaceChildren();
   localStorage.clear();
+});
+
+it("keeps the words after the selected model was unavailable", async () => {
+  const { chat, view } = start();
+  await write("my message|");
+  const id = `bot:${chat.id}:${chat.threadId}`;
+  let sendId = "";
+  await act(async () => {
+    const begun = await beginDraftSend(id, readComposerDraft(id), (s, content) => ({
+      sendId: s, kind: "bot", botId: chat.id, threadId: chat.threadId, text: content.text, at: Date.now(), attempts: 0,
+    }));
+    if (!begun.ok) throw new Error(begun.reason);
+    sendId = begun.sendId;
+    await settleDraftSend(id, sendId, undefined, "acked");
+  });
+  expect(textarea().value).toBe("");
+  const messages = [
+    { id: "request", role: "user", kind: "text", sendId, text: "my message" },
+    { id: "answer", role: "bot", kind: "activity", tool: { name: "error: model", ok: false, errorKind: "model_unavailable", sourceMessageId: "request" } },
+  ] as Bot["messages"];
+  view.rerender(h(Composer, { key: chat.threadId, bot: { ...chat, messages } }));
+  await settle();
+  expect(textarea().value).toBe("my message");
+  expect(sends()).toEqual([]);
 });
 
 describe.each([["Shift+Enter with a keyboard", false, { shiftKey: true }], ["Return on a phone", true, {}]] as const)("%s", (_name, phone, init) => {

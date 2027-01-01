@@ -1,0 +1,25 @@
+.settings-overview { container: settings-overview / inline-size; }
+.settings-overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.settings-overview-grid .lk-card { min-width: 0; }
+.settings-overview-grid .lk-card > div + div { border-block-start: 1px solid var(--lk-line); }
+.settings-overview-grid .settings-row { min-height: 48px; padding: 6px 0; }
+.settings-overview-grid .settings-home-line { padding-block: 4px; }
+.settings-overview-grid [data-overview-bot-shortcuts] { padding-block: 8px; }
+.settings-overview-needs .settings-group > .lk-card { background: var(--color-warning-soft); border-color: color-mix(in srgb, var(--color-warning) 45%, transparent); }
+.settings-overview-needs .settings-group > .lk-card > div { background: transparent; }
+.settings-overview-needs .settings-group > div:first-child { padding-block-start: 4px; }
+.settings-overview + [data-settings-ask-line] { text-align: start; }
+[data-flux-card] .lk-btn-face > span { min-width: 0; }
+
+@container settings-overview (max-width: 600px) {
+  .settings-overview-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .settings-overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-overview > .lk-notice { flex-wrap: wrap; }
+  .settings-overview > .lk-notice > .lk-notice-main { flex-basis: calc(100% - 44px); }
+}
+.settings-overview-levels [data-level="ask"] { background: var(--color-success); }
+.settings-overview-levels [data-level="auto"] { background: var(--color-info, #4a88c3); }
+.settings-overview-levels [data-level="full"] { background: var(--color-warning); }
+.settings-overview-levels [data-level="unlimited"] { background: var(--color-danger); }

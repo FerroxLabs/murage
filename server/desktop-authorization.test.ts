@@ -61,7 +61,7 @@ const failRoutineStamp = String.raw`
     const loaded = next(url, context);
     if (!url.endsWith('/server/routine-requests.ts')) return loaded;
     const source = readFileSync(new URL(url), 'utf8');
-    const stamp = /if \(!(?:this\.)?store\.patchMessage\(receipt\.threadId, receipt\.messageId, \{ card: \{ \.\.\.card, answeredAt: receipt\.appliedAt \} \}, undefined, message\)\) \{/;
+    const stamp = /if \(!store\.patchMessage\(receipt\.threadId, receipt\.messageId, [^\n]+answeredAt: receipt\.appliedAt[^\n]+\}, undefined, message\)\)/;
     if (!stamp.test(source)) throw Error('routine stamp write moved');
     const fault = "const marker = stampPath.join(process.env.MURAGE_DATA_DIR, 'routine-stamp-fault'); "
       + "if (stampFs.existsSync(marker)) { stampFs.unlinkSync(marker); "

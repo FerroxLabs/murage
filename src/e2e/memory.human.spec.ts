@@ -234,16 +234,16 @@ test("bot memory keeps workspace settings out of the narrow profile panel", asyn
   await sidebar.getByText("Memory browser fixture",{exact:true}).click();
   await openBotProfile(page,"Memory browser fixture");
   // The profile is Bot settings now (51786fe3); its Memory section holds the launcher.
-  const settings=page.locator("[data-settings-frame] [data-settings-bot-body]");
+  const settings=page.getByRole("region",{name:"Memory browser fixture's settings",exact:true});
   const sectionSelect=settings.getByRole("combobox",{name:"Section",exact:true});
   await expect(settings).toBeVisible();
-  await expect(settings.getByRole("navigation",{name:"Bot settings sections"})).toBeVisible();
+  await expect(settings.getByRole("navigation",{name:"Memory browser fixture's settings"})).toBeVisible();
   if(await phoneLayout(page)){
     await expect(sectionSelect).toBeVisible();
     await sectionSelect.selectOption({label:"Memory"});
     await expect(sectionSelect).toHaveValue("memory");
   }
-  else await settings.getByRole("navigation",{name:"Bot settings sections"}).getByRole("button",{name:"Memory",exact:true}).click();
+  else await settings.getByRole("navigation",{name:"Memory browser fixture's settings"}).getByRole("button",{name:"Memory",exact:true}).click();
   await settings.getByRole("button",{name:"Open memory for Memory browser fixture",exact:true}).click();
   const memory=page.getByTestId("memory-panel");
   await expect(memory).toBeVisible();

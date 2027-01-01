@@ -93,6 +93,7 @@ beforeAll(async () => {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  child.stdout!.resume(); // unread, a full pipe stops the server on Windows
   child.stderr!.on("data", (chunk) => (stderr += chunk));
 
   const deadline = Date.now() + 20_000;
@@ -169,6 +170,7 @@ describe("goal wait cap and transient retry", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let fixtureStderr = "";
+    fixtureChild.stdout!.resume(); // unread, a full pipe stops the server on Windows
     fixtureChild.stderr!.on("data", (chunk) => (fixtureStderr += chunk));
     const fixtureApi: typeof api = async (method, path, body) => {
       const response = await fetch(`${fixtureBase}${path}`, {

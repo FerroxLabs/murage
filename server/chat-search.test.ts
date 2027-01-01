@@ -120,9 +120,13 @@ import { groupedSearchWork, GROUPED_WALK_ROWS } from "./message-db.ts";
 it("P6 budget: 300 chats of 4,000 rows advance to the oldest match within every request budget", async () => {
   const db = database();
   db.exec("DROP TABLE IF EXISTS messages_fts");
+  // 1.2 million rows are laid down in memory rather than spilled to the disk page by page; the searches below run with the store's own cache
+  const cache = (db.prepare("PRAGMA cache_size").get() as { cache_size: number }).cache_size;
+  db.exec("PRAGMA cache_size=-524288");
   db.exec(`WITH RECURSIVE t(v) AS (VALUES(0) UNION ALL SELECT v+1 FROM t WHERE v<299), n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4000)
     INSERT INTO messages(thread_id,id,at,role,kind,text,json)
     SELECT 't'||t.v,'m'||n.v,n.v,'user','text','no match','{}' FROM t CROSS JOIN n`);
+  db.exec(`PRAGMA cache_size=${cache}`);
   put("last", "oldest-match", 0);
   const ordered = scope([...Array.from({length:300},(_,i)=>`t${i}`),"last"]);
   const seen: string[] = []; let from;

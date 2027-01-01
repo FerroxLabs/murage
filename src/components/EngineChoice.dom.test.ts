@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { act, createElement as h, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { createLocalEngineLogin } from "../../electron/engine-login-local.mjs";
@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { launchVerificationServer } from "../../scripts/control-murage.ts";
-import { openSse } from "../../server/testing/sse.ts";
+import { openSse, type SseRecorder } from "../../server/testing/sse.ts";
 import { installDOMHarness } from "../testing/dom-harness";
 import "@/lib/settings-copy";
 import type { Bot, InstanceInfo } from "@/state/store";
@@ -115,11 +115,12 @@ it.each(["picker", "wall", "Inbox"])("%s shows the same signed-out actions", asy
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   expect(buttons().map(b => b.textContent)).toEqual(expect.arrayContaining([instant, "Use my Claude subscription", key]));
 });
-it("a terminal install says so and keeps the command", async () => {
+it("a manual install explains the sign-in step and keeps the command", async () => {
   engine.snapshot = { state: "unavailable" };
   await render(h(NoEngines));
   expect(node.textContent).toContain(instant);
-  expect(node.textContent).toMatch(/terminal/i);
+  expect(node.textContent).toContain("Install the engine, then sign in.");
+  expect(node.textContent).not.toMatch(/terminal/i);
   expect(node.textContent).toContain("fixture install");
 });
 it("a guest cannot change the bot or open credentials", async () => {
@@ -127,6 +128,20 @@ it("a guest cannot change the bot or open credentials", async () => {
   await render(error());
   expect(buttons().filter(b => /Fuigo|Flux|subscription|Sign in|API key/.test(b.textContent ?? ""))).toHaveLength(0);
 });
+it("a failed home lookup keeps Retry and withholds unverified sign-in options", async () => {
+  homePage();
+  const retry = vi.fn();
+  env.api.mockRejectedValueOnce(new Error("Offline"));
+  await render(h(ErrorRow, { message: "Sign in", engineName: "Claude", onRetry: retry, retryLabel: "Retry",
+    signInAgain: { bot, engine: "claudeAgent" }, providerError: { httpStatus: 401, kind: "authentication" },
+    fuigoWall: { bot, instances: [engine, fuigo], messageId: "first" }, onOpenProviderSettings: vi.fn() }));
+  expect(env.api).toHaveBeenCalledWith("/api/cloud/engine-signins");
+  expect(button("Use my Claude subscription")).toBeUndefined();
+  expect(node.querySelector("[data-flux-not-ready] h3")?.textContent).toContain("Claude");
+  await act(async () => buttons().find(b => b.textContent?.trim() === "Retry")!.click());
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it("Cloud respects the plan switch and still offers Fuigo on Codex", async () => {
   const meta = document.createElement("meta");
   meta.name = "murage-home-id"; meta.content = "fixture"; document.head.append(meta);
@@ -361,7 +376,11 @@ it.each([
   const cancelling = scenario.endsWith("during card confirmation");
   const live = scenario !== "missing id", waiting = scenario === "waiting";
   const file = (name: string) => JSON.stringify(pathToFileURL(join(process.cwd(), "server", name)).href);
-  const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `globalThis[Symbol.for("murage.hostPower.testUnwrapped")] = true;
+  const started = performance.now();
+  let phase = "server boot";
+  onTestFailed(() => { console.info(`Engine choice fixture at ${phase} after ${Math.round(performance.now() - started)} ms`); });
+  const startup = new AbortController();
+  const boot = launchVerificationServer(process.env, startup.signal, { instrumentationSource: `globalThis[Symbol.for("murage.hostPower.testUnwrapped")] = true;
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
     const dir = process.env.MURAGE_DATA_DIR, file = join(dir, 'config.json'), cfg = JSON.parse(readFileSync(file, 'utf8'));
@@ -402,21 +421,36 @@ it.each([
     process.env.FLUX_API_KEY = ['sk','flux','f'.repeat(42)].join('-');
     for (const instance of Object.values(cfg.instances)) if (instance.driver === 'fuigoAgent') instance.enabled = false;
     cfg.instances.fuigo = {driver:'fuigoAgent', config:{cli:join(process.cwd(),'server/testing/fake-acp-cli.ts')},
-      environment:{FAKE_ACP_MODELS:'flux-auto,flux-fast', FAKE_ACP_MCP_READY:'1'}};
+      environment:{FAKE_ACP_MODELS:'flux-auto,flux-fast', FAKE_ACP_MCP_CONNECT:'1', FAKE_ACP_MCP_READY:'1', FAKE_ACP_MCP_READY_AFTER_LIST:'1'}};
     writeFileSync(file, JSON.stringify(cfg));
   ` });
-  const restore = installDOMHarness();
-  const { url, dataDir } = fixture.info;
-  const { secret } = await fetch(url + "/api/desktop-secret").then(r => r.json()) as { secret: string };
-  const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
-  const stream = await openSse(url + "/api/events", headers);
-  const strict = await openSse(url + "/api/events", { authorization: "Bearer " + readFileSync(join(dataDir, "mcp-access.token"), "utf8").trim() });
+  const streams: SseRecorder[] = [];
+  onTestFinished(async () => {
+    startup.abort();
+    for (const stream of streams) stream.close();
+    const fixture = await boot.catch(() => undefined);
+    await fixture?.close();
+  });
+  const fixture = await boot;
+  startup.signal.throwIfAborted();
+  onTestFinished(installDOMHarness());
   try {
+    const { url, dataDir } = fixture.info;
+    phase = "desktop secret";
+    const { secret } = await fetch(url + "/api/desktop-secret").then(r => r.json()) as { secret: string };
+    const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
+    phase = "desktop event stream";
+    const stream = await openSse(url + "/api/events", headers);
+    streams.push(stream);
+    phase = "scoped event stream";
+    const strict = await openSse(url + "/api/events", { authorization: "Bearer " + readFileSync(join(dataDir, "mcp-access.token"), "utf8").trim() });
+    streams.push(strict);
     const post = async <T = { bot: Bot }>(path: string, body: unknown, method = "POST") => {
       const r = await fetch(url + path, { method, headers, body: JSON.stringify(body) });
       expect(r.ok, path).toBe(true);
       return r.json() as Promise<T>;
     };
+    phase = "isolated bot and first turn";
     const { bot: chat } = await post("/api/bots", { name: "Scout", modelSelection: { instanceId: "agent", model: "late-1" } });
     const path = "/api/bots/" + chat.id;
     await post(path, { computer: "off", browser: false, composio: false }, "PATCH");
@@ -428,6 +462,7 @@ it.each([
       await post("/api/routines/" + routine.id + "/run", {});
     } else await post(path + "/messages", { threadId: chat.threadId, text: "One answer" });
     const card = (f: any) => f.kind === "message" && f.message.tool?.authRequired;
+    phase = "first sign-in card";
     const first = await stream.until(card);
     const threadId = first.threadId;
     if (scenario === "routine") expect(threadId).not.toBe(chat.threadId);
@@ -492,6 +527,7 @@ it.each([
     const show = () => render(h(MessagesList, { bot: { ...chat, threadId }, messages: [...messages], transcript: [...messages], onRegenerate: retry, engine, editingId: null, editDrafts: {},
       lastBotTextId: undefined, canRetryLast: true, onStartEdit: vi.fn(), onSubmitEdit: vi.fn(), onCancelEdit: vi.fn(),
       onDraftEdit: vi.fn(), onReply: vi.fn(), scrollRef: { current: null }, followRef: { current: false }, follow: false }));
+    phase = "engine choice confirmation";
     await show();
     await click(label);
     if (label !== instant) {
@@ -585,7 +621,9 @@ it.each([
       expect((await stream.until(answer)).message.text).toContain("Hello from late");
       expect(stream.frames.filter(answer)).toHaveLength(1);
     }
-  } finally { stream.close(); strict.close(); await render(null); restore(); await fixture.close(); }
+  } finally {
+    if (!startup.signal.aborted) await render(null);
+  }
 }, 30000);
 
 it("the Flux move reports an unsent message in the reader's language", async () => {
@@ -604,12 +642,12 @@ it("CA11 a bundled engine without an installer offers Flux setup without changin
   engine.snapshot = { state: "unavailable" };
   available = [{ ...fuigo, enabled: true, snapshot: { state: "unavailable" } }];
   await render(h(NoEngines));
-  await click("Open Flux Router in Models");
+  await click("Open Flux Router");
   expect(env.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "toggleAppSettings", open: true, section: "models" }));
   expect(env.start).not.toHaveBeenCalled();
   expect(node.textContent).toContain("fixture install");
 });
-it("the signed-in card forwards reply proof and points to the message box when unsent", async () => {
+it.each([false, true])("the signed-in card forwards reply proof and points to the message box when unsent (refresh fails %s)", async fails => {
   const { EngineChoice } = await import("./EngineChoice");
   const restore = installDOMHarness();
   try {
@@ -623,12 +661,14 @@ it("the signed-in card forwards reply proof and points to the message box when u
       },
     } });
     env.api.mockResolvedValue({ notice: "Your message was not sent again." });
+    if (fails) env.refresh.mockRejectedValueOnce(new Error("Offline"));
     await render(h(EngineChoice, { bot, instance: engine, messageId: "line" }));
     await click("Use my Claude subscription");
     await act(async () => { await import("./EngineSignInDialog"); });
     expect(document.querySelector("[data-engine-signin-open]")).toBeNull();
     const posts = env.api.mock.calls.filter(([url]) => url === "/api/engine-signin-probe");
     expect(posts).toHaveLength(1);
+    expect(env.refresh).toHaveBeenCalled();
     expect.soft(JSON.parse(posts[0][1].body)).toMatchObject({ messageId: "line", replyProof: "fixture" });
     expect(document.querySelector("[data-engine-signin-dialog]")?.textContent).toContain("message box");
   } finally { await render(null); restore(); }
@@ -673,7 +713,7 @@ it.each(["deepseekAgent", "minimax", "grok", "openai-compat"])("key setup in the
     save: noop, pick: noop, settings: noop, close: noop, selectedLabel: "", locked: false, elsewhere: false }));
   const section = node.querySelector('[data-section="engine:agent"]')!;
   expect(section.textContent).not.toMatch(/your .* plan/i);
-  if (kind === "deepseekAgent") expect(section.textContent).toContain("DEEPSEEK_API_KEY");
+  if (kind === "deepseekAgent") expect(section.textContent).toContain("save your DeepSeek API key");
   const check = [...section.querySelectorAll("button")].find(b => /check again/i.test(b.textContent ?? ""));
   expect(check).toBeDefined();
   env.api.mockResolvedValue({ instances: [{ ...engine, snapshot: { state: "available", authenticated: true } }] });

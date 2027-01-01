@@ -110,6 +110,24 @@ describe("readCodexModelCatalog", () => {
     expect(readFileSync(join(home, ".codex/config.toml"), "utf8")).toBe(config);
   });
 
+  it.each(["catalog timeout", "catalog empty", "snapshot timeout", "snapshot empty"])("leaves the first Codex version check unverified on %s", async kind => {
+    const home = scratchHome({});
+    const cli = kind.startsWith("catalog") ? join(home, "offline") : FAKE_CLI;
+    if (cli !== FAKE_CLI) writeFileSync(cli, "#!/usr/bin/env node\nprocess.exit(1);\n", { mode: 0o755 });
+    const failure = kind.endsWith("timeout") ? Object.assign(new Error("timeout"), { killed: true }) : null;
+    const run = vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, done) => done(failure, "", ""));
+    try {
+      const instance = await CodexDriver.create({ instanceId: "probe", displayName: "Codex", enabled: true,
+        environment: { HOME: home }, config: { ...CodexDriver.defaultConfig(), cli } });
+      try {
+        const snapshot = await instance.snapshot();
+        expect(snapshot).toMatchObject({ state: "unavailable", authUnverified: true });
+        expect(snapshot.setupAction).toBeUndefined();
+        expect(snapshot.reason ?? "").not.toMatch(/install|repair|update|not found/i);
+      } finally { await instance.dispose(); }
+    } finally { run.mockRestore(); }
+  });
+
   it.each(["0.144.4", "unknown", "0.169.1"])("gates an initial failed catalog probe for engine %s", async version => {
     const home = scratchHome({});
     const cli = join(home, "codex-fixture");

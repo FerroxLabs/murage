@@ -4,9 +4,13 @@
 // 0.1.60 second audit: (1) no plaintext byte on the backup folder, (2) paths
 // another computer can't hold are left out and listed, (3) the no-hard-link
 // publish never replaces another writer's file.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
+import { writeInstallationDamagedExport } from "./installation-damaged-export.ts";
 import * as archive from "./installation-archive.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { backupWorkRoot, createBackupWork, sweepBackupWork } from "./backup-local-work.ts";
@@ -84,7 +88,26 @@ it("archive paths are measured in bytes, not characters", () => {
 });
 
 const noLinks = () => { throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" }); };
-it("without hard links, a name taken before the reservation is never replaced", () => {
+it("without hard links, a writer taking the destination at the final move keeps its file", () => {
+  const f = backupFixture();
+  const src = join(f.parent, "src"), dst = join(f.parent, "dst");
+  writeFileSync(src, "ours");
+  const compete = () => {
+    if (existsSync(dst)) rmSync(dst);
+    writeFileSync(dst, "theirs", { flag: "wx" });
+  };
+  const rename = fs.renameSync, move = linkMoves.moveNoReplace;
+  vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (to === dst) compete(); rename(from, to); });
+  syncBuiltinESMExports();
+  vi.spyOn(linkMoves, "moveNoReplace").mockImplementation((from, to) => { if (to === dst) compete(); return move(from, to); });
+  try {
+    expect(() => publishNoReplace(src, dst, { link: noLinks })).toThrow(/EEXIST/);
+    expect(readFileSync(dst, "utf8")).toBe("theirs");
+    expect(readFileSync(src, "utf8")).toBe("ours");
+  } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); f.db.close(); removeTempDirSync(f.parent); }
+});
+
+it("without hard links, a name taken before publication is never replaced", () => {
   const f = backupFixture();
   try {
     writeFileSync(join(f.parent, "src"), "ours"); writeFileSync(join(f.parent, "dst"), "theirs");
@@ -127,6 +150,7 @@ it("publishes a backup without links or exclusive rename", () => {
 it("without hard links, a writer racing the reservation can neither take the name nor lose its file", () => {
   const f = backupFixture();
   try {
+    vi.spyOn(linkMoves, "moveNoReplace").mockReturnValue("unsupported");
     const src = join(f.parent, "src"), dst = join(f.parent, "dst");
     writeFileSync(src, "ours");
     // In the window: an exclusive create by someone else fails...
@@ -141,5 +165,72 @@ it("without hard links, a writer racing the reservation can neither take the nam
     const dst3 = join(f.parent, "dst3");
     expect(() => publishNoReplace(join(f.parent, "missing"), dst3, { link: noLinks })).toThrow();
     expect(existsSync(dst3)).toBe(false);
+  } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
+
+for (const [name, save] of [
+  ["recovery.zip", archive.writeInstallationArchive],
+  ["damaged.zip", writeInstallationDamagedExport],
+  ["snapshot.db", snapshotInstallationDatabase],
+  ...optionalBackupAgeUnavailable() ? [] : [["backup.age", (data: string, target: string) =>
+    writeEncryptedInstallationBackup(data, target, { ...testAgeKeys(), selection })] as const],
+] as const) {
+  it(`publishes ${name} without hard links or exclusive rename`, async () => {
+    const f = backupFixture();
+    const dst = join(fs.realpathSync.native(f.parent), name);
+    const link = fs.linkSync;
+    vi.spyOn(fs, "linkSync").mockImplementation((from, to) => to === dst ? noLinks() : link(from, to));
+    syncBuiltinESMExports();
+    const move = vi.spyOn(linkMoves, "moveNoReplace").mockReturnValue("unsupported");
+    try {
+      const saved = await save(f.data, dst).catch(error => ({ error: error.code }));
+      const bytes = existsSync(dst) ? readFileSync(dst) : Buffer.alloc(0);
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(saved).toMatchObject({ sha256: createHash("sha256").update(bytes).digest("hex") });
+      expect(move).toHaveBeenCalledWith(expect.any(String), dst);
+    } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); f.db.close(); removeTempDirSync(f.parent); }
+  });
+}
+
+it.each(["replace", "fill", "rename fails", "replace during failure"])("guards the reservation when a drive lacks both operations: %s", action => {
+  const f = backupFixture();
+  const src = join(f.parent, "src"), dst = join(f.parent, "dst");
+  writeFileSync(src, "ours");
+  vi.spyOn(linkMoves, "moveNoReplace").mockReturnValue("unsupported");
+  const open = fs.openSync;
+  vi.spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+    const fd = open(path, flags, mode);
+    if (path === dst && flags === "wx") {
+      if (action === "replace") { fs.unlinkSync(dst); writeFileSync(dst, ""); }
+      if (action === "fill") writeFileSync(dst, "theirs");
+    }
+    return fd;
+  });
+  const fail = action === "rename fails" || action === "replace during failure";
+  if (fail) vi.spyOn(fs, "renameSync").mockImplementation(() => {
+    if (action === "replace during failure") { fs.unlinkSync(dst); writeFileSync(dst, ""); }
+    throw new Error("rename failed");
+  });
+  syncBuiltinESMExports();
+  try {
+    expect(() => publishNoReplace(src, dst, { link: noLinks })).toThrow(fail ? "rename failed" : "EEXIST");
+    expect(existsSync(dst) && readFileSync(dst, "utf8")).toBe(action === "rename fails" ? false : action === "fill" ? "theirs" : "");
+    expect(readFileSync(src, "utf8")).toBe("ours");
+  } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); f.db.close(); removeTempDirSync(f.parent); }
+});
+
+it("a collision or move error never falls back to a reservation", () => {
+  const f = backupFixture();
+  const src = join(f.parent, "src"), dst = join(f.parent, "dst");
+  writeFileSync(src, "ours");
+  const move = vi.spyOn(linkMoves, "moveNoReplace").mockReturnValueOnce("exists")
+    .mockImplementationOnce(() => { throw new Error("EACCES"); });
+  try {
+    expect(() => publishNoReplace(src, dst, { link: noLinks })).toThrow("EEXIST");
+    expect(() => publishNoReplace(src, dst, { link: noLinks })).toThrow("EACCES");
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(existsSync(dst)).toBe(false);
+    expect(readFileSync(src, "utf8")).toBe("ours");
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });

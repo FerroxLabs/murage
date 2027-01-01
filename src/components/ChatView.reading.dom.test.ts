@@ -16,6 +16,7 @@ import { sidebarBotPreview, sidebarGroupPreview } from "./Sidebar";
 import { timelineEvents } from "../lib/taskTimeline";
 import { loadKnownModels } from "../../shared/catalog-model-label";
 import { FOLDER_TRUST_STORED_NO_NAME, folderTrustChosenName, folderTrustDisplayName, folderTrustLateName, folderTrustLevelHeldName, folderTrustPassedName, folderTrustProcessName, folderTrustWithheldName } from "../../shared/folder-trust";
+import { setLocale } from "../lib/i18n";
 import { sidebarLineOf } from "../../shared/sidebar-line";
 
 const fixture = vi.hoisted(() => ({
@@ -24,7 +25,7 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("@/state/store", async original => ({
   ...await original<typeof import("../state/store")>(),
-  useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }),
+  useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch, refreshInstances: async () => {} }),
   useStoreActions: () => ({ dispatch: fixture.dispatch }),
   useStoreSelector: (select: (state: AppState) => unknown) => select(fixture.state),
   useStoreSnapshot: () => () => fixture.state,
@@ -135,11 +136,16 @@ it.each([
   expect(container.querySelector("pre")).toBeNull();
 });
 
-it.each([["Turn on", "turn-on"], ["Not now", "not-now"]] as const)("H68d %s on the Chief offer sends only that action", async (label, choice) => {
-  const bot = botWith("Keep an eye on my day");
+it.each([
+  ["Turn on", "turn-on", false], ["Not now", "not-now", false],
+  ["Yes, keep it", "turn-on", true], ["No, stop it", "not-now", true],
+] as const)("H68d %s on the Chief offer sends only that action", async (label, choice, keep) => {
+  const title = keep ? "Shall I keep writing your morning note at 7:00?" : "Keep an eye on my day";
+  const options = keep ? ["Yes, keep it", "No, stop it"] : ["Turn on", "Not now"];
+  const bot = botWith(title);
   bot.messages[0].id = "day-watch-upgrade-offer";
   bot.messages[0].card = {
-    title: "Keep an eye on my day", options: ["Turn on", "Not now"], subtitle: "",
+    title, options, subtitle: "",
   };
   fixture.state = { ...initialState, bots: [bot] };
   const { container } = mount(h(ChatView, { bot }));
@@ -150,7 +156,7 @@ it.each([["Turn on", "turn-on"], ["Not now", "not-now"]] as const)("H68d %s on t
   expect(calls.map(([_path, init]) => ({ method: init?.method, body: JSON.parse(String(init?.body)) }))).toEqual([
     { method: "POST", body: { threadId: bot.threadId, choice } },
   ]);
-  expect([...container.querySelectorAll("button")].filter(candidate => ["Turn on", "Not now"].includes(candidate.textContent ?? ""))).toHaveLength(0);
+  expect([...container.querySelectorAll("button")].filter(candidate => options.includes(candidate.textContent ?? ""))).toHaveLength(0);
 });
 
 it("H109 / MC63 allowlist: the hover names only a listed model, never a Connection, and asks the server for no Connection name", async () => {
@@ -290,6 +296,9 @@ it.each(["chat", "room"] as const)("Find in a %s waits for an open dialog and fo
   fixture.state = { ...initialState, bots: [bot], groups: [group] };
   const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
   await settle();
+  if (where === "room") {
+    expect(container.querySelector('[aria-label="Find in this chat"]')?.getAttribute("title") ?? "").toMatch(/^Find in this chat \(/);
+  }
   const find = () => {
     const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
     act(() => { document.body.dispatchEvent(event); });
@@ -346,4 +355,177 @@ it("OpenClaw refusal is visible with tool calls hidden", async () => {
   const chat = mount(h(ChatView, { bot }));
   await settle();
   expect([...chat.container.querySelectorAll('[role="status"]')].map(node => node.textContent)).toContain(name);
+});
+
+it("shows the room's translated access notice with tool calls hidden", async () => {
+  await setLocale("es");
+  try {
+    const bot = botWith("");
+    const name = "OpenClaw works only with No limits for now. Murage can't yet check that it keeps to your protected folders. Pick another AI for this bot, or read about No limits first.";
+    const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id],
+      defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1,
+      messages: [{ id: "refusal", at: 2, role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color },
+        tool: { name, ok: true, notice: true } }] };
+    fixture.state = { ...initialState, bots: [bot], groups: [group] };
+    const { container } = mount(h(GroupView, { group }));
+    await settle();
+    expect([...container.querySelectorAll('[role="status"]')].map(node => node.textContent)).toContainEqual(expect.stringContaining("OpenClaw solo funciona con Sin límites"));
+    expect(container.textContent).not.toContain(name);
+  } finally { await act(async () => { await setLocale("en"); }); }
+});
+
+const missingTools = (labels: string): Message => ({
+  id: "missing", at: 3, role: "bot", kind: "activity", turnId: "reply",
+  tool: { name: `Murage couldn't use the ${labels} for this reply.`, notice: true, ok: false },
+});
+
+it.each([
+  ["en", "memory", "Murage couldn't use memory for this reply."],
+  ["en", "memory and messaging other bots", "Murage couldn't message other bots or use memory for this reply."],
+  ["en", "messaging other bots and memory", "Murage couldn't message other bots or use memory for this reply."],
+  ["en", "connected apps, messaging other bots, and memory", "Murage couldn't message other bots, use connected apps, or use memory for this reply."],
+  ["en", "browser and messaging other bots", "Murage couldn't message other bots or use the browser for this reply."],
+  ["de", "messaging other bots and memory", "anderen Bots Nachrichten senden"],
+  ["es", "messaging other bots and memory", "enviar mensajes a otros bots"],
+  ["fr", "messaging other bots and memory", "envoyer de messages aux autres bots"],
+  ["hi", "messaging other bots and memory", "दूसरे बॉट्स से संदेश के ज़रिए संपर्क"],
+  ["ja", "messaging other bots and memory", "他のボットへのメッセージ送信"],
+  ["pt-br", "messaging other bots and memory", "enviar mensagens a outros bots"],
+  ["zh", "messaging other bots and memory", "向其他机器人发送消息"],
+])("shows the missing tools in %s for %s", async (locale, labels, words) => {
+  await setLocale(locale);
+  try {
+    const bot = botWith("Answer");
+    bot.messages.push({ ...missingTools(labels), parentId: "answer" });
+    fixture.state = { ...initialState, bots: [bot] };
+    const { container } = mount(h(ChatView, { bot }));
+    await settle();
+    expect(container.textContent).toContain(words);
+    expect(container.textContent).not.toContain("couldn't use the messaging");
+  } finally { await act(async () => { await setLocale("en"); }); }
+});
+
+it.each([false, true])("keeps the answer in both sidebar previews after a missing tool, unloaded %s", async unloaded => {
+  const bot = botWith("Report ready");
+  const answer = { ...bot.messages[0]!, turnId: "reply", from: { botId: bot.id, name: bot.name, color: bot.color } };
+  bot.messages = unloaded ? [] : [answer];
+  bot.messagesUnloaded = unloaded || undefined;
+  bot.activeLeafId = answer.id;
+  bot.sidebarLine = sidebarLineOf(answer);
+  const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id], defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, messages: bot.messages, messagesUnloaded: bot.messagesUnloaded, sidebarLine: bot.sidebarLine };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const step: Message = { id: "step", parentId: answer.id, at: 2, turnId: "reply", role: "bot", kind: "activity", tool: { name: "Read a file", ok: true } };
+  const warning = { ...missingTools("messaging other bots and memory"), parentId: step.id };
+  for (const threadId of [bot.threadId, group.threadId]) for (const message of [step, warning]) {
+    fixture.state = reducer(fixture.state, { type: "messageAdded", threadId, message });
+  }
+  expect.soft(sidebarBotPreview(fixture.state.bots[0]!)).toBe("Report ready");
+  expect.soft(sidebarGroupPreview(fixture.state.groups[0]!, [bot])).toBe("Fixture: Report ready");
+  if (!unloaded) {
+    const { container } = mount(h(GroupView, { group: fixture.state.groups[0]! }));
+    await settle();
+    expect(container.textContent).toContain("Murage couldn't message other bots or use memory for this reply.");
+  }
+});
+
+it.each(["chat", "room"])("shows one omission below the affected Fuigo answer in a %s", async where => {
+  const bot = botWith("First answer");
+  bot.messages.push({ ...bot.messages[0]!, id: "last", at: 2, parentId: "answer", text: "Second answer", unansweredMessageLeftOut: true });
+  bot.messages.push({ ...bot.messages[0]!, id: "more", at: 3, parentId: "last", text: "Third answer", historyLeftOut: true });
+  bot.messages.push({ ...bot.messages[0]!, id: "end", at: 4, parentId: "more", text: "Fourth answer", historyLeftOut: true, unansweredMessageLeftOut: true });
+  bot.messages[0]!.questionImagesLeftOut = true;
+  const group: Group = {
+    id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id], defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, messages: bot.messages,
+  };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  const note = "Fuigo left out an earlier unanswered message because the request was too long.";
+  expect(container.textContent).toContain("Second answer");
+  expect(container.textContent!.split(note)).toEqual([expect.stringContaining("Second answer"), expect.any(String)]);
+  const pictures = "Fuigo left out pictures from your question because the request was too large.";
+  const history = "Fuigo left out some earlier chat history because the request was too long.";
+  expect(container.textContent!.split(pictures)).toEqual([expect.stringContaining("First answer"), expect.stringContaining("Second answer")]);
+  expect(container.textContent!.split(history)).toEqual([expect.stringContaining("Third answer"), expect.stringContaining("Fourth answer")]);
+  const both = "Fuigo left out some chat history and an earlier unanswered message because the request was too long.";
+  expect(container.textContent!.split(both)).toEqual([expect.stringContaining("Fourth answer"), expect.any(String)]);
+});
+
+it("applies an existing bot revision from its chat notice even after a later message", async () => {
+  const bot = botWith("Later");
+  bot.messages = [
+    { id: "notice", role: "bot", kind: "options", at: 1, card: { botReviewId: bot.id, title: "Review", subtitle: "Read the changes", options: [] } },
+    { id: "later", parentId: "notice", role: "user", kind: "text", at: 2, text: "Later" },
+  ];
+  bot.activeLeafId = "later";
+  fixture.state = { ...initialState, bots: [bot] };
+  const path = `/api/bots/${bot.id}/review`, digest = "a".repeat(64);
+  const review = { surface: "computer", digest, spec: { ...bot, role: "Writer", instructions: "Draft", alwaysAllow: [],
+    pendingRevision: { byThreadId: "proposal", fields: { instructions: "Check sources" } } } };
+  const fallback = fixture.api.getMockImplementation()!;
+  fixture.api.mockImplementation(async (url, init) => url === path && !init?.method ? { ...await fallback(url), ...review } : fallback(url, init));
+  try {
+    const { container } = mount(h(ChatView, { bot }));
+    const apply = await vi.waitFor(async () => {
+      await settle();
+      const button = [...container.querySelectorAll("button")].find(button => button.textContent === "Apply");
+      expect(button).toBeDefined();
+      return button;
+    });
+    expect(container.querySelector("ins")?.textContent).toBe("Check sources");
+    await act(async () => { apply!.click(); });
+    const posts = fixture.api.mock.calls.filter(([url, init]) => url === path && init?.method === "POST");
+    expect(posts.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { action: "activate", items: [{ id: bot.id, digest }], seen: { renderer: "bot-review@1", digest } },
+    ]);
+  } finally { fixture.api.mockImplementation(fallback); }
+});
+
+for (const where of ["chat", "room"]) it.each(["current", "updated", "switched", "unknown"])(
+  `OpenCode offers the failed ${where} installation's update (%s)`, async state => {
+    const bot = botWith("");
+    const engine = { instanceId: "fixture", driverKind: "opencodeGo", model: "fixture", capabilityHash: "fixture" };
+    bot.messages = [{ id: "error", at: 1, role: "bot", kind: "activity", engine, turnId: "failed", from: { botId: bot.id, name: bot.name, color: bot.color },
+      tool: { name: "error: Update OpenCode to use this chat.", ok: false, errorKind: "opencode_update" } }];
+    if (state === "switched") bot.modelSelection = { instanceId: "other", model: "fixture" };
+    const group: Group = { id: "room", threadId: "room-thread", name: "Room", memberIds: [bot.id],
+      defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1, messages: bot.messages };
+    const version = state === "updated" ? "1.19.6" : state === "unknown" ? undefined : "1.15.11";
+    fixture.state = { ...initialState, bots: [bot], groups: [group], instances: [{ ...engine, instanceId: bot.modelSelection.instanceId,
+      displayName: "OpenCode", snapshot: { state: "available", authenticated: true, version } }] as unknown as AppState["instances"] };
+    fixture.api.mockImplementation(async () => ({ connections: [], outcomes: [], items: [], npmUpdate: true, message: "" }));
+    const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+    await settle();
+    const update = () => [...container.querySelectorAll("button")].find(b => b.textContent === "Update OpenCode");
+    const requests = () => fixture.api.mock.calls.filter(([url]) => url.startsWith("/api/engine-management/"));
+    if (state !== "current") {
+      expect(requests()).toEqual([]);
+      expect(update()).toBeUndefined();
+      return;
+    }
+    await vi.waitFor(() => expect(update()).toBeDefined());
+    expect(container.textContent).toContain("Update OpenCode to use this chat.");
+    expect(requests().filter(([, init]) => init?.method === "POST")).toEqual([]);
+    await act(async () => update()!.click());
+    expect(requests().filter(([, init]) => init?.method === "POST")).toEqual([
+      ["/api/engine-management/fixture", { method: "POST", body: JSON.stringify({ action: "update-npm" }) }],
+    ]);
+  });
+
+it("A8 Stop in the morning notice pauses only its own routine", async () => {
+  const bot = botWith("Morning brief");
+  bot.messages[0].id = "day-watch-notice";
+  bot.messages[0].murage = { kind: "milestone", routineId: "brief" };
+  fixture.state = { ...initialState, bots: [bot], routines: [{
+    id: "brief", botId: bot.id, enabled: true, runOn: "ember", target: "bot", name: "Morning brief", prompt: "Read",
+    schedule: { type: "daily", time: "08:00", weekdays: [0, 1, 2, 3, 4, 5, 6] }, durationMinutes: 30, nextRunAt: null, createdAt: 1, updatedAt: 1,
+  }] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  const stop = [...container.querySelectorAll("button")].find(candidate => candidate.textContent === "Stop");
+  await act(async () => { stop?.click(); });
+  expect(fixture.dispatch).toHaveBeenCalledWith({ type: "updateRoutine", routineId: "brief", patch: { enabled: false } });
+  expect(container.textContent).toContain("08:00");
 });

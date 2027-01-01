@@ -58,7 +58,7 @@ beforeAll(async () => {
     const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-ask-driver.ts")).href)});
     BUILT_IN_DRIVERS.push(makeAskDriver());
     const file=path.join(dataDir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-    cfg.instances.steers={driver:'fakeAsk',displayName:'Steers',environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_TOOLS:'1',FAKE_ASK_STEER:'1'}};
+    cfg.instances.steers={driver:'fakeAsk',displayName:'Steers',environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_TOOLS:'1',FAKE_ASK_STEER:'1',FAKE_ASK_CLOSE:'1'}};
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   mkdirSync(join(fixture.info.dataDir, "ask"), { recursive: true });

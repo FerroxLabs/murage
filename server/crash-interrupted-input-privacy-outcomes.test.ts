@@ -665,7 +665,8 @@ it.each(['mixed before binding', 'mixed after binding', 'newer steer', 'answered
       console.log('fixture reached the reused drain');
       if(${mode === 'mixed before binding'})return new Promise(()=>{});
     };
-    (await import('node:module')).registerHooks({load(url,ctx,next){const result=next(url,ctx);
+    // The restart already has a released gate and must not inject the first process's fault again.
+    if (!existsSync(process.env.FAKE_ACP_PROMPT_GATE)) (await import('node:module')).registerHooks({load(url,ctx,next){const result=next(url,ctx);
       if(!url.endsWith('/server/index.ts'))return result;
       const wait='if (forgetGateState(botId) !== "open") await forgetGateWait(botId);';
       let source=String(result.source);
@@ -726,6 +727,17 @@ it.each(['mixed before binding', 'mixed after binding', 'newer steer', 'answered
     expect((await page()).filter(row => row.tool?.name === TURN_INTERRUPTED_NOTE)).toHaveLength(interrupted ? 1 : 0);
     expect(tracked).toBe(interrupted);
     if (interrupted) expect(after.filter(p => p.includes(late) || p.includes(newer))).toEqual([]);
+    if (mode === 'mixed before binding') {
+      const pending = async () => (await w.api('GET', '/api/bots?view=sidebar')).pendingSends?.[thread] ?? [];
+      const [held] = await pending();
+      expect(held).toMatchObject({ text: late, state: 'refused', sendId: expect.any(String) });
+      const again = () => w.api('POST', `/api/bots/${bot.id}/messages`, { threadId: thread, text: late, sendId: held.sendId, resend: true, actionId: 'again-after-restart' });
+      await again();
+      await again(); // same press, lost acknowledgement
+      await expect.poll(() => prompts().slice(seen).filter(p => p.includes(late)).length, { timeout: 30_000 }).toBe(1);
+      expect(prompts().slice(seen).filter(p => p.includes(newer))).toEqual([]);
+      expect(await pending()).toEqual([]);
+    }
   } finally { await w.fixture.close(); }
 }, 180_000);
 
@@ -879,10 +891,12 @@ it.each(['Codex Default', 'images not sent', 'engine held', 'stale model', 'drop
       await w.fixture.restart(); await w.login();
       await send('Answer before the queued fixture.', true);
       await expect.poll(prompt, { timeout: 30_000 }).toContain('Answer before the queued fixture.');
-      writeFileSync(arm, 'hold');
-      expect((await send(input)).queued).toBe(true);
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, resetsAt - Date.now() + 1)));
       writeFileSync(gate, 'release blocker');
+      await expect.poll(async () => (await w.api('GET', '/api/bots?messages=0')).bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 15_000 }).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, resetsAt - Date.now() + 1)));
+      // Typed into the free chat: words that waited behind the backup would stay for the owner to send.
+      writeFileSync(arm, 'hold');
+      expect((await send(input, true)).queued).toBe(true);
     } else if (mode === 'folder wait') {
       const holder = (await w.api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Folder holder' })).task;
       const cwd = join(dir, 'shared-project');

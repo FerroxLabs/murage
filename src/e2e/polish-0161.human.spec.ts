@@ -90,7 +90,7 @@ for (const [width, height] of [[1280, 720], [1280, 560], [390, 844], [820, 1180]
   }
   await shot(page, `settings-${width}x${height}`, info);
   if (width >= 768) {
-    const usage = nav.getByRole("button", { name: "Usage", exact: true });
+    const usage = nav.getByRole("button", { name: "Usage and cost", exact: true });
     await usage.scrollIntoViewIfNeeded();
     await usage.click();
   } else {

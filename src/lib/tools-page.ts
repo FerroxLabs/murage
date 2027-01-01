@@ -6,6 +6,7 @@
 // shared/web-read-routing.ts so the page can never promise a reader exclusion the routing table does not make.
 import { WEB_READ_ROUTING, engineLimitText } from "../../shared/web-read-routing";
 import { toolTruthFor } from "../../server/settings/tools-off";
+import type { SettingsPage } from "./settings-pages";
 
 export type ToolGroup = "web" | "builtin" | "always" | "mine";
 export type PerBotToolId = "web_search" | "web_read" | "images" | "voice_notes" | "past_chats" | "routines";
@@ -17,7 +18,7 @@ export interface ToolRow {
   /** Per-bot switch (server/settings/tools-off.ts PER_BOT_TOOLS). */
   perBot?: PerBotToolId;
   /** Where the row's own settings live, when not on this page. */
-  opensPage?: string;
+  opens?: { section: SettingsPage; anchor: string };
 }
 
 export const TOOL_ROWS: readonly ToolRow[] = [
@@ -25,23 +26,23 @@ export const TOOL_ROWS: readonly ToolRow[] = [
   { id: "web-read", group: "web", appSwitch: "webRead", perBot: "web_read" },
   { id: "images", group: "web", perBot: "images" },
   { id: "voice-notes", group: "web", perBot: "voice_notes" },
-  { id: "browser", group: "web", opensPage: "computer" },
-  { id: "computer", group: "web", opensPage: "computer" },
+  { id: "browser", group: "web", opens: { section: "browser", anchor: "browser-settings-heading" } },
+  { id: "computer", group: "web", opens: { section: "computer", anchor: "computer-settings-heading" } },
   { id: "files-shell", group: "always" },
-  { id: "memory", group: "builtin", opensPage: "memory" },
+  { id: "memory", group: "builtin", opens: { section: "memory", anchor: "memory-heading" } },
   { id: "past-chats", group: "builtin", perBot: "past_chats" },
   { id: "routines", group: "builtin", perBot: "routines" },
   { id: "talk-to-bots", group: "always" },
-  { id: "skills", group: "builtin", opensPage: "skills" },
+  { id: "skills", group: "builtin", opens: { section: "skills", anchor: "skills-settings-title" } },
   { id: "publish-site", group: "always" },
-  { id: "projects-channels", group: "builtin", opensPage: "rules" },
-  { id: "connected-apps", group: "mine", opensPage: "connections" },
-  { id: "bot-email", group: "mine", opensPage: "connections" },
-  { id: "custom-tools", group: "mine", opensPage: "connections" },
-  { id: "messaging", group: "mine", opensPage: "messaging" },
-  { id: "phone-tools", group: "mine", opensPage: "companion" },
-  { id: "calls", group: "mine", opensPage: "companion" },
-  { id: "other-programs", group: "mine", opensPage: "companion" },
+  { id: "projects-channels", group: "builtin", opens: { section: "rules", anchor: "project-autonomy-heading" } },
+  { id: "connected-apps", group: "mine", opens: { section: "connections", anchor: "connections-heading" } },
+  { id: "bot-email", group: "mine", opens: { section: "connections", anchor: "bot-email-heading" } },
+  { id: "custom-tools", group: "mine", opens: { section: "mcp", anchor: "mcp-servers-heading" } },
+  { id: "messaging", group: "mine", opens: { section: "messaging", anchor: "telegram-settings-title" } },
+  { id: "phone-tools", group: "mine", opens: { section: "companion", anchor: "phone-tools-heading" } },
+  { id: "calls", group: "mine", opens: { section: "calls", anchor: "calls-settings-title" } },
+  { id: "other-programs", group: "mine", opens: { section: "computer", anchor: "script-access-heading" } },
 ];
 
 /** Is the row's app-wide switch on? undefined for a row with no switch on this page. */

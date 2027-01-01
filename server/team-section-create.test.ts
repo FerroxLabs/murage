@@ -81,6 +81,7 @@ posixOnly("a team lead starts a client team, and only its own", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {

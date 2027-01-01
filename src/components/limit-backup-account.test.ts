@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import { LimitBackupRow } from "./BotModelRows";
 
 const fixture = vi.hoisted(() => ({ api: vi.fn(), instances: [] as any[] }));
@@ -17,6 +18,17 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
+it("offers the saved routines choice as a labelled switch and saves only that choice", async () => {
+  await act(async () => root.render(createElement(LimitBackupRow, { bot: bot as never })));
+  const routines = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Also for routines"]');
+  expect(routines?.getAttribute("aria-checked")).toBe("true");
+  const descriptionId = routines?.getAttribute("aria-describedby");
+  expect(descriptionId && document.getElementById(descriptionId)?.textContent).toBe(
+    t("slik.backupRoutinesHint"),
+  );
+  await act(async () => routines!.click());
+  expect(fixture.api).toHaveBeenLastCalledWith("/api/bots/bot/limit-backup", { method: "PUT", body: JSON.stringify({ selection: bot.limitBackup.selection, routines: false }) });
+});
 it("offers the saved account's eligible models and saves the account identity and routines", async () => {
   await act(async () => root.render(createElement(LimitBackupRow, { bot: bot as never })));
   const select = host.querySelectorAll("select")[1];
@@ -36,10 +48,10 @@ it("refreshes after account changes and never substitutes the engine catalog for
   expect([...select.options].map(option => option.value)).toEqual(["old"]);
   expect(select.disabled).toBe(true);
   expect(select.value).toBe("old");
-  expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+  const routines = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Also for routines"]')!;
+  expect(routines?.getAttribute("aria-checked")).toBe("true");
   expect(host.textContent).toContain("Current model: old");
   expect(fixture.api.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(0);
-  const routines = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   await act(async () => routines.click());
   expect(fixture.api).toHaveBeenLastCalledWith("/api/bots/bot/limit-backup", { method: "PUT", body: JSON.stringify({ selection: bot.limitBackup.selection, routines: false }) });
 });

@@ -5,26 +5,31 @@
 // the one main action, your devices, the three ways a device connects, and the rare parts under More. CompanionSection
 // decides who gets it and holds what was asked; every action here is the one today's page has, with the same questions.
 import { useEffect, useRef, useState } from "react";
-import { Check, Circle, Clock, Copy, Globe, House, Link2, MonitorSmartphone, Moon, Plus, RefreshCw, Smartphone, TriangleAlert, X } from "lucide-react";
+import { Bell, Check, Circle, Clock, Copy, Globe, HardDrive, House, Laptop, Link2, MessageCircle, MonitorSmartphone, Moon, Plus, RefreshCw, Smartphone, TriangleAlert, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
+import appleDe from "@/assets/stores/appstore-de-de.svg";
+import appleEn from "@/assets/stores/appstore-en-us.svg";
+import playDe from "@/assets/stores/googleplay-de.png";
+import playEn from "@/assets/stores/googleplay-en.png";
 import { localeCode, t } from "@/lib/i18n";
 import { sw } from "@/lib/settings-words";
 import { keepAwakeOffer } from "@/lib/keep-awake";
 import { tailnetHttpsHelp } from "@/lib/tailnet-https";
 import { TAILSCALE_SERVE_GUIDE, agoWords, causeWords, phoneAccessView } from "@/lib/phone-access-view";
-import { api } from "@/state/store";
+import { api, useStore } from "@/state/store";
 import { useRelativeNow } from "@/lib/relative-now";
 import { useCopyFeedback } from "@/lib/copy-text";
 import { companionDoorUrl, PairingGuidance, PhoneSetupFlowView, type CompanionBridge, type CompanionRemovalStatus, type CompanionState, type PhoneDevice, type PhoneSetupController } from "./PhoneSetupFlow";
 import { LanPairing } from "./LanPairing";
 import { PhonePreviewSwitches, previewFlagOn, type PhoneOfferAnswer } from "./PhonePreviewSwitches";
 import { ReplaceOldDevice } from "./ReplaceOldDevice";
-import { SavedSwitch, SetFold, SetGroup, SetRow, landing } from "./settings/SettingRows";
-import { useSaved } from "./settings/SavedMark";
+import { SavedSwitch, SetFold, SetGroup, SetRow, landing, type SetRowProps } from "./settings/SettingRows";
+import { SavedMark, useSaved } from "./settings/SavedMark";
 import { StateBlock } from "./settings/StateBlock";
 import { RemovalPendingNote, RevokeDeviceConfirm, ShareAskRow, shareAskRowVisible } from "./CompanionSection";
 import { Button } from "./ui/Button";
 import { EmptyState } from "./ui/EmptyState";
+import type { SettingsMode } from "@/lib/settings-mode";
 
 /** The rows a link or a search result can name (lib/settings-card-registry.ts). */
 export const PHONE_ROWS = { link: "phone-secure-link", wifi: "phone-wifi-pairing", awake: "phone-keep-awake", tools: "phone-tools-heading" } as const;
@@ -33,6 +38,8 @@ export interface PhonePageProps {
   c: PhoneSetupController;
   state: CompanionState;
   arrival?: string | null;
+  mode?: SettingsMode;
+  settingsPage?: "phone" | "computers";
   /** The main switch: on asks first, off is at once. */
   onTurnOn: () => void;
   onTurnOff: () => void;
@@ -47,6 +54,37 @@ export interface PhonePageProps {
   shareAskOffered: boolean | null;
   onOfferAnswer: (answer: PhoneOfferAnswer | null) => void;
   accountActionError: string | null;
+}
+
+const storeBadge = "h-10 w-32 object-contain";
+
+export function CompanionIntro({ computers, compact }: { computers: boolean; compact: boolean }) {
+  const tiles = computers ? [[Laptop, "same"], [HardDrive, "work"], [Globe, "away"]] as const
+    : [[MessageCircle, "pocket"], [Bell, "answer"], [HardDrive, "stays"]] as const;
+  return <div className="grid gap-2 min-[901px]:grid-cols-3">
+    {tiles.map(([Icon, name]) => <div key={name} className="lk-card min-w-0 bg-control/35 p-3 text-[13px]">
+      <Icon aria-hidden="true" size={19} className="mb-1.5 text-ink-secondary" />
+      <p className="font-semibold text-ink">{sw(`settings.devices.tile.${name}.title`)}</p>
+      {!compact && <p className="mt-1 text-ink-secondary">{sw(`settings.devices.tile.${name}.body`)}</p>}
+    </div>)}
+  </div>;
+}
+
+export function PhoneStores() {
+  const german = localeCode() === "de";
+  const stores = [
+    ["appStore", "https://apps.apple.com/us/app/murage/id6819307142", <img src={german ? appleDe : appleEn} alt={sw("settings.devices.store.appStore")} className={storeBadge} />],
+    ["googlePlay", "https://play.google.com/store/apps/details?id=com.murage.mobile", <img src={german ? playDe : playEn} alt={sw("settings.devices.store.googlePlay")} className={storeBadge} />],
+  ] as const;
+  return <div className="flex flex-wrap gap-4 ps-12">
+    {stores.map(([name, address, badge]) => <div key={name} className="flex min-w-0 flex-wrap items-center gap-2">
+      <a href={address} target="_blank" rel="noopener noreferrer"
+        className="inline-flex min-h-11 items-center rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+        {badge}
+      </a>
+      <span className="rounded bg-white p-1" aria-hidden="true"><QRCodeSVG value={address} size={80} level="M" marginSize={4} /></span>
+    </div>)}
+  </div>;
 }
 
 function CopyWords({ value, label }: { value: string; label: string }) {
@@ -66,12 +104,21 @@ async function written(c: PhoneSetupController, call: (companion: CompanionBridg
 }
 
 export function PhonePage(props: PhonePageProps) {
-  const { c, state, arrival, hosted } = props;
+  const { c, state, arrival, hosted, settingsPage, mode } = props;
+  const computers = settingsPage === "computers";
+  const codeButton = sw(settingsPage ? "settings.devices.showCode" : "settings.phone.add");
   const remote = c.remoteAccess;
   const doorUrl = companionDoorUrl(c.browserDoor);
   const wifi = state.lanPairing?.mode === "lan";
   const view = phoneAccessView({ enabled: state.enabled, error: state.error, devices: state.devices.length, browser: Boolean(doorUrl), remote, wifi, hosted: c.hostedReady });
   const on = state.enabled && !state.error;
+  const compact = !computers && mode === "simple";
+  const ready = on && (remote.on || wifi);
+  const shortSteps = compact && !ready;
+  const now = useRelativeNow();
+  const ago = (at: number) => agoWords(at, now, localeCode());
+  const lastSeen = settingsPage && on ? state.devices.reduce<PhoneDevice | undefined>((latest, device) =>
+    device.lastSeenAt > (latest?.lastSeenAt ?? 0) ? device : latest, undefined) : undefined;
   const pairing = state.pairing;
 
   // The code stands in the state block's place while a device is being added: from the press until Done, or until the
@@ -89,7 +136,9 @@ export function PhonePage(props: PhonePageProps) {
   // The card with the code is gone: the keyboard goes back to the button that opens it.
   const page = useRef<HTMLDivElement>(null), wasAdding = useRef(false);
   useEffect(() => {
-    if (wasAdding.current && !add && (!document.activeElement || document.activeElement === document.body)) page.current?.querySelector<HTMLElement>("[data-state-block] [data-setting-control]")?.focus();
+    if (wasAdding.current && !add && (!document.activeElement || document.activeElement === document.body)) {
+      (page.current?.querySelector<HTMLElement>("[data-pairing-code]") ?? page.current?.querySelector<HTMLElement>("[data-state-block] [data-setting-control]"))?.focus();
+    }
     wasAdding.current = add;
   }, [add]);
 
@@ -112,46 +161,83 @@ export function PhonePage(props: PhonePageProps) {
       {c.pairingCloseFailed && <Button onClick={c.retryPairingClose}>{t("gatewayBusy.tryAgain")}</Button>}
     </div>
   );
-  const signIn = c.account?.requiresSignIn && (
+  const signIn = !computers && c.account?.requiresSignIn && (
     <div className="mt-3 flex flex-wrap items-center gap-2">
       <Button disabled={c.busy || c.accountBusy} onClick={hosted.start}>{sw("settings.phone.signInPair")}</Button>
       {props.accountActionError && <span role="alert" className="text-ink [font:var(--lk-t-meta)]">{props.accountActionError}</span>}
     </div>
   );
+  const showCode = (inStep: boolean) => <Button kind={inStep || !view.tone ? "primary" : "quiet"}
+    {...(inStep || !view.tone ? landing("companion-heading") : {})} data-pairing-code={inStep ? "" : undefined}
+    icon={inStep ? undefined : Plus} disabled={c.busy || c.accountBusy} onClick={startAdding}>{codeButton}</Button>;
+  const steps: (Pick<SetRowProps, "title" | "text" | "actions" | "children"> & { ready?: boolean })[] = computers ? [
+    { title: sw("settings.devices.laptop.code"), actions: state.enabled && !add && showCode(true) },
+    { title: sw("settings.devices.laptop.open"), text: <>
+      <span>{sw("settings.devices.laptop.openBody")}</span>
+      {doorUrl && <span data-copy-value="address" className="block font-mono">{doorUrl}</span>}
+    </> },
+    { title: sw("settings.devices.laptop.type"), text: `${sw("settings.devices.laptop.typeBody")} ${t("ux.face-g6b.pair.limits")}` },
+  ] : [
+    { title: sw("settings.devices.install.step"), text: !shortSteps && sw("settings.devices.install.body"), children: <PhoneStores /> },
+    { title: sw(ready ? "settings.devices.phone.reachReady" : "settings.devices.phone.reach"),
+      text: !shortSteps && sw(wifi ? "settings.phone.wifiOn" : ready ? "settings.devices.phone.reachReadyBody" : "settings.devices.phone.reachBody"),
+      ready, actions: !ready && !add && <Button disabled={c.busy} onClick={state.enabled ? props.onAskLink : props.onTurnOn}>{sw("settings.devices.turnOn")}</Button> },
+    { title: sw("settings.devices.phone.scan"), text: !shortSteps && sw("settings.devices.phone.scanBody"), actions: state.enabled && !add && showCode(true) },
+    { title: sw("settings.devices.phone.write"), text: !shortSteps && sw("settings.devices.phone.writeBody") },
+  ];
 
   return (
     <div ref={page} data-phone-page="" className="flex min-w-0 flex-col gap-5">
-      {hosted.open ? (
+      {settingsPage && !add && !hosted.open && <CompanionIntro computers={computers} compact={shortSteps} />}
+      {!computers && hosted.open ? (
         <div className="lk-card p-4">
           <PhoneSetupFlowView controller={{ ...c, cancel: () => { c.cancel(); hosted.close(); } }} variant="settings" onComplete={hosted.close} />
         </div>
       ) : add ? (
-        <AddDevice c={c} state={state} doorUrl={doorUrl} app={remote.on || wifi} onCode={props.openCode} onDone={done}>
+        <AddDevice computers={computers} c={c} state={state} doorUrl={doorUrl} app={remote.on || wifi} onCode={props.openCode} onDone={done}>
           {trouble}{signIn}
         </AddDevice>
       ) : (
         <StateBlock
-          tone={view.tone} icon={view.tone ? TriangleAlert : Smartphone} title={view.title} text={view.text} remedy={view.remedy}
+          tone={view.tone ?? (settingsPage && ready ? "ok" : undefined)} icon={view.tone ? TriangleAlert : computers ? Laptop : Smartphone} title={view.title}
+          text={settingsPage && compact && !state.enabled ? undefined : view.text} remedy={view.remedy}
           toggle={{ label: sw("settings.phone.switch"), word: sw(state.enabled ? "settings.phone.on" : "settings.phone.off"), checked: state.enabled, disabled: c.busy, onChange: (next) => (next ? props.onTurnOn() : props.onTurnOff()) }}
           primary={!state.enabled ? <Button kind="primary" {...landing("companion-heading")} disabled={c.busy} onClick={props.onTurnOn}>{sw("settings.phone.turnOn")}</Button>
             : view.tone ? <Button kind="primary" {...landing("companion-heading")} icon={RefreshCw} disabled={c.busy} onClick={c.refreshTailscale}>{t("phone.removal.checkAgain")}</Button>
-              : <Button kind="primary" {...landing("companion-heading")} icon={Plus} disabled={c.busy || c.accountBusy} onClick={startAdding}>{sw("settings.phone.add")}</Button>}
+              : settingsPage ? undefined : showCode(false)}
           second={view.tone === "warn" ? <>
             <Button onClick={() => { window.open(TAILSCALE_SERVE_GUIDE, "_blank", "noopener,noreferrer"); }}>{sw("settings.phone.guide")}</Button>
-            <Button kind="quiet" icon={Plus} disabled={c.busy || c.accountBusy} onClick={startAdding}>{sw("settings.phone.add")}</Button>
+            {!settingsPage && showCode(false)}
           </> : undefined}
-          hint={!state.enabled ? sw("settings.phone.turnOnHint") : view.tone ? undefined : sw("settings.phone.addHint")}
+          hint={!settingsPage ? !state.enabled ? sw("settings.phone.turnOnHint") : view.tone ? undefined : sw("settings.phone.addHint") : undefined}
         >
+          {lastSeen && <p dir="auto" className="text-ink-secondary [font:var(--lk-t-meta)]">
+            {lastSeen.name} · {sw("settings.phone.addedSeen", { added: ago(lastSeen.createdAt), seen: ago(lastSeen.lastSeenAt) })}
+          </p>}
           {view.cause === "noCertificates" && view.tone && <SecureLinkSteps url={tailnetHttpsHelp(remote)?.url} />}
           {trouble}{signIn}
         </StateBlock>
       )}
 
-      <Devices {...props} on={on} onAdd={startAdding} offerAdd={on && !add} />
+      {settingsPage && (!add || computers || !compact) && <>
+        <SetGroup title={sw(computers ? "settings.devices.laptop.title" : "settings.devices.install.title")}>
+          <ol className="divide-y divide-hairline/40">
+            {steps.map(({ title, text, actions, children, ready }, index) => <li key={index} aria-label={title}>
+              <SetRow title={title} text={text} actions={actions} mark={<span aria-hidden="true" className="grid w-9 shrink-0 place-items-center">
+                <span className={`grid size-6 place-items-center rounded-full text-xs ${ready ? "bg-success/10 text-success" : "border border-ink-secondary text-ink-secondary"}`}>{ready ? <Check size={14} /> : index + 1}</span>
+              </span>}>
+                {children}
+              </SetRow>
+            </li>)}
+          </ol>
+        </SetGroup>
+      </>}
 
-      {state.enabled && <Ways {...props} view={view} browser={Boolean(doorUrl)} adding={add} />}
+      <Devices {...props} on={on} ago={ago} />
 
-      <SetGroup title={sw("settings.phone.more")}>
+      {(state.enabled || settingsPage) && <Ways {...props} view={view} browser={Boolean(doorUrl)} adding={add} />}
+
+      {!computers && <SetGroup title={sw("settings.phone.more")}>
         <SetFold title={sw("settings.howThisWorks")} value={sw("settings.phone.howCount")}>
           <div className="flex flex-col gap-2 text-ink-secondary [font:var(--lk-t-body)]">
             {(["code", "ways", "app", "lid"] as const).map((line) => <p key={line} dir="auto">{sw(`settings.phone.how.${line}`)}</p>)}
@@ -179,7 +265,7 @@ export function PhonePage(props: PhonePageProps) {
             </div>
           </SetFold>
         )}
-      </SetGroup>
+      </SetGroup>}
     </div>
   );
 }
@@ -195,7 +281,7 @@ function SecureLinkSteps({ url }: { url?: string }) {
   );
 }
 
-function AddDevice({ c, state, doorUrl, app, onCode, onDone, children }: { c: PhoneSetupController; state: CompanionState; doorUrl: string | null; app: boolean; onCode: () => void; onDone: () => void; children: React.ReactNode }) {
+function AddDevice({ c, state, doorUrl, app, computers, onCode, onDone, children }: { computers: boolean; c: PhoneSetupController; state: CompanionState; doorUrl: string | null; app: boolean; onCode: () => void; onDone: () => void; children: React.ReactNode }) {
   const pairing = state.pairing, link = c.browserLink;
   const lan = state.lanPairing;
   const account = state.tailnetLogin?.trim();
@@ -206,18 +292,21 @@ function AddDevice({ c, state, doorUrl, app, onCode, onDone, children }: { c: Ph
   return (
     <section aria-label={sw("settings.phone.add")} className="lk-card">
       <div className="flex flex-wrap items-start gap-5 p-4">
-        {link && pairing && <div role="img" className="rounded-2xl bg-white p-2.5" aria-label={sw("settings.phone.code.qr")}><QRCodeSVG value={link} size={128} level="M" /></div>}
+        {!computers && link && pairing && <div role="img" className="rounded-2xl bg-white p-2.5" aria-label={sw("settings.phone.code.qr")}><QRCodeSVG value={link} size={128} level="M" /></div>}
         <div className="min-w-[min(260px,100%)] flex-1 basis-0">
-          <h2 ref={heading} tabIndex={-1} className="text-ink outline-none [font:var(--lk-t-title)]">{sw(link && pairing ? "settings.phone.code.title" : pairing ? "settings.phone.code.typeTitle" : "settings.phone.add")}</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-ink outline-none [font:var(--lk-t-title)]">{sw(!computers && link && pairing ? "settings.phone.code.title" : pairing ? "settings.phone.code.typeTitle" : computers ? "settings.devices.laptop.title" : "settings.phone.add")}</h2>
           {pairing ? <>
-            <PairingGuidance />
-            {link && <p className="text-ink-secondary [font:var(--lk-t-body)]">{sw(app ? "settings.phone.code.scanApp" : "settings.phone.code.scanCamera")}</p>}
+            {!computers && <PairingGuidance />}
+            {!computers && link && <p className="text-ink-secondary [font:var(--lk-t-body)]">{sw(app ? "settings.phone.code.scanApp" : "settings.phone.code.scanCamera")}</p>}
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="font-mono text-[26px] font-semibold leading-9 tracking-[0.12em] text-ink">{pairing.code}</span>
               <span className="flex items-center gap-1.5 text-ink-secondary [font:var(--lk-t-meta)]"><Clock aria-hidden="true" className="lk-ico" />{sw("settings.phone.code.until", { time: new Date(pairing.expiresAt).toLocaleTimeString(localeCode(), { hour: "numeric", minute: "2-digit" }) })}</span>
             </div>
             <p dir="auto" className="mt-1 text-ink-secondary [font:var(--lk-t-body)]">
-              {doorUrl ? <>{before}<span data-copy-value="address" className="break-all font-medium text-ink">{doorUrl}</span>{after}</> : sw("settings.phone.noAddress")}
+              {doorUrl ? computers
+                ? <>{sw("settings.devices.laptop.address")} <span data-copy-value="address" className="break-all font-medium text-ink">{doorUrl}</span></>
+                : <>{before}<span data-copy-value="address" className="break-all font-medium text-ink">{doorUrl}</span>{after}</>
+                : sw("settings.phone.noAddress")}
             </p>
             {account && <p dir="auto" className="mt-1 text-ink-secondary [font:var(--lk-t-body)]">{sw("settings.phone.code.account", { account })}</p>}
           </> : c.busy && <p role="status" className="text-ink-secondary [font:var(--lk-t-body)]">{sw("settings.phone.code.making")}</p>}
@@ -247,12 +336,10 @@ function AddDevice({ c, state, doorUrl, app, onCode, onDone, children }: { c: Ph
   );
 }
 
-function Devices(props: PhonePageProps & { on: boolean; onAdd: () => void; offerAdd: boolean }) {
-  const { c, state, on } = props;
-  const now = useRelativeNow();
+function Devices(props: PhonePageProps & { on: boolean; ago: (at: number) => string }) {
+  const { c, state, on, ago } = props;
   const connected = new Set(on ? state.connectedDeviceIds ?? [] : []);
   const awake = keepAwakeOffer(state, c.busy);
-  const ago = (at: number) => agoWords(at, now, localeCode());
   // Phone access names the devices only while it runs and answers: until then an empty list says nothing.
   if (!on) return (
     <SetGroup title={sw("settings.phone.devices")}>
@@ -301,13 +388,32 @@ function Device({ c, device, here, ago, revoking, onRevoking, onRemove, onCheckR
   );
 }
 
-function Ways({ c, state, onAskLink, view, browser, adding }: PhonePageProps & { view: ReturnType<typeof phoneAccessView>; browser: boolean; adding: boolean }) {
+function Ways({ c, state, onAskLink, view, browser, adding, mode, settingsPage, arrival, onTurnOn: propsTurnOn }: PhonePageProps & { view: ReturnType<typeof phoneAccessView>; browser: boolean; adding: boolean }) {
+  const { dispatch } = useStore();
   const remote = c.remoteAccess, lan = state.lanPairing;
   const link = useSaved();
   const setLink = (next: boolean) => written(c, (companion) => companion.remoteAccess(next), (after) => after.remoteAccess?.on === next);
   const atTop = Boolean(view.tone) && !adding;
   const why = view.cause && causeWords(view.cause, remote);
   const wifiOn = lan?.on === true;
+  if (settingsPage) return <SetGroup title={sw("settings.devices.connection")}>
+    <SetRow id={PHONE_ROWS.link} icon={Link2} title={sw(remote.on ? "settings.devices.awayOn" : "settings.devices.awayOff")}
+      text={remote.on ? sw("settings.devices.tailscale") : atTop ? sw("settings.phone.linkSeeTop") : why ? `${why.text} ${sw("settings.state.whatToDo")} ${why.remedy}` : sw("settings.devices.tile.away.body")}
+      actions={<><SavedMark saved={link} linger={2000} /><Button {...landing(PHONE_ROWS.link)} disabled={c.busy}
+        onClick={() => remote.on ? void link.save(() => setLink(false)) : state.enabled ? onAskLink() : propsTurnOn()}>{sw(remote.on ? "settings.devices.turnOff" : "settings.devices.turnOn")}</Button></>}>
+      {!remote.on && !atTop && view.cause === "noCertificates" && <SecureLinkSteps url={tailnetHttpsHelp(remote)?.url} />}
+    </SetRow>
+    {settingsPage === "computers" && <SetRow title={sw("settings.devices.connectionDetails")} icon={Smartphone}
+      onOpen={() => dispatch({ type: "toggleAppSettings", open: true, section: "companion", anchor: PHONE_ROWS.link })} />}
+    {settingsPage === "phone" && state.enabled && lan && <SetFold title={sw("settings.phone.wifi.fold")} holds={[PHONE_ROWS.wifi]} arrival={arrival} open={mode === "advanced" || Boolean(c.lanPrompt)}>
+      <SetRow id={PHONE_ROWS.wifi} icon={House} title={sw("settings.phone.wifi")} text={sw(wifiOn ? "settings.phone.wifiOn" : "settings.phone.wifiOff")}
+        actions={!wifiOn && atTop
+          ? <Button {...landing(PHONE_ROWS.wifi)} disabled={c.busy} onClick={c.useLocal}>{sw("settings.phone.wifi.pair")}</Button>
+          : <SavedSwitch label={sw("settings.phone.wifi")} control={PHONE_ROWS.wifi} checked={wifiOn} disabled={c.busy} onAsk={c.askWifi} save={(next) => written(c, (companion) => companion.lanPairing(next), (after) => after.lanPairing?.on === next)} />}>
+        {!adding && !wifiOn && (c.lanPrompt || lan.note === "narrowed") && <LanPairing c={c} />}
+      </SetRow>
+    </SetFold>}
+  </SetGroup>;
   return (
     <SetGroup title={sw("settings.phone.ways")}>
       <SetRow icon={Globe} title={sw("settings.phone.browser")} text={sw(browser ? "settings.phone.browserText" : "settings.phone.browserWait")} value={browser ? sw("settings.phone.working") : undefined} />

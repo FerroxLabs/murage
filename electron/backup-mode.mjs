@@ -169,6 +169,11 @@ export async function prepareBackupRestart(send, stopped=()=>false) {
 }
 export function createBackupModeController(host) {
   let pending = false;
+  const requireSupport = async () => {
+    if (host.supported()) return;
+    await host.verifyEncrypted?.();
+    if (!host.supported()) throw new Error("BACKUP_UNAVAILABLE");
+  };
   return {
     // Why it can't open, in the same words as the Backups page (D1).
     status: () => {
@@ -180,12 +185,13 @@ export function createBackupModeController(host) {
     isPreparing: () => pending,
     async restart() {
       if (pending) throw new Error("BACKUP_BUSY");
-      if (!host.supported()) throw new Error("BACKUP_UNAVAILABLE");
       pending = true;
       try {
+        await requireSupport();
         if (backupActivityBusy(await host.readActivity())) throw new Error("BACKUP_WORK_ACTIVE");
         if (!(await host.confirm())) return { restarting: false };
-        if (!host.supported() || backupActivityBusy(await host.readActivity())) throw new Error("BACKUP_WORK_ACTIVE");
+        await requireSupport();
+        if (backupActivityBusy(await host.readActivity())) throw new Error("BACKUP_WORK_ACTIVE");
         const release=await host.prepare();
         try{await host.restart();}
         catch(error){await release();throw error;}

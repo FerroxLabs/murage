@@ -62,7 +62,7 @@ export interface OwnWriteHold {
   ref: string; state: OwnWriteState; revision: number; restoreToken: string | null;
   createdAt: number; updatedAt: number; deadline: number | null; receipt: string | null; result: string | null;
 }
-export type OwnWriteCompletion = { status: number; body: unknown };
+export type OwnWriteCompletion = { status: number; body: unknown; declined?: true };
 /** `ownTime`: the work always ends by itself, on a clock the owner was told about (a phone request: phones/jobs.ts). OWN_WRITE_APPLY_MS is for
  *  a change Murage makes by itself, so here it only bounds the start, never the wait. A Stop still cancels it. */
 export type PreparedOwnWrite = { ownTime?: true; cancel?(): void; run(beforeEffect: () => void): Promise<OwnWriteCompletion> | OwnWriteCompletion };
@@ -221,7 +221,7 @@ export class OwnWriteHolds {
       if (!dispatched) throw new OwnWriteRefusal("The operation did not start.");
       const current = this.get(id)!;
       if (current.state !== "applying") return current;
-      row = this.transition(current, "applied", { result: "Change made." }) ?? this.get(id)!;
+      row = (completion.declined ? this.transition(current, "declined") : this.transition(current, "applied", { result: "Change made." })) ?? this.get(id)!;
       this.project(row, completion); return row;
     } catch (error) {
       const current = this.get(id)!;

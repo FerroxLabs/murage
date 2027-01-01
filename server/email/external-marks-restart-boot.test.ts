@@ -57,7 +57,7 @@ describe("boot wiring of the outside store", () => {
     const tree = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
     const topLevel = tree.statements.filter((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression) && statement.expression.expression.getText(tree) === "wireOutsideStore");
     expect(topLevel).toHaveLength(1);
-    expect(source).toMatch(/^wireOutsideStore\(fileOutsideStore\(join\(DATA_DIR, "outside-state\.jsonl"\)\)\);$/m);
+    expect(source).toMatch(/^wireOutsideStore\(fileOutsideStore\(join\(DATA_DIR, "outside-state\.jsonl"\)[,)]/m);
   });
   it("an empty data folder boots ready, and a second boot keeps the first outsideSince", () => {
     removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });

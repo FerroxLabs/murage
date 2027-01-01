@@ -12,20 +12,27 @@ import { teamIdFor } from '../team-identities.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { assertMemoryAccess, backgroundMemoryScopes, ensureScope, legacyRecallScopes, memoryAccess, persistMemoryRoster } from './policy.ts';
 import { setMemoryMode } from './repository.ts';
+import { refreshRecallBearing, startRecallBearing } from './recall-bearing.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('active');});
 afterEach(()=>{setExecutionStore(undefined as unknown as Store);closeDatabase();});
-function world() {
+function seedBearingScopes() {
+  database().prepare(`INSERT OR IGNORE INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at)
+    SELECT 'fixture-bearing-'||id,1,id,'constraint','Fixture note','owner-statement','active',1,1 FROM memory_scopes WHERE kind='conversation'`).run();
+}
+async function world(withBearing = true) {
   const store=new Store(()=>({instanceId:'fixture',model:'model'})),bot=store.createBot({name:'Reader'},{seedMessages:false});
   const task=store.createTask(bot.id,'Other',false)!,room=store.createGroup('Room',[bot.id]);
   setExecutionStore(store);store.finishSharingBoot();
+  if(withBearing)seedBearingScopes();
+  await startRecallBearing(database(),store);
   const registry=new InternalCapabilities(),generation=registry.begin(bot.id,bot.threadId);
   const token=registry.mint({botId:bot.id,threadId:bot.threadId,generation,depth:0,kind:'memory',skillAuthoring:false});
   const issue=()=>memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);
   return {store,bot,task,room,issue};
 }
 
-it('large owner audiences retain their conversation scopes in direct and room reads', () => {
-  const { store, bot, task, room } = world();
+it('large owner audiences retain their conversation scopes in direct and room reads', async () => {
+  const { store, bot, task, room } = await world();
   const count = 150_000;
   database().prepare(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
     INSERT INTO memory_scopes (id,kind,owner_key,audience,revision)
@@ -39,9 +46,10 @@ it('large owner audiences retain their conversation scopes in direct and room re
   }
 });
 
-it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a removed room, deleted task or transferred thread',mode=>{
+it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a removed room, deleted task or transferred thread',async mode=>{
   for(const cause of ['room','delete','transfer'] as const) {
-    const {store,bot,task,room,issue}=world();
+    if(cause!=='room'){setExecutionStore(undefined as unknown as Store);closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('active');}
+    const {store,bot,task,room,issue}=await world();
     const other=store.createBot({name:'Other'},{seedMessages:false});
     if(mode==='journal') {const id=teamIdFor('Fixture team');database().prepare("UPDATE team_identities SET op='rename',op_label='Renamed',op_phase=1 WHERE team_id=?").run(id);}
     else (store as unknown as {memoryReady:boolean}).memoryReady=false;
@@ -62,25 +70,32 @@ it.each(['journal','boot'] as const)('F1 %s: plain saves never re-admit a remove
     if(mode==='journal')database().exec('UPDATE team_identities SET op=NULL');
   }
 });
-it.each(['sharedWith','individual','chiefOfStaff','chiefScope'] as const)('F2 partition input %s cannot reuse an old acknowledged audience',field=>{
-  const {store,bot,issue}=world();store.patchBot(bot.id,{partitionedAt:1,sharedWith:{mode:'all',teams:[]}});
-  const access=issue();
+it.each(['sharedWith','individual','chiefOfStaff','chiefScope'] as const)('F2 partition input %s cannot reuse an old acknowledged audience',async field=>{
+  // These transitions deliberately have no records to revoke; compare the whole live rule, including unlisted empty scopes.
+  const {store,bot,issue}=await world(false);store.patchBot(bot.id,{partitionedAt:1,sharedWith:{mode:'all',teams:[]}});
+  const access=issue(),issued=[...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort();
+  const universe=()=>database().prepare('SELECT id FROM memory_scopes ORDER BY id').all().map(row=>String(row.id));
+  const readableScopes=(held:ReturnType<typeof issue>,scopes:readonly string[])=>scopes.filter(scope=>{
+    try{assertMemoryAccess(held,scope);return true;}catch(error){expect((error as Error).message,scope).toMatch(/^MEMORY_(?:SCOPE_DENIED|CONTEXT_REVOKED)$/);return false;}
+  });
+  expect(readableScopes(access,universe())).toEqual(issued);
+  for(const scope of access.scopeIds)expect(issued).toContain(scope);
   const patch=field==='sharedWith'?{sharedWith:{mode:'none' as const,teams:[]}}:field==='chiefScope'?{chiefScope:'workspace' as const}:{[field]:true};
   store.patchBot(bot.id,patch);
   // MAIN-RULING n4:12371 option B (86fd66da142): an owner handle is not ended whole by an epoch move ("owner recall survives an unrelated
   // epoch bump"); it reads exactly the issued scopes the current legacy audience still holds and is refused every other one.
-  const now=new Set(legacyRecallScopes(bot.id,bot.threadId,store)),readable=access.scopeIds.filter(scope=>{
-    try{assertMemoryAccess(access,scope);return true;}catch(error){expect((error as Error).message,scope).toMatch(/^MEMORY_(?:SCOPE_DENIED|CONTEXT_REVOKED)$/);return false;}
-  });
-  expect(access.scopeIds.length,'the held handle was checked on its issued scopes').toBeGreaterThan(0);
+  const now=new Set(legacyRecallScopes(bot.id,bot.threadId,store)),readable=readableScopes(access,issued);
+  expect(issued.length,'the held handle was checked across its full issued scope rule').toBeGreaterThan(0);
   for(const scope of readable)expect(now.has(scope),`read outside the current audience: ${scope}`).toBe(true);
   // sharedWith and chiefScope still end the held handle whole (the original assertion, unchanged); individual and chiefOfStaff keep it.
   if(field==='sharedWith'||field==='chiefScope')expect(()=>assertMemoryAccess(access)).toThrow();
-  else expect(readable,'the held owner handle reads exactly its issued scopes the current audience holds').toEqual(access.scopeIds.filter(scope=>now.has(scope)));
-  expect([...issue().scopeIds].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort());
+  else expect(readable,'the held owner handle reads exactly its issued scopes the current audience holds').toEqual(issued.filter(scope=>now.has(scope)));
+  const fresh=issue();
+  expect(readableScopes(fresh,universe())).toEqual([...now].sort());
+  for(const scope of fresh.scopeIds)expect(now.has(scope)).toBe(true);
 });
-it('F3 a same-connection team retirement and project deletion invalidate background audience cache stamps',()=>{
-  const {store,bot}=world(),team=teamIdFor('Away');
+it('F3 a same-connection team retirement and project deletion invalidate background audience cache stamps',async()=>{
+  const {store,bot}=await world(),team=teamIdFor('Away');
   store.patchBot(bot.id,{partitionedAt:1,tasks:bot.tasks!.map(task=>task.threadId===bot.threadId?{...task,sharedWork:{teamId:team,createdAt:1}}:task)});
   const scopes=()=>backgroundMemoryScopes(bot.id,bot.threadId,store),expected=()=>[...new Set(legacyRecallScopes(bot.id,bot.threadId,store))].sort();
   scopes();database().prepare('UPDATE team_identities SET retired_at=1 WHERE team_id=?').run(team);
@@ -90,8 +105,8 @@ it('F3 a same-connection team retirement and project deletion invalidate backgro
   roomScopes();database().prepare('DELETE FROM project_settings WHERE group_id=?').run(room.id);
   expect([...roomScopes()].sort()).toEqual([...new Set(legacyRecallScopes(bot.id,room.threadId,store))].sort());
 });
-it('F4 dangling bot and room grants never enter membership',()=>{
-  const {bot,room,issue}=world(),db=database();
+it('F4 dangling bot and room grants never enter membership',async()=>{
+  const {bot,room,issue}=await world(),db=database();
   db.exec('PRAGMA foreign_keys=OFF');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('dangling-bot','absent-bot-scope','bot',?,1,'granted','{}')").run(bot.id);
   db.prepare("INSERT INTO memory_scope_bindings VALUES('dangling-room','absent-room-scope','room',?,1,'granted','{}')").run(room.id);
@@ -102,8 +117,8 @@ it('F4 dangling bot and room grants never enter membership',()=>{
 
 // Producer owner: store-patchbot (real structural saves); consumer owner: recall-scope-d (F5 revocation matrix).
 it.each((['memory','plain'] as const).flatMap(mode=>(['member removal','thread transfer','bot delete'] as const).map(cause=>({mode,cause}))))(
-  'F5 real Store $mode $cause refuses issued and fresh access to the revoked scope',({mode,cause})=>{
-    const {store,bot,task,room,issue}=world();
+  'F5 real Store $mode $cause refuses issued and fresh access to the revoked scope',async({mode,cause})=>{
+    const {store,bot,task,room,issue}=await world();
     const other=store.createBot({name:'Recipient'},{seedMessages:false});
     const registry=new InternalCapabilities(),generation=registry.begin(bot.id,bot.threadId);
     const fresh=()=>{
@@ -138,8 +153,8 @@ it.each((['memory','plain'] as const).flatMap(mode=>(['member removal','thread t
   },
 );
 
-it('F2 generated same-roster decisions preserve the legacy oracle for every reader context',()=>{
-  const {store,bot,task,room}=world(),other=store.createBot({name:'Peer'},{seedMessages:false});
+it('F2 generated same-roster decisions preserve the legacy oracle for every reader context',async()=>{
+  const {store,bot,task,room}=await world(),other=store.createBot({name:'Peer'},{seedMessages:false});
   const away=store.createGroup('Away room',[bot.id,other.id]);
   const team=teamIdFor('Away');
   store.patchBot(bot.id,{partitionedAt:1,sharedWith:{mode:'all',teams:[]}});
@@ -189,12 +204,13 @@ it('F2 generated same-roster decisions preserve the legacy oracle for every read
   expect(same).toBeGreaterThan(0);expect(changed).toBeGreaterThan(15);
 });
 
-it('F5 a departed project desk and delegated room reader retain the legacy narrowing',()=>{
-  const {store,bot,room}=world();
+it('F5 a departed project desk and delegated room reader retain the legacy narrowing',async()=>{
+  const {store,bot,room}=await world();
   const desk=store.createTask(bot.id,'Desk',false)!;
   store.patchGroup(room.id,{channelProject:{goal:'Fixture project',status:'active',startedAt:1,updatedAt:1}});
   database().prepare("INSERT INTO project_settings(group_id,mode,updated_at) VALUES(?,'ongoing',1)").run(room.id);
   store.patchBot(bot.id,{partitionedAt:1,tasks:bot.tasks!.map(t=>t.threadId===desk.threadId?{...t,channelProjectDesk:{groupId:room.id}}:t)});
+  seedBearingScopes();refreshRecallBearing(database(),store);
   const issue=(thread:string,notOwnerAudience=false)=>{
     const registry=new InternalCapabilities(),generation=registry.begin(bot.id,thread);
     const token=registry.mint({botId:bot.id,threadId:thread,generation,depth:0,kind:'memory',skillAuthoring:false,...(notOwnerAudience?{notOwnerAudience:true}:{})});
@@ -212,8 +228,8 @@ it('F5 a departed project desk and delegated room reader retain the legacy narro
   expect(current.scopeIds).not.toContain(scope);
 });
 
-it.each(['roster','task'] as const)('F2 %s ordering that narrows the legacy audience never acknowledges the old fingerprint',kind=>{
-  const {store,bot,task,room}=world();
+it.each(['roster','task'] as const)('F2 %s ordering that narrows the legacy audience never acknowledges the old fingerprint',async kind=>{
+  const {store,bot,task,room}=await world();
   const liveTask=store.taskByThread(bot.id,task.threadId)!;
   const reader={...bot,tasks:[...bot.tasks!]};
   const project={...room,section:'Away',channelProject:{goal:'Fixture project',status:'active' as const,startedAt:1,updatedAt:1}};

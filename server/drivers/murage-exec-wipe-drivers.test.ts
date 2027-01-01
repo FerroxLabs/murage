@@ -47,7 +47,9 @@ it.each(rows)('%s hands its actual spawned peer the per-turn guard env', async (
   const env = spawn.mock.calls.find(c => c[2]?.env?.MURAGE_WIPE_GUARD === '/fixture/guard')![2]!.env!;
   expect(env.PATH?.split(process.platform === 'win32' ? ';' : ':')[0]).toBe('/fixture/shim');
   if (_name === 'Claude') {
-    expect(readFileSync(env.MURAGE_EXEC_ENV_FILE!, 'utf8')).toContain('MURAGE_WIPE_GUARD=/fixture/guard\0');
-    expect(readFileSync(env.MURAGE_EXEC_ENV_FILE!, 'utf8')).toContain('PATH=/fixture/shim:');
+    const records = readFileSync(env.MURAGE_EXEC_ENV_FILE!, 'utf8').split('\0');
+    expect(records.at(-1)).toBe('');
+    expect(records).toContain('MURAGE_WIPE_GUARD=/fixture/guard');
+    expect(records).toContain(`PATH=${env.PATH}`);
   }
 });

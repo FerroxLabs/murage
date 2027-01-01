@@ -106,6 +106,7 @@ describe("c26: the bot's Always allow in the owner's own scheduled routine", () 
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 20_000;
     for (;;) {

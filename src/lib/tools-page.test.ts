@@ -37,5 +37,5 @@ it("A5: the default computer control has one home (one page file mounts it), and
   const dir = join(__dirname, "../components/settings/pages");
   const mounting = readdirSync(dir).filter(f => f.endsWith(".tsx") && /<DefaultComputerRow\b/.test(readFileSync(join(dir, f), "utf8")));
   expect(mounting).toEqual(["ComputerPage.tsx"]);
-  expect(readFileSync(join(dir, "ComputerPage.tsx"), "utf8")).toMatch(/<DefaultComputerRow \/><HostedComputersRow \/>/);
+  expect(readFileSync(join(dir, "ComputerPage.tsx"), "utf8")).toMatch(/<DefaultComputerRow \/>\s*<HostedComputersRow \/>/);
 });

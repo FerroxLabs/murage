@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "desktop-words-writer",
+  "date": "2026-12-31",
+  "base": "b2a1e3c3819fc43cd57a2132a33af9e83e8c3848",
+  "scope": "who-pays-plans",
+  "strings": {
+    "en:settings.usagePage.plansNeedAttention": {
+      "text": "Plans that need attention",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.defaultPlan": {
+      "text": "Default plan for {names}: {account}.",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "en:settings.usagePage.anotherAccountAnswers": {
+      "text": "Let another account answer",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.plansNeedAttention": {
+      "text": "Abos, die deine Aufmerksamkeit brauchen",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.defaultPlan": {
+      "text": "Standardabo für {names}: {account}.",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "de:settings.usagePage.anotherAccountAnswers": {
+      "text": "Ein anderes Konto antworten lassen",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.plansNeedAttention": {
+      "text": "Suscripciones que requieren atención",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.defaultPlan": {
+      "text": "Suscripción predeterminada de {names}: {account}.",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "es:settings.usagePage.anotherAccountAnswers": {
+      "text": "Dejar que responda otra cuenta",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.plansNeedAttention": {
+      "text": "Abonnements à vérifier",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.defaultPlan": {
+      "text": "Abonnement par défaut de {names} : {account}.",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "fr:settings.usagePage.anotherAccountAnswers": {
+      "text": "Laisser un autre compte répondre",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.plansNeedAttention": {
+      "text": "वे प्लान जिन पर ध्यान देना है",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.defaultPlan": {
+      "text": "{names} का डिफ़ॉल्ट प्लान: {account}।",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "hi:settings.usagePage.anotherAccountAnswers": {
+      "text": "किसी दूसरे खाते को जवाब देने दो",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.plansNeedAttention": {
+      "text": "確認が必要なプラン",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.defaultPlan": {
+      "text": "{names} の既定のプラン：{account}。",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "ja:settings.usagePage.anotherAccountAnswers": {
+      "text": "別のアカウントに応答させる",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.plansNeedAttention": {
+      "text": "Assinaturas que precisam de atenção",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.defaultPlan": {
+      "text": "Assinatura padrão de {names}: {account}.",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.usagePage.anotherAccountAnswers": {
+      "text": "Deixar outra conta responder",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.plansNeedAttention": {
+      "text": "需要处理的订阅",
+      "en": "Plans that need attention",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.defaultPlan": {
+      "text": "{names} 默认使用的订阅：{account}。",
+      "en": "Default plan for {names}: {account}.",
+      "verdict": "pass"
+    },
+    "zh:settings.usagePage.anotherAccountAnswers": {
+      "text": "让另一个账户回答",
+      "en": "Let another account answer",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

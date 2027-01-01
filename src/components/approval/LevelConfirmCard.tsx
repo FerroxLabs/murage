@@ -103,7 +103,7 @@ export function LevelConfirmCard({ bot, target, keep, effect, onThisComputer, no
     </div>
   );
   return (
-    <div ref={inline} onKeyDown={ignoreHeldKey} tabIndex={0} data-level-confirm={target} role="group" aria-label={heading} className={cn("flex scroll-mt-2 flex-col gap-1.5", shape)}>
+    <div ref={inline} onKeyDown={ignoreHeldKey} tabIndex={0} data-level-confirm={target} role="group" aria-label={heading} className={cn("flex scroll-mt-2 flex-col gap-1.5 [&_button]:scroll-my-2", shape)}>
       {stale}
       {title}
       {words}

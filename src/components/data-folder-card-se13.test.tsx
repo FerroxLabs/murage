@@ -44,7 +44,7 @@ it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"].flatMap(locale => ["
   await setLocale(locale as Parameters<typeof setLocale>[0]);
   await act(async () => root.render(<ErrorRow message="error: the workspaces folder link changed" localFailure={failure} onRetry={() => {}} onOpenProviderSettings={() => {}} />));
   const text = host.querySelector(`[data-local-failure="${failure}"]`)?.textContent ?? "";
-  expect(text).toContain(`${t("settings.title")} > ${t("settings.page.backups")} > ${t("settings.dataFolder.title")}`);
+  expect(text).toContain(`${t("settings.title")} > ${t("settings.r5.backups")} > ${t("settings.dataFolder.title")}`);
   expect(text).toContain(t("settings.dataFolder.use"));
 });
 

@@ -284,6 +284,18 @@ describe("Help copy follows the app's language (design section 5)", () => {
   });
 });
 
+it("shows Start fresh in German bot Memory Help without sending the owner to Advanced", async () => {
+  spyAllLoaders();
+  await setLocale("de");
+  ensureHelp("de");
+  await flush();
+  expect(helpStatus("de")).toBe("ready");
+  const result = searchHelpPack("Neu anfangen", hx, { name: "Fern" })
+    .find(hit => hit.key === "bot:memory");
+  expect(result?.line).toContain("Neu anfangen");
+  expect(result?.line).not.toContain("Erweitert");
+});
+
 describe("search help in a language other than English (option C)", () => {
   const ready = async (code: string) => {
     spyAllLoaders();

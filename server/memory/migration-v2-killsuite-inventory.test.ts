@@ -31,6 +31,8 @@ const movedAnchors = new Map([
   ["server/memory/capture.ts:168", `db.prepare("INSERT INTO memory_jobs(id,source_id,source_revision,stage,stage_version,status,cursor,coverage,policy_revision,deletion_epoch) VALUES(?,?,?,'capture','1','complete',?,?,?,?)")`],
   ["server/memory/capture.ts:173", `} else db.prepare("INSERT INTO memory_jobs(id,source_id,source_revision,stage,stage_version,status,error,policy_revision,deletion_epoch) VALUES(?,?,?,'capture','1',?,?,?,?)")`],
   ["server/database.ts:720", '} catch (error) { try { if(db.isTransaction)db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK"); } finally { txScopeEnd(false); } throw error; }'],
+  ["server/memory/memory-revocation.ts:620", 'st(db, "UPDATE memory_source_versions SET payload=?1 WHERE source_id=?2 AND revision IN (SELECT value FROM json_each(?3)) AND payload!=?1").run(payload, id, JSON.stringify(revs.slice(0, SOURCE_WORK_ROWS)));'],
+  ["server/memory/memory-revocation.ts:1549", "const db = getDbRef();"],
   ["server/memory/upgrade-background.ts:255", 'try { drainRevokeMarkerBounded(db, { rows: 512, ms: sliceMs }, { background: true }); } catch { /* the revocation runner carries on with what is left */ }'],
 ]);
 function sourceLine(file: string, line: number): number | undefined {

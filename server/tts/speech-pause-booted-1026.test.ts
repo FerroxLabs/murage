@@ -30,6 +30,10 @@ const FAKE_FLUX = `
   cfg.flux={...(cfg.flux||{}),apiKey:'sk-flux-verificationfixture'};cfg.spend={monthlyLimitUsd:100};fs.writeFileSync(file,JSON.stringify(cfg));
   const state=path.join(process.env.MURAGE_DATA_DIR,'spend-fixture.json');if(!fs.existsSync(state))fs.writeFileSync(state,JSON.stringify({spent:0}));
   const json=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
+  const {pathToFileURL}=await import('node:url');
+  const speech=await import(pathToFileURL(path.resolve('server/tts/flux-speech.ts')).href);
+  for(const row of speech.FLUX_VOICE_MOVES)
+    Object.defineProperty(row,'proven',{get:()=>row.to==='ara' && fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'confirmed'))});
   let seq=0;const originalFetch=globalThis.fetch;
   globalThis.fetch=async(input,init)=>{
     const url=new URL(String(input instanceof Request?input.url:input));
@@ -44,6 +48,11 @@ const FAKE_FLUX = `
     if(method==='POST'&&p.endsWith('/chat/completions')&&JSON.parse(String(init?.body??'{}')).stream)return new Response('data: '+JSON.stringify({choices:[{delta:{content:'A short call answer.'}}]})+'\\n\\ndata: [DONE]\\n\\n',{status:200,headers:{'content-type':'text/event-stream'}});
     if(method==='POST'&&p.endsWith('/audio/speech')){const hold=path.join(process.env.MURAGE_DATA_DIR,'speech-hold');while(fs.existsSync(hold))await new Promise(r=>setTimeout(r,50));}
     if(method==='POST'&&p.endsWith('/audio/speech')){const once=path.join(process.env.MURAGE_DATA_DIR,'speech-503');if(fs.existsSync(once)){fs.unlinkSync(once);return json(503,{error:'unavailable',message:'Fixture outage.'});}}
+    if(method==='POST'&&p.endsWith('/audio/speech')){
+      const {voice}=JSON.parse(init.body);
+      fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'voices.log'),voice+'\\n');
+      if(fs.existsSync(path.join(process.env.MURAGE_DATA_DIR,'refused')))return json(400,{error:{param:'voice',message:'provider detail'}});
+    }
     if(method==='POST'&&p.endsWith('/audio/speech'))return new Response(new Uint8Array([0xff,0xf3,0x44,0xc4]),{status:200,headers:{'content-type':'audio/mpeg'}});
     return json(404,{error:'not_found',message:'Not in this fixture.'});
   };
@@ -285,3 +294,56 @@ it.skipIf(process.platform !== "linux")("H221 the one retry after a Flux 5xx ask
     expect({ status: answer.status, code: answer.body?.code ?? answer.body?.error, sent }).toEqual({ status: 402, code: "voice_budget_reached", sent: 1 });
   } finally { for (const file of [hold, outage]) if (existsSync(file)) unlinkSync(file); }
 }, 120000);
+
+it("saved Flux voices move on display and playback once per bot, and a refusal leaves the reply readable", async () => {
+  const confirmed = join(f.info.dataDir, "confirmed"), refused = join(f.info.dataDir, "refused");
+  const lastVoice = () => readFileSync(join(f.info.dataDir, "voices.log"), "utf8").trim().split("\n").at(-1);
+  const create = async (name: string) => {
+    const { bot } = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
+    await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, voiceProvider: "flux", voice: "marin" });
+    return bot;
+  };
+  const lines = async (bot: { threadId: string }) => (await api("GET", `/api/threads/${bot.threadId}/messages`)).messages as any[];
+  const notices = async (bot: { threadId: string }) => (await lines(bot)).filter(m => m.actorKind === "murage" && m.text?.includes("Maya")).map(m => m.text);
+  const moved = "Nora was replaced by a similar voice, Maya, which you can change in Voice settings.";
+  const reason = "Flux couldn’t use Maya, so this answer is available as text only.";
+  await api("PUT", "/api/spend/limit", { monthlyLimitUsd: 2000 });
+  const a = await create("First reader"), b = await create("Second reader");
+  const list = async () => (await api("GET", `/api/tts/voices?provider=flux&botId=${a.id}`)).voices as any[];
+  const say = (voiceId: string) => call("POST", "/api/tts/speak", { botId: a.id, voiceId, text: "Hello." });
+  expect((await list()).some(v => v.id === "marin")).toBe(true);
+  expect(await notices(a)).toEqual([]);
+  writeFileSync(confirmed, "");
+  try {
+    await list();
+    const voices = await list();
+    expect.soft(voices.some(v => v.id === "marin")).toBe(false);
+    expect.soft(voices.find(v => v.id === "ara")).toMatchObject({ label: "Maya", replaces: ["marin"], description: "Warm, friendly, American" });
+    expect(voices.some(v => v.id === "cedar")).toBe(true);
+    expect.soft(await notices(a)).toEqual([moved]);
+    expect((await say("marin")).status).toBe(200);
+    expect.soft(lastVoice()).toBe("ara");
+    expect.soft(await notices(a)).toEqual([moved]);
+    await api("POST", `/api/bots/${b.id}/messages`, { threadId: b.threadId, text: "Say something short." });
+    await expect.poll(idle, { timeout: 20000 }).toBe(true);
+    const reply = (await lines(b)).findLast(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage");
+    events?.abort();
+    const { sessionId } = await api("POST", "/api/tts/reply/session", { connectionId: await speechConnection(), threadId: b.threadId });
+    writeFileSync(refused, "");
+    const before = speechSends().length;
+    const result = await readReply(b, sessionId);
+    expect(result.status).toBe(502);
+    expect.soft(lastVoice()).toBe("ara");
+    expect.soft(await notices(b)).toEqual([moved, reason]);
+    expect((await lines(b)).find(m => m.id === reply.id)?.text).toBe(reply.text);
+    const again = await say("marin");
+    expect.soft(again.body?.error).toBe(reason);
+    expect.soft(speechSends().length - before).toBe(2);
+    expect(lastVoice()).toBe("marin");
+    expect.soft(await notices(a)).toEqual([moved, reason]);
+    expect((await api("GET", "/api/bots?messages=0")).bots.find((bot: any) => bot.id === a.id).voice).toBe("marin");
+    unlinkSync(refused);
+    expect((await say("cedar")).status).toBe(200);
+    expect(lastVoice()).toBe("cedar");
+  } finally { for (const file of [confirmed, refused]) if (existsSync(file)) unlinkSync(file); }
+}, 60000);

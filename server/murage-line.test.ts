@@ -13,6 +13,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isEngineOutput } from "./message-db.ts";
+import { DAY_WATCH_NAME, DAY_WATCH_NOTICE } from "./day-watch.ts";
+import { DAY_WATCH_KEEP } from "../shared/day-watch-offer.ts";
 import { murageLine } from "./murage-line.ts";
 import { recoveredSteerLine, sendNoticeLine } from "./send-store.ts";
 import { appendDelegationRow } from "./delegations.ts";
@@ -47,6 +49,12 @@ function topLevel(text: string): string[] {
     const c = text[i];
     if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; continue; }
     if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+    if (c === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i + 2);
+      if (end < 0) break;
+      i = end;
+      continue;
+    }
     if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) { if (depth === 0) return [...parts, text.slice(from, i)]; depth--; }
     else if (c === "," && depth === 0) { parts.push(text.slice(from, i)); from = i + 1; }
@@ -109,6 +117,9 @@ function murageLines(source: string): { line: number; row: string }[] {
 
 /** Model-text keys whose value is Murage's own fixed words, each read and proven here (by file and the property's first 60 characters). */
 const OWN_WORDS: Record<string, string> = {
+  "index.ts :: text: DAY_WATCH_NOTICE": "day-watch.ts fixed sentence with only the shared brief time",
+  "index.ts :: text: keep ? DAY_WATCH_KEEP : DAY_WATCH_NAME": "two fixed offer sentences",
+  "index.ts :: title: keep ? DAY_WATCH_KEEP : DAY_WATCH_NAME": "two fixed offer sentences",
   "browser-extension-approvals.ts :: held: input.scope === \"site\" ? \"Allow remembers site access ": "the card's fixed note: two literal sentences and a literal suffix",
 };
 
@@ -144,7 +155,6 @@ const FORWARDS: Record<string, string> = {
   "delegations.ts :: messagedRow(from, target, senderTurnId ?? undefined)": "queueDelegation: the sender's Messaged row is the engine output of the turn that queued it, which it names (S6 rule 6)",
   "handoff-reply.ts :: message": "appendHandoffReply: only a recovered reply with its original, the worker's own row (S6 rule 5: a bot row with copyOf, validated at read); one with no original is murageLine",
   "delegations.ts :: sender ? { ...row, from: { botId: sender.id, name: sender.name, color: sender.color } } : row": "row = murageLine(message) (tested below)",
-  "index.ts :: { ...recoveredSteerLine(row, randomUUID()), ...(row.origin ? { origin: row.origin as MessageOrigin } : {}) }": "an owner row (tested below)",
   "room-shares.ts :: line": "shareRoomExcerpts (CROSS-CHAT-READ-1019 3.2): the owner's Share line handed to the caller's append (index.ts :: line), role user with a server-written copyOf; never engine output",
   "index.ts :: line": "serveShareRelease (CROSS-CHAT-READ-1019 3.2): the owner's Share line, role user with a server-written copyOf of the owner's own source lines and prefix refs (room-shares.ts shareRoomExcerpts); never engine output",
   "index.ts :: sendNoticeLine(\"notConfirmed\")": "the stamped notice helper (tested below)",
@@ -154,7 +164,6 @@ const FORWARDS: Record<string, string> = {
   "routine-delivery.ts :: message": "deliverRoutineRun (ROUTINE-DELIVER-1010): the run's routine.run result card (message-db.ts MURAGE_KINDS), as syncRoutineRunToSource writes it",
   "voice/voice-notes.ts :: input.turnId ? { ...row, turnId: input.turnId } : murageLine(row)": "createVoiceNote: the producing turn's engine output, or murageLine when no turn made it (tested in voice-notes.test.ts)",
   "chat-widgets.ts :: turnId ? { ...row, turnId } : row": "appendWidget (1.0.6 QW Q4, 0bc0c7c28): the engine's widget names the turn that showed it; with no turn it is an unmarked engine row naming none, which message-db.ts unattributedRefs rests on every open turn's parents (withheld when they are), never Murage's own line",
-  "index.ts :: turnId ? { ...row, turnId } : row": "openAnswerAsSendCard (1.0.6 QW Q1, 958352223): the engine's question names the turn that asked it (card.turnId too); with no turn it is an unmarked engine row naming none, which message-db.ts unattributedRefs rests on every open turn's parents, never Murage's own line",
   "store.ts :: input":"appendAfterHead / insertMessageBefore handing their caller's row (scanned at the caller) to appendMessage",
   "store.ts :: message": "insertMessageAfter handing its caller's row (scanned at the caller) to appendMessage",
   "index.ts :: venuePostRow(bot, record.threadId, text)": "VENUE-POST-1017 postVenueMessage: the bot's own words the owner picked a room for, posted as the bot's row (postedFrom) with the post's lineage refs, which message-db.ts unattributedRefs rests on the source turn's inputs",
@@ -162,6 +171,21 @@ const FORWARDS: Record<string, string> = {
   "venue-post.ts :: row": "VENUE-POST-1017: the HeldAnswerHost.append doc comment and the venuePostRow doc comment name store.appendMessage(target, row, ...); no call. The write is the index.ts entries above",
   "output-publication.ts :: imageOutputRow(row, options.turnId)": "completeImageOutput: the producing turn's engine output (turnId from the actor's capability), or murageLine when no turn made it (tested in output-publication.test.ts)",
   "output-publication.ts :: imageOutputRow(row, receipt.producer === \"assistant-image\" && receipt.runId ? receipt.runId : undefined)": "finishImageReceipt: an assistant image's receipt run id is the provider turn that sent it (index.ts publishAssistantImage)",
+  "continuation.ts :: { senderSubject, role: \"bot\", kind: \"activity\", tool: { name: `Continued from ${sourceTitle}`, continuation: true }, automation: { kind: \"continuation\" }, ...{ packId }, } as Parameters<ContinuationPort[\"appendMessage\"]>[1]": "the first row of the chat this same step creates (createTask above), so no turn can be open in it; its title and pack come from the source chat",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:prompt}": "the open question's words listed again: an unmarked engine row, resting on every line above it in the chat and on any open turn (question-answer-parts-api.test.ts holds it with its source after the turn ended)",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:nextPrompt}": "the open question's words listed again: an unmarked engine row, resting on every line above it in the chat and on any open turn (question-answer-parts-api.test.ts holds it with its source after the turn ended)",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:questionText(rows[i],i+1,rows.length)}": "the open question's words listed again: an unmarked engine row, resting on every line above it in the chat and on any open turn (question-answer-parts-api.test.ts holds it with its source after the turn ended)",
+  "decision-wiring/runtime-fixture.ts :: {role:'bot',kind:'options',card}": "the decision test double's card (its header: test doubles at the published boundary); no product code loads it",
+  "index.ts :: { ...recoveredSteerLine(row, row.followUp?.steerId ?? randomUUID()), steerUnconfirmed: uncertain }": "an owner row (recoveredSteerLine, tested below)",
+  "index.ts :: recoveredSteerLine(row, randomUUID())": "an owner row (recoveredSteerLine, tested below)",
+  "index.ts :: { ...recoveredSteerLine(row, input.steerId), steerUnconfirmed: false, ...(turnId ? { dispatchedIn: turnId } : {}), }": "an owner row (recoveredSteerLine, tested below)",
+  "index.ts :: { ...sendNoticeLine(event.stopReason === \"resume_model_changed\" ? \"commandModelChanged\" : commandNotice(command)), turnId: completedTurnId }": "the stamped notice helper (tested below), naming the command's turn",
+  "index.ts :: sendNoticeLine(commandNotice(engineCommand))": "the stamped notice helper (tested below)",
+  "index.ts :: messagedRow(from, to, turnId)": "publishProjectHandoff: the sender's Messaged row is the engine output of the turn that handed the work over, which it names (ProjectHandoff.turnId)",
+  "index.ts :: shown": "pastFullDisk's line, made with murageLine there: the full-disk or resend words shown while the disk was full, now stored",
+  "index.ts :: notice": "a murageLine row built on the line above, held in a constant so the write can wait out a busy database",
+  "routine-run-card.ts :: message": "writeRoutineRunCard: a routine.run card (message-db.ts MURAGE_KINDS)",
+  "store.ts :: record.source_kind==='service'?murageLine(line):line": "appendApprovalCard: a service card is murageLine; an engine card names its turn (view.turnId); both carry the producing turn's sources (view.parents)",
 };
 
 /** murageLine calls whose row is no literal, each read and proven here (as FORWARDS). */
@@ -169,32 +193,30 @@ const MARKED_FORWARDS: Record<string, string> = {
   "bot-egress.ts :: murageLine(row)": "writeBotRow: a worker's words written into another conversation than its turn's; its sources ride copyOf when the outbound names them",
   "delegations.ts :: murageLine(message)": "appendDelegationRow: Murage's chips about a hand-off",
   "handoff-reply.ts :: murageLine(message)": "appendHandoffReply: another conversation's reply quoted into the asking one; its source rides copyOf when the caller passes it",
-  "routine-requests.ts :: murageLine(messageInput)": "a routine request card: title and detail from cardCopy",
   "comms-visibility.ts :: murageLine(row)": "mirrorReply: a status line that quotes no worker (a copy of a worker's words is the target's bot row with copyOf, S6 rules 5 and 8)",
   "index.ts :: murageLine(plain)": "the event fold: the turn's own chips carry event.turnId, so they rest on that turn's inputs",
   "voice/voice-notes.ts :: murageLine(row)": "createVoiceNote with no producing turn (a replay); with one the row is the turn's engine output",
   "output-publication.ts :: murageLine(row)": "imageOutputRow with no producing turn named; with one the row is the turn's engine output",
   "bot-calls-card.ts :: murageLine(row)": "writeCallCard: a bot call's card, words from callCardText (fixed CALL_COPY, the bot's name and a clock time); no engine or bot text",
   "index.ts :: murageLine(message)": "the automatic allow's push (H223): the approval chip (fullAccessStepsLabel, the step list from the asked tool and its summary) or the auto-approved row (the verdict's approve copy); Murage's line before the engine answers, never its reply",
+  "store.ts :: murageLine(line)": "appendApprovalCard: a service card; it names its turn when the producer has one (view.turnId) and carries that turn's sources (view.parents)",
 };
 
 /** How much of a row's text keys it (file and the row's first characters). */
 const ROW_KEY = 100;
 /** Marked rows with a text field whose words Murage composes itself (fixed copy, a bot's or skill's name, a status line): each read and proven. */
 const MURAGE_COPY: Record<string, string> = {
-  "host-computer-consent.ts :: { role: \"bot\", kind: \"options\", card: { title: `Let @${bot.name} use this computer?`, subtitle: `@${": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: redactSecretsInText(report), senderSubject: profileSubject, notTu": "publishRecords formats checked sources, separate from the run's engine reply (day-watch-1026-api.test.ts)",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: built.answer, senderSubject: profileSubject, artifactIds: [artifa": "buildMorningBrief assembles the paper and its Files notice outside a chat turn (day-watch-1026-api.test.ts)",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: report, senderSubject, notTurnInput: true }": "the brief answer route reports delivery and draft status without starting a chat turn (day-watch-1026-api.test.ts)",
   "handoff-reply.ts :: { role: \"bot\", kind: \"text\", inboundKind: \"action\", text: outboundWords(line), murage: { kind: \"stat": "Murage composes these words (the no-answer status line, a kept status); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: line, setupEcho: echo }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
-  "index.ts :: { role: \"bot\", kind: \"text\", text: line }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
-  "index.ts :: { role: \"bot\", kind: \"options\", card: { title: card.title, subtitle: card.subtitle, options: [], // ": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
-  "index.ts :: { role: \"bot\", kind: \"activity\", // A room chip with no speaker renders unattributed; a 1:1 chip alr": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: `Connected-app access is waiting for your review for @${target.na": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: `${offSkills.length === 1 ? \"One skill I came with is\" : `${offSk": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: intakeClosingLine(\"general\"), }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: intakeClosingLine(outcome, intake.candidate?.name), }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: `I switched off my \"${name}\" skill because the skill check found ": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
-  "publish/publish-ops.ts :: { role: \"bot\", kind: \"options\", ...(from ? { from } : {}), card: { title, subtitle: \"\", options: [],": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "index.ts :: { role: \"bot\", kind: \"text\", text: shareAskRowText(bot?.name ?? \"A bot\"), roomShareId: share.id }": "Murage composes these words (fixed copy and the bot's name; the bot's query stays on the owner's card); no engine or bot text",
   "store.ts :: { role: \"bot\", kind: \"text\", text: openingLine(name) }": "Murage composes these words (fixed copy, a bot's or skill's name, or a status line); no engine or bot text",
   "decision/implementation.ts :: {role:'bot',kind:'text',text:FAILED_CARD}": "Murage's fixed failed-card copy (decision/implementation.ts FAILED_CARD); no engine or bot text",
@@ -204,13 +226,40 @@ const MURAGE_COPY: Record<string, string> = {
   "decision/implementation.ts :: {role:'bot',kind:'text',text:o.message}": "a feature-off refusal (explainFeatureOff writes only when o.message equals featureOffMessage: fixed copy); no engine or bot text",
   "decision/implementation.ts :: {role:'bot',kind:'text',text:off}": "a feature-off line (feature-off.ts featureOffLine fixed copy); no engine or bot text",
   "decision/implementation.ts :: {role:'bot',kind:'text',text:outcome.note.slice(0,300)}": "the No limits send note (turn-policy.ts note copy, naming the place or what the owner's ask sends to); Murage's line before the engine answers (H223), no engine reply text",
-  "decision/implementation.ts :: {role:'bot',kind:'text',text:outcome.message.slice(0,160)}": "a decision refusal: REFUSAL, CHANNEL_MESSAGES_OFF, the one-question copy, featureOffLine or turn-policy.ts refusal copy; no engine or bot text",
+  "bot-review-notices.ts :: { role: 'bot', kind: 'options', card: { options: [], botReviewId: bot.id, title: `${bot.name} is wai": "Murage composes these words (the bot's name and fixed copy); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:closedLine}": "Murage's fixed copy (PHONE_COPY.handoffFailed, the only value this branch lets through); no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:(outcome.ownerMessage??outcome.message).slice(0,160)}": "a decision refusal: REFUSAL, CHANNEL_MESSAGES_OFF, the one-question copy, featureOffLine or turn-policy.ts refusal copy, whose owner form adds one fixed sentence; no engine or bot text",
+  "decision/implementation.ts :: {role:'bot',kind:'text',text:QUESTION_NOT_USED}": "Murage's fixed copy (shared/questions.ts QUESTION_NOT_USED); no engine or bot text",
+  "event-limit.ts :: { role: \"bot\", kind: \"text\", text }": "Murage's fixed copy (the two run-stopped sentences above the write); no engine or bot text",
+  "image-operations.ts :: {role:'bot',kind:'activity',...(turnOf(actor)?{turnId:turnOf(actor)}:{}),...(from?{from}:{}),tool:{n": "the image prompt names its producing turn whenever the actor has one (turnOf: the actor's turn or its authority's); with none no provider turn made it",
+  "index.ts :: { role: \"bot\", kind: \"text\", actorKind: \"murage\", murage: { kind: \"status\" }, text }": "voiceNotice: the fixed voice-replaced or voice-refused sentence with catalogue voice names; no engine or bot text",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: CONCIERGE_OFFER_WORDS.title, card: { title: CONCIERGE_OFFER_WORDS": "Murage's fixed copy (CONCIERGE_OFFER_WORDS); no engine or bot text",
+  "index.ts :: { role: \"bot\", kind: \"options\", card: { title: card.title, // the hire card says Automatic only when": "Murage composes these words (the setup cards' fixed copy); no engine or bot text",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: card.text }": "Murage's fixed copy (app-trigger-zero.ts APP_CHILD_CARD_TEXT or APP_CHILD_RESULTS_CARD_TEXT); no engine or bot text",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: CHANNEL_MESSAGES_OFF }": "Murage's fixed copy (no-limits-origin.ts CHANNEL_MESSAGES_OFF); no engine or bot text",
+  "index.ts :: { role: \"bot\", kind: \"text\", text: cloudHomeCopy.signinCodeInChat }": "Murage's fixed copy (cloudHomeCopy.signinCodeInChat); no engine or bot text",
+  "phones/handoff.ts :: { role: \"bot\", kind: \"text\", text: PHONE_COPY.mayHaveRun }": "Murage's fixed copy (PHONE_COPY.mayHaveRun); no engine or bot text",
+  "phones/jobs.ts :: { role: \"bot\", kind: \"text\", text: PHONE_COPY.handoffFailed }": "Murage's fixed copy (PHONE_COPY.handoffFailed); no engine or bot text",
+  "index.ts :: {role:\"bot\",kind:\"text\",text:proposed.summary}": "settleAutomationProposal: the applied routine's or webhook's summary, written with the producing turn's sources (turnSources), never its turnId: a turn's text rows are read as the bot's reply (chief-triage-taint-api.test.ts W2)",
+  "index.ts :: { role: \"bot\", kind: \"text\", text, triage }": "the Chief's suggestion with its labels and note, written with the producing turn's sources (turnSources), never its turnId (chief-triage-taint-api.test.ts W2)",
+  "publish/publish-ops.ts :: { role: \"bot\", kind: \"text\", ...(from ? { from } : {}), text }": "failureNotice: may quote a file or site name the bot chose, written with the producing turn's sources (turnSources), never its turnId (publish-ops.test.ts)",
 };
 /** Marked rows with a text field that may carry the model's or a bot's words and name no producing turn. Empty: every such row names its turn
  * (turnId from the server's capability state or the original row), or is listed above as Murage's or the owner's own copy. A new one fails. */
 const OPEN_GAPS: Record<string, string> = {};
 
 describe("every row Murage writes in its own voice goes through one rule", () => {
+  it("proves the brief offer and notice contain only fixed words", () => {
+    const rows = murageLines(readFileSync(join(ROOT, "index.ts"), "utf8")).filter(({ row }) => row.includes("DAY_WATCH_"));
+    expect(rows).toHaveLength(2);
+    expect(DAY_WATCH_NAME).toBe("Keep an eye on my day");
+    expect(DAY_WATCH_KEEP).toBe("Shall I keep writing your morning note at 7:00?");
+    expect(DAY_WATCH_NOTICE).toBe("I'll keep an eye on your day with a daily brief at 08:00. To stop it, pause it in Routines.");
+    expect(rows.map(({ row }) => provenMurageLine(row, "index.ts"))).toEqual(["Murage's own words", "Murage's own words"]);
+    expect(provenMurageLine(rows[0]!.row.replace("DAY_WATCH_NOTICE", "message.text"), "index.ts")).toBeUndefined();
+    expect(provenMurageLine(rows[1]!.row.replaceAll("DAY_WATCH_KEEP", "message.text"), "index.ts")).toBeUndefined();
+  });
+
   it("every call that appends a row writes one marked as Murage's or one provably the engine output of the turn it names", () => {
     const unproven: string[] = [];
     const forwarded = new Set<string>();

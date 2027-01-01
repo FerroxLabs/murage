@@ -232,3 +232,15 @@ describe("work admission: spend hold", () => {
     expect(createWorkAdmission(deps()).admit(input()).admit).toBe(true);
   });
 });
+
+it.each(["wake", "ask", "review", "card_run"] as const)("extends conversation project %s within both limits and keeps Stop and spending holds", kind => {
+  const admit = (wakes: number, minutes: number, held = false, paused = false) => createWorkAdmission(deps({
+    rootCounters: () => ({ wakes, workMs: minutes * 60_000 }),
+    spendHold: () => held ? { line: "Spending paused" } : null,
+  })).admit(input({ kind, handoff: kind === "ask", project: project({ runState: paused ? "paused" : "running" }) }));
+  expect(admit(11, 59).admit).toBe(true);
+  expect(admit(12, 0)).toMatchObject({ reason: "root_cap", line: expect.stringContaining("12 team steps") });
+  expect(admit(0, 60)).toMatchObject({ reason: "root_cap", line: expect.stringContaining("60 minutes") });
+  expect(admit(7, 31, true)).toMatchObject({ reason: "spend_limit" });
+  expect(admit(7, 31, false, true)).toMatchObject({ reason: "project_paused" });
+});

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { linkMoves } from "./link-removal.ts";
 import { initializeArtifacts } from "./artifacts.ts";
 import { ProjectFolderLeases } from "./project-folder-leases.ts";
 import { WORKSPACE_SAVE_TEMP_PREFIX, readWorkspaceFile, workspaceFilesRoute, type WorkspaceFilesDeps } from "./workspace-files.ts";
@@ -48,10 +49,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) removeTempDirSync(root);
 });
 
-function fixture() {
+function fixture(mount?: string) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-workspace-nolink-"))); roots.push(base);
-  const dataDir = join(base, "data"), taskRoot = join(dataDir, "workspaces", "bot", "threads", "thread");
-  mkdirSync(taskRoot, { recursive: true });
+  const dataDir = join(base, "data"), taskRoot = mount ? mkdtempSync(join(mount, "murage-copy-")) : join(dataDir, "workspaces", "bot", "threads", "thread");
+  if (mount) roots.push(taskRoot);
+  else mkdirSync(taskRoot, { recursive: true });
   const task = { threadId: "thread", cwd: taskRoot, resumeCursors: {} };
   const bot = { id: "bot", name: "Research bot", threadId: "thread", resumeCursors: {}, tasks: [task] };
   const db = new DatabaseSync(join(base, "messages.db")); initializeArtifacts(db); databases.push(db);
@@ -70,6 +72,43 @@ function fixture() {
 }
 
 describe("SP07 Files pane on a drive without hard links, and a short Windows lock", () => {
+  it("Save a copy publishes on exFAT without either atomic operation", async () => {
+    const mount = process.env.MURAGE_TEST_EXFAT;
+    const f = fixture(mount);
+    const move = vi.spyOn(linkMoves, "moveNoReplace");
+    if (!mount) {
+      os.linkRefusal = "ENOTSUP";
+      move.mockReturnValue("unsupported");
+    }
+    try {
+      const copy = { relativePath: "copy.md", baseRevision: null, content: "# Copy\n" };
+      const answer = await f.write(copy);
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(move).toHaveReturnedWith("unsupported");
+      expect((await f.write({ ...copy, content: "other" })).body).toMatchObject({ code: "already-exists" });
+      expect(readFileSync(join(f.taskRoot, "copy.md"), "utf8")).toBe(copy.content);
+      expect(f.leftovers()).toEqual([]);
+    } finally { move.mockRestore(); }
+  });
+
+  it("Save a copy keeps a competing file created at the final move", async () => {
+    os.linkRefusal = "ENOTSUP";
+    const f = fixture(), destination = join(f.taskRoot, "new.md");
+    const compete = () => {
+      fsModule.rmSync(destination, { force: true });
+      writeFileSync(destination, "theirs", { flag: "wx" });
+    };
+    const rename = fsModule.renameSync, move = linkMoves.moveNoReplace;
+    const oldMove = vi.spyOn(fsModule, "renameSync").mockImplementation((from, to) => { if (to === destination) compete(); rename(from, to); });
+    const newMove = vi.spyOn(linkMoves, "moveNoReplace").mockImplementation((from, to) => { if (to === destination) compete(); return move(from, to); });
+    try {
+      const answer = await f.write({ relativePath: "new.md", baseRevision: null, content: "ours" });
+      expect(fsModule.existsSync(destination) && readFileSync(destination, "utf8")).toBe("theirs");
+      expect(answer.body).toMatchObject({ code: "already-exists" });
+      expect(f.leftovers()).toEqual([]);
+    } finally { oldMove.mockRestore(); newMove.mockRestore(); }
+  });
+
   it.each(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EISDIR", "UNKNOWN"])(
     "creates a new file where link() is refused as on exFAT/FAT or a share (%s)", async (code) => {
       os.linkRefusal = code;

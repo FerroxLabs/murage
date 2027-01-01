@@ -3,6 +3,8 @@ import { closeOwnedBrowser } from "./browser-owned-close.ts";
 // Harness-owned transport for pinned agent-browser 0.36.0. Its raw localhost
 // stream has NO authentication: this relay protects network clients, not other
 // processes running with the same OS identity. Never disclose its port in APIs.
+import { EMPTY_TARGET_ID } from "./user-chrome-proxy.ts";
+import { writeFileAtomic } from "./atomic.ts";
 import { USER_CHROME_ALLOW_WAIT_MS, userChromeAttachLog } from "./user-chrome.ts";
 import { writeFileSync } from "./counted-fs.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -216,8 +218,10 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
   /** F32 ladder, the one Off check for the owner's Chrome: called with no await between it and the write, by every way a command
    * leaves this relay: `engine` (the engine process), `run` (the engine command line) and the page guard's own connection, which
    * is handed the same grant and reads it at its own open and send (browser-document-guard.ts). */
-  const permitted = () => { if (options.permit && !options.permit()) throw browserRefusal("browser_not_authorized"); };
-  const engine = (method: string, params?: Record<string, unknown>, call?: () => boolean): Promise<unknown> => { permitted(); if (call && !call()) throw browserRefusal("browser_not_authorized"); return client!.request(method, params); };
+  const permitted = (call?: () => boolean) => {
+    if ((options.permit && !options.permit()) || (call && !call())) throw browserRefusal("browser_not_authorized");
+  };
+  const engine = (method: string, params?: Record<string, unknown>, call?: () => boolean): Promise<unknown> => { permitted(call); return client!.request(method, params); };
   /** BRTOKEN19: a daemon a previous launch left running holds an older control token. One recovery per session, then the failure stands. */
   let staleRecovered = false;
   let streamId = "";
@@ -240,6 +244,14 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
   };
   // The owner's own Chrome: its first connections wait on the owner's Allow.
   const attached = Boolean(spec.env.AGENT_BROWSER_CDP);
+  const emptyChrome = () => spec.guardScope?.().targets.size === 0;
+  const pinFile = () => join(spec.env.AGENT_BROWSER_SOCKET_DIR!, `${spec.env.AGENT_BROWSER_SESSION}.target`);
+  // A rejected first tab_new can leave the daemon bound to its local startup page.
+  const startupPinned = () => {
+    if (!emptyChrome()) return false;
+    try { return JSON.parse(readFileSync(pinFile(), "utf8"))?.targetId === EMPTY_TARGET_ID; }
+    catch { return false; } // Leave missing or unreadable pins to the engine.
+  };
   // Cloud home: every launcher request runs in its own scope, and a scope takes its
   // children with it when it ends. A one-shot command (`get cdp-url`, `stream status`)
   // that had to start the browser itself would therefore start one that dies with the
@@ -337,8 +349,16 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     active();
     await warm(); await syncCloudRestore(); await ensureBrowserSandboxAccess(spec);
     beforeEngineStart();
+    // The panel's get url is a probe. The guard can obtain Allow without
+    // starting the daemon's browser, which would allocate a tab.
+    if (args[0] === "get" && args[1] === "url" && emptyChrome()) {
+      active(); permitted();
+      await guard.warm();
+      return { url: "" };
+    }
     // The owner typed an address: its saved storage goes back first, as it does for the bot.
     if (args[0] === "open" && typeof args[1] === "string") {
+      if (startupPinned()) await run(["tab", "new"]);
       const origin = originOf(args[1]);
       await restoreBeforeOpen(args[1]).catch(() => false);
       // One attempt per run: an origin whose "/" lands elsewhere is not tried again.
@@ -570,10 +590,7 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     if (origin && restore?.pending(origin)) restore.abandoned(origin);
     return reply;
   };
-  // The owner's own Chrome: the live view's `stream status` never starts the
-  // engine's browser, so nothing reached Chrome and the panel showed an empty
-  // "Live" page. One command that needs the browser attaches it, once per engine
-  // session, and every later step reuses that one approved connection.
+  // Attach once per engine session. Stream status alone never contacts Chrome.
   let attachedReady = false;
   let attaching: Promise<void> | undefined;
   const attach = (): Promise<void> => {
@@ -584,9 +601,6 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       const waiting = setTimeout(() => console.log(userChromeAttachLog("waiting-allow", Date.now() - started)), 3000);
       try {
         await command(["get", "url"]);
-        // Murage's page check keeps a connection of its own, and Chrome asks for
-        // that one too. Opened now, both prompts come while the owner is already
-        // looking, instead of a second one at the bot's first step.
         await guard.warm().catch(() => console.error(userChromeAttachLog("failed", Date.now() - started, "guard")));
         attachedReady = true; console.log(userChromeAttachLog("connected", Date.now() - started));
       }
@@ -653,6 +667,26 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       }
       // A call Murage makes for itself inside a step that began on a tab since replaced is not sent: the step is over (endStep tells the bot).
       if (step && !bot && options?.stepGen !== undefined && options.stepGen !== gen) throw new Error("Browser tab was replaced during this step.");
+      if (step && emptyChrome()) {
+        permitted(options?.permit);
+        if (name === "agent_browser_tab_list") {
+          return { content: [{ type: "text", text: "[]" }], structuredContent: { response: { success: true, data: { tabs: [] } } } };
+        }
+        if (name === "agent_browser_open" && (params?.arguments as { url?: string })?.url === undefined) {
+          await guard.warm();
+          active(); permitted(options?.permit);
+          return { content: [{ type: "text", text: "Connected to Chrome." }], structuredContent: { response: { success: true, data: { launched: true } } } };
+        }
+        if (name === "agent_browser_tab_new") {
+          // Let the engine initialize its scripts on the local page. tab_new
+          // then binds its own real page, with its requested label.
+          writeFileAtomic(pinFile(), JSON.stringify({ targetId: EMPTY_TARGET_ID, url: "about:blank", pinned: true }), { mode: 0o600 });
+        } else if (name === "agent_browser_open") {
+          if (startupPinned()) { await run(["tab", "new"]); active(); }
+        } else if (name !== "agent_browser_close") {
+          return toldBot("You have no open tab yet. Open a page first.");
+        }
+      }
       let startGen = gen, sentAt = attemptId;
       reply = await send();
       // The engine refused the step because the bot's tab was closed. A new tab is bound now and the bot is told so, in place of

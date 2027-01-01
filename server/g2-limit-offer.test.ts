@@ -36,7 +36,7 @@ it.each(['current', 'hidden-after-list', 'principal-changed', 'not-owner', 'stop
       return claim;
     },
     saveContinuation: async (proof: object) => { durableProof = proof; }, deleteContinuation: remove,
-    limitChoicesFor: () => choices, limitChatOf: () => ({ noLimits: false }), limitApplications: { epoch: () => epoch }, postKept, limitOfferCard,
+    limitChoicesFor: () => choices, limitChatOf: () => ({ noLimits: false }), limitApplications: { epoch: () => epoch }, busyInputRevision: () => 0, postKept, limitOfferCard,
     backupUsable: () => { order.push('check'); return mode !== 'hidden-after-list'; },
     serviceQueue: () => ({ open, presentNow }), producerQueue: () => ({ pendingApprovals: () => open.mock.calls.length ? [{ proof: durableProof }] : [] }),
     rememberCarry: vi.fn(), limitCardPhoneCarry: new Map(),

@@ -4,6 +4,7 @@ import { t } from '@/lib/i18n';
 import { sw } from '@/lib/settings-words';
 import { BrowsesWith, browseMode, chooseBrowseMode } from './BrowsesWith';
 import { browserOwnerFields, browserInputFailure } from '@/lib/browser-owner-request';
+import { StopTurn } from "./StopTurn";
 import { BrowserCloseFailure } from './BrowserCloseFailure';
 import { BrowserExtensionPanel } from "./BrowserExtensionPanel";
 import { BrowserChatLine } from "./BrowserChatLine";
@@ -108,7 +109,7 @@ export function BrowserRouteLineHeader({ text, popout }: { text: string | undefi
 /** The Browser tab: what the open chat is connected to, the live view and its controls, then "Browses with"; a paired extension has no
  *  live view, so its settings come last. */
 export function UnifiedBrowserPanel(props: UnifiedBrowserPanelProps) {
-  const { dispatch } = useStore();
+  const { dispatch, state } = useStore();
   const { bot } = props;
   const mode = browseMode(bot);
   const [directConnected, setDirectConnected] = useState(false);
@@ -120,7 +121,16 @@ export function UnifiedBrowserPanel(props: UnifiedBrowserPanelProps) {
   const noPage = !props.popout && browserModeOf(bot) === "chrome-direct" && !browser.held && ["closed", "allow", "debugging", "unknown"].includes(browser.state.kind);
   useEffect(() => { if (noPage) setDirectConnected(false); }, [noPage]);
   // Mode 3 before it is authorized: the connect row below is the one way in, so the extension's own setup steps stay off the surface.
-  const routeHeader = <BrowserRouteLineHeader text={panelRouteLine(bot)} popout={props.popout} />;
+  // The main window can switch chats while the pop-out still shows this browser.
+  const mounted = props.popout ? bot.tasks?.filter(task => task.busy && task.browserMounted) : undefined;
+  const task = mounted?.length === 1 ? mounted[0] : undefined;
+  const routeHeader = <>
+    {task && Number.isSafeInteger(task.turnStartedAt) && <>
+      <StopTurn alone noHeader bot={{ id: bot.id, threadId: task.threadId, busy: true, turnStartedAt: task.turnStartedAt }} />
+      {state.error && <p role="alert" className="text-sm text-danger">{state.error}</p>}
+    </>}
+    <BrowserRouteLineHeader text={panelRouteLine(bot)} popout={props.popout} />
+  </>;
   const live = noPage ? null : mode !== "chrome-extension" ? <LegacyBrowserPanel key={`${bot.id}:${mode}`} {...props} routeHeader={props.popout ? routeHeader : undefined} onStatus={status => setDirectConnected(!!status?.connected)} />
     : bot.browserExtensionProfileId ? <BrowserExtensionPanel key={`${bot.id}:${mode}`} bot={bot} noSetup inTab={!props.popout} onChoose={props.popout ? choice => { setChoiceError(""); void chooseBrowseMode(bot, choice, dispatch).catch(cause => setChoiceError(cause instanceof Error ? cause.message : String(cause))); } : undefined} />
     : <p role="status" data-live-placeholder className="rounded-xl border border-hairline p-6 text-center text-sm text-ink-secondary">Connect below to watch {bot.name} in your Chrome.</p>;

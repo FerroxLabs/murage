@@ -86,8 +86,11 @@ const shell = () => h(LazyOverlay, { name: "settings", kind: "window", covers: "
 const current = () => document.querySelector<HTMLElement>('[data-settings-section][aria-current="page"]')?.dataset.settingsSection;
 async function openMessaging() {
   await act(async () => { fixture.dispatch({ type: "toggleAppSettings", open: true, section: "messaging" as never }); });
-  cleanup(); mount(shell()); await settle();
+  cleanup();
+  const app = mount(shell());
+  await settle();
   expect(current()).toBe("messaging");
+  return app;
 }
 const text = () => document.body.textContent ?? "";
 const saveButtons = () => [...document.querySelectorAll("button")].filter((node) => node.textContent === "Save keys");
@@ -215,4 +218,29 @@ describe.each([
     await vi.waitFor(() => expect(text()).toContain("Keys saved. Pairing has not started."));
     expect(text()).not.toContain("Confirm this change to save your credentials.");
   });
+});
+
+it("keeps an unsaved Discord token when search opens the earlier Slack setup row", async () => {
+  fixture.desktop = true;
+  fixture.cloud = false;
+  setSettingsMode("simple");
+  const app = await openMessaging();
+  const field = () => document.querySelector<HTMLInputElement>('input[name="discord-bot-token"]');
+  const setup = () => document.querySelector<HTMLButtonElement>("#discord-settings-title [data-setup-area-button]");
+  await vi.waitFor(() => expect(setup()).not.toBeNull());
+  await act(async () => { setup()!.click(); });
+  await type("discord-bot-token", "unsaved fixture");
+  expect(field()?.value).toBe("unsaved fixture");
+  const search = document.querySelector<HTMLInputElement>("#settings-search")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "Private Slack app setup");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const result = () => document.querySelector<HTMLButtonElement>('[data-settings-result="channels.slack-setup"]');
+  await vi.waitFor(() => expect(result()).not.toBeNull());
+  await act(async () => { result()!.click(); });
+  app.rerender(shell());
+  await vi.waitFor(() => expect(document.getElementById("slack-app-setup-heading")).not.toBeNull());
+  expect(field()?.value).toBe("unsaved fixture");
+  expect(patches()).toEqual([]);
 });

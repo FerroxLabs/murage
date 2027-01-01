@@ -9,6 +9,27 @@ function deferred<T = unknown>() {
   return { promise, resolve, reject };
 }
 describe("host computer operation admission", () => {
+  it.each([false, true])("host driver receives its settings without inherited credentials (session %s)", async kept => {
+    const names = ["FLUX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "FUIGO_API_KEY", "FUIGO_CODE_API_KEY", "UNSLOTH_STUDIO_AUTH_TOKEN"];
+    const driver = `require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id } = JSON.parse(line);
+      if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {
+        inherited: ${JSON.stringify(names)}.filter(name => name in process.env),
+        configured: process.env.CUA_DRIVER_RS_UPDATE_CHECK, path: !!process.env.PATH
+      }}));
+    });`;
+    const broker = new HostComputerBroker();
+    try {
+      for (const name of names) vi.stubEnv(name, "fixture");
+      const result = await broker.dispatch({ command: process.execPath, args: ["-e", driver], env: { CUA_DRIVER_RS_UPDATE_CHECK: "false" } },
+        "tools/list", {}, () => true, undefined, kept ? hostComputerSession("bot", "thread", "turn", 1) : undefined);
+      expect(result).toEqual({ inherited: [], configured: "false", path: true });
+    } finally {
+      vi.unstubAllEnvs();
+      await broker.drain();
+    }
+  });
+
   it("completes the native MCP handshake before forwarding a tool call", async () => {
     const methods: string[] = [];
     const broker = new HostComputerBroker(() => ({
@@ -421,5 +442,56 @@ describe("W-K8 the broker's claim fence per driver generation", () => {
       expect(await Promise.race([settled, pending()]), platform).toBe("driver-exited");
       await vi.waitFor(() => expect(closed, platform).toEqual([true]));
     });
+  }
+});
+
+describe("driver release after Stop", () => {
+  for (const platform of ["darwin", "win32", "linux"]) {
+    for (const path of ["turn", "one-off", "replace", "retire", "drain", "error"]) {
+      it(`${platform} ${path} keeps input exclusive and connected for 150 ms from the driver's reply`, async () => {
+        vi.useFakeTimers();
+        try {
+          const sent = deferred<void>(), answer = deferred();
+          const closes: number[] = [];
+          const broker = new HostComputerBroker(() => ({
+            request: async method => {
+              if (method !== "tools/call") return {};
+              sent.resolve();
+              return answer.promise;
+            },
+            close: async () => { closes.push(Date.now()); },
+          }), { verifySpawn: async () => "ok" });
+          const driver = { ...spec, platform, generation: "0123456789ab" };
+          const next = { ...driver, generation: "ba9876543210" };
+          const turn = hostComputerSession("bot", "thread", "first", 0);
+          const stop = new AbortController();
+          const call = broker.dispatch(driver, "tools/call", { name: "press_key" }, () => true, stop.signal, path === "one-off" ? undefined : turn);
+          await sent.promise;
+          stop.abort();
+          await expect(call).rejects.toMatchObject({ code: "cancelled", sent: true });
+          if (path === "replace") await broker.dispatch(next, "tools/list", {}, () => true, undefined, hostComputerSession("bot", "thread", "next", 0));
+          await vi.advanceTimersByTimeAsync(300);
+          const replied = Date.now();
+          if (path === "error") answer.reject(Object.assign(new Error("stopped"), { replied: true }));
+          else answer.resolve({ content: [{ type: "text", text: "stopped" }] });
+          await vi.advanceTimersByTimeAsync(40);
+          let drained = false;
+          const drain = path === "drain" ? broker.drain().then(() => { drained = true; }) : undefined;
+          if (path === "retire") broker.retireGeneration(driver.generation, { exitConfirmed: true });
+          await vi.advanceTimersByTimeAsync(109);
+          expect({ closes, drained }).toEqual({ closes: [], drained: false });
+          const press = () => broker.dispatch(next, "tools/call", { name: "click" }, () => true);
+          if (!drain) expect(press).toThrow("in progress");
+          await vi.advanceTimersByTimeAsync(1);
+          expect(closes).toEqual([replied + 150]);
+          if (drain) expect(drained).toBe(true);
+          else if (path === "error") {
+            expect(press).toThrow("in progress");
+            broker.retireGeneration(driver.generation, { exitConfirmed: true });
+          } else await press();
+          await (drain ?? broker.drain());
+        } finally { vi.useRealTimers(); }
+      });
+    }
   }
 });

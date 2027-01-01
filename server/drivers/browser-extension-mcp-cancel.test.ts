@@ -4,7 +4,7 @@
 // request it names (its HTTP call is aborted and no reply is written for it, as MCP asks).
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { runBrowserExtensionMcp } from "./browser-extension-mcp.ts";
+import { pairedClientRelease, runBrowserExtensionMcp } from "./browser-extension-mcp.ts";
 // control migration: preserve parallelism/cancellation assertions at the shared destination.
 const releaseSink = vi.hoisted(() => ({ write: (_frame: string) => {} }));
 vi.mock("../proxy-turn-release.ts", () => ({
@@ -80,5 +80,30 @@ describe("browser MCP proxy: parallel requests and client cancellation", () => {
     p.input.end();
     await p.done;
     expect(p.replies.map(reply => reply.id)).toEqual([7]);
+  });
+
+  it("a paired app that cancels while its answer is being released gets no reply for it; the next request is answered", async () => {
+    const input = new PassThrough();
+    let written = "";
+    const output = new Writable({ write(chunk, _encoding, callback) { written += chunk.toString(); callback(); } });
+    const held: Array<() => void> = [];
+    let hold = true;
+    const fetcher = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init!.body));
+      if (body.method === "release/open") return Response.json({ release: "r".repeat(43) });
+      if (body.method !== "release/frame") return Response.json({ content: [{ type: "text", text: "observed" }] });
+      if (hold) { hold = false; await new Promise<void>(resolve => held.push(resolve)); }
+      return Response.json({ released: body.params.digest });
+    }) as unknown as typeof fetch;
+    const done = runBrowserExtensionMcp({ config, input, output, fetch: fetcher, release: pairedClientRelease(config, output, fetcher) });
+    input.write(call("a"));
+    expect(await until(() => held.length === 1)).toBe(true);
+    input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "a" } }) + "\n");
+    input.write(call("b"));
+    expect(await until(() => written.includes('"id":"b"'))).toBe(true);
+    held[0]!();
+    input.end();
+    await done;
+    expect(written.trim().split("\n").map(line => JSON.parse(line).id)).toEqual(["b"]);
   });
 });

@@ -34,6 +34,9 @@ import { HealthClosed, HealthDigestView, HealthNotes, healthFolds, readHealthIss
 import { HealthFindingList, LeadFinding, findingActionKey } from "./HealthFindings";
 import { FIT, OWN } from "./HealthNeedCard";
 import { HealthPanel } from "./HealthPanel";
+import { SettingsProblemsScope, useSettingsProblems } from "../settings/settings-problems";
+import { SettingsProblemRows } from "../settings/SettingsProblemRows";
+import { newSettingsPages } from "@/lib/settings-new-pages";
 
 /** One READING's longest life: a hung read ends the READING as unavailable instead of leaving the page waiting. */
 export const HEALTH_READING_BOUND_MS = 30_000;
@@ -65,12 +68,18 @@ export function coverageOk(summary: HealthSummaryResponse, now: number): boolean
     && view.lastCheckedAt !== null && now - view.lastCheckedAt <= HEALTH_STALE_MS;
 }
 
-export function HealthPageBody({ onLeave }: HealthPageProps) {
+export function HealthPageBody(props: HealthPageProps) {
+  return <SettingsProblemsScope><HealthContent {...props} /></SettingsProblemsScope>;
+}
+
+function HealthContent({ onLeave }: HealthPageProps) {
   const { state, dispatch } = useStore();
   const server = useEngineHealthAnswer();
   const reading = useEngineReading();
   const ledger = useSyncExternalStore(subscribeHealthLedger, readHealthLedger, readHealthLedger);
   const desktop = useDesktopSurface();
+  const shared = useSettingsProblems();
+  const settingsProblems = newSettingsPages(desktop) ? shared?.problems ?? [] : [];
   const now = Date.now();
   const idle = ledger.pending === 0;
   const [shown, setShown] = useState<Shown>(() => ({ summary: ledger.lastSnapshot?.summary ?? null, folds: ledger.lastSnapshot?.folds ?? [], alert: false, lastExit: null, accepted: null }));
@@ -277,7 +286,9 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
       </BoxHead>
       <BoxBody className={HEALTH_BODY}>
         <PageArea narrow>
-          <div data-health-level={level}>{block}</div>
+          {settingsProblems.length > 0 && <SettingsProblemRows problems={settingsProblems} />}
+          {(!settingsProblems.length || level === "act" || level === "watch" || level === "unread") && <div data-health-level={level}>{block}</div>}
+          {settingsProblems.length > 0 && level !== "act" && level !== "watch" && level !== "unread" && <div>{again}{line}</div>}
           {loading ? <Skeleton shape="tiles" label={t("ux.l2a.health.loading")} count={6} /> : <>
             {unread && level !== "unread" && <div data-health-unread><Notice tone="warn" icon={WifiOff} title={HEALTH_COPY.unavailableTitle} text={HEALTH_COPY.unavailableMore} action={tryAgain(false)}>{line}</Notice></div>}
             {strays.map(([key, entry]) => <Notice key={key} title={entry.line} />)}

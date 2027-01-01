@@ -7,11 +7,14 @@ import { requestNotificationPermission } from "@/lib/notify";
 import { setNotificationSounds, useNotificationSounds } from "@/lib/notification-sounds";
 import { t } from "@/lib/i18n";
 import { BOX_SAVE_ROW } from "./ui/BoxShell";
+import { Button } from "./ui/Button";
+import { SetGroup, SetRow } from "./settings/SettingRows";
+import { sw } from "@/lib/settings-words";
 import { notificationPreferencesSchema, resolveNotificationPreferences, type NotificationPreferences } from "../../shared/notification-preferences";
 
 type Permission = NotificationPermission | "unavailable";
 function currentPermission(): Permission { return typeof Notification === "undefined" ? "unavailable" : Notification.permission; }
-export function NotificationSettings() {
+export function NotificationSettings({ ordered = false }: { ordered?: boolean } = {}) {
   const { state, dispatch } = useStore();
   const [draft, setDraft] = useState<NotificationPreferences>(() => resolveNotificationPreferences(state.config?.notifications));
   const [dirty, setDirty] = useState(false);
@@ -65,29 +68,26 @@ export function NotificationSettings() {
     catch { setPermission(currentPermission()); setError(t("notificationSettings.errorPermission")); }
     finally { setPermissionPending(false); }
   };
-  // One setting, one switch (0.1.62): the label and its note name it.
   const check = (field: "attention" | "completion" | "failures" | "memories" | "previewContent", label: string, detail: string) =>
-    <div className="flex min-h-11 items-start justify-between gap-3 py-1.5 text-[13px] text-ink">
-      <span id={`notification-${field}`}>{label}<span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">{detail}</span></span>
-      <Switch data-setting-control={field === "attention" ? "notifications-heading" : undefined} aria-labelledby={`notification-${field}`} checked={draft[field]} disabled={!state.config || saving} onClick={() => edit({ ...draft, [field]: !draft[field] })} className={focus} />
-    </div>;
-  return <><section aria-labelledby="notification-settings-title" className="rounded-xl border border-hairline/40 bg-card px-4 pt-4">
-    <h3 id="notification-settings-title" className="text-[15px] font-medium text-ink">{t("notificationSettings.title")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("notificationSettings.intro")}</p>
-    <div className="mt-3">
-      {check("attention", t("notificationSettings.attentionLabel"), t("notificationSettings.attentionHelp"))}
-      {check("completion", t("notificationSettings.completionLabel"), t("notificationSettings.completionHelp"))}
-      {check("failures", t("notificationSettings.failuresLabel"), t("notificationSettings.failuresHelp"))}
-      {check("memories", t("notificationSettings.memoriesLabel"), t("notificationSettings.memoriesHelp"))}
-      {check("previewContent", t("notificationSettings.previewLabel"), t("notificationSettings.previewHelp"))}
-    </div>
-    <div className="mt-3 rounded-lg bg-inset p-3">
-      <div className="flex min-h-11 items-center justify-between gap-3 text-[13px] font-medium text-ink">
-        <span id="notification-quiet">{t("notificationSettings.quietLabel")}</span>
-        <Switch aria-labelledby="notification-quiet" checked={quiet?.enabled === true} disabled={!state.config || saving} onClick={() => setQuietEnabled(quiet?.enabled !== true)} className={focus} />
-      </div>
-      <p className="text-[11px] leading-relaxed text-ink-secondary">{t("notificationSettings.quietHelp")}</p>
-      {quiet && <div className="mt-3 grid grid-cols-2 gap-3">
+    <SetRow title={label} text={ordered ? undefined : detail} actions={
+      <Switch data-setting-control={field === "attention" ? "notifications-heading" : undefined} aria-label={label}
+        checked={draft[field]} disabled={!state.config || saving} onClick={() => edit({ ...draft, [field]: !draft[field] })} className={focus} />
+    } />;
+  const permissionNote = t(permission === "granted" ? "notificationSettings.permissionGranted"
+    : permission === "denied" ? "notificationSettings.permissionDenied"
+    : permission === "unavailable" ? "notificationSettings.permissionUnavailable" : "notificationSettings.permissionDefault");
+  return <>
+    <SetGroup title={t("notificationSettings.title")}>
+      {check("attention", ordered ? sw("settings.r5e.general.notifyAttention") : t("notificationSettings.attentionLabel"), t("notificationSettings.attentionHelp"))}
+      {check("completion", ordered ? sw("settings.r5e.general.notifyCompletion") : t("notificationSettings.completionLabel"), t("notificationSettings.completionHelp"))}
+      {check("failures", ordered ? sw("settings.r5e.general.notifyFailure") : t("notificationSettings.failuresLabel"), t("notificationSettings.failuresHelp"))}
+      {check("memories", ordered ? sw("settings.r5e.general.notifyMemories") : t("notificationSettings.memoriesLabel"), t("notificationSettings.memoriesHelp"))}
+      {check("previewContent", ordered ? sw("settings.r5e.general.notifyPreview") : t("notificationSettings.previewLabel"), t("notificationSettings.previewHelp"))}
+      <SetRow title={t("notificationSettings.quietLabel")} text={t("notificationSettings.quietHelp")} actions={
+        <Switch aria-label={t("notificationSettings.quietLabel")} checked={quiet?.enabled === true} disabled={!state.config || saving}
+          onClick={() => setQuietEnabled(quiet?.enabled !== true)} className={focus} />
+      }>
+        {quiet && <div className="mt-3 grid grid-cols-2 gap-3">
         <label className="min-w-0 text-[12px] text-ink">{t("notificationSettings.startLabel")}
           <input type="time" value={quiet.start} disabled={saving} aria-label={t("notificationSettings.startAccessible")} onChange={event => edit({ ...draft, quietHours: { ...quiet, start: event.target.value } })}
             className={"mt-1 min-h-11 w-full min-w-0 rounded-lg border border-hairline/50 bg-control px-2 text-[13px] " + focus} />
@@ -102,30 +102,29 @@ export function NotificationSettings() {
             className={"mt-1 min-h-11 w-full rounded-lg border border-hairline/50 bg-control px-3 text-[13px] " + focus} />
         </label>
       </div>}
-    </div>
-    <div className="mt-3 flex min-h-11 items-start justify-between gap-3 py-1.5 text-[13px] text-ink">
-      <span id="notification-sounds">{t("notificationSettings.soundLabel")}<span className="mt-0.5 block text-[11px] leading-relaxed text-ink-secondary">{t("notificationSettings.soundHelp")}</span></span>
-      <Switch aria-labelledby="notification-sounds" checked={sounds} onClick={() => setNotificationSounds(!sounds)} className={focus} />
-    </div>
-    <div className="mt-3 text-[12px] text-ink-secondary">
-      {permission === "granted" ? <p>{t("notificationSettings.permissionGranted")}</p>
-        : permission === "denied" ? <p>{t("notificationSettings.permissionDenied")}</p>
-          : permission === "unavailable" ? <p>{t("notificationSettings.permissionUnavailable")}</p>
-            : <p>{t("notificationSettings.permissionDefault")}</p>}
-      {permission === "default" && <button type="button" disabled={permissionPending} onClick={() => void askPermission()}
-        className={"mt-2 min-h-11 rounded-lg border border-hairline/50 bg-control px-3 text-ink disabled:opacity-50 " + focus}>
-        {permissionPending ? t("notificationSettings.permissionPending") : t("notificationSettings.requestPermission")}
-      </button>}
-    </div>
-    <div className={`${BOX_SAVE_ROW} mt-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 bg-card`}>
-      {error && <p role="alert" className="min-w-0 flex-1 text-[12px] text-danger">{error}</p>}
+      </SetRow>
+      <SetRow title={t("notificationSettings.soundLabel")} text={ordered ? undefined : t("notificationSettings.soundHelp")} actions={
+        <><span id="notification-sounds" className="sr-only">{t("notificationSettings.soundLabel")}</span>
+          <Switch aria-labelledby="notification-sounds" checked={sounds} onClick={() => setNotificationSounds(!sounds)} className={focus} /></>
+      } />
+      {permission === "default" ? <SetRow title={sw("settings.r5e.general.notifyPermission")} text={permissionNote} actions={
+        <Button disabled={permissionPending} onClick={() => void askPermission()}>
+          {permissionPending ? t("notificationSettings.permissionPending") : sw("settings.r5e.general.allow")}
+        </Button>
+      } /> : (permission !== "granted" || !ordered) && <p className="px-4 py-2.5 text-[12px] text-ink-secondary">{permissionNote}</p>}
+      <div className={`${!ordered || dirty || saving ? BOX_SAVE_ROW : "py-2"} flex flex-wrap items-center justify-end gap-x-3 gap-y-1 bg-card px-4`}>
+        <p className="text-[12px] text-ink-secondary">{t("notificationSettings.intro")}</p>
+        {error && <p role="alert" className="min-w-0 flex-1 text-[12px] text-danger">{error}</p>}
       {saved && <p role="status" className="min-w-0 flex-1 text-[12px] text-success">{t("notificationSettings.saved")}</p>}
       <button type="button" disabled={!state.config || !dirty || saving} onClick={() => void save()}
         className={"min-h-11 rounded-lg bg-control px-3 text-[13px] font-medium text-ink disabled:opacity-50 " + focus}>
         {saving ? t("notificationSettings.saving") : t("notificationSettings.save")}
       </button>
-    </div>
-  </section>
-  <NotifyMeSettings />
+      </div>
+    </SetGroup>
+    {ordered ? <details className="lk-card px-4">
+      <summary className="min-h-11 cursor-pointer list-item py-3 [font:var(--lk-t-strong)]">{t("notifyMe.title")}</summary>
+      <NotifyMeSettings />
+    </details> : <NotifyMeSettings />}
   </>;
 }

@@ -123,3 +123,34 @@
   .reply-line, .reply-card, .reply-line .reply-memory:not([data-quiet]) { animation: none }
   .reply-answers, .reply-answers[data-ready] { transition: none }
 }
+
+.bubble-actions {
+  position: relative; align-items: center; gap: 2px;
+  margin: 4px 0 0 6px; height: 28px; max-width: min(272px, 100% - 6px);
+  color: var(--color-ink-secondary); font-size: 12px;
+}
+.bubble-actions time { white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.03em; margin-right: 6px }
+.bubble-actions button {
+  position: relative; display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: 7px;
+}
+.bubble-actions svg { width: 15px; height: 15px; stroke-width: 1.75 }
+.bubble-actions button:disabled { opacity: .6 }
+.bubble-actions button:hover { color: var(--color-ink); background: var(--tile-h) }
+.bubble-actions [aria-pressed=true] { color: var(--color-ink); background: var(--sel) }
+.bubble-actions [aria-pressed=true] svg { fill: color-mix(in srgb, currentColor 22%, transparent) }
+.reply-divider { width: 1px; height: 14px; margin: 0 -1.5px; flex: none; background: var(--lk-line) }
+.group:not([data-reply-hover]) > .bubble-actions:not([data-latest],:has(:focus-visible)) > :is(button:not([data-speaking]),.reply-divider) {
+  opacity: 0; pointer-events: none;
+}
+.bubble-actions [role=status] { position: absolute }
+.bubble-actions button:hover::after, .bubble-actions [role=status]:not(:empty) {
+  position: absolute; z-index: 1; top: 100%; left: 50%; transform: translateX(-50%);
+  white-space: nowrap; background: var(--color-raised); color: var(--color-ink);
+  padding: 2px 6px; border-radius: 6px; box-shadow: var(--pop-shadow); pointer-events: none;
+}
+.bubble-actions button:enabled:hover::after { content: attr(aria-label) }
+.bubble-actions:has(> [role=status]:last-child:not(:empty)) button:first-of-type:hover::after { content: none }
+.bubble-actions [role=status]:not(:empty) { left: 0; transform: none; white-space: normal }
+.bubble-actions [data-speaking] { color: var(--color-accent) }
+.bubble-actions + .reply-end[data-latest] { margin-top: 8px }
+.transcript-row:has(.bubble-actions:hover) { content-visibility: visible }

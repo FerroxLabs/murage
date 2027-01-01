@@ -331,7 +331,7 @@ describe('W10 per-card results', () => {
     act(() => approveButton().focus());
     await mouse(approveButton());
     const line = (id: string) => document.querySelector(`[data-request-id="${id}"] [data-testid="approve-all-result"]`)?.textContent;
-    expect(line('r1')).toBe('Approved'); // TARGET:W10a
+    expect(line('r1')).toBe('Approval sent'); // TARGET:W10a
     expect(line('r2')).toBe('Stopped waiting');
     expect(line('r3')).toBe('Changed since you reviewed it. Still waiting.');
     expect(line('r4')).toBe('Stopped waiting');
@@ -343,7 +343,7 @@ describe('W10 per-card results', () => {
     // a passive poll adds a row: the per-card list is still shown
     view.rerender(h(ApproveAllButton, propsFor([...ids, 8])));
     await flush();
-    expect(line('r1')).toBe('Approved'); // TARGET:W10b
+    expect(line('r1')).toBe('Approval sent'); // TARGET:W10b
   });
 });
 
@@ -504,4 +504,16 @@ describe('W18 the kind row and the mixed state', () => {
     expect(boxByIds('r1,r2').indeterminate).toBe(true); // TARGET:W18b
     expect(boxByIds('r1,r2').checked).toBe(false);
   });
+});
+
+it('a late start refusal changes only its own approval after the bot asks again', async () => {
+  const view = await openReview([1, 2]);
+  await mouse(approveButton());
+  const line = (id: string) => document.querySelector(`[data-request-id="${id}"] [data-testid="approve-all-result"]`)?.textContent;
+  act(() => { window.dispatchEvent(new CustomEvent("murage:approval-start-failed", { detail: { threadId: "t1", messageId: "m1" } })); });
+  view.rerender(h(ApproveAllButton, propsFor([3])));
+  await flush();
+  expect(line('r1')).toContain("Murage couldn't start it");
+  expect(line('r2')).toBe('Approval sent');
+  expect(document.querySelector('[data-approve-all-line]')?.textContent).toContain("Murage couldn't start it");
 });

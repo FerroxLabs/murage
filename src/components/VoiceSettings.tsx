@@ -3,8 +3,8 @@
 //
 // The voice list comes from the harness, which holds the key; the
 // renderer never talks to ElevenLabs itself.
-import { useEffect, useRef, useState } from "react";
-import { Check, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Check, Loader2, Volume2 } from "lucide-react";
 
 import { api, useStore, type Bot, type ConfigStatus } from "@/state/store";
 import { useDesktopCapabilities } from "@/components/DesktopCapabilities";
@@ -17,20 +17,23 @@ import { cn } from "@/lib/cn";
 import { cleanupEnabled, setCleanupEnabled } from "@/lib/dictation-cleanup";
 import { Switch } from "./SettingsPrimitives";
 import { FluxMark } from "./ProviderIcons";
+import { BotAvatar } from "./Avatar";
+import { EMBER_COLORS, stateForBot } from "@/lib/mascot";
+import { botSettingsWord as word } from "./settings/bot-settings-words";
 import { VoicePicker } from "./VoicePicker";
-import { FLUX_ELEVEN_NOTE, needsAdding, voicesUrl, isVoicePreview, previewMessageId, markAssigned, rowPreview, type FluxElevenStatus, type PickerVoice } from "./voice-picker-model";
+import { FLUX_ELEVEN_NOTE, needsAdding, voicesUrl, isVoicePreview, previewMessageId, voiceAccount, voiceSelection, markAssigned, rowPreview, type FluxElevenStatus, type PickerVoice } from "./voice-picker-model";
 import { useBotSettingsDraft } from "./bot-settings-drafts";
-import { systemVoiceOffer } from "../../shared/system-voices";
+import { BotVoiceSample } from "./BotVoiceSample";
 import { opensPurchasePages } from "@/lib/native-shell";
 import { enterSaves } from "@/lib/composer-enter";
-
-const SAMPLE = "Morning. Overnight the tests went green, and I left two notes for you in the thread.";
 
 export function VoiceSettings({
   bot,
   onPatch,
+  calls,
 }: {
   bot: Bot;
+  calls?: ReactNode;
   onPatch: (patch: Partial<Pick<Bot, "voice" | "voiceProvider" | "speakReplies">>) => void;
 }) {
   const { state, dispatch } = useStore();
@@ -66,33 +69,11 @@ export function VoiceSettings({
   useBotSettingsDraft("Voice settings", Boolean(key.trim()), saving || switching);
 
   const { capabilities } = useDesktopCapabilities();
-  // Built-in voices are offered where the desktop contract says they exist,
-  // never inferred from a user agent. The list of such platforms is shared
-  // with the harness (shared/system-voices.ts): this gate said "darwin" while
-  // the harness had been driving Windows' System.Speech for releases, so a
-  // Windows owner could not switch on an engine that already worked.
-  const hostPlatform = capabilities.host.platform;
-  // Each bot picks its own voice service; without a choice it uses the
-  // workspace's. So a room of bots can mix xAI, OpenAI and ElevenLabs.
-  const provider = bot.voiceProvider ?? tts?.provider;
-  const xaiAvailable = Boolean(tts?.available?.xai);
-  // xAI's voices are in the Flux list; their own engine is for an owner
-  // with an xAI key of their own, or a bot already saved on it.
+  const { provider, hostedVia, xaiAvailable, offer, configured } = voiceAccount(bot, tts, capabilities.host.platform);
   const xaiKey = Boolean(tts?.xaiKey);
-  // Hosted voices: Flux, or the owner's own OpenAI key (same voices).
-  const hostedVia = tts?.routes?.speech ?? null;
   const fluxAvailable = Boolean(hostedVia);
-  const hostedLabel = hostedVia === "openai" ? "OpenAI" : "Flux";
-  // Gate AND wording come from the shared module, which is where they can be
-  // executed by a test: a node-environment suite cannot render this component,
-  // so a rule written inline here could only ever be checked by grepping the
-  // file for a string. shared/system-voices.test.ts runs this instead.
-  const offer = provider && systemVoiceOffer(hostPlatform, provider);
+  const hostedLabel = hostedVia === "openai" ? "OpenAI" : "Flux Router";
   const systemVoicesAvailable = offer?.available === true;
-  // whether THIS bot's service can speak (the workspace's `configured`
-  // describes the workspace's own service)
-  const configured =
-    provider === "flux" ? fluxAvailable : provider === "xai" ? xaiAvailable : provider === "system" ? systemVoicesAvailable : Boolean(tts?.available?.elevenlabs ?? tts?.configured);
 
   const serverSearch = provider === "elevenlabs";
   const voiceSearch = serverSearch ? searchedQuery : "";
@@ -117,7 +98,7 @@ export function VoiceSettings({
     setVoicesFailed(false);
     const recheck = recheckNext.current;
     recheckNext.current = false;
-    api(voicesUrl(provider, { recheck, query: voiceSearch }))
+    api(voicesUrl(provider, { botId: bot.id, recheck, query: voiceSearch }))
       .then((r: { voices?: typeof voices; error?: string; fluxEleven?: FluxElevenStatus }) => {
         if (!alive) return;
         setVoices(r.voices ?? []);
@@ -129,7 +110,7 @@ export function VoiceSettings({
     return () => {
       alive = false;
     };
-  }, [configured, provider, voiceReload, voiceSearch]);
+  }, [bot.id, configured, provider, hostedVia, voiceReload, voiceSearch]);
 
   // Picking a Voice Library voice adds it to the owner's ElevenLabs account
   // (a voice slot there), then picks the id the account gives it.
@@ -187,10 +168,11 @@ export function VoiceSettings({
   // (Loading, Stop, or what went wrong) from the speaker's.
   const speech = useSpeech();
   const preview = (voiceId: string) => rowPreview(speech, previewMessageId(bot.id, voiceId));
+  const sample = word("voiceSample");
   const togglePreview = (voiceId: string) => {
     const state = preview(voiceId).state;
     if (state === "loading" || state === "playing") return speaker.stop();
-    void speaker.speak(SAMPLE, { voiceId: voiceId || undefined, botId: bot.id, messageId: previewMessageId(bot.id, voiceId) });
+    void speaker.speak(sample, { voiceId: voiceId || undefined, botId: bot.id, messageId: previewMessageId(bot.id, voiceId) });
   };
   // A sample of an ElevenLabs voice that Flux refused: the list is read
   // again, so voices this key may not use leave it and the note says why.
@@ -204,36 +186,61 @@ export function VoiceSettings({
     if (isVoicePreview(speaker.state.messageId, bot.id)) speaker.stop();
   }, [bot.id]);
 
-  if (!tts) return null;
-  if (!offer) return <p role="status" className="text-[13px] text-ink-secondary">{t("settings.voiceProviderUnavailable")}</p>;
+  const usedBy = useMemo(() => {
+    const users = new Map<string, string[]>();
+    for (const other of state.bots ?? []) {
+      if (other.id === bot.id || other.hidden || (other.voiceProvider ?? tts?.provider) !== provider || !other.voice || (other.voiceAssigned && provider !== "flux")) continue;
+      const id = voices.find(voice => voice.replaces?.includes(other.voice!))?.id ?? other.voice;
+      const names = users.get(id);
+      if (names) names.push(other.name);
+      else users.set(id, [other.name]);
+    }
+    return users;
+  }, [bot.id, provider, state.bots, tts?.provider, voices]);
+  if (!tts) return <>{calls}</>;
+  if (!offer) return <><p role="status" className="text-[13px] text-ink-secondary">{t("settings.voiceProviderUnavailable")}</p>{calls}</>;
 
-  // The voice the app assigned is a Flux-list voice: where this bot speaks
-  // another way, it is not shown as chosen.
-  const assigned = bot.voiceAssigned && provider === "flux" ? bot.voice : undefined;
-  const selectedVoice = bot.voiceAssigned && provider !== "flux" ? "" : (bot.voice ?? "");
+  const { assigned, saved, replacement, selectedVoice, currentVoice } = voiceSelection(bot, provider, tts, voices);
   // Kept at the top of the list: the workspace's voice, and a saved voice the
   // list no longer has.
   const pinned: PickerVoice[] = [
-    ...(tts.voice ? [{ id: "", label: "Workspace default", description: "The voice set for the whole workspace" }] : []),
+    ...(tts.voice ? [{ id: "", label: !saved && replacement ? `Workspace default (${replacement.label})` : "Workspace default", description: "The voice set for the whole workspace" }] : []),
     ...(selectedVoice && !loadingVoices && !voices.some((voice) => voice.id === selectedVoice) ? [{ id: selectedVoice, label: "Current voice", description: "Saved earlier, not in this list" }] : []),
   ];
 
+  const accountLabel = provider === "flux" ? hostedLabel : provider === "xai" ? (xaiKey ? "xAI" : "Flux Router") : provider === "system" ? offer.label : "ElevenLabs";
+  const playerState = preview(selectedVoice).state;
   return (
-    <div className="rounded-xl bg-card p-4">
-      <p className="text-[13px] text-ink-secondary">{t("settings.fluxSpendLimits")}</p>
-      <div className="text-[15px] font-medium text-ink">Voice</div>
-      <div className="mt-0.5 text-[13px] text-ink-secondary">
-        Give this bot a voice for calls and spoken replies. Each bot has its own voice;
-        {offer.sentence}
+    <div className="space-y-3">
+      {configured && !loadingVoices && currentVoice && <div className="bot-look-card bot-voice-current" style={{ "--bot-wash": EMBER_COLORS[bot.color] } as CSSProperties}>
+        <span aria-hidden="true"><BotAvatar bot={bot} state={stateForBot(bot)} size={62} trackPointer={false} /></span>
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 text-[13px]">{word("voiceSpeaksAs", { name: bot.name })}</div>
+          <BotVoiceSample name={currentVoice.label} state={playerState} onPlay={() => togglePreview(selectedVoice)} />
+          <p className="mt-1.5 text-[12px]"><q>{sample}</q></p>
+        </div>
+      </div>}
+      <div className="bot-voice-uses">
+        {knownComputer() === true && <div className="bot-look-card flex items-start justify-between gap-3 p-4">
+          <Volume2 size={17} aria-hidden="true" className="mt-0.5 shrink-0 text-ink-secondary" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-semibold">{t("ux.d24.label")}</div>
+            <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t("ux.d24.help")}</div>
+            <div className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("ux.d24.disclosure")}</div>
+          </div>
+          <Switch className="settings-switch" checked={spokenReplies.enabled} aria-label={t("ux.d24.label")} onClick={() => replyController.setEnabled(!spokenReplies.enabled)} />
+        </div>}
+        {calls}
       </div>
-
+      <p className="bot-look-card px-4 py-2.5 text-[13px]">{word("voiceLive")} · {word("soon")}</p>
+      <div className="bot-look-card p-4" style={{ "--bot-wash": EMBER_COLORS[bot.color] } as CSSProperties}>
       {(fluxAvailable || xaiAvailable || provider === "flux" || provider === "xai" || systemVoicesAvailable || provider === "system") && (
-        <div className="mt-4">
-          <div className="mb-2 text-[13px] text-ink-secondary">Voice engine</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-[13px] text-ink-secondary">Voice engine</div>
           <div className="inline-flex flex-wrap rounded-xl bg-inset p-1" role="radiogroup" aria-label="Voice engine">
             {([
               { value: "flux", label: hostedLabel, available: fluxAvailable, hint: "Add a Flux key, or an OpenAI key, in Settings to use these voices." },
-              { value: "xai", label: "xAI", available: xaiAvailable, hint: "Connect an xAI key in Settings, Models, to use xAI's voices." },
+              { value: "xai", label: "xAI", available: xaiAvailable, hint: "Connect an xAI key in Settings, API keys, to use xAI's voices." },
               { value: "elevenlabs", label: "ElevenLabs", available: true, hint: undefined },
               { value: "system", label: offer.label, available: offer.available, hint: offer.unavailableHint },
             ] as const)
@@ -260,26 +267,6 @@ export function VoiceSettings({
         </div>
       )}
 
-      {provider === "flux" && (
-        <div className="mt-3 text-[12.5px] text-ink-secondary">
-          {fluxAvailable
-            ? hostedVia === "openai"
-              ? "Speaks through your own OpenAI key. No other key needed."
-              : "Speaks through your Flux account. No other key needed."
-            : "Add a Flux key, or an OpenAI key, in Settings to use these voices."}
-        </div>
-      )}
-
-      {provider === "xai" && (
-        <div className="mt-3 text-[12.5px] text-ink-secondary">
-          {xaiKey
-            ? "Speaks with xAI's voices through your own xAI key. 28 voices."
-            : xaiAvailable
-              ? "Speaks with xAI's voices through your Flux account. They are also in the Flux list."
-              : "Connect an xAI key in Settings, Models, to use xAI's voices."}
-        </div>
-      )}
-
       {provider === "elevenlabs" && (
         <div className="mt-4">
         <div className="mb-1.5 flex items-center gap-2 text-[13px] text-ink-secondary">
@@ -302,9 +289,9 @@ export function VoiceSettings({
             onClick={() => void saveKey()}
             disabled={saving || (!key.trim() && !clearingKey)}
             title={clearingKey ? "Remove the saved key" : "Save"}
-            className={cn("flex w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-control py-2 text-[13px] hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50", clearingKey ? "text-danger" : "text-ink")}
+            className={cn("flex w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--lk-line)] bg-card py-2 text-[13px] hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50", clearingKey ? "text-danger" : "text-ink")}
           >
-            {saving ? <Loader2 size={13} className="animate-spin" /> : clearingKey ? "Clear" : <><Check size={13} />Save</>}
+            {saving ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> : clearingKey ? "Clear" : <><Check size={13} />Save</>}
           </button>
         </div>
         {!configured && opensPurchasePages() && (
@@ -321,13 +308,12 @@ export function VoiceSettings({
       )}
 
       {configured && (
-        <div className="mt-4">
-          <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px] text-ink-secondary">
-            <span>Voice</span>
-            {!selectedVoice && !tts.voice && !loadingVoices && <span className="text-[12px]">Pick a voice</span>}
-          </div>
+        <div className="mt-3">
+          {!selectedVoice && !tts.voice && !loadingVoices && <p className="mb-1.5 text-[12px] text-ink-secondary">Pick a voice</p>}
           <VoicePicker
             voices={markAssigned(voices, assigned)}
+            accountLabel={accountLabel}
+            usedBy={usedBy}
             pinned={pinned}
             value={selectedVoice}
             onChange={pickVoice}
@@ -339,7 +325,7 @@ export function VoiceSettings({
           />
           {addingVoice && (
             <div className="mt-1.5 flex items-center gap-1.5 text-[12px] text-ink-secondary" data-testid="voice-adding">
-              <Loader2 size={12} className="animate-spin" aria-hidden />
+              <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden />
               <span>Adding this voice to your ElevenLabs account</span>
             </div>
           )}
@@ -374,16 +360,37 @@ export function VoiceSettings({
         </div>
       )}
 
-      {knownComputer() === true && <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline/40 pt-4">
-        <div>
-          <div className="text-[13px] font-medium text-ink">{t("ux.d24.label")}</div>
-          <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">{t("ux.d24.help")}</div>
-          <div className="mt-1 text-[11.5px] leading-relaxed text-ink-secondary">{t("ux.d24.disclosure")}</div>
+      {provider === "flux" && (
+        <div className="mt-3 text-[12.5px] text-ink-secondary">
+          {fluxAvailable
+            ? hostedVia === "openai"
+              ? "Speaks through your own OpenAI key. No other key needed."
+              : "Speaks through your Flux account. No other key needed."
+            : "Add a Flux key, or an OpenAI key, in Settings to use these voices."}
         </div>
-        <Switch checked={spokenReplies.enabled} aria-label={t("ux.d24.label")} onClick={() => replyController.setEnabled(!spokenReplies.enabled)} />
-      </div>}
+      )}
 
-      <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline/40 pt-4">
+      {provider === "xai" && (
+        <div className="mt-3 text-[12.5px] text-ink-secondary">
+          {xaiKey
+            ? "Speaks with xAI's voices through your own xAI key. 28 voices."
+            : xaiAvailable
+              ? "Speaks with xAI's voices through your Flux account. They are also in the Flux list."
+              : "Connect an xAI key in Settings, API keys, to use xAI's voices."}
+        </div>
+      )}
+
+        <p className="text-[13px] text-ink-secondary">{t("settings.fluxSpendLimits")}</p>
+
+        <div className="mt-0.5 text-[13px] text-ink-secondary">
+          Give this bot a voice for calls and spoken replies. Each bot has its own voice;
+          {offer.sentence}
+        </div>
+
+      {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error}</div>}
+      </div>
+
+      <div className="bot-look-card flex items-center justify-between gap-4 p-4">
         <div>
           <div className="text-[13px] font-medium text-ink">Clean up dictation</div>
           <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-secondary">
@@ -391,6 +398,7 @@ export function VoiceSettings({
           </div>
         </div>
         <Switch
+          className="settings-switch"
           checked={cleanUp}
           aria-label="Clean up dictation"
           onClick={() => {
@@ -400,7 +408,6 @@ export function VoiceSettings({
         />
       </div>
 
-      {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error}</div>}
     </div>
   );
 }

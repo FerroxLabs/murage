@@ -12,8 +12,8 @@ import type { AppConfig } from "./config.ts";
 export const AUTOMATIC_ALWAYS_ASKS: readonly string[] = [
   "At every level, Murage normally asks before a wipe it recognizes, such as deleting your home folder, a system folder or a whole disk, but it can miss some. Full access and No limits can delete an ordinary folder without asking.",
   "Murage refuses payments it recognizes after reading outside content or when someone else asks. In Full access, it asks about other payments it recognizes.",
-  "Full access asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
-  "Full access asks before posting where others can see it.",
+  "Full access normally asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
+  "Full access normally asks before posting where others can see it.",
 ];
 
 /** A fresh install has neither a saved config nor a saved bot. Any one of them means an earlier version ran here: that is an

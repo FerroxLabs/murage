@@ -32,7 +32,7 @@ export function archivedBotsDeleteDetail(bots: Bot[], groups: Group[]): string {
   const kept = channels.size
     ? ` Kept: ${channels.size === 1 ? "the 1 channel" : `all ${channels.size} channels`} they were in, with every message said there.`
     : " None of them was in a channel, so nothing else changes.";
-  return `Permanently deletes these ${bots.length} archived bots and their ${conversations} conversations, plus their files, memory, routines and skills. There is no undo and nothing to restore from.${kept} A bot that is busy, or was restored on another device meanwhile, is left alone and named afterwards.`;
+  return `Permanently deletes these ${bots.length} archived bots and their ${conversations} conversations, plus their files, memory, routines and skills. There is no undo.${kept} A bot that is busy, or was restored on another device meanwhile, is left alone and named afterwards.`;
 }
 
 /** Bulk delete never reads or sends an address. The Bot record carries no email field, so the line is always shown. */
@@ -201,7 +201,7 @@ export function ArchivedBotsPanel({
           kind={t("ux.face-g2.archive.kind", { n: pendingDelete.length })}
           detail={archivedBotsDeleteDetail(pendingDelete, groups)}
           items={archivedBotsDeleteItems(pendingDelete)}
-          extraLine={t("ux.face-g2.archive.email")}
+          extraLine={`${t("ux.face-g2.delete.backups")} ${t("ux.face-g2.archive.email")}`}
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => void deleteBots(pendingDelete)}
         />

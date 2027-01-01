@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useId, useRef, useState } from "react";
 import { Brain, Info } from "lucide-react";
-import { api, useStore, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useSettingsMode } from "@/lib/settings-mode";
-import { openSettingsAddress } from "@/lib/open-settings-address";
 import { onSignedOut, sessionSignedOut } from "@/lib/session-check";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { t } from "@/lib/i18n";
 import { LayerSurface } from "./LayerSurface";
+import { SetRow } from "./settings/SettingRows";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
 import { freshStartPreviewSchema, freshStartOutcomeSchema, freshStartConfirmRequestSchema,
@@ -164,19 +164,22 @@ function FreshStartRow({ bot, status, clearStatus }: { bot: Pick<Bot, "id" | "na
   const [open, setOpen] = useState(false), [helpOpen, setHelpOpen] = useState(false);
   const helpId = useId();
   useEffect(() => onSignedOut(() => setOpen(false)), []);
-  return <section id="bot-setting-clear-revoked-marks" data-setting="bot.memory.clear-revoked-marks" tabIndex={-1} className="rounded-xl bg-card p-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-    <button type="button" className={`${button} inline-flex items-center gap-2`} onClick={() => { if (!sessionSignedOut()) { clearStatus(); setOpen(true); } }}><Brain size={18} aria-hidden="true" />{t("freshStart.label")}</button>
-    <p className="mt-2 text-[12px] text-ink-secondary">{t("freshStart.helper")}</p>
-    {status && <p role="status" aria-live="polite" className="mt-2 text-[13px] text-ink">{outcomeCopy(status, bot.name)}</p>}
-    <button type="button" aria-label={t("freshStart.about")} aria-expanded={helpOpen} aria-controls={helpId} onClick={() => setHelpOpen(value => !value)} className="mt-1 inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-ink-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"><Info size={16} aria-hidden="true" /></button>
-    {helpOpen && <p id={helpId} className="mt-1 text-[12px] text-ink-secondary">{t("freshStart.help")}</p>}
+  return <section id="bot-setting-clear-revoked-marks" data-setting="bot.memory.clear-revoked-marks" tabIndex={-1} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+    <SetRow icon={Brain} title={t("freshStart.confirm")} text={t("freshStart.helper")} actions={<>
+      <button type="button" aria-label={t("freshStart.about")} aria-expanded={helpOpen} aria-controls={helpId} onClick={() => setHelpOpen(value => !value)} className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-ink-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"><Info size={16} aria-hidden="true" /></button>
+      <button type="button" className="bot-look-action min-h-10" onClick={() => { if (!sessionSignedOut()) { clearStatus(); setOpen(true); } }}>{t("freshStart.label")}</button>
+    </>}>
+      {(status || helpOpen) && <>
+        {status && <p role="status" aria-live="polite" className="text-[13px] text-ink">{outcomeCopy(status, bot.name)}</p>}
+        {helpOpen && <p id={helpId} className="text-[12px] text-ink-secondary">{t("freshStart.help")}</p>}
+      </>}
+    </SetRow>
     {open && <FreshStartDialog bot={bot} onClose={() => setOpen(false)} />}
   </section>;
 }
 
 export function BotFreshStartAction({ bot, active = true }: { bot: Pick<Bot, "id" | "name">; active?: boolean }) {
   const desktop = useDesktopSurface(), mode = useSettingsMode();
-  const { state, dispatch } = useStore();
   const [observed, setObserved] = useState<FreshStartOutcome>();
   useEffect(() => onSignedOut(() => setObserved(undefined)), []);
   useEffect(() => {
@@ -192,6 +195,5 @@ export function BotFreshStartAction({ bot, active = true }: { bot: Pick<Bot, "id
   }, [active, desktop, bot.id]);
   const status = observed?.botId === bot.id ? observed : undefined;
   if (desktop !== true || !active) return null;
-  if (mode === "simple") return <div className="rounded-xl bg-card p-4"><p className="text-[13px] text-ink">{t("freshStart.label")}</p>{status && <p role="status" aria-live="polite" className="mt-2 text-[13px] text-ink">{outcomeCopy(status, bot.name)}</p>}<button type="button" className={`${button} mt-2`} onClick={() => openSettingsAddress({ scope: "bot", botId: bot.id, section: "memory", name: "clear-revoked-marks" }, { botIds: state.bots.map(b => b.id), selectedBotId: bot.id }, dispatch)}>{t("freshStart.setAdvanced")}</button></div>;
-  return <FreshStartRow key={`${bot.id}:${bot.name}`} bot={bot} status={status} clearStatus={() => setObserved(undefined)} />;
+  return <FreshStartRow key={`${bot.id}:${bot.name}:${mode}`} bot={bot} status={status} clearStatus={() => setObserved(undefined)} />;
 }

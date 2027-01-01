@@ -20,9 +20,9 @@ export function VoicePart({ ctx }: { ctx: BotPanelCtx }) {
   return (
     <>
           <SettingsSection id="voice" active={section}>
-          <div id="bot-setting-voice" data-setting="bot.voice.voice" className="empty:hidden"><VoiceSettings bot={bot} onPatch={patch} /></div>
+          <div id="bot-setting-voice" data-setting="bot.voice.voice" className="empty:hidden"><VoiceSettings key={bot.id} bot={bot} onPatch={patch} calls={desktop === true && <BotCallsSettings key={bot.id} botId={bot.id} botName={bot.name} />} /></div>
 
-          <div id="bot-setting-notifications" data-setting="bot.voice.notifications" className="flex items-center justify-between gap-4 rounded-xl bg-card p-4">
+          <div id="bot-setting-notifications" data-setting="bot.voice.notifications" className="bot-look-card flex items-center justify-between gap-4 p-4">
             <div>
               <div className="text-[15px] font-medium text-ink">
                 {t("settings.bot.notifications.title")}
@@ -32,6 +32,7 @@ export function VoicePart({ ctx }: { ctx: BotPanelCtx }) {
               </div>
             </div>
             <Switch
+              className="settings-switch"
               checked={bot.notifications}
               aria-label={t("settings.bot.notifications.switchLabel")}
               onClick={() => {
@@ -42,19 +43,18 @@ export function VoicePart({ ctx }: { ctx: BotPanelCtx }) {
             />
           </div>
           {/* 1.0.26 D9: this bot's "Suggested next" chips; one tap sets the opposite of what it shows, everywhere */}
-          <div id="bot-setting-suggest-next-steps" data-setting="bot.voice.suggest-next-steps" className="flex items-center justify-between gap-4 rounded-xl bg-card p-4">
+          <div id="bot-setting-suggest-next-steps" data-setting="bot.voice.suggest-next-steps" className="bot-look-card flex items-center justify-between gap-4 p-4">
             <div>
               <div className="text-[15px] font-medium text-ink">{t("ux.projsuggest.setting.title")}</div>
               <div className="mt-0.5 text-[13px] text-ink-secondary">{t("ux.projsuggest.setting.note")}</div>
             </div>
             <Switch
+              className="settings-switch"
               checked={suggesting}
               aria-label={t("ux.projsuggest.setting.switchLabel")}
               onClick={() => patch({ suggestNextSteps: !suggesting })}
             />
           </div>
-          {/* bot calls (design BOT-CALLS-109 3): on the desktop, like Settings > Notifications > Calls */}
-          {desktop === true && <BotCallsSettings key={`calls-${bot.id}`} botId={bot.id} botName={bot.name} />}
           </SettingsSection>
     </>
   );

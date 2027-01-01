@@ -46,6 +46,13 @@ beforeAll(async () => {
     const driver=makeLedgerDriver(), create=driver.create;
     driver.create=async input=>{
       const instance=await create(input), adapter=instance.adapter;
+      // an engine inside the server that answers each message and ends its turn: a long chat without one process for every line of it
+      if(input.environment.FAKE_ANSWERS==='1'){
+        const send=adapter.sendTurn.bind(adapter),on=adapter.onEvent.bind(adapter),sinks=new Set();adapter.onEvent=listener=>{sinks.add(listener);return on(listener);};
+        adapter.sendTurn=async turn=>{const started=await send(turn);setTimeout(()=>{for(const part of [{type:'content.delta',streamKind:'assistant_text',delta:'answered'},{type:'turn.completed',ok:true}])for(const sink of sinks)
+          sink({eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,threadId:turn.threadId,turnId:started.turnId,...part});},5);return started;};
+        return instance;
+      }
       // W14b: the ACP/Codex shape. The adapter declares fencedWrites and hands its turn id back before its first write, so a ledger refusal of the
       // accepted turn is a proven-unwritten seal (sealFencedUnwritten) whose refusal reaches the real acceptedBy callback and leaves a late ticket.
       if(input.environment.FAKE_FENCED==='1'){adapter.capabilities={...adapter.capabilities,fencedWrites:true};const send=adapter.sendTurn.bind(adapter);adapter.sendTurn=turn=>send({...turn,beforeSubmit:undefined});}
@@ -58,7 +65,7 @@ beforeAll(async () => {
         const mode=fs.readFileSync(path.join(data,'mode'),'utf8');
         // W14d: the lease's own close of an EARLIER provider turn (a newer run already owns the thread): confirmed, and that turn's terminal
         // event lands late, after the replacement took the thread (the Windows taskkill shape the terminal fold's replacementOwnsThread names)
-        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);},50);return {closeConfirmed:true};}
+        if(mode==='retire'&&turn!==undefined){note({ev:'retired',thread,turn});setTimeout(()=>{const event={eventId:newEventId(),createdAt:new Date().toISOString(),provider:'fakeLedger',providerInstanceId:input.instanceId,type:'turn.completed',threadId:thread,turnId:turn,ok:false,stopReason:'interrupted'};for(const sink of sinks)sink(event);note({ev:'delivered',thread,turn});},50);return {closeConfirmed:true};}
         if(turn===undefined){note({ev:'held',thread});await new Promise(resolve=>{const t=setInterval(()=>{if(fs.existsSync(path.join(data,thread+'.release'))){clearInterval(t);resolve();}},5);});}
         if(mode==='rejected')throw new Error('fixture close rejected');
         if(mode==='unconfirmed')return {closeConfirmed:false,reason:'stop-failed'};
@@ -70,6 +77,7 @@ beforeAll(async () => {
     BUILT_IN_DRIVERS.push(driver);
     const cfgFile=path.join(data,'config.json'), cfg=JSON.parse(fs.readFileSync(cfgFile,'utf8'));
     cfg.instances.receipt={driver:'fakeLedger',environment:{FAKE_LEDGER_DUMP:path.join(data,'ledger')}};
+    cfg.instances.answers={driver:'fakeLedger',environment:{FAKE_LEDGER_DUMP:path.join(data,'answers'),FAKE_ANSWERS:'1'}};
     cfg.instances.fenced={driver:'fakeLedger',environment:{FAKE_LEDGER_DUMP:path.join(data,'ledger'),FAKE_FENCED:'1'}};
     fs.writeFileSync(cfgFile,JSON.stringify(cfg));
   ` });
@@ -79,7 +87,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 
-const SUCCESSORS = 200;
+const SUCCESSORS = 300;
 it("L1: a card continuation's late refusal row is told in the wake's own place when its own thread has moved on by more than 512 rows", async () => {
   // a failure prints the booted server's own log tail (it lives in the runner's temp dir, which a remote run does not keep)
   onTestFailed(() => { try { console.error(readFileSync(fixture.info.logPath, "utf8").split("\n").slice(-120).join("\n")); } catch { /* no log */ } console.error(`server heap MB every 5 s: ${events().filter(e => e.ev === "heap").map(e => e.mb).join(" ")}`); });
@@ -124,8 +132,8 @@ it("L1: a card continuation's late refusal row is told in the wake's own place w
   await expect.poll(confirmed, { timeout: 15_000 }).toBe(was + 1);
   await expect.poll(() => working(source.id), { timeout: 15_000 }).toBe(false);
   expect(await refusalRows(source.threadId)).toBe(0);
-  // the owed ticket's OWN thread keeps moving: the owner's real messages to this thread, each answered and ended by an ordinary engine
-  expect((await api("PATCH", `/api/bots/${source.id}`, { modelSelection: { instanceId: "verification", model } })).status).toBe(200);
+  // the owed ticket's OWN thread keeps moving: the owner's real messages to this thread, each answered and ended by an engine that is not the refused one
+  expect((await api("PATCH", `/api/bots/${source.id}`, { modelSelection: { instanceId: "answers", model: "ledger-1" } })).status).toBe(200);
   for (let i = 0; i < SUCCESSORS; i++) {
     expect((await api("POST", `/api/bots/${source.id}/messages`, { text: `L1 long later ${i}`, threadId: source.threadId })).status).toBe(202);
     await expect.poll(() => working(source.id), { timeout: 15_000, interval: 10 }).toBe(false);
@@ -137,7 +145,7 @@ it("L1: a card continuation's late refusal row is told in the wake's own place w
   writeFileSync(file("refuse"), `${source.threadId} ${earlier}`);
   await expect.poll(refused, { timeout: 15_000 }).toBe(1);
   await expect.poll(() => events().some(e => e.ev === "retired" && e.thread === source.threadId && e.turn === earlier), { timeout: 15_000 }).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await expect.poll(() => events().some(e => e.ev === "delivered" && e.thread === source.threadId && e.turn === earlier), { timeout: 1500 }).toBe(true);
   // the whole active branch, newest first, by the real branch pages
   const leaf = (await api("GET", `/api/threads/${source.threadId}/messages?view=switch`)).body.activeLeafId as string;
   const newestFirst: any[] = [];

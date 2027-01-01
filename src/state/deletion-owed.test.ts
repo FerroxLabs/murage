@@ -9,12 +9,25 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { initialState, reducer, type AppState } from "./store";
+import { initialState, reducer, settingsSuccessNote, type AppState } from "./store";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sentence = "Codex's copy of this conversation could not be removed yet because Codex was using its history. Murage will try again when it starts.";
 const owed = [{ id: "a:codex", text: sentence, tryAgain: true }];
 const withNote = (note: AppState["deletionNote"]): AppState => ({ ...initialState, deletionNote: note });
+
+it.each([
+  ["a warning a delete left", { title: "Moss was deleted. Some cleanup did not finish:", items: ["The search index is still there."] }],
+  ["a delete to try again", { title: "Moss may not be deleted.", items: ["Check that Murage is running, then try again."], retry: true, retryBotId: "moss" }],
+])("a success line leaves %s open, and closing it leaves the warning", (_name, warning) => {
+  const success = { title: "Fern now uses ChatGPT.", items: [], settingsSuccess: true as const };
+  const both = reducer(withNote(warning), { type: "deletionNote", note: success });
+  expect(both.deletionNote).toEqual(warning);
+  expect(settingsSuccessNote(both)).toEqual(success);
+  const closed = reducer(both, { type: "deletionNote", note: null, previous: settingsSuccessNote(both) });
+  expect(closed.deletionNote).toEqual(warning);
+  expect(settingsSuccessNote(closed)).toBeNull();
+});
 
 describe("the owed-deletion notice follows the server's list", () => {
   it("a list with a notice keeps it as the owed note (shown in Settings > Engines, with no retry action: 1.0.7)", () => {

@@ -22,6 +22,8 @@ export interface PlanUsageRow {
   instanceId: string;
   /** The bot whose engine account this is, or null for the owner's own. */
   bot: string | null;
+  /** That bot's id, or null for the owner's own. Only this says whose reading it is: a name can be shared, changed and reused. */
+  botId: string | null;
   status: PlanStatus;
   reason: PlanReason | null;
   source: PlanSource | null;
@@ -115,6 +117,7 @@ export function planUsageReport(service: ReportService, labels: PlanUsageLabels,
       engine: labels.engine(parsed.instanceId)!,
       instanceId: parsed.instanceId,
       bot: parsed.botId === null ? null : labels.bot(parsed.botId) ?? null,
+      botId: parsed.botId,
       status: seen.status,
       reason: seen.reason,
       source: seen.source,

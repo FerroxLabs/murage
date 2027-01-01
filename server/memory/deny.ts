@@ -43,10 +43,11 @@ export function threadDenied(db: DatabaseSync, threadId: string): boolean {
 }
 /** A deleted conversation or the reader's deleted bot ends that reader's authority, even while its cached roster still exists.
  * Share the foreground thread check's one statement; no per-record query is added to a long session's validation. */
-export function memoryReaderDenied(db: DatabaseSync, threadId: string, botId: string): boolean {
-  return Boolean(db.prepare(`SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?
+export const MEMORY_READER_DENIED_SQL = `SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?
     UNION ALL SELECT 1 FROM memory_scopes s JOIN memory_deny d ON d.kind='scope' AND d.id=s.id
-    WHERE s.kind='bot' AND s.owner_key=? LIMIT 1`).get(threadId, botId));
+    WHERE s.kind='bot' AND s.owner_key=? LIMIT 1`;
+export function memoryReaderDenied(db: DatabaseSync, threadId: string, botId: string): boolean {
+  return Boolean(db.prepare(MEMORY_READER_DENIED_SQL).get(threadId, botId));
 }
 /** Whether source `id` is denied by its place or its origins (its own state and tombstones are the caller's test). */
 export function sourceDenied(db: DatabaseSync, id: string): boolean {

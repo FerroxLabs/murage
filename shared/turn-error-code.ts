@@ -63,7 +63,7 @@ const SPECIFIC: Record<string, Line> = {
   CLAUDE_SESSION_NOT_STOPPED: () => ({ text: sendRefusedNotClosedSentence("Claude"), recovery: "retry" }),
   // The engine cannot end its retained session, so waiting or retrying adds nothing.
   MEMORY_SESSION_RESET_UNAVAILABLE: (bot) => ({
-    text: `${cap(bot)}'s current engine can't start a fresh conversation, which this message needs. Choose a different engine for ${bot} in Models & engines, or start a new conversation with ${bot}.`,
+    text: `${cap(bot)}'s current engine can't start a fresh conversation, which this message needs. Choose a different engine for ${bot} in Settings, or start a new conversation with ${bot}.`,
     recovery: "change-setting",
   }),
   MEMORY_MCP_NAME_COLLISION: (bot, again) => ({

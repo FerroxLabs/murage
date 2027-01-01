@@ -2,7 +2,7 @@
 // Lint-style guard for the key evidence rule (server/flux-key-health.ts): the low-level setters may be called only by the rule
 // itself. Any other file reports through beginFluxKeyEvidence + reportFluxKeyEvidence, so a new path cannot skip the ordering.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -27,7 +27,7 @@ describe("key evidence has one door", () => {
     for (const owner of OWNERS) expect(SETTERS.test(readFileSync(join(root, owner), "utf8"))).toBe(true);
   });
   it("no file outside the rule calls a low-level setter", () => {
-    const offenders = files.map(file => relative(root, file)).filter(file => !OWNERS.has(file) && SETTERS.test(readFileSync(join(root, file), "utf8")));
+    const offenders = files.map(file => relative(root, file).split(sep).join("/")).filter(file => !OWNERS.has(file) && SETTERS.test(readFileSync(join(root, file), "utf8")));
     expect(offenders).toEqual([]);
   });
 });

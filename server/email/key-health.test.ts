@@ -133,10 +133,10 @@ describe("G15 and 2.3 through the runtime", () => {
     fake.on("GET", /^\/v1\/email\/inboxes\/ibx_1$/, fluxError(401, "key_revoked"));
     await runtime.client.getInbox({ kind: "bot", botId: "b1" }, "ibx_1");
     expect(runtime.keyRejected("b1")).toBe(true);
-    expect(runtime.mount("gen-2", mountInput)).toEqual({ mounted: false, line: "Email is disconnected. Turn it on in Settings > Bot email." });
+    expect(runtime.mount("gen-2", mountInput)).toEqual({ mounted: false, line: "Email is disconnected. Turn it on in Settings > Connected apps > Bot email." });
     const before = fake.requests.length;
     const refusedCall = await runtime.call("email_list", { botId: "b1", threadId: "t-b1", generation: "gen-1" }, {}, live);
-    expect(refusedCall).toEqual({ status: 200, body: { text: "Email is disconnected. Turn it on in Settings > Bot email." } });
+    expect(refusedCall).toEqual({ status: 200, body: { text: "Email is disconnected. Turn it on in Settings > Connected apps > Bot email." } });
     expect(fake.requests.length).toBe(before);
 
     // the owner sees the section 8 line and Reconnect (the inbox re-read uses the owner token, which is fine)

@@ -6,7 +6,17 @@ icon: Bot
 
 ## Before you start
 
-Install at least one supported AI app on this computer, such as Claude or Codex, and sign in to it. Murage finds installed engines when you first open it, and again in **Settings → Models & engines**.
+On a new setup, tell Ember what to call you or skip the question. You can change your name in **Settings**. Murage checks which AI apps are ready. You can also find them in **Settings → Engines**.
+
+Choose a category and press a starting point to run it immediately. Or type a request and press **Enter**. **Skip** takes you to the regular chat. You can change your category in **Settings**.
+
+Your first message goes to the AI selected in your chat. A slow connection stays marked as checking. If your AI is signed out, choose **Use Flux Router instead** to switch to your saved Flux account. If you need to sign in, your message stays in the chat box. Finish signing in from the start screen to send it once. If you edit it, go back, close the sign-in or restart, press **Send** when you’re ready.
+
+For jobs that can repeat, the offer shows the schedule and who pays for it, or says that Murage can't tell. A routine runs on the bot's own AI, which can differ from the one you picked for this chat. It starts only when you accept it.
+
+Tick items in an answer to mark them complete. **Copy** and **Save to Files** include the current checkmarks. The Markdown file goes in the chat’s working folder. **Make it shorter** sends a follow-up to the same chat.
+
+For a calendar job, connect Flux Router in the chat. If you picked the job offline, reconnect and press **Enter** to continue with the same request. Choose Google Calendar or Outlook and approve access with the provider. Murage sends the waiting message once it sees approval. Choose **Not now** for the version without a calendar.
 
 <ProductScreenshot name="docs-engine-detection" alt="Murage detecting installed agent engines during onboarding" caption="Murage finds your AI apps for you. An engine that still needs installing or a sign-in shows the next step." />
 
@@ -40,7 +50,7 @@ Once you trust the diagnosis, ask the bot to implement the change. This keeps re
 Open **Bot settings** to change its name, picture, instructions, engine, model, working folder and computer. Different bots can use different engines and folders at the same time.
 
 <Callout type="warn" title="Sign-in happens in the AI app">
-  Murage starts the AI apps you installed. If an engine says you are not signed in, sign in to that AI app itself, then check again in **Settings → Models & engines**.
+  Murage starts the AI apps you installed. If an engine says you are not signed in, sign in to that AI app itself, then check again in **Settings → Engines**.
 </Callout>
 
 ## Next steps
@@ -50,3 +60,7 @@ Open **Bot settings** to change its name, picture, instructions, engine, model, 
   <Card title="Add a computer" href="/docs/computers" description="Give it a desktop for visual workflows." />
   <Card title="Schedule the task" href="/docs/features/automation" description="Turn a successful prompt into recurring work." />
 </Cards>
+
+## Repeat a starting point
+
+When an answer offers a schedule, check its days and time. Only **Save routine** turns it on. Use **Edit** to change the days or time, **Stop** to pause it or **Undo** to resume it. You can also find it in **Routines**. The routine uses the starting instruction. For a list, Ember asks for a fresh list.

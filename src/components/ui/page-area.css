@@ -9,7 +9,7 @@
   .lk-page[data-head] > .lk-wrap { padding-bottom: 0; gap: var(--page-gap); }
   .lk-page-pane { container: lk-page / inline-size; }
   .lk-page-pane > [data-box-head] { padding: var(--page-top) var(--page-side) 0; }
-  .lk-page-pane > [data-box-body] { --box-pad: var(--page-side); padding: var(--page-gap) var(--page-side) 64px; }
+  .lk-page-pane > [data-box-body] { --box-pad: 64px; padding: var(--page-gap) var(--page-side) var(--box-pad); }
   .lk-wrap.lk-stack { gap: var(--page-gap); }
   @container lk-page (min-width: 520px) {
     .lk-wrap, .t-top, .lk-page-pane > :is([data-box-head], [data-box-body]) { --page-top: 20px; --page-side: 20px; }
@@ -71,6 +71,7 @@
     .lk-notice > .lk-btn { margin-inline-start: 32px; }
     /* chips scroll inside their own strip; the padding leaves room for the ring and for a finger */
     .lk-chips { flex-wrap: nowrap; overflow-x: auto; padding: 8px 4px; margin: -8px -4px; scrollbar-width: none; overscroll-behavior-x: contain; }
+    .lk-page[data-head] .lk-chips { margin-bottom: -4px; }
     .lk-chip { height: 36px; min-width: 44px; justify-content: center; }
     .lk-chip::before { content: ""; position: absolute; inset: -5px 0; }
   }

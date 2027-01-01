@@ -74,6 +74,7 @@ try {
     "/opt/Murage",
     "/opt/Murage/resources",
     "/opt/Murage/resources/cua-linux-x64",
+    "/opt/Murage/resources/cua-x11-x64",
   ]) {
     const details = fs.lstatSync(directory);
     if (!details.isDirectory() || details.isSymbolicLink()) fail(`unsafe upgraded directory: ${directory}`);
@@ -81,8 +82,9 @@ try {
       fail(`upgraded directory is not root:root 0755: ${directory}`);
     }
   }
-  for (const executable of ["cua-driver", "cua-cursor-theme"]) {
-    const file = path.join("/opt/Murage/resources/cua-linux-x64", executable);
+  for (const executable of ["cua-linux-x64/cua-driver", "cua-linux-x64/cua-cursor-theme",
+    "cua-x11-x64/cua-driver", "cua-x11-x64/cua-driver-previous", "cua-x11-x64/cua-cursor-theme"]) {
+    const file = path.join("/opt/Murage/resources", executable);
     const details = fs.lstatSync(file);
     if (!details.isFile() || details.isSymbolicLink()) fail(`unsafe upgraded executable: ${file}`);
     if (details.uid !== 0 || details.gid !== 0 || (details.mode & 0o777) !== 0o755) {

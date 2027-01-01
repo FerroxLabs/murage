@@ -43,3 +43,21 @@ it("T-S1-CLOUD-SERVER-SPAWN: admitted children bypass only the engine launcher",
   }, undefined, { serverTool: "mcp" })).toThrow("fixture engine launcher reached");
   expect(childProcess.spawn).toHaveBeenCalledOnce();
 });
+
+it.each(["mount", "engine"])("a slow %s launch names only its kind on the local stall line", async kind => {
+  const watch = await import("../observe.ts");
+  const lines: string[] = [];
+  const launch = vi.mocked(childProcess.spawn).getMockImplementation()!;
+  vi.mocked(childProcess.spawn).mockImplementationOnce((...args) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    return launch(...args);
+  });
+  vi.mocked(cloudTurnProcess.cloudTurnLaunch).mockReturnValue(null);
+  watch.setObserveSink(line => lines.push(line));
+  watch.startLoopStallWatch(100, 20);
+  try {
+    spawnCli("fixture-program", ["fixture-argument"], { cwd: fixtureBotFolder(), stdio: "pipe" }, undefined, kind === "mount" ? { serverTool: "mcp" } : undefined);
+    await new Promise(resolve => setTimeout(resolve, 80));
+  } finally { watch.stopLoopStallWatch(); watch.setObserveSink(); }
+  expect(lines.find(line => line.startsWith("[loop] stall"))).toMatch(new RegExp(` holder=spawn[.]${kind}:\\d+ms cpu=\\d+ms( gc=\\d+ms)?$`));
+});

@@ -1,3 +1,4 @@
+import { useOriginalVoices } from "./voice-moves.fixture.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ReplyProvider } from "./reply-provider.ts";
@@ -9,6 +10,8 @@ import { ProviderBudgetReached } from "./speech-policy.ts";
 import { REST_ON_SCREEN } from "./speech-source.ts";
 import type { AppConfig } from "../config.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+useOriginalVoices();
+
 const databases: DatabaseSync[] = [];
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetUnavailable(); for (const db of databases.splice(0)) db.close(); });
 function fixture() {

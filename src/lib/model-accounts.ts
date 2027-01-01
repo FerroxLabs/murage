@@ -76,7 +76,7 @@ export function modelInUse(models: readonly AccountModel[], selection: PickerSel
 }
 
 /** An engine Murage found on this computer that does not start: "found but not working", not "never installed". */
-const found = (engine: AccountEngine) => Boolean(engine.cli || engine.cliCandidates?.length || engine.snapshot.setupAction);
+const found = (engine: AccountEngine) => Boolean(engine.cli || engine.cliCandidates?.length || engine.snapshot.authUnverified || engine.snapshot.setupAction);
 
 /** The accounts in the order they are shown: Flux, those that work, those that do not, those nobody is signed in to. `more` counts
  *  the engines that are not on this computer: they are behind "Add another". */

@@ -33,6 +33,7 @@ type Turn = {
   controller: AbortController;
 };
 export type CallHeardReport = { ended: number; cut: boolean; cutIn: boolean };
+type HostEntry = { botId: string; owner: PresentationFields["history"][number]; entry?: PresentationFields["history"][number]; delivered: string[]; reported?: boolean };
 type Scope = {
   session: CallSpeechSession;
   connection: object & { terminate?: () => void };
@@ -42,7 +43,7 @@ type Scope = {
   closed: Set<string>;
   replies: Map<string, Turn>;
   history: Map<string, PresentationFields["history"]>;
-  hostEntries: Map<string, { botId: string; owner: PresentationFields["history"][number]; entry?: PresentationFields["history"][number]; delivered: string[]; reported?: boolean }>;
+  hostEntries: Map<string, HostEntry>;
 };
 
 /** No string from HTTP can mint an authority or seal a source. */
@@ -190,6 +191,10 @@ export class CallSpeechCoordinator {
     const heard = record.delivered.slice(0, ended);
     if (report.cut && record.delivered[ended]) heard.push(`${record.delivered[ended].replace(/[.!?]+$/, "")}…`);
     const text = presentationPrefix(heard.join(" "), 500) + (report.cutIn ? " [the owner cut in here]" : "");
+    this.recordHostText(scope, record, text);
+  }
+
+  private recordHostText(scope: Scope, record: HostEntry, text: string): void {
     if (!text) return;
     const history = scope.history.get(record.botId) ?? [];
     const entry: PresentationFields["history"][number] = record.entry ? { ...record.entry, text } : { role: "host", text };
@@ -298,7 +303,7 @@ export class CallSpeechCoordinator {
   }
 
   /** Single-consumer audio admission. Every continuation checks the same live scope and turn. */
-  claim(callId: string, principal: string, threadId: string, replyId: string): { botId: string; signal: AbortSignal; utterances: IterableIterator<string>; delivered(utterance: string): void; current(): boolean; close(): void } {
+  claim(callId: string, principal: string, threadId: string, replyId: string): { botId: string; signal: AbortSignal; utterances: IterableIterator<string>; delivered(utterance: string): void; refused(utterance: string): void; current(): boolean; close(): void } {
     const scope = this.requireScope(callId, principal, threadId);
     const turn = scope.replies.get(replyId);
     if (!turn?.sealed || turn.selected || !this.maySpeak(scope.session, turn.identity.botId)) throw new Error("call speech unavailable");
@@ -306,6 +311,13 @@ export class CallSpeechCoordinator {
     const owner = this;
     return {
       delivered: utterance => { scope.hostEntries.get(replyId)?.delivered.push(utterance); },
+      refused(utterance) {
+        const record = scope.hostEntries.get(replyId);
+        if (!turn.host || !record || record.reported || !this.current()) return;
+        // Only the sealed, protected clips can supply a text answer. A late heard report cannot shorten it.
+        record.reported = true;
+        owner.recordHostText(scope, record, presentationPrefix([...record.delivered, utterance, ...drain].join(" "), 500));
+      },
       botId: turn.identity.botId,
       signal: turn.controller.signal,
       current: () => owner.scopes.get(callId) === scope && !turn.controller.signal.aborted && owner.maySpeak(scope.session, turn.identity.botId),

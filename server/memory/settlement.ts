@@ -9,10 +9,10 @@ import { bumpOpenTurnsBoot, openTurnsStep } from "./open-turns.ts";
 /** The turns still working in one thread (bound: the thread). Served by the open-turns table's thread index; it never reads the sources. */
 export const OPEN_TURNS_OF_THREAD_SQL = "SELECT source_id AS id,turn_id FROM memory_open_turns WHERE thread_id=?";
 export type MemoryTurnOutcome = "working" | "completed" | "failed" | "cancelled" | "interrupted" | "setup-failed";
-export function recordMemorySettlement(threadId: string, turnId: string, outcome: MemoryTurnOutcome, options: { onlyTurn?: boolean } = {}) {
+export function recordMemorySettlement(threadId: string, turnId: string, outcome: MemoryTurnOutcome, options: { onlyTurn?: boolean; deferOnFull?: boolean } = {}) {
   const own: Settlement = { threadId, turnId, outcome, onlyTurn: options.onlyTurn === true };
   unsettled.push(own);
-  settleQueued(own);
+  settleQueued(own, options.deferOnFull);
 }
 /** Settlements not yet written, oldest first. Most callers are catch, timer and stop paths: a write lock another connection holds (a routine runner,
  * a second process) must never throw out of them (an unhandled rejection ends the server, q1025-settlecrash) and must never lose the settlement. A
@@ -23,10 +23,10 @@ const SETTLE_RETRY_MS = 1_000;
 let settleRetry: ReturnType<typeof setTimeout> | null = null;
 const retrySoon = () => { settleRetry ??= setTimeout(() => { settleRetry = null; settleQueued(null); }, SETTLE_RETRY_MS); settleRetry.unref?.(); };
 /** Writes the queue in order, each settlement in its own transaction. A lock, or for a queued settlement any refusal that passes (the disk floor,
- * a deferred background write), stops the drain with that settlement and every newer one kept for the retry; the caller's own is thrown for the
+ * a deferred background write), stops the drain with that settlement and every newer one kept for the retry; except for watchdogs that must finish the interrupt, the caller's own is thrown for the
  * disk floor, as before. Any other error belongs to
  * the one settlement that met it: it is dropped (thrown when it is the caller's own, as before; logged for a queued one), the rest go on. */
-function settleQueued(own: Settlement | null): void {
+function settleQueued(own: Settlement | null, deferOnFull = false): void {
   while (unsettled.length) {
     const settlement = unsettled[0];
     try {
@@ -38,7 +38,7 @@ function settleQueued(own: Settlement | null): void {
       });
       unsettled.shift();
     } catch (error) {
-      if (isLockBusy(error) || (settlement !== own && (isDatabaseBusy(error) || isLowDisk(error)))) { retrySoon(); return; }
+      if (isLockBusy(error) || (deferOnFull && isLowDisk(error)) || (settlement !== own && (isDatabaseBusy(error) || isLowDisk(error)))) { retrySoon(); return; }
       unsettled.shift();
       if (settlement === own) throw error;
       console.error("[memory] settlement failed", error);

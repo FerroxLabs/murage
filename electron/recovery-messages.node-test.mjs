@@ -9,6 +9,7 @@ const { messages, captureMessages, fallback, sentence, undoRetry, restoreRetry }
 
 test("backup folder permissions and invalid key locations have plain actionable copy", () => {
   for (const action of [undefined, "backup", "backup-encrypted"]) {
+    assert.match(sentence("BACKUP_PATH_TOO_LONG", { action }), /too long.*shorter.*folder/i);
     assert.equal(sentence("BACKUP_FOLDER_NOT_WRITABLE", { action }), "Murage can't write a file the backup needs. Choose a backup folder you can write to, or fix the permissions on that folder and on the folder that holds Murage's data.");
     assert.equal(sentence("BACKUP_RECOVERY_KEY_LOCATION_INVALID", { action }), "That location can't be used. Choose another folder; nothing was saved.");
   }
@@ -99,6 +100,18 @@ test("the ownership sentence names the button each window shows", () => {
   assert.match(sentence("RECOVERY_OWNERSHIP_REQUIRED", { backupMode: true }), /choose Return to workspace\.$/);
 });
 
+test("incomplete backup warnings keep old message identifiers off both pages", async () => {
+  const { incompleteBackup } = await import("../shared/backup-skipped.mjs");
+  const warnings = [incompleteBackup, context.murageRecoveryMessages.incompleteBackup];
+  const skipped = path => ({ count: 1, items: [{ path, reason: "unreadable" }] });
+  for (const warn of warnings) {
+    const line = warn(skipped("messages.db/conversation thread-one/message row-one"));
+    assert.match(line, /not complete.*1 item/);
+    assert.doesNotMatch(line, /thread-one|row-one/);
+    assert.match(warn(skipped("projects/draft.txt")), /projects\/draft\.txt/);
+  }
+});
+
 // 0.1.60 audit A-01: what a backup left out is listed in the same words on
 // the Backup mode page and the Backups page.
 test("skipped items read the same on the Backup mode page and the Backups page", async () => {
@@ -178,4 +191,31 @@ test("core carry refusals give retry guidance for a busy file and support guidan
       assert.match(support, /Keep using the restored copy/);
     } else assert.match(support, /^The backup's older memory file/);
   }
+});
+
+test("deep backups and held restore folders say how to continue", () => {
+  assert.match(sentence("BACKUP_FOLDER_TOO_LONG", { action: "backup-encrypted" }), /folder.*too long.*shorter/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY", { action: "restore" }), /2 seconds.*original.*try again/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY_UNDO", { action: "restore" }), /2 seconds.*original.*Undo a restore/i);
+  assert.match(sentence("RESTORE_FOLDER_BUSY_UNDO", { action: "rollback" }), /Undo a restore/);
+  for (const action of ["restore-separate", "restore-encrypted-new"]) {
+    assert.doesNotMatch(sentence("RESTORE_FOLDER_BUSY_UNDO", { action }), /Undo a restore/);
+  }
+});
+
+test("large list gives an actionable contents limit and check names the free space up front",()=>{
+  assert.match(sentence("BACKUP_MANIFEST_TOO_LARGE",{action:"backup-encrypted"}),/contents list.*shorten/i);
+  const page=readFileSync(new URL("./recovery/index.html",import.meta.url),"utf8");
+  assert.match(page.split('id="choose"')[0],/free space.*check.*restore/i);
+});
+
+test("not complete in a restore preview with the missing file and count",async()=>{
+  const skipped={count:1,items:[{path:"workspaces/project/report.doc",reason:"unreadable"}]};
+  const fields={};
+  const page={...context,document:{documentElement:{dataset:{}},querySelectorAll:()=>[],getElementById:id=>fields[id]??={dataset:{}}},
+    window:{murageRecovery:{action:async()=>({allowedActions:[],selection:{encrypted:true,skipped}})}}};
+  page.globalThis=page;
+  vm.runInNewContext(readFileSync(new URL("./recovery/renderer.js",import.meta.url),"utf8"),page);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(fields["backup-summary"].textContent,/not complete.*1 .*project.*report\.doc/i);
 });

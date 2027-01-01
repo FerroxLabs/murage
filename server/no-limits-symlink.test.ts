@@ -2,9 +2,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rmSync, symlinkSync } from 'node:fs';
+import { fixturePath as join, scratch, systemChild, systemDir, systemFile } from './testing/no-limits-paths.ts';
 import { autoVerdict } from './auto-approve.ts';
 import { noLimitsProtectedWrite } from './no-limits-protected.ts';
 
@@ -13,7 +12,7 @@ const owner = { fullAccessOrigin: 'owner' as const, ownerStarted: true, outsideR
 const fixtures: string[] = [];
 afterEach(() => { for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function fixture() {
-  const cwd = mkdtempSync(join(tmpdir(), 'murage-symlink-policy-'));
+  const cwd = scratch('murage-symlink-policy-');
   fixtures.push(cwd);
   return cwd;
 }
@@ -44,17 +43,17 @@ describe('No limits symbolic link writes', () => {
     'later-command write-through stays denied: %s', command => {
       const cwd = fixture();
       // Only this fixture link is created. The protected target is never written.
-      symlinkSync('/etc/hosts', join(cwd, 'h'));
+      symlinkSync(systemFile, join(cwd, 'h'));
       denied(command, cwd);
     });
   it('resolves a linked parent even when the write target does not exist', () => {
     const cwd = fixture();
-    symlinkSync('/etc', join(cwd, 'etc-link'));
+    symlinkSync(systemDir, join(cwd, 'etc-link'));
     denied('tee ./etc-link/murage-fixture-absent', cwd);
   });
   it('resolves a dangling link to a new protected file', () => {
     const cwd = fixture();
-    symlinkSync('/etc/murage-fixture-absent', join(cwd, 'h'));
+    symlinkSync(join(systemDir, 'murage-fixture-absent'), join(cwd, 'h'));
     denied('tee ./h', cwd);
   });
   it('ordinary writes through an unprotected link run', () => {
@@ -66,12 +65,12 @@ describe('No limits symbolic link writes', () => {
   });
   it('resolves links before parent traversal', () => {
     const cwd = fixture();
-    symlinkSync('/etc/cron.d', join(cwd, 'cron-link'));
+    symlinkSync(systemChild, join(cwd, 'cron-link'));
     denied('tee ./cron-link/../hosts', cwd);
   });
   it('protected operands retain conservative taint on link replacement', () => {
     const cwd = fixture();
-    symlinkSync('/etc/hosts', join(cwd, 'h'));
+    symlinkSync(systemFile, join(cwd, 'h'));
     const command = 'ln -sf /etc/hosts ./h';
     denied(command, cwd);
   });

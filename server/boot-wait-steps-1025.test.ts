@@ -132,7 +132,7 @@ describe("a lock on one named boot step (DESIGN-BOOTWAIT-1025 rev2a H3/H5/H7, q1
     const line = /\[memory\] open turns: [^\n]*/.exec(r.out)?.[0] ?? "";
     // the counter's line comes at most 1 s past the deadline (budget from the first boot wait) and names no SQLite text
     expect({ line, late: r.markAt - (r.firstWaitAt + BUDGET_MS) > 1_000 }, `counter line ${r.markAt - r.firstWaitAt} ms after the first wait`)
-      .toEqual({ line: "[memory] open turns: busy; counted after listen", late: false }); // q1025-bootcounter r3 (MAIN-RULING n4:15745 (2)): the refused count is made after listen
+      .toEqual({ line: "[memory] open turns: busy; the next start settles this one's turns too", late: false });
     expect({ listened: r.listened, exitLine: r.exitLine, locked: r.locked }, r.out.slice(-6000)).toEqual({ listened: true, exitLine: false, locked: false });
   }, 300_000);
 

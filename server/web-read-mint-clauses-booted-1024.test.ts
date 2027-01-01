@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, runControlMurage, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -73,7 +74,7 @@ beforeAll(async () => {
   main = await boot();
   proxied = await boot("process.env.NODE_USE_ENV_PROXY = '1';");
   unready = await boot(undefined, true);
-  lone = await boot(); // the unattended rows: their own server, so no other row's held turn takes a running slot from an unproven start
+  lone = await boot("process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';"); // The unattended rows verify each prompt, including on a reused session.
 }, 400_000);
 afterAll(async () => {
   for (const box of [main, proxied, unready, lone]) {
@@ -186,10 +187,10 @@ async function launched(box: Box, words: string, start: () => Promise<void>): Pr
   rmSync(box.fixture.fixtureDumpPath, { force: true });
   await start();
   let dump: Dump | undefined;
-  await vi.waitFor(() => {
-    try { dump = withTurnSecrets(JSON.parse(readFileSync(box.fixture.fixtureDumpPath, "utf8"))) as Dump; } catch { throw new Error("Waiting for the unproven turn."); }
-    if (!JSON.stringify(dump?.prompt ?? "").includes(words)) throw new Error(`Waiting for the unproven turn; the last launch was for ${JSON.stringify(dump?.prompt ?? "").slice(0, 300)}`);
-  }, { timeout: 45_000 });
+  await expect.poll(() => {
+    try { dump = withTurnSecrets(JSON.parse(readFileSync(box.fixture.fixtureDumpPath, "utf8"))) as Dump; } catch { dump = undefined; }
+    return JSON.stringify(dump?.prompt ?? "");
+  }, { timeout: 45_000, message: "the engine receives the unproven turn's prompt" }).toContain(words);
   return dump!;
 }
 async function expectUnattendedNoIds(box: Box, bot: { id: string; threadId: string }, dump: Dump, why: string) {
@@ -253,11 +254,16 @@ it("W18 unattended: an edit nobody proved was the owner's reruns the turn unatte
 it("W18 unattended: a queued batch that holds an unproven line drains into an unattended turn: no result id and a result call is refused", async () => {
   const bot = await plainBot(lone, "Mint clause unproven drain");
   await held(lone, async () => { expect((await api(lone, "POST", `/api/bots/${bot.id}/messages`, { text: "__fixture_hold_authority__ mint clause busy turn", threadId: bot.threadId })).status).toBe(202); });
+  const { pid } = JSON.parse(readFileSync(lone.fixture.fixtureDumpPath, "utf8")) as { pid: number };
+  expect(Number.isSafeInteger(pid)).toBe(true);
   // the bot is busy: the unproven line waits in the queue, and runs as its own turn when the owner's turn has ended
   const words = "__fixture_hold_authority__ mint clause queued with no proof";
   const queued = await api(lone, "POST", `/api/bots/${bot.id}/messages`, { text: words, threadId: bot.threadId }, noProof);
   expect(queued.status, JSON.stringify(queued.body)).toBe(202);
   expect(queued.body.queued, "the unproven line was queued behind the busy turn").toBe(true);
-  const dump = await launched(lone, words, async () => { expect((await api(lone, "POST", `/api/bots/${bot.id}/interrupt`, {})).status).toBe(200); });
+  // Stop would hold the unproven line. The regular finish must drain it.
+  const dump = await launched(lone, words, async () => {
+    writeFileSync(join(lone.fixture.fixtureFinishGateDir, String(pid)), "finish");
+  });
   await expectUnattendedNoIds(lone, bot, dump, "unproven queued drain");
 }, 120_000);

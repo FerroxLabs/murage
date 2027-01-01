@@ -5,7 +5,7 @@ import {autoVerdict,finalizeNoLimits} from './auto-approve.ts';
 import {routineTurnApproval} from './routine-permissions.ts';
 import {installPermissionInheritance} from './permission-inheritance.ts';
 import {d,fixture,baseCard} from './decision/fixture.ts';
-import {providerApprovalEdge} from './turn-policy.ts';
+import {ownerContinuationMatches,providerApprovalEdge} from './turn-policy.ts';
 let reset=()=>{};afterEach(()=>reset());
 // Authenticated owner triggers use their effective level; guest controls remain separate.
 const nl={autoApprove:true,fullAccess:true,noLimits:true,permissionExplicit:true};
@@ -79,6 +79,30 @@ it.each(['ask','auto','full'] as const)('No limits unattended routine ignores th
 it('R3-5 webhook turn policy carries No limits to the engine',()=>{
  const f=fixture('unlimited',{k:'webhook'});
  try{expect(d.readTurnPolicy({threadId:'t',generation:'g'})?.permission.noLimits).toBe(true);}finally{f.dispose();}
+});
+it.each([
+ ['owner-typed','run'],
+ ['webhook','card'],
+ [undefined,'card'],
+] as const)('a resumed No limits turn with %s provenance keeps the matching command policy',async (source,expected)=>{
+ const f=fixture('unlimited',{k:source??'other-human'});
+ const key={kind:'background-job',id:`resume-${source}`,botId:'b',threadId:'t'} as const;
+ try {
+  if(source) await d.saveContinuation(key,{threadId:'t',generation:'g'});
+  const saved=d.readContinuation(key);
+  expect(saved?.initiator.k).toBe(source);
+  f.setGeneration('resume');
+  f.setTurn('resumed-turn');
+  d.installProvenanceReader({turnGenerationFor:()=> 'resume',
+   provenance:()=>({generation:'resume',threadId:'t',botId:'b',principal:'owner',roomOwnerOnly:true,at:1,initiator:{k:'delegation'}}),
+   live:()=>({botId:'b',turnId:'resumed-turn',providerInstanceId:'p',principal:'owner',owner:true,level:'unlimited'})});
+  d.installDecisionHost({store:f.store,view:()=>({title:'Action',subtitle:'Fixture'}),
+   engineEdge:(r,ownerChat)=>providerApprovalEdge(r.actor,r.level,[{kind:'delete',unread:true,what:'Command could not be read'}],false,ownerChat,
+    undefined,ownerContinuationMatches(saved,'owner',true))});
+  d.installEngineApprovalBuilder(()=>({options:['Allow','Deny']}));
+  const out=d.decide(f.open('resumed-command',{command:'Get-Date'},{tool:'PowerShell',commandShell:'pwsh'}),baseCard);
+  expect(out.kind).toBe(expected);
+ } finally {await d.deleteContinuation(key);f.dispose();}
 });
 it('R3-5 a webhook base card releases after its bot is raised to No limits',async()=>{
  const f=fixture('ask',{k:'webhook'});

@@ -136,3 +136,62 @@ describe("q1026-defaultfuigob: new installs and new bots default to Fuigo + Flux
     expect(store.createBot({}, { seedMessages: false }).modelSelection).toEqual(fluxBirth());
   });
 });
+
+it.each(["untested", "new pass", "new failure"])("Use Fuigo instead rechecks the local model before changing the chat – %s", async state => {
+  const { launchVerificationServer } = await import("../scripts/control-murage.ts");
+  const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const fs = await import("node:fs"), path = await import("node:path");
+    const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(new URL("./drivers/builtIn.ts", import.meta.url).href)});
+    const { makeAskDriver } = await import(${JSON.stringify(new URL("./testing/fake-ask-driver.ts", import.meta.url).href)});
+    const base = makeAskDriver("fuigoAgent");
+    const id = "llamacpp::qwen4";
+    const models = { default: id, options: [{ id, label: "Small", custom: true, localServer: "llama.cpp", localTools: ${JSON.stringify(state === "new failure" ? "pass" : undefined)} }] };
+    const original = globalThis.fetch;
+    let passing = true;
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).startsWith("http://127.0.0.1:8080/")) return original(url, init);
+      if (String(url).endsWith("/responses")) passing = false;
+      if (!passing || !String(url).endsWith("/chat/completions")) return new Response(null, { status: 404 });
+      const call = { id: "c1", type: "function", function: { name: "get_weather", arguments: JSON.stringify({ city: "Paris" }) } };
+      return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [call] } }] });
+    };
+    BUILT_IN_DRIVERS[BUILT_IN_DRIVERS.findIndex(row => row.driverKind === "fuigoAgent")] = {
+      ...base, models, async create(input) { return { ...await base.create(input), models }; },
+    };
+    const file = path.join(process.env.MURAGE_DATA_DIR, "config.json");
+    const config = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const instance of Object.values(config.instances)) if (instance.driver === "fuigoAgent") instance.enabled = false;
+    config.instances.fuigo = { driver: "fuigoAgent", enabled: true };
+    fs.writeFileSync(file, JSON.stringify(config));
+  ` });
+  try {
+    const { url } = fixture.info;
+    const { secret } = await fetch(url + "/api/desktop-secret").then(r => r.json()) as { secret: string };
+    const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
+    const post = (path: string, body: unknown) => fetch(url + path, { method: "POST", headers, body: JSON.stringify(body) });
+    const made = await post("/api/bots", { name: "Scout", modelSelection: { instanceId: "verification", model: "fixture" } });
+    expect(made.status).toBe(201);
+    const { bot } = await made.json() as { bot: { id: string; threadId: string; engineRev?: number } };
+    if (state === "new failure") {
+      // The port was previously tested under its other built-in name.
+      const prior = await post("/api/local-models/servers/omlx/test", { model: "qwen4" });
+      expect(await prior.json()).toMatchObject({ test: { outcome: "tools-partial" } });
+    }
+    if (state !== "untested") {
+      const probe = await post("/api/local-models/servers/llamacpp/test", { model: "qwen4" });
+      expect(probe.status).toBe(200);
+      expect(await probe.json()).toMatchObject({ test: { outcome: state === "new pass" ? "tools-partial" : "server-rejects-tools" } });
+    }
+    const { instances } = await fetch(url + "/api/instances", { headers }).then(r => r.json()) as { instances: { instanceId: string; models: ModelCatalog }[] };
+    const row = instances.find(instance => instance.instanceId === "fuigo")!.models.options.find(option => option.id === "llamacpp::qwen4")!;
+    expect.soft(row.localTools).toBe(state === "new pass" ? "partial" : state === "new failure" ? "failed" : undefined);
+    const move = await post("/api/bots/" + bot.id + "/use-fuigo", { threadId: bot.threadId, engineRev: bot.engineRev ?? 0 });
+    if (state === "new pass") {
+      expect(move.status).toBe(200);
+      expect(await move.json()).toMatchObject({ bot: { modelSelection: { instanceId: "fuigo", model: "llamacpp::qwen4" } } });
+    } else {
+      expect(move.status).toBe(409);
+      expect(await move.json()).toMatchObject({ code: "fuigo_unavailable" });
+    }
+  } finally { await fixture.close(); }
+}, 60_000);

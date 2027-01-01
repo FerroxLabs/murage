@@ -103,7 +103,7 @@ const instrumentation = (serverDir: string, search = false) => `
     const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(serverDir, "testing", "fake-ask-driver.ts")).href)});
     BUILT_IN_DRIVERS.push(makeAskDriver());
     const file=path.join(dataDir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-    cfg.instances.steers={driver:'fakeAsk',displayName:'Steers',environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_TOOLS:'1',FAKE_ASK_STEER:'1'}};
+    cfg.instances.steers={driver:'fakeAsk',displayName:'Steers',environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_TOOLS:'1',FAKE_ASK_STEER:'1',FAKE_ASK_CLOSE:'1'}};
     cfg.instances.waits={driver:'fakeAsk',displayName:'Waits',environment:{FAKE_ASK_DIR:askDir,FAKE_ASK_TOOLS:'1'}};
     const { makeLateTerminalDriver } = await import(${JSON.stringify(pathToFileURL(join(serverDir, "testing", "fake-late-terminal-driver.ts")).href)});
     BUILT_IN_DRIVERS.push(makeLateTerminalDriver());

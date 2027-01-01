@@ -392,12 +392,11 @@ function planShardOf(files, index, count, root, path) {
   return [...files.filter(file => plan.get(file) === index), ...extra].sort();
 }
 
-/** Shard i of the per-change Mac set: longest file first, each to the shard with the least time so far, by the times of the full Mac plan. Dealt by
- * hash, one more file moved every file after it to another shard and could put the two longest together. */
-function timedMacShardOf(files, index, count, root) {
-  const seconds = new Map(readFileSync(join(root, PLANS["mac-full"].path), "utf8").split("\n").filter(line => line.trim() && !line.startsWith("#"))
-    .map(line => line.split("\t")).map(([, file, time]) => [file, Number(time)]));
-  const time = file => seconds.get(file) ?? 1.42; // a file the plan does not know yet: the median file
+/** Longest file first, each to the shard with the least estimated time so far. */
+function timedShardOf(files, index, count, root, path, estimate) {
+  const seconds = new Map(readFileSync(join(root, path), "utf8").split("\n").filter(line => line.trim() && !line.startsWith("#"))
+    .map(line => line.split("\t").slice(-2)).map(([file, time]) => [file, Number(time)]));
+  const time = file => seconds.get(file) ?? estimate;
   const shards = Array.from({ length: count }, () => ({ time: 0, files: [] }));
   for (const file of [...files].sort((a, b) => time(b) - time(a) || (a < b ? -1 : 1))) {
     const lightest = shards.reduce((a, b) => b.time < a.time ? b : a);
@@ -405,6 +404,9 @@ function timedMacShardOf(files, index, count, root) {
   }
   return shards[index - 1].files.sort();
 }
+
+// This file alone took 63 minutes on 26 Dec 2026.
+const EXTENDED_ALONE = "server/email/email-cold-1026.test.ts";
 
 /** Stable, directory-spreading order: sort by a hash of the path, then deal round-robin. */
 function shardOf(files, index, count, linuxTrain) {
@@ -454,7 +456,15 @@ export function select({ tier, os, shard, skip = [], config, scope, plan }, root
   if (shard) {
     const [index, count] = shard.split("/").map(Number);
     if (!(count >= 1 && index >= 1 && index <= count)) fail(`bad --shard ${shard}`);
-    files = plan ? planShardOf(files, index, count, root, PLANS[plan].path) : scope && os === "mac" ? timedMacShardOf(files, index, count, root) : shardOf(files, index, count, tier === "gate" && os === "linux" && !config && count === 30);
+    if (tier === "extended" && count > 1 && files.includes(EXTENDED_ALONE)) {
+      // The 448 completed files averaged 47.46 seconds, including the long tail.
+      files = index === count ? [EXTENDED_ALONE]
+        : timedShardOf(files.filter(file => file !== EXTENDED_ALONE), index, count - 1, root, "ci/extended-seconds.tsv", 47.46);
+    } else {
+      files = plan ? planShardOf(files, index, count, root, PLANS[plan].path)
+        : scope && os === "mac" ? timedShardOf(files, index, count, root, PLANS["mac-full"].path, 1.42)
+        : shardOf(files, index, count, tier === "gate" && os === "linux" && !config && count === 30);
+    }
   }
   const chosen = new Set(files);
   const lowered = files.map(file => file.toLowerCase());

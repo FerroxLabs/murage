@@ -1,4 +1,5 @@
 import "../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "./mcp-tool-schema.ts";
 import {exitWithChildIoReceipt} from "./io-child-receipts.ts";
 import { createMcpCatalogWriter, type McpRequest } from "./mcp-listed.ts";
 import { proxyFetch, proxyTransportLost } from "./proxy-turn-release.ts";
@@ -1302,6 +1303,8 @@ async function handle(msg: any, req: McpRequest) {
   if (msg.method === "tools/list") return send(to, { result: { tools: TOOLS } });
   if (msg.method === "tools/call") {
     if (closing) return text(to, "the computer tools are closing: this call was not run", true);
+    const problem = toolArgumentProblem(msg.params?.arguments, TOOLS.find(t => t.name === msg.params?.name)?.inputSchema);
+    if (problem) return text(to, problem, true);
     const withdrawn = new AbortController();
     const key = JSON.stringify(msg.id);
     inFlight.set(key, withdrawn);

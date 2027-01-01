@@ -78,6 +78,9 @@ it("isolated catalog routes preserve delayed connections and select one or both 
     expect(slugs(bothSearch.items)).toEqual(connectedSlugs);
     expect(slugs(bothFeatured.cards.filter((card: AppCard) => card.label === "Market Twin US"))).toEqual(connectedSlugs);
     expect(slugs(bothPage.items)).toEqual(connectedSlugs);
+    const saved = await get("/api/connectors/catalog/cached");
+    expect(saved.items?.map((app: AppCard) => app.slug).sort()).toEqual(connectedSlugs);
+    expect(saved.allApps).toBe(true);
     evidence.push({ bothConnected: { search: bothSearch, page: bothPage, inventory: bothInventory } });
 
   } finally {

@@ -13,11 +13,13 @@ const MINUTE = 60_000;
 
 it("IC1209-1: a minute whose OS count was read but whose meter does not cover every writer neither paces nor logs, and is not valid evidence", () => {
   let at = Date.now();
-  const first = readProcess();
+  // Windows has no independent OS counter. Exercise the getrusage path when its meter is incomplete.
+  const read = () => readProcess(process.platform === "win32" ? "linux" : process.platform);
+  const first = read();
   expect(first.osKnown, "the OS write count is readable here").not.toBe(false);
   expect(first.coverageKnown, "this process's meter does not cover every writer").toBe(false);
   const lines: string[] = [], scales: number[] = [], samples: IoSample[] = [];
-  const budget = new IoBudget({ read: () => ({ ...readProcess(), at }), log: (line: string) => lines.push(line), onScale: (scale: number) => scales.push(scale),
+  const budget = new IoBudget({ read: () => ({ ...read(), at }), log: (line: string) => lines.push(line), onScale: (scale: number) => scales.push(scale),
     onSample: (sample: IoSample) => samples.push(sample), isIdle: () => true, systemOverloaded: () => null } as never);
   for (let minute = 0; minute <= 30; minute++) { budget.tick(); at += MINUTE; }
   expect(scales.filter(scale => scale > 1)).toEqual([]);

@@ -43,6 +43,10 @@ async function withSupervisorBundle(check) {
     execFileSync("bash", ["-euo", "pipefail", "-c", lines.join("\n")], {
       cwd: dir, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, stdio: "pipe", windowsHide: true,
     });
+    // build:server stages both files before the supervisor bundle is loaded.
+    for (const name of ["murage-exec", "murage-exec.shapes"]) {
+      copyFileSync(join(root, "server", "drivers", name), join(dir, "dist-server", name));
+    }
     await check(join(dir, "dist-server"));
   } finally { await removeTempDir(dir); }
 }

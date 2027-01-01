@@ -249,7 +249,7 @@ describe("folder trust through the harness (Fuigo on the fake ACP CLI)", () => {
     const wire = readDump();
     expect(wire.argv).toContain("--trust");
     expect(wire.argv.indexOf("--trust")).toBeLessThan(wire.argv.indexOf("agent"));
-    expect(wire.initialize.clientCapabilities._meta).toEqual({ "fuigo/folderTrust": { interactive: true }, "fuigo/permissionPrompts": true });
+    expect(wire.initialize.clientCapabilities._meta).toEqual({ "fuigo/folderTrust": { interactive: true }, "fuigo/permissionPrompts": true, "fuigo/hostOwnsScreen": true });
     expect(wire.folderTrust).toMatchObject({ trustedAtBuild: true, requested: false });
     expect((await activities(bot.threadId)).filter((name) => name.startsWith("untrusted folder:"))).toEqual([]);
   });
@@ -612,7 +612,7 @@ describe("folder trust through the harness (Fuigo on the fake ACP CLI)", () => {
       expect((await status(project, routed.id, "elsewhere")).status).toBe(400);
       await setEnabled(false);
       const refusedStatus = (await status(project, routed.id)).body;
-      expect(refusedStatus).toMatchObject({ refused: "The AI service picked for this bot is turned off or unavailable. Check it in Models & engines.", upstreamTrusted: false, upstreamStore: "none", engineGates: false, instanceId: null });
+      expect(refusedStatus).toMatchObject({ refused: "The AI service picked for this bot is turned off or unavailable. Check it in Settings.", upstreamTrusted: false, upstreamStore: "none", engineGates: false, instanceId: null });
       // ... which is exactly what the turn says
       const sent = await request("POST", `/api/bots/${routed.id}/messages`, { threadId: routed.threadId, text: "go" });
       expect(sent).toMatchObject({ status: 409, body: { error: refusedStatus.refused } });

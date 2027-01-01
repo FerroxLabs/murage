@@ -49,8 +49,30 @@ it("a cloud name in the running list, or in no list but its own, stays a cloud m
   expect(rows.map(({ model, place }) => [model, place])).toEqual([["qwen3:latest", undefined], ["gpt-oss:120b-cloud", "elsewhere"], ["helper:latest", "elsewhere"], ["fresh:latest", undefined]]);
 });
 it("an Ollama that does not answer its own list promises nothing for the names it cannot vouch for", async () => {
+  vi.resetModules();
+  const { probeLocalInjects } = await import("./local-inject.ts");
   const rows = (await probeLocalInjects(env, ollama(null))).filter(({ host }) => host === "ollama");
   expect(rows.map(({ model, place }) => [model, place])).toEqual([["qwen3:latest", undefined], ["gpt-oss:120b-cloud", "elsewhere"], ["helper:latest", undefined], ["fresh:latest", undefined]]);
+});
+
+it("an Ollama whose list stops answering keeps no earlier here", async () => {
+  const places = async (tags: unknown) => Object.fromEntries((await probeLocalInjects(env, ollama(tags, []))).filter(({ host }) => host === "ollama").map(({ model, place }) => [model, place]));
+  await probeLocalInjects(env, ollama(TAGS));
+  expect(await places(null)).toEqual({ "qwen3:latest": undefined, "gpt-oss:120b-cloud": "elsewhere", "helper:latest": "elsewhere", "fresh:latest": undefined });
+});
+
+it("a list that leaves a cloud alias out keeps where it runs; an answer about the alias changes it", async () => {
+  await probeLocalInjects(env, ollama(TAGS, []));
+  const place = async (tags: unknown, running: string[] = []) => (await probeLocalInjects(env, ollama(tags, running))).find(({ id }) => id === "ollama::helper:latest")?.place;
+  expect(await place({ models: [] })).toBe("elsewhere");
+  expect(await place({ models: [{ name: "qwen3:latest" }] })).toBe("elsewhere");
+  expect(await place({ models: [{ name: "helper:latest" }] }, ["helper:latest"])).toBe("here");
+});
+
+it("a failed tags read keeps the built-in Ollama catalog's known cloud alias", async () => {
+  await probeLocalInjects(env, ollama(TAGS, []));
+  const rows = (await probeLocalInjects(env, ollama(null, []))).filter(({ host }) => host === "ollama");
+  expect(rows.find(({ model }) => model === "helper:latest")?.place).toBe("elsewhere");
 });
 
 /** Something on one port of this computer that answers the given paths, and the model list for every path when `echo` is set. */
