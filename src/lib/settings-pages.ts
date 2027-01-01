@@ -1,25 +1,15 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The 1.0.19 Settings pages: 13 sidebar pages plus the Messaging tab under Apps, under the five approved headings (1.0.26),
-// each bot's own row having no page of its own here: its rows are bots, and past five of them one list page, Browse bots
-// (BROWSE_BOTS_ROUTE, not one of the 13).
-//
-// Every one of the 20 older section ids stays valid for good (deep links, What's new tiles, published
-// announcements): the 13 are pages, the rest are aliases that land on a page and an anchor on it. Plain data, no words
-// and no components: it rides the first paint like lib/settings-sections.ts.
-//
-// Pages are filled through the contract in SETTINGS-SHELL-CONTRACT-1019.md (components/settings/page-registry.tsx):
-// this file is the shell's and changes only with the shell.
+// Settings pages and published aliases are data only. This file rides the first paint.
 import type { AppSettingsSection } from "./settings-sections";
 
-/** Headings in sidebar order: the five approved names (Sean 11-20 v4 decision 5, frozen v10 rail): Keys & engines, Tools &
- *  access, Phone & messaging, Bots, This app. "top" is Overview, drawn with no heading (v10). "bots" is Browse bots and the
- *  crumb over a bot's page: the sidebar draws no group of its own for it, each bot's row sits in Bots (BOT_ROWS_GROUP).
- *  The older headings stay as search words (OLD_GROUP_NAMES). */
-export type SettingsPageGroup = "top" | "keys" | "access" | "phone" | "allBots" | "bots" | "app";
+export type SettingsPageGroup = "top" | "keys" | "access" | "phone" | "allBots" | "bots" | "app" | "help";
+
+export type AIPage = "models" | "subscriptions" | "providers" | "engines" | "localModels" | "whoPays" | "usage";
 
 export type SettingsPage =
+  | AIPage
   | "overview"
   | "general"
   | "calls"
@@ -28,14 +18,15 @@ export type SettingsPage =
   | "tools"
   | "skills"
   | "memory"
-  | "models"
-  | "webSearch"
+  | "browser"
+  | "mcp"
+  | "remote"
+  | "repair"
   | "connections"
   | "messaging"
   | "computer"
   | "companion"
   | "backups"
-  | "usage"
   | "about";
 
 /** v10 pages whose body is one live list (what changed, every bot, the tool switches), not registry cards: they have no card in
@@ -52,71 +43,87 @@ export interface SettingsPageEntry {
   group: SettingsPageGroup;
   /** Hidden on any surface that is not the confirmed desktop (same rule as sectionsForSurface). */
   desktopOnly?: boolean;
-  /** Shown in Simple mode (LOCKED 2.5: about seven). The single place that says which pages Simple has. */
+  /** Simple keeps all pages. Surface restrictions still apply. */
   simple: boolean;
 }
 
-export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = ["top", "keys", "access", "phone", "allBots", "bots", "app"];
+export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = ["top", "keys", "allBots", "access", "phone", "bots", "app", "help"];
 
 /** The groups that draw no heading (and no crumb or optgroup) of their own: Overview stands alone. */
 export const UNHEADED_GROUPS: ReadonlySet<SettingsPageGroup> = new Set(["top"]);
 
-/** The heading each bot's own row is drawn under, after that heading's pages: Bots, drawn even when Simple hides its pages. */
+/** Each bot has a row under Bots, after the group's pages. */
 export const BOT_ROWS_GROUP: SettingsPageGroup = "allBots";
 
-/** Sidebar order, by the v10 rail: Overview; Models & engines, Search, images and dictation, Usage; Tools, Connected apps,
- *  Computer & browser; Messaging, Phone and other devices, Calls; Bots, How every bot behaves, Skills, Memory; General,
- *  Backups, About & help. */
 export const SECTION_PAGES: readonly SettingsPageEntry[] = [
   { id: "overview", group: "top", simple: true },
   { id: "models", group: "keys", simple: true },
-  { id: "webSearch", group: "keys", desktopOnly: true, simple: false },
+  { id: "subscriptions", group: "keys", simple: true },
   { id: "usage", group: "keys", simple: true },
-  { id: "tools", group: "access", desktopOnly: true, simple: false },
-  { id: "connections", group: "access", simple: true },
-  { id: "computer", group: "access", desktopOnly: true, simple: true },
-  { id: "messaging", group: "phone", simple: true },
-  { id: "companion", group: "phone", desktopOnly: true, simple: true },
-  // LOCKED 2.4: a phone gets Calls (off for today and the history; the bots' own calling setup stays on the computer)
-  // and a read-only Models & engines.
-  { id: "calls", group: "phone", simple: false },
-  { id: "bots", group: "allBots", desktopOnly: true, simple: false },
+  { id: "whoPays", group: "keys", simple: true },
+  { id: "providers", group: "keys", simple: true },
+  { id: "engines", group: "keys", simple: true },
+  { id: "localModels", group: "keys", simple: true },
+  { id: "bots", group: "allBots", desktopOnly: true, simple: true },
   { id: "rules", group: "allBots", desktopOnly: true, simple: true },
-  { id: "skills", group: "allBots", desktopOnly: true, simple: false },
-  { id: "memory", group: "allBots", desktopOnly: true, simple: false },
+  { id: "memory", group: "allBots", desktopOnly: true, simple: true },
+  { id: "connections", group: "access", simple: true },
+  { id: "skills", group: "access", desktopOnly: true, simple: true },
+  { id: "browser", group: "access", desktopOnly: true, simple: true },
+  { id: "computer", group: "access", desktopOnly: true, simple: true },
+  { id: "tools", group: "access", desktopOnly: true, simple: true },
+  { id: "mcp", group: "access", simple: true },
+  { id: "companion", group: "phone", desktopOnly: true, simple: true },
+  { id: "remote", group: "phone", desktopOnly: true, simple: true },
+  { id: "messaging", group: "phone", simple: true },
+  // A phone can turn calls off for today and read its history. Its computer still owns setup.
+  { id: "calls", group: "phone", simple: true },
   { id: "general", group: "app", simple: true },
   { id: "backups", group: "app", desktopOnly: true, simple: true },
   { id: "about", group: "app", simple: true },
+  { id: "repair", group: "help", simple: true },
 ];
+
+export const AI_PAGES = SECTION_PAGES.filter(page => page.group === "keys").map(page => page.id);
 
 /** The headings on the full Settings page (settings-page-2 DESIGN.md section 2), as locale keys: Models and who pays, What bots
  *  can use, Phone and messaging, Every bot, This app. A group without one keeps its heading. Ids, order and pages are the same. */
 export const NEW_GROUP_NAMES: Readonly<Partial<Record<SettingsPageGroup, string>>> = {
-  keys: "settings.names.group.keys",
   access: "settings.names.group.access",
-  phone: "settings.names.group.phone",
-  allBots: "settings.names.group.allBots",
+  phone: "settings.r5.group.reach",
+  allBots: "settings.menu.allBots",
+  help: "settings.help.help",
 };
 
 /** The heading each page sat under before the approved names, as locale keys: still found by Settings search and the
  *  palette (decision 5: "the old names stay as search aliases"). */
+const oldAI = ["settings.group.ai", "settings.menu.keys", "settings.names.group.keys"];
+const oldPhone = "settings.names.group.phone";
 export const OLD_GROUP_NAMES: Readonly<Record<SettingsPage, readonly string[]>> = {
   overview: ["settings.group.you"],
   general: ["settings.group.you"],
-  calls: ["settings.group.you"],
+  calls: ["settings.group.you", oldPhone],
   bots: ["settings.group.allBots"],
   rules: ["settings.group.allBots"],
-  tools: ["settings.group.allBots"],
+  tools: ["settings.group.allBots", ...oldAI],
   skills: ["settings.group.allBots"],
   memory: ["settings.group.allBots"],
-  models: ["settings.group.ai"],
-  webSearch: ["settings.group.ai"],
+  models: oldAI,
+  subscriptions: oldAI,
+  providers: oldAI,
+  engines: oldAI,
+  localModels: oldAI,
+  whoPays: oldAI,
+  browser: ["settings.group.reach"],
+  remote: ["settings.group.reach", oldPhone],
+  repair: ["settings.group.app"],
   connections: ["settings.group.reach"],
-  messaging: ["settings.group.reach"],
+  messaging: ["settings.group.reach", oldPhone],
+  mcp: ["settings.group.reach", "settings.page.connections"],
   computer: ["settings.group.reach"],
-  companion: ["settings.group.reach"],
+  companion: ["settings.group.reach", oldPhone],
   backups: ["settings.group.app"],
-  usage: ["settings.group.app"],
+  usage: ["settings.group.app", "settings.menu.keys", "settings.names.group.keys"],
   about: ["settings.group.app"],
 };
 
@@ -128,13 +135,12 @@ export interface SettingsTarget { section: SettingsPage; anchor: string | null }
 export const SECTION_ALIASES: Readonly<Record<SettingsAlias, { section: SettingsPage; anchor: string | null }>> = {
   channels: { section: "messaging", anchor: "telegram-settings-title" },
   aboutMe: { section: "general", anchor: "about-me-heading" },
-  // v10: Bot defaults is the Rules page; Providers and Engines are the first two cards of Models & engines.
+  // Bot defaults is the Rules page.
   botDefaults: { section: "rules", anchor: null },
   houseRules: { section: "rules", anchor: "house-rules-heading" },
-  providers: { section: "models", anchor: "models-heading" },
-  engines: { section: "models", anchor: "engines-heading" },
-  images: { section: "webSearch", anchor: "image-settings-heading" },
-  voice: { section: "webSearch", anchor: "voice-settings-heading" },
+  webSearch: { section: "tools", anchor: "search-settings-heading" },
+  images: { section: "tools", anchor: "image-settings-heading" },
+  voice: { section: "tools", anchor: "voice-settings-heading" },
   // Keep published links working after the controls moved into regular Settings.
   experimental: { section: "skills", anchor: "skill-recorder-heading" },
   // 1.0.3 attachment storage (fix/103-attachment-cap): the Storage card sits on the Backups page

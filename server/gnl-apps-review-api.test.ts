@@ -106,7 +106,7 @@ it('REVIEW-H1 No limits connector requests answer a plain line without cards', a
 it('REVIEW-H2 No limits MCP add returns a plain unavailable line with no setup cards', async () => {
   await withTurn('unlimited', async (bot, env, existing) => {
     const reply = await tool(env, 'add_mcp_server', { name: 'review-notes', command: 'node', env_keys: ['NOTES_TOKEN'] });
-    expect(reply).toEqual({ content: [{ type: 'text', text: 'review-notes is off. Enter its keys and press Turn on on its row in Settings → Connected apps → Your connected tools.' }], isError: false });
+    expect(reply).toEqual({ content: [{ type: 'text', text: 'review-notes is off. Enter its keys and press Turn on on its row in Settings → MCP servers.' }], isError: false });
     const stored = entry('review-notes');
     expect(stored).toMatchObject({ enabled: false, pendingEnv: ['NOTES_TOKEN'] });
     expect((await messages(bot.threadId)).filter(m => !existing.has(m.id) && (m.card || m.secret || m.connector))).toHaveLength(0);
@@ -119,7 +119,7 @@ it('REVIEW-H2 No limits missing MCP credential returns a plain unavailable line 
   await withTurn('unlimited', async (bot, env, existing) => {
     const stored = entry('review-key');
     const requested = await tool(env, 'request_credential', { credential_id: `mcp:review-key:NOTES_TOKEN:${stored.rev}` });
-    expect(requested).toEqual({ content: [{ type: 'text', text: 'review-key is missing its key. Enter its keys and press Turn on on its row in Settings → Connected apps → Your connected tools.' }], isError: false });
+    expect(requested).toEqual({ content: [{ type: 'text', text: 'review-key is missing its key. Enter its keys and press Turn on on its row in Settings → MCP servers.' }], isError: false });
     expect((await messages(bot.threadId)).filter(m => !existing.has(m.id) && (m.card || m.secret || m.connector))).toHaveLength(0);
   });
 });

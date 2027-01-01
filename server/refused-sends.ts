@@ -14,6 +14,15 @@ import { reservePath } from "./read-only-start.ts";
 
 const SLOT_BYTES = 64;
 const SLOTS = 1024;
+// Keep the card id verbatim and pack the random suffix. Older readers see one opaque, valid id.
+const PACKED_ANSWER = /^a1-([\w-]{36})-([\w-]{21}[AQgw])$/;
+function slotId(id: string): string {
+  const answer = /^answer-([\w-]{36})-([a-f0-9]{32})$/.exec(id);
+  if (answer) return `a1-${answer[1]}-${Buffer.from(answer[2]!, "hex").toString("base64url")}`;
+  if (!/^[\w-]+$/.test(id) || id.length >= SLOT_BYTES || PACKED_ANSWER.test(id)) throw new Error("invalid or oversized refused send id");
+  return id;
+}
+
 const EMPTY = " ".repeat(SLOT_BYTES - 1) + "\n";
 let file: string | undefined, reserve: string | undefined;
 const slots = new Map<string, number>();
@@ -33,7 +42,9 @@ export function openRefusedSends(dataDir: string): boolean {
     if (!existsSync(file)) { create(file); return true; }
     readFileSync(file, "utf8").split("\n").forEach((line, slot) => {
       const id = line.trim();
-      if (/^[\w-]{1,63}$/.test(id)) slots.set(id, slot);
+      const packed = PACKED_ANSWER.exec(id);
+      if (packed) slots.set(`answer-${packed[1]}-${Buffer.from(packed[2]!, "base64url").toString("hex")}`, slot);
+      else if (/^[\w-]{1,63}$/.test(id)) slots.set(id, slot);
       else if (id) readable = false;
     });
   } catch (error) { if (existsSync(file)) readable = false; console.warn(`[sends] the refused-sends file is not available: ${(error as Error)?.message ?? error}`); }
@@ -76,12 +87,13 @@ export function noteRefusedSend(queueId: string): boolean {
   let slot = 0;
   while (used.has(slot)) slot++;
   try {
-    try { writeSlot(slot, queueId); }
+    const id = slotId(queueId);
+    try { writeSlot(slot, id); }
     catch (error) {
       // a copy-on-write volume can need a block even here: Murage's own filler gives it (the next normal start writes the filler again)
       if (!isLowDisk(error)) throw error;
       unlinkSync(reserve!);
-      writeSlot(slot, queueId);
+      writeSlot(slot, id);
     }
     slots.set(queueId, slot); unwritten.delete(queueId);
     return true;
@@ -89,10 +101,13 @@ export function noteRefusedSend(queueId: string): boolean {
 }
 /** The owner was answered that this send did not go out, and the database does not have that yet: nothing may run it. */
 export function refusalNoted(queueId: string): boolean { return slots.has(queueId) || unwritten.has(queueId); }
-/** The start has held every send the unreadable file could have named: an empty one takes its place. */
+/** A note for approved work a Stop held (index.ts readyWorkKey). It ends once the roster has the hold, not with the sends. */
+export function isReadyWorkNote(id: string): boolean { return id.startsWith("held-"); }
+/** The start has held every send the unreadable file could have named: a new one takes its place, with the notes still owed. */
 export function renewRefusedSends(): void {
   if (readable || !file) return;
-  try { rmSync(file, { force: true }); create(file); slots.clear(); readable = true; }
+  const owed = [...slots.keys()].filter(isReadyWorkNote);
+  try { rmSync(file, { force: true }); create(file); slots.clear(); readable = true; owed.forEach(noteRefusedSend); }
   catch (error) { console.warn(`[sends] the refused-sends file could not be renewed: ${(error as Error)?.message ?? error}`); }
 }
 /** The queue ids still noted, and whether that is all of them (openRefusedSends). */

@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { wipeGuardShimDirectory } from "../env-path.ts";
 import { readFlagHead } from "../shell-proof.ts";
 import { wipeShimStart } from "../wipe-guard/shim-start.ts";
+import { deleteEnvNames } from "../workspace-credential-env.ts";
 
 /** Names the wrapper reads from the file itself; never part of the command's environment. */
 export const EXEC_CWD = "MURAGE_EXEC_CWD";
@@ -103,6 +104,15 @@ export function murageExecPrefix(platform: NodeJS.Platform = process.platform, n
 }
 
 const isExecName = (name: string): boolean => name.toUpperCase().startsWith("MURAGE_EXEC_");
+
+/** The map a turn's commands and tool servers start with. A model connection's address and key are for the engine: on a turn that has one
+ *  (ANTHROPIC_BASE_URL is only ever Murage's own there, stripRoutingEnv) its names go, all together, so that a sign-in of the owner's own
+ *  is never sent to that address. A tool server's own variables come from its stanza (withExecKeep), not from here. With no wrapper
+ *  (powershell-inherit) a command gets the CLI's own environment, and the map says so: `connected` is false there. */
+export function withoutConnection(env: Record<string, string>, connected: boolean): Record<string, string> {
+  if (connected) deleteEnvNames(env, ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_CUSTOM_HEADERS"]);
+  return env;
+}
 
 /** The environment file text: NUL-separated name=value, the three reserved entries first. r4.5 B5: no other MURAGE_EXEC_*
  *  name is ever written (the wrapper refuses a file that holds one). */

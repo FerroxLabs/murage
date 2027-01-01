@@ -139,6 +139,7 @@ describe("direct run settlement across a late close and a pre-accept exit", () =
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 30_000;
     for (;;) {

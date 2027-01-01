@@ -80,9 +80,11 @@ describe("the limit backup's model", () => {
     });
   });
 
-  it("offers no engine model list for a backup on a provider account, and keeps the account (Astra r1 Medium)", () => {
+  it("shows only the saved model when the backup account has no catalog, and keeps the account", () => {
     const tree = LimitBackupRow({ bot: bot({ selection: { instanceId: "codex", model: "acct-model", connectionId: "acct-2" }, routines: false, at: 1 }) });
-    expect(find(tree, "Model for Codex")).toBeUndefined();
+    const markup = renderToStaticMarkup(tree);
+    const picker = markup.match(/<select disabled="" aria-label="Model for Codex"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(picker).toBe('<option value="acct-model" selected="">acct-model</option>');
     findCheckbox(tree)!.props.onChange({ target: { checked: true } });
     expect(fixture.api).toHaveBeenCalledExactlyOnceWith("/api/bots/bot-1/limit-backup", {
       method: "PUT",
@@ -107,5 +109,22 @@ describe("the limit backup's model", () => {
       method: "PUT",
       body: JSON.stringify({ selection: { instanceId: "codex", model: "gpt-a" }, routines: false }),
     });
+  });
+});
+
+it("offers the same native alias for a backup as for a direct turn", () => {
+  const options = [{ id: "sonnet", label: "Sonnet", selectionId: "claude@sonnet" }];
+  expect(backupModelOptions({ models: { options } }, "sonnet").map(row => row.id)).toEqual(["sonnet", "claude@sonnet"]);
+});
+
+it("saves the advertised native default when choosing a backup engine", () => {
+  fixture.instances.push({ ...engine("other", "Other", []), driverKind: "claudeAgent",
+    models: { default: "opus", options: [{ id: "opus", selectionId: "claude@opus", label: "Opus" }] } });
+  find(LimitBackupRow({ bot: bot() }), "When this engine is at its limit")!.props.onChange({ target: { value: "other" } });
+  expect(fixture.api).not.toHaveBeenCalled();
+  Object.assign((fixture.instances.at(-1) as InstanceInfo).snapshot, { billing: "subscription" });
+  find(LimitBackupRow({ bot: bot() }), "When this engine is at its limit")!.props.onChange({ target: { value: "other" } });
+  expect(fixture.api).toHaveBeenCalledExactlyOnceWith("/api/bots/bot-1/limit-backup", {
+    method: "PUT", body: JSON.stringify({ selection: { instanceId: "other", model: "claude@opus" }, routines: false }),
   });
 });

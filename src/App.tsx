@@ -1,10 +1,11 @@
+import { calendarApproval, draftKey } from "@/lib/drafts";
 import { BandOutlet, BandProvider } from "@/components/ui/Band";
 import { useLostAnswers } from "@/lib/lost-answer";
 import { ChatListDockSlot } from "@/lib/chat-list-mode";
 import { FirstBackupMessage } from "@/components/FirstBackupMessage";
 import { ReconnectAppsBanner } from "@/components/ReconnectAppsBanner";
-import { leaveSettingsPage, settingsOpener } from "@/lib/settings-leave";
-import { settingsCover, settingsFrameFor } from "@/lib/settings-frame";
+import { leaveSettingsPage, openSidebarChat, settingsOpener } from "@/lib/settings-leave";
+import { settingsCover, settingsFrameFor, settingsFrameSwitch } from "@/lib/settings-frame";
 import { createSettingsOrigin, settingsBackWords } from "@/lib/settings-return";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { EngineChatLinkHost } from "@/components/EngineChatLink";
@@ -13,7 +14,7 @@ import { loadSectionOrder } from "@/lib/sidebar-preferences";
 import { shortcutIsFree } from "@/lib/escape-layer";
 import { NARROW_MEDIA_QUERY } from "@/lib/media-query";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Loader2 } from "lucide-react";
+import { CircleCheck, Loader2, X } from "lucide-react";
 import { MemoryDrafts } from "@/lib/memory-rows";
 import { api, StoreProvider, useStore } from "@/state/store";
 import { CallOverlaySlot } from "@/components/CallControls";
@@ -41,7 +42,7 @@ import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { pictureHeld } from "@/lib/first-run-welcome";
 import { roomThreadWorking } from "@/lib/room-thread-work";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
-import { firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
+import { firstRunAllSet, firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
 import { focusTarget } from "@/lib/return-focus";
 import { useNoticeTurn } from "@/lib/notice-lane";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
@@ -49,7 +50,7 @@ import { BotListDrawerProvider, PhoneBotListBar, useBotListDrawer } from "@/comp
 import { heldComputerControlBotIds } from "@/lib/computer-control";
 import { skillRecorderAvailable } from "@/lib/feature-flags";
 import { trackVisualViewport } from "@/lib/visual-viewport";
-import { localeVersion, rememberLanguage, setLocale, subscribeLocale } from "@/lib/i18n";
+import { t, localeVersion, rememberLanguage, setLocale, subscribeLocale } from "@/lib/i18n";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { InstallPrompt } from "./components/InstallPrompt";
 import { useDeepLinks } from "@/components/useDeepLinks";
@@ -57,7 +58,7 @@ import { usePushEnrol } from "@/components/usePushEnrol";
 import { usePresence } from "@/components/usePresence";
 import { LazyFallback } from "@/components/LazyFallback";
 import { loadPlainApproval } from "@/lib/plain-approval";
-import { canPrefetchWhenIdle, loadBotSettings, loadedBotSettings, preloadBotSettings, subscribeBotSettings } from "@/lib/preload-bot-settings";
+import { loadBotSettings, loadedBotSettings, subscribeBotSettings } from "@/lib/preload-bot-settings";
 import { LazyBoundary, LOAD_FAILURE, retryableLazy } from "@/components/LazyBoundary";
 import { loadGroupView, preloadGroupView } from "@/lib/group-view-preload";
 import { TermsGate } from "@/components/TermsGate";
@@ -65,6 +66,7 @@ import { NoLimitsFollowers } from "@/components/NoLimitsFollowers";
 import { NoLimitsTermsPrompt } from "@/components/NoLimitsTermsPrompt";
 import { HelpHost } from "@/components/help/HelpHost";
 import { CoachMarks } from "@/components/ui/CoachMarks";
+import { StartupNotice } from "@/components/StartupSettings";
 import { UndoToastHost } from "@/components/ui/UndoToast";
 import { feedbackSurface } from "@/lib/feedback-surface";
 import { OfflineBand } from "@/components/shell/OfflineBand";
@@ -106,6 +108,7 @@ const InspectorPanel = Inspector.Component;
 const PluginsPanelLazy = retryableLazy(() => import("@/components/PluginsPanel").then((module) => ({ default: module.PluginsPanel })));
 const PluginsPanel = PluginsPanelLazy.Component;
 const ConnectorReconnect = retryableLazy(() => import("@/components/ConnectorReconnectDialog").then((module) => ({ default: module.ConnectorReconnectDialog })));
+const LimitNotices = retryableLazy(() => import("@/components/LimitNotices").then(module => ({ default: module.LimitNotices })));
 const ChiefTransfer = retryableLazy(() => import("@/components/ChiefTransferSheet").then((module) => ({ default: module.ChiefTransferSheet })));
 const StartupPicture = retryableLazy(() => import("@/components/StartupPictureWriter").then((module) => ({ default: module.StartupPictureWriter })));
 
@@ -157,6 +160,7 @@ function Shell() {
   settingsWasOpen.current = settingsIsOpen;
   // Settings as a page (lib/settings-frame.ts): what stands in the main area stays mounted, laid out and inert under it.
   const covered = settingsCover(state);
+  const appSettingsCover = covered && state.appSettingsOpen;
   const settingsOrigin = useRef(createSettingsOrigin<HTMLElement>());
   // "Cloud home" chosen on the workspace strip: its view stands where the main area is (WorkspaceSwitch.tsx).
   const [cloudHomeView, setCloudHomeView] = useState(false);
@@ -170,6 +174,7 @@ function Shell() {
     // else, or focus already placed: nothing is moved.
     if (!origin || state.activeView !== origin.view || state.selectedId !== origin.selectedId) return;
     readOwed.current = true;
+    if (settingsIsOpen) return; // A settings window is taking over from the page.
     const active = document.activeElement;
     if (active && active !== document.body) return;
     if (!focusTarget(origin.opener, document)) focusTarget(document.querySelector("[data-settings-main] [data-composer-pill] textarea"), document);
@@ -196,7 +201,7 @@ function Shell() {
   // Same three-state answer the whole app uses, and the same rule: only a
   // CONFIRMED desktop gets a first-run surface. See the comment on App().
   const desktop = useDesktopSurface();
-  const settingsFrame = settingsFrameFor(desktop, isCloudHome() && !isCloudOrigin());
+  const settingsFrame = (state.settingsOpen && settingsFrameSwitch()) || settingsFrameFor(desktop, isCloudHome() && !isCloudOrigin());
   useLayoutEffect(() => { dispatch({ type: "settingsFrame", on: settingsFrame }); }, [dispatch, settingsFrame]);
   // Teach a skill records the screen on macOS only.
   const { capabilities } = useDesktopCapabilities();
@@ -216,13 +221,6 @@ function Shell() {
   const configLoaded = state.config !== undefined && state.config !== null;
   useSyncExternalStore(subscribeLocale, localeVersion);
   const LoadedBotSettings = useSyncExternalStore(subscribeBotSettings, loadedBotSettings);
-  // Desktop: fetch the bot-settings chunk once the app is idle, so the first open has no loading step.
-  useEffect(() => {
-    if (!canPrefetchWhenIdle()) return;
-    const idle = window.requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 1500));
-    const handle = idle(preloadBotSettings);
-    return () => { if (window.cancelIdleCallback) window.cancelIdleCallback(handle as number); else window.clearTimeout(handle as number); };
-  }, []);
   // Every device: fetch the approval cards' plain words once the app is idle
   // (a few KiB), so a card rarely shows its pre-plain-words wording.
   useEffect(() => {
@@ -253,8 +251,8 @@ function Shell() {
   const healthOriginRef = useRef<HealthOrigin | undefined>(undefined);
   const group = state.groups.find((g) => g.id === state.selectedId);
   const bot = group ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? state.bots[0]);
-  // The Settings window can show any bot from its Bots group without changing the chat behind it.
-  const settingsBot = (state.settingsBotId ? state.bots.find((b) => b.id === state.settingsBotId) : undefined) ?? bot;
+  // The settings chooser is independent of the conversation kept in the middle slot.
+  const settingsBot = state.settingsBotId ? state.bots.find((b) => b.id === state.settingsBotId) : bot;
   // UX 1.0.13 (L2A): the rail shows on every view, Routines included, so a door is always one click away.
   const { drawerOpen, setDrawerOpen, closeDrawer, returnDrawerFocus, control: drawerControl } = useBotListDrawer(true);
   const focusAfterPageDismiss = useCallback(() => {
@@ -342,10 +340,11 @@ function Shell() {
   // UX 1.0.13: the launch's Today landing waits for the setup view. While first run owns the main view it gives way
   // to the Chief's chat (a saved conversation can exist before the setup flow is done); until the view answers, the
   // chat shows, so a first run never flashes Today.
-  const todayLandingOnHold = state.activeView === "today" && state.todayLanding === true && (setupView === null || setupOwnsView);
+  const resumeFirstJob = setupOwnsView || !!(state.todayLanding && bot && calendarApproval(draftKey(`bot:${bot.id}:${bot.threadId}`)));
+  const todayLandingOnHold = state.activeView === "today" && state.todayLanding === true && (setupView === null || resumeFirstJob);
   useEffect(() => {
-    if (state.activeView === "today" && state.todayLanding && setupOwnsView) dispatch({ type: "cancelTodayLanding" });
-  }, [dispatch, setupOwnsView, state.activeView, state.todayLanding]);
+    if (state.activeView === "today" && state.todayLanding && resumeFirstJob) dispatch({ type: "cancelTodayLanding" });
+  }, [dispatch, resumeFirstJob, state.activeView, state.todayLanding]);
   // murage-releases#17 (MAIN-RULING 2026-12-02T12:16:16Z): an OpenAI-compatible engine whose key is a Models connection
   // is an engine here, by the same rule the picker uses to list that connection's models under it.
   const modelsKeys = useModelsKeyConnections(state.instances);
@@ -364,6 +363,12 @@ function Shell() {
   // install screen show.
   const enginesOff = noEngines && Boolean(bot || group);
   const enginesSwitchedOff = enginesOff && enginesOnlySwitchedOff(state.instances);
+  const restored = state.config?.restoreMessages;
+  const conversationNotice = !state.config || restored === null ? "" : restored?.count
+    ? t(restored.count === 1
+      ? restored.incomplete ? "restore.atLeastOne" : "restore.one"
+      : restored.incomplete ? "restore.atLeast" : "restore.many", { count: restored.count })
+    : restored?.incomplete ? "" : t("restore.complete");
   // App-wide shortcuts: ⌘N new bot · ⌘, Settings · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘⇧K All chats.
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {
@@ -385,7 +390,7 @@ function Shell() {
         const target = bots[Number(e.key) - 1];
         if (target) {
           e.preventDefault();
-          dispatch({ type: "select", id: target.id });
+          openSidebarChat(dispatch, target.id);
         }
       } else if (e.shiftKey && !e.altKey && (e.key.toLowerCase() === "k" || e.code === "KeyK")) {
         // All chats; again (or Escape) goes back to the chat
@@ -396,7 +401,7 @@ function Shell() {
         const next = adjacentSidebarBot(bots, state.selectedId, cycleDirection);
         if (next) {
           e.preventDefault();
-          dispatch({ type: "select", id: next.id });
+          openSidebarChat(dispatch, next.id);
         }
       }
     };
@@ -569,19 +574,21 @@ function Shell() {
   // The home switch sits in the sidebar, except where something covers the sidebar: the Cloud home view, and the first run.
   const homeSlot = cloudHomeView || setupOwnsView ? null : sidebarTop;
   const macInset = capabilities.windowChrome === "mac-inset";
+  const settingsDelete = state.deletionNote?.settingsSuccess ? state.deletionNote : null;
   return (
     <div className="flex h-full flex-col">
       {/* ABOVE everything, and not dismissible while the engine is down. A
           dead server is indistinguishable from a dozen broken features from
           in here, and that cost the owner an hour on 2026-09-22. */}
       <BandOutlet />
-      <ServerLifecycleBanner />
+      <ServerLifecycleBanner tempUnavailable={desktop === true && state.config?.tempUnavailable} />
+      {desktop === true && <StartupNotice />}
       {/* After an update, later memory work runs while chat is open: say so, calmly, with the progress. */}
       {desktop === true && <LazyMemoryIntegrityStrip />}
       <CloudUnreachableBanner />
       <OwnerExpiredBanner />
       {/* Only for an owner with Cloud in hand. Its Cloud home view goes in cloudSlot, over the main area; the app stays mounted under it. */}
-      <WorkspaceSwitch macInset={macInset} onViewChange={setCloudHomeView} beforeCloud={beforeCloud} cloudSlot={cloudSlot} homeSlot={homeSlot} onManagePlan={keepPlanPage} />
+      <WorkspaceSwitch macInset={macInset && !appSettingsCover} onViewChange={setCloudHomeView} beforeCloud={beforeCloud} cloudSlot={cloudSlot} homeSlot={homeSlot} onManagePlan={keepPlanPage} />
       {/* The remote counterpart: a phone or browser whose computer went quiet. */}
       {desktop === false && <RemoteConnectionBanner notice={remoteNotice} />}
       {/* An owner's browser on a Cloud home counts as the desktop surface, so it needs its own ask. The Cloud window has CloudUnreachableBanner. */}
@@ -636,11 +643,13 @@ function Shell() {
           <ChiefTransfer.Component />
         </Suspense>
       </LazyBoundary>
+      <div className="contents" inert={appSettingsCover || undefined}>
       <Sidebar
         onLayoutChange={onSidebarLayout}
         homeSlot={setSidebarTop}
         onManagePlan={planPage}
         needs={needs}
+        setupReady={desktop === false || firstRunAllSet(setupView)}
         health={health}
         open={drawerOpen}
         // Focus goes back to the bot-list button once the view the pick
@@ -650,10 +659,10 @@ function Shell() {
         // focus still inside: the now inert drawer would drop it to the page.
         onReturnFocus={returnDrawerFocus}
       />
+      </div>
       {/* UX 1.0.13 main slot: Today (L2A), Needs you and Health (L2B through lane-slots), then the views as before. */}
-      {/* Settings as a page cover this part and only this part. Under them it is inert but keeps its size: no display:none, a
-          transcript measured at zero height loses its place (R8). Without the page this box is not there for the layout. */}
-      <div data-settings-main="" className={settingsFrame ? "relative flex h-full min-w-0 flex-1" : "contents"}>
+      {/* Keep the transcript measured while Settings covers it so its scroll position survives Back. */}
+      <div data-settings-main="" className={settingsFrame ? `${appSettingsCover ? "" : "relative "}flex h-full min-w-0 flex-1` : "contents"}>
       <div data-settings-covered={covered ? "" : undefined} inert={covered || undefined} style={covered ? { isolation: "isolate" } : undefined} className={settingsFrame ? "flex h-full min-w-0 flex-1" : "contents"}>
       {state.activeView === "today" && !todayLandingOnHold ? (
         <LazyBoundary inline onRetry={TodayPage.retry}>
@@ -685,11 +694,10 @@ function Shell() {
       ) : enginesOff ? (
         <div className="flex h-full min-w-0 flex-1 flex-col">
           <div role="status" className="flex flex-wrap items-center gap-3 border-b border-hairline/40 bg-inset px-4 py-2 text-[13px] text-ink">
-            <span className="min-w-0 flex-1">{enginesSwitchedOff
-              ? "Your conversations are all here. AI engines are switched off in this copy, so bots can't answer yet. Turn one on in Settings, then Engines."
-              : "Your conversations are all here. No AI engine can answer right now, so bots can't reply yet. Check your engines in Settings, then Engines."}</span>
+            <span className="min-w-0 flex-1">{conversationNotice && <>{conversationNotice} </>}
+              {t(enginesSwitchedOff ? "restore.off" : "restore.unavailable")}</span>
             <button type="button" className="min-h-9 rounded-lg border border-hairline/40 px-3 text-[13px] font-medium text-ink hover:bg-app focus-visible:ring-2 focus-visible:ring-accent-border"
-              onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })}>Open Engines</button>
+              onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })}>{t("restore.open")}</button>
           </div>
           <div className="flex min-h-0 flex-1">{group ? <LazyBoundary key={group.id} inline frame={roomFrame} onRetry={GroupViewLazy.retry}><Suspense fallback={<LazyFallback inline />}><GroupView group={group} /></Suspense></LazyBoundary> : <ChatView bot={bot!} />}</div>
         </div>
@@ -724,7 +732,7 @@ function Shell() {
       {settingsFrame && panels}
       </div>
       {covered && (
-        // The page's place, its loading shapes included: over the chat, never beside it.
+        // App settings covers both panes below the app's notices, including while its lazy chunk loads.
         <div className="absolute inset-0 z-10 flex min-w-0">
         <LazyOverlay name="settings-page" kind="page" covers="while-loading" opener={settingsSession.current} onRetry={Settings.retry} onDismiss={closeSettingsPage}>
           <SettingsModal
@@ -739,13 +747,13 @@ function Shell() {
       </div>
       </AppUnderCloud>
       {!settingsFrame && state.settingsOpen && settingsBot && (
-        <LazyOverlay name="bot-settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={BotSettings.retry} onDismiss={() => dispatch({ type: "toggleSettings", open: false })} {...LOAD_FAILURE}>
+        <LazyOverlay name="bot-settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} canReturnFocus={() => !settingsWasOpen.current} onRetry={BotSettings.retry} onDismiss={() => dispatch({ type: "toggleSettings", open: false })} {...LOAD_FAILURE}>
             {LoadedBotSettings ? <LoadedBotSettings key={settingsBot.id} bot={settingsBot} /> : <BotSettingsDialog key={settingsBot.id} bot={settingsBot} />}
         </LazyOverlay>
       )}
       {!settingsFrame && panels}
       {!settingsFrame && state.appSettingsOpen && (
-        <LazyOverlay name="settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={Settings.retry} onDismiss={() => dispatch({ type: "toggleAppSettings", open: false })}>
+        <LazyOverlay name="settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} canReturnFocus={() => !settingsWasOpen.current} onRetry={Settings.retry} onDismiss={() => dispatch({ type: "toggleAppSettings", open: false })}>
             <SettingsModal uncoverChat={uncoverCallTarget} />
         </LazyOverlay>
       )}
@@ -777,6 +785,18 @@ function Shell() {
         uncoverCallTarget={uncoverCallTarget}
       />
       <UndoToastHost />
+      {desktop === true && !setupOwnsView && state.config?.spend?.warnings &&
+        <LazyBoundary inline onRetry={LimitNotices.retry} frame={() => null}>
+          <Suspense fallback={null}><LimitNotices.Component /></Suspense>
+        </LazyBoundary>}
+      {settingsDelete && <div data-settings-delete-toast="" role="status" className="lk-toast fixed bottom-[calc(4rem+var(--tabs,0px))] left-1/2 z-[60]">
+        <div className="lk-toast-line">
+          <CircleCheck size={16} aria-hidden="true" />
+          <span dir="auto">{settingsDelete.title}</span>
+          <button type="button" className="quiet focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" aria-label={t("ux.l5a.dismiss")}
+            onClick={() => dispatch({ type: "deletionNote", note: null, previous: settingsDelete })}><X size={14} aria-hidden="true" /></button>
+        </div>
+      </div>}
       {state.stopResult && (
         <div data-stop-result="" role="status" className="pointer-events-none fixed inset-x-0 bottom-3 z-[100] mx-auto w-fit max-w-[90vw] rounded-xl border border-hairline bg-card px-4 py-2 text-sm text-ink shadow-xl">
           {state.stopResult}

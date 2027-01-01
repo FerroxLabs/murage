@@ -194,6 +194,7 @@ export function reviewResultKey(result: Pick<ApplyResult, "result" | "reason">):
   if (reason === "denied") return { key: `ux.l1.outcome.${reason}` };
   if (reason === "answered") return { key: "questions.answered" };
   if (result.result === "not-applied" && reason === "batch-changed") return { key: "approveAll.review.result.batchChanged" };
+  if (reason === "rejected") return { key: "approveAll.review.result.rejected" };
   if (reason === "not-open" || reason === "fresh_auth_gone") return { key: "approveAll.review.result.stopped" };
   if (reason === "fresh_auth_changed") return { key: "approveAll.review.result.changed" };
   const bare = reason.startsWith("not-eligible:") ? reason.slice("not-eligible:".length) : reason;
@@ -208,7 +209,7 @@ const plural = (n: number): "one" | "other" => (n === 1 ? "one" : "other");
 export function resultLine(results: readonly ApplyResult[], botName: (threadId: string) => string): string {
   const approved = results.filter((r) => r.result === "approved").length;
   const stoppedWaiting = results.filter((r) => r.result !== "approved" && r.reason === "not-open");
-  const outcomes = ["denied", "answered", "waiting"];
+  const outcomes = ["denied", "answered", "waiting", "rejected"];
   const others = results.filter(r => r.result !== "approved" && r.reason !== "not-open" && !outcomes.includes(r.reason ?? "")).length;
   let line = stoppedWaiting.length
     ? t(`approveAll.result.stopped.${plural(stoppedWaiting.length)}` as LocaleKey, { n: approved, m: stoppedWaiting.length, bot: [...new Set(stoppedWaiting.map((r) => botName(r.threadId)))].join(", ") })

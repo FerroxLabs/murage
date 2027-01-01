@@ -57,6 +57,10 @@ for (const skin of ["light", "dark"]) test("engine choice keyboard, credit descr
     return route.fulfill({ json: { surface: "desktop", computer: true } });
   });
   await page.goto("http://fixture.invalid/");
+  const setup = page.getByRole("button", { name: "Set up", exact: true });
+  await expect(setup).toHaveAttribute("aria-expanded", "false");
+  await setup.press("Enter");
+  await expect(setup).toHaveAttribute("aria-expanded", "true");
   const flux = page.getByRole("button", { name: "Use instantly with Flux Router", exact: true });
   await expect(flux).toHaveAccessibleDescription("Fuigo answers this on Flux, right away. Uses your Flux credit.");
   for (const width of [720, 320]) {

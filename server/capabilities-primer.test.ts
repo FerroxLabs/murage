@@ -88,7 +88,7 @@ describe("capabilities primer", () => {
 
     it("says image requests are off, not missing, when connections exist but are switched off", () => {
       const text = primer({ imageProvider: false, imageConnections: [{ label: "xAI", inUse: true }] });
-      expect(text).toContain("image requests are switched off in Settings → Images");
+      expect(text).toContain("image requests are switched off in Settings → Web and built-in tools");
       expect(text).not.toContain("no image provider is connected");
       expect(text).not.toContain("Image connections set up");
     });

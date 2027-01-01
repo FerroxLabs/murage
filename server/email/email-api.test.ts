@@ -89,7 +89,7 @@ describe.skipIf(process.platform !== "linux")("bot email dark launch through an 
       expect([403, 404]).toContain((await call(f, "GET", "/api/email/status", undefined, { authorization: `Bearer ${token}` })).status);
       expect(await call(f, "GET", "/api/email/status", undefined, { ...f.headers, authorization: `Bearer ${token}` })).toEqual({ status: 403, body: { error: EMAIL_OWNER_COPY.ownerOnly } });
       // An entirely off feature answers one plain settings line without a card.
-      expect(await internal(f, "/api/internal/email/email_send", token, { to: ["a@b.test"], subject: "x", text: "y" })).toEqual({ status: 200, body: { text: "Email is off. Turn it on in Settings > Bot email." } });
+      expect(await internal(f, "/api/internal/email/email_send", token, { to: ["a@b.test"], subject: "x", text: "y" })).toEqual({ status: 200, body: { text: "Email is off. Turn it on in Settings > Connected apps > Bot email." } });
     });
     const rows = (await api(f, "GET", `/api/threads/${bot.threadId}/messages`)).messages as any[];
     expect(rows.some(row => row.card?.emailSend || row.card?.emailTrustOffer || row.murage?.status?.key === "email_outcome")).toBe(false);
@@ -168,7 +168,11 @@ describe.skipIf(process.platform !== "linux")("bot email on, against a loopback 
     expect(fluxLog().some(entry => entry.path.endsWith("/messages"))).toBe(false);
     // The displayed handle can only send from the owner's surface.
     const action = { requestHandle: message.card.requestHandle, emailAction: "send", emailRevision: card.emailSend.revision };
-    expect((await call(f, "POST", `/api/threads/${bot.threadId}/respond`, action, {})).status).toBe(403);
+    // An unsigned caller is not shown the card, so its answer is the one a missing card gives, and nothing leaves.
+    expect(await call(f, "POST", `/api/threads/${bot.threadId}/respond`, action, {})).toEqual({ status: 409, body: { error: "request_unavailable" } });
+    const untouched = (await rows()).find(row => row.id === message.id);
+    expect((untouched?.emailDisplay ?? untouched?.card)?.emailSend).toMatchObject({ phase: "open", state: "awaiting_owner" });
+    expect(fluxLog().some(entry => entry.path.endsWith("/messages"))).toBe(false);
     const answered = await call(f, "POST", `/api/threads/${bot.threadId}/respond`, action);
     expect(answered.status, JSON.stringify(answered.body)).toBe(200);
     await expect.poll(async () => {

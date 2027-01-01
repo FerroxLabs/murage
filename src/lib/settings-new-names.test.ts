@@ -29,24 +29,24 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const groups = () => SETTINGS_PAGE_GROUPS.filter((group) => group !== "top" && group !== "bots").map(settingsGroupLabel);
-const TODAY = ["Keys & engines", "Tools & access", "Phone & messaging", "Bots", "This app"];
+const APPROVED = ["AI", "Bots", "What bots can use", "Reach your bots", "This app", "Help"];
 const label = (id: string) => botSettingsSectionLabel(BOT_SETTINGS_SECTIONS.find((each) => each.id === id)!, "Sable");
 
 describe("the groups", () => {
-  it.each([false, undefined])("R3 owner surface without computer proof (%s) keeps the old names", (computer) => {
+  it.each([false, undefined])("R3 owner surface without computer proof (%s) keeps the app Settings names", (computer) => {
     door.computer = computer;
-    expect(groups()).toEqual(TODAY);
+    expect(groups()).toEqual(APPROVED);
   });
   it("carry the approved names on the full page", () => {
-    expect(groups()).toEqual(["Models and who pays", "What bots can use", "Phone and messaging", "Every bot", "This app"]);
+    expect(groups()).toEqual(APPROVED);
     expect(settingsSectionNote("overview")).toBe("What needs you, what's connected, and the settings people change most.");
-    expect(settingsSectionNote("models")).toBe("The AI accounts your bots use, and who pays for each.");
-    expect(settingsSectionNote("companion")).toBe("Use Murage from your phone, a tablet or another computer.");
-    expect(settingsSectionNote("about")).toBe("Your version, updates and where to get help.");
+    expect(settingsSectionNote("models")).toBe("One key for the top models and 2,600+ apps. You pay for what you use.");
+    expect(settingsSectionNote("companion")).toBe("Write and talk to your bots from your phone.");
+    expect(settingsSectionNote("about")).toBe("Your version, updates and news.");
   });
-  it.each([["the switch off", () => kept.set(SETTINGS_PAGE_SWITCH, "off")], ["a phone or a browser session", () => { door.surface = "remote"; }], ["a surface not known yet", () => { door.surface = undefined; }]])("today's names stand with %s", (_who, make) => {
+  it.each([["the switch off", () => kept.set(SETTINGS_PAGE_SWITCH, "off")], ["a phone or a browser session", () => { door.surface = "remote"; }], ["a surface not known yet", () => { door.surface = undefined; }]])("keeps the app Settings names and the original bot labels with %s", (_who, make) => {
     make();
-    expect(groups()).toEqual(TODAY);
+    expect(groups()).toEqual(APPROVED);
     expect(settingsSectionNote("overview")).toBe("What changed lately and where to look next.");
     expect(settingsSectionNote("about")).toBe("Updates, news from us, and help.");
     expect([label("access"), label("identity"), label("shapes")]).toEqual(["What it can reach", "Identity & instructions", "What shapes Sable"]);
@@ -58,7 +58,7 @@ describe("the groups", () => {
     const packs = await allLocalePacks();
     const keys = [...Object.values(NEW_GROUP_NAMES), ...["overview", "models", "about", "companion", "bots", "tools"].map((id) => `settings.names.note.${id}`), ...BOT_SETTINGS_GROUPS.map((group) => `settings.names.botGroup.${group.id}`)];
     for (const { code } of localeChoices.filter((each) => each.code !== "en")) for (const key of keys) expect((packs[code] as Record<string, string>)[key!], `${code} ${key}`).toBeTruthy();
-    expect(["overview", "bots", "tools"].map((id) => settingsPageLabel(id as "overview"))).toEqual(["Overview", "Bots", "Tools"]);
+    expect(["overview", "bots", "tools"].map((id) => settingsPageLabel(id as "overview"))).toEqual(["Overview", "Your bots", "Web, images and built-in tools"]);
   });
   it("opens current pages directly and old links at their destination", () => {
     for (const { id } of SECTION_PAGES) expect(resolveSettingsSection(id)).toEqual({ section: id, anchor: null });

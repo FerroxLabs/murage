@@ -86,6 +86,7 @@ async function launch(flags: Record<string, string>) {
       "--import", pathToFileURL(instr).href, join(SERVER_DIR, "index.ts")], { windowsHide: true, cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"], env: {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", FAKE_TELEGRAM_DIR: telegramDir } });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 60_000;
     for (;;) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up */ } if (Date.now() > deadline) throw new Error(`server never came up:\n${stderr.slice(-2000)}`); await sleep(150); }

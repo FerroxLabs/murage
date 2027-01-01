@@ -11,6 +11,7 @@
 // (section-context.ts, coordination-budget.ts): a versioned envelope, zod on
 // the way in AND on the way out, `writeFileAtomic` at 0o600, and a file path
 // injected by the caller so tests never touch the real data directory.
+import { isFluxCheckReason } from "../shared/flux-refusal.ts";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -80,7 +81,7 @@ export interface SetupInstanceReading {
   enabled?: boolean;
   /** `authenticated` is TRI-STATE and every reader here treats it as one.
    *  See `signedOut` below for why that matters more than it looks. */
-  snapshot: { state: string; authenticated?: boolean };
+  snapshot: { state: string; authenticated?: boolean; authUnverified?: boolean };
   /** What it can actually be asked to think with. Empty is the whole point:
    *  see `setupAgentsReading`. */
   models?: Partial<ModelCatalog>;
@@ -243,11 +244,23 @@ export function setupSignedOutReading(instances: readonly SetupInstanceReading[]
   return instances
     .filter((instance) => runnable(instance) && signedOut(instance))
     .map((instance) => ({
-      ...reading(instance),
-      ...(instance.install?.signInCommand ? { signInCommand: instance.install.signInCommand } : {}),
-      ...(instance.driverKind ? { driverKind: instance.driverKind } : {}),
+      ...signInReading(instance),
       ...(owedOnCloud.has(instance.instanceId) ? { owedOnCloud: true } : {}),
     }));
+}
+
+/** Here and ready, but its sign-in could not be read (Kimi, Cursor, Copilot): its own sign-in is offered, and nothing says it is signed out. */
+export function setupUnreadReading(instances: readonly SetupInstanceReading[]): SetupAgentReading[] {
+  return instances.filter((instance) => runnable(instance) && instance.snapshot.authUnverified === true).map(signInReading);
+}
+
+/** An engine with what its own sign-in needs. */
+function signInReading(instance: SetupInstanceReading): SetupAgentReading {
+  return {
+    ...reading(instance),
+    ...(instance.install?.signInCommand ? { signInCommand: instance.install.signInCommand } : {}),
+    ...(instance.driverKind ? { driverKind: instance.driverKind } : {}),
+  };
 }
 
 /** A bot as `setupEngineUsers` reads it. Structural, like `SetupBotReading`. */
@@ -305,7 +318,7 @@ export interface SetupMessageReading {
   at?: number;
   /** A failed turn's activity chip. Only the structured provider facts are
    *  read; the error text belongs to the card that already shows it. */
-  tool?: { providerError?: { httpStatus: number; provider?: string } };
+  tool?: { providerError?: { httpStatus: number; provider?: string; fluxDecision?: { reason: string } } };
 }
 
 export interface SetupTaskReading {
@@ -378,6 +391,7 @@ export function threadAnswered(messages: readonly SetupMessageReading[]): boolea
  *  spend ceiling reset or a different engine was chosen. */
 function latestRefusal(messages: readonly SetupMessageReading[]): { at: number; refusal: SetupRefusalReading } | null {
   let answeredAt = -1;
+  let newestReason: string | undefined;
   let newest: { at: number; refusal: SetupRefusalReading } | null = null;
   for (const message of messages) {
     const at = message.at ?? 0;
@@ -386,6 +400,7 @@ function latestRefusal(messages: readonly SetupMessageReading[]): { at: number; 
     }
     const providerError = message.tool?.providerError;
     if (providerError && (newest === null || at >= newest.at)) {
+      newestReason = providerError.fluxDecision?.reason;
       newest = {
         at,
         refusal: {
@@ -395,7 +410,7 @@ function latestRefusal(messages: readonly SetupMessageReading[]): { at: number; 
       };
     }
   }
-  return newest && newest.at > answeredAt ? newest : null;
+  return newest && newest.at > answeredAt && !isFluxCheckReason(newestReason) ? newest : null;
 }
 
 /** The same facts, from a conversation already in hand. */
@@ -597,7 +612,7 @@ export class SetupChecklist {
    * The pointer is checked against the live routine list on every read, so a
    * deleted brief puts the step back rather than leaving it done forever.
    */
-  recordBriefRoutine(routineId: string): SetupState {
+  recordBriefRoutine(routineId: string | undefined): SetupState {
     if (this.state.briefRoutineId === routineId) return this.state;
     return this.persist({ ...this.state, briefRoutineId: routineId });
   }

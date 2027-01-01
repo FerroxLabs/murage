@@ -8,26 +8,27 @@
 // The shape is structural, like the rest of this server's readings, so
 // nothing here pulls the engine registry's own types into the contract.
 
+import { defaultSelectionId } from "../shared/model-selection.ts";
 import type { ModelCatalog } from "./contracts.ts";
 import { filterFluxRows } from "./flux-surface.ts";
 
 export interface EngineReading {
   instanceId: string;
   driverKind?: string;
-  snapshot: { state: string; authenticated?: boolean; signInAnswerIsLocalHint?: boolean };
-  models: { default?: string; options?: ReadonlyArray<{ id: string }> };
+  snapshot: { state: string; authenticated?: boolean; authUnverified?: boolean; signInAnswerIsLocalHint?: boolean };
+  models: { default?: string; options?: ReadonlyArray<{ id: string; selectionId?: string }> };
 }
 
 /** 1.0.4 (168): the model a new bot gets on an engine, the engine's own
  * default or else the first model it lists. An engine that lists nothing has
  * no model to give (the Fuigo-with-no-key case below). */
 export function defaultModel(instance: Pick<EngineReading, "models">): string {
-  return instance.models.default || instance.models.options?.[0]?.id || "";
+  return defaultSelectionId(instance.models);
 }
 
 /** Empty native selections use the current catalog at dispatch; saved choices are never rewritten. */
 export function nativeTurnModel(instance: Pick<EngineReading, "driverKind" | "models">, saved: string | null | undefined): string {
-  if (!saved && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) return defaultModel(instance);
+  if (!saved && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) return instance.models.default || defaultModel(instance);
   return saved ?? "";
 }
 
@@ -115,11 +116,13 @@ export function pickDefaultEngine(described: readonly EngineReading[]): EngineCh
     // Fuigo's "authenticated" means a METERED Murage/Flux key or login, not a
     // purchase the person already made, so it never earns the signed-in rank 0
     // (a tie with a signed-in Claude/Codex went to Fuigo via the preference below).
+    // An engine whose sign-in could not be read comes after every engine that is ready, and before one known to be signed out.
+    if (d.snapshot.authUnverified && !d.snapshot.signInAnswerIsLocalHint) return 2;
     if (d.driverKind === "fuigoAgent") return 1;
     const signedIn = "authenticated" in d.snapshot ? d.snapshot.authenticated : undefined;
     // A masked positive still has its former preference, but cannot confirm a login.
     if (signedIn === undefined && d.snapshot.signInAnswerIsLocalHint && d.driverKind !== "kimiAgent") return 0;
-    return signedIn === true ? 0 : signedIn === undefined ? 1 : 2;
+    return signedIn === true ? 0 : signedIn === undefined ? 1 : 3;
   };
   // FUIGO OUTRANKS THE SIGN-IN RANKING, RATHER THAN COMPETING INSIDE IT.
   //

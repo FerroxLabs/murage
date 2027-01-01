@@ -35,7 +35,7 @@ const chiefFill = `
 `;
 /** While the file fixture-library-unreadable is in the data folder, reading the shipped Concierge package fails as an
  *  unreadable file does (EACCES), at the library's own read; the shared library tree itself is never touched. */
-const unreadableLibrary = `
+const unreadableLibrary = String.raw`
   const { registerHooks } = await import("node:module");
   registerHooks({ load(url, context, next) {
     const loaded = next(url, context);
@@ -43,7 +43,7 @@ const unreadableLibrary = `
     const anchor = 'const raw = readFileSync(file, "utf8");';
     const source = String(loaded.source);
     if (!source.includes(anchor)) throw new Error("Library read seam moved");
-    const fail = 'if (/[\\\\/]concierge\\\\.(json|md)$/.test(file) && existsSync(join(process.env.MURAGE_DATA_DIR, "fixture-library-unreadable"))) throw Object.assign(new Error("EACCES: permission denied, open " + file), { code: "EACCES" }); ';
+    const fail = 'if (/[\\\\/]concierge[.](json|md)$/.test(file) && existsSync(join(process.env.MURAGE_DATA_DIR, "fixture-library-unreadable"))) throw Object.assign(new Error("EACCES: permission denied, open " + file), { code: "EACCES" }); ';
     return { ...loaded, source: source.replace(anchor, fail + anchor) };
   } });
 `;

@@ -217,7 +217,7 @@ describe.skipIf(process.platform === "win32")("M304 room history at the model", 
 
   it.each(["ordinary", "draft-only with connected apps"])("%s Claude room loss answers the current message once with full history and mounted tools", async mode => {
     const draft = mode !== "ordinary";
-    const modelSelection = { instanceId: "verification", model: "claude-sonnet-4-6" };
+    const modelSelection = { instanceId: "verification", model: "claude@claude-sonnet-4-6" };
     const bot = draft
       ? (await api<{ bots: { id: string; draftOnly: boolean }[] }>("POST", "/api/teams/import", 201,
           JSON.parse(readFileSync(new URL("../bot-library/builtins/ticket-triage.json", import.meta.url), "utf8")))).bots[0]!
@@ -264,9 +264,9 @@ describe.skipIf(process.platform === "win32")("M304 room history at the model", 
       expect(argv[argv.indexOf("--tools") + 1]).toBe("");
       expect(argv).not.toContain("--add-dir");
     } else expect(mcpConfig.mcpServers.agents).toBeDefined();
+    expect(prompt.message.content).toContain("Reader: [replying to User]\nBookmark noted");
     expect(prompt.message.content.split("\n").filter((line: string) => /bookmark/i.test(line))).toEqual([
       "User: Remember the amber bookmark",
-      "Reader: [replying to User: “Remember the amber bookmark”]",
       "Bookmark noted",
       "User: Which bookmark?",
     ]);

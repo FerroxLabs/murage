@@ -78,3 +78,24 @@ test("daily backups turned on stay on after a restart and the next host takes th
     assert.equal(f.coordinator().status().phase,"handoff-armed");assert.deepEqual(f.calls,["prepare","cleanup","backup"]);
   }finally{f.cleanup();}
 });
+
+test("Back up now excludes the live file walk from its start deadline",async t=>{
+  const f=fixture();
+  try{
+    const on=await f.enable(),coordinator=f.coordinator(),walk=coordinator.liveBackupBytes;
+    t.mock.timers.enable({apis:["setTimeout"]});
+    let walked=false;
+    coordinator.liveBackupBytes=async(...args)=>{
+      const bytes=await walk(...args);
+      walked=true;
+      t.mock.timers.tick(120001);
+      return bytes;
+    };
+    const host=f.create({coordinator});
+    const result=await host.runNow(on.revision).catch(error=>({phase:error.code}));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(result.phase,"handoff-armed");
+    assert.equal(walked,true);
+    assert.deepEqual(f.calls,["prepare","cleanup","backup"]);
+  }finally{f.cleanup();}
+});

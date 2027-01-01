@@ -177,12 +177,14 @@ $murageModule = New-Module -Name MurageWipeGuard -ScriptBlock {
             $line = $reader.ReadLine()
             if (!$line -or $line.Length -gt 65536) { return 'unreachable' }
             $reply = ConvertFrom-Json -InputObject $line -ErrorAction Stop
-            if ($reply.id -ne $id -or $reply.decision -notin @('allow', 'deny')) { return 'unreachable' }
+            if ($reply.id -isnot [string] -or $reply.id -cne $id -or
+                $reply.decision -isnot [string] -or $reply.decision -cnotin @('allow', 'deny')) { return 'unreachable' }
             return $reply.decision
         } catch { return 'unreachable' } finally {
-            if ($reader) { $reader.Dispose() }
-            if ($writer) { $writer.Dispose() }
-            if ($pipe) { $pipe.Dispose() }
+            # A disconnected pipe can throw again when the writer flushes on disposal.
+            foreach ($stream in $reader, $writer, $pipe) {
+                if ($stream) { try { $stream.Dispose() } catch {} }
+            }
         }
     }
 
@@ -193,7 +195,7 @@ $murageModule = New-Module -Name MurageWipeGuard -ScriptBlock {
             $arguments = @(Get-MurageArguments $Records)
         } catch { return } # Internal guard fault: run the real cmdlet.
         $decision = Request-MurageDecision $Config $Tool $arguments $match.Targets
-        if ($decision -eq 'allow') { return }
+        if ($decision -ceq 'allow') { return }
         $global:LASTEXITCODE = 126
         if ($decision -eq 'deny') { [Console]::Error.WriteLine('Murage wipe check refused this command; nothing was deleted.') }
         else { [Console]::Error.WriteLine('Murage wipe check could not reach the app; nothing was deleted. Target: ' + ($match.Targets -join ', ') + ' (' + $Tool + ')') }

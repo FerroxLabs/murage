@@ -25,9 +25,10 @@ export function onMessagesChanged(listener: () => void): () => void {
 const INBOX_KINDS = new Set(["options", "secret", "connector", "mcpSignIn", "routine.run", "goal.run", "activity"]);
 // A room summary has no sender. Its member and the provider turn together identify the reply.
 // Keep the indexed turn expression identical to messages_turn, including the partial predicate.
-const member = (alias: string) => `coalesce(json_extract(${alias}.json,'$.from.botId'),json_extract(${alias}.json,'$.roomReplyFailedBy'))`;
+export const replyMember = (alias: string) => `coalesce(json_extract(${alias}.json,'$.from.botId'),json_extract(${alias}.json,'$.roomReplyFailedBy'))`;
+export const SAME_MEMBER = `${replyMember("c")} IS ${replyMember("m")}`;
 export const SAME_REPLY = `c.thread_id=m.thread_id AND json_valid(c.json)
-    AND json_extract(c.json,'$.turnId')=json_extract(m.json,'$.turnId') AND ${member("c")} IS ${member("m")}`;
+    AND json_extract(c.json,'$.turnId')=json_extract(m.json,'$.turnId') AND ${SAME_MEMBER}`;
 
 // Seek user text in the covering index, then check the stored origin and turn markers by rowid.
 export const OWNER_SEND = `c.role='user' AND c.kind='text' AND EXISTS (
@@ -45,12 +46,15 @@ export function bumpForMessage(db: DatabaseSync, threadId: string, message: Mess
   const failed = activity && tool?.ok === false && db.prepare(
     "SELECT 1 FROM inbox_raw WHERE thread_id=? AND message_id=? AND status='failed'"
   ).get(threadId, message.id);
-  if (role === "user" || (role === "bot" && kind === "text" && message.turnSucceeded && turnId) || failed) {
+  const answered = role === "bot" && kind === "text" && message.turnSucceeded && turnId;
+  if (role === "user" || answered || failed) {
+    // A sign-in retry answers the same line under a new turn. Only that member's finished answer clears the connection.
+    const settled = answered ? `(${SAME_REPLY} OR (i.kind_segment='connection' AND ${SAME_MEMBER}))` : SAME_REPLY;
     const removed = db.prepare(`DELETE FROM inbox_raw WHERE source_key IN (
       SELECT i.source_key FROM inbox_items i JOIN messages m ON m.rowid=i.source_row
       JOIN messages c ON c.thread_id=i.thread_id AND c.id=?
       WHERE i.thread_id=? AND i.kind='activity' AND i.status='failed' AND m.rowid<c.rowid
-      AND ${role === "user" ? OWNER_SEND : SAME_REPLY}
+      AND ${role === "user" ? OWNER_SEND : settled}
     )`).run(message.id, threadId);
     if (removed.changes || failed) return bumpMessagesVersion();
   }

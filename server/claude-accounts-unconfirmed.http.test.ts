@@ -31,7 +31,7 @@ it("an account change that could not be confirmed or undone names a real step an
   const error = String(body.error);
   expect(error).not.toMatch(/inspect Engines/);
   expect(error).toContain("Restart Murage");
-  expect(error).toContain("Settings, Models & engines");
+  expect(error).toContain("Settings, AI subscriptions");
   // The undo did run: the saved configuration is the one from before the change.
   expect(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8")).not.toContain("Second account");
 }, 60_000);

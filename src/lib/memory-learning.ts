@@ -12,6 +12,7 @@ export interface LearningSettings {
   learnFrom: { chats: boolean; channels: boolean }; botsPaused: string[];
 }
 export interface MemoryLearning {
+  waiting?: boolean;
   revision: number; settings: LearningSettings; defaultOn: boolean;
   connection: { instanceId: string | null; label: string; source: "chosen" | "default" | "none"; reason?: string; suggestion?: { instanceId: string; label: string } };
   /** This month's learning against the monthly limit; `paused` is worked out by the server on every read. */

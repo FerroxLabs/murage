@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDER_PRESETS, isFluxKeyShape, keyIssuer, parseProviderBank } from "../electron/provider-connections.mjs";
 import { CHATGPT_IDENTITY_HEADERS, SIGNIN_PRESETS, isSignInPreset } from "../electron/model-signin-presets.mjs";
+import { keyRejected } from "./key-rejections.ts";
 import { MODEL_CATALOG_REFRESH_MS } from "./model-catalog-refresh.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { containsHomeFluxKey, containsPrimaryFluxKey } from "../shared/flux-credential-scan.mjs";
@@ -77,12 +78,12 @@ const messages: Record<ProviderCatalogError, string> = {
  "rate-limited": "The provider is limiting catalog requests. Try again later.", offline: "Could not reach the provider. The last saved catalog is retained.",
  "invalid-catalog": "The provider returned an invalid or oversized model catalog.", unavailable: "The provider catalog is unavailable. Try again later.",
  "connection-changed": "The connection changed while its catalog was loading. Refresh it again.",
- "needs-sign-in": "This sign-in ended. Sign in again in Settings, Models, then refresh.",
+ "needs-sign-in": "This sign-in ended. Sign in again in Settings, AI subscriptions, then refresh.",
 };
 function knownChat(preset: ProviderPreset, id: string, capabilities: Record<string, unknown>): boolean {
  if (MEDIA.test(id)) return false;
  if (preset === "anthropic") return /^claude-/.test(id);
- if (preset === "openai") return /^(gpt-[3456]|o[134](?:-|$)|chatgpt-)/.test(id);
+ if (preset === "openai") return /^(gpt-(?:[3-9]|[1-9]\d+)|o\d+(?:-|$)|chatgpt-)/.test(id);
  if (preset === "deepseek") return id === "deepseek-flash" || /^deepseek-(chat|reasoner|v\d)/.test(id);
  if (preset === "mistral") return capabilities.completion_chat === true;
  if (preset === "xai" || preset === "supergrok") return /^grok-/.test(id);
@@ -90,7 +91,7 @@ function knownChat(preset: ProviderPreset, id: string, capabilities: Record<stri
  if (preset === "chatgpt") return /^(gpt-|o\d|codex)/.test(id);
  if (preset === "groq") return /(?:^|\/)(llama|gemma|qwen|deepseek|gpt-oss|compound)/.test(id);
  // Requesty routes by vendor/model ids; only the chat families it resells count.
- if (preset === "requesty") return /^[a-z0-9-]+\/(claude-|gpt-[3456]|o[134](?:-|$)|grok-|gemini-|deepseek|mistral|llama|qwen|gemma|kimi|glm)/.test(id);
+ if (preset === "requesty") return /^[a-z0-9-]+\/(claude-|gpt-(?:[3-9]|[1-9]\d+)|o\d+(?:-|$)|grok-|gemini-|deepseek|mistral|llama|qwen|gemma|kimi|glm)/.test(id);
  // Gemini API: chat is the gemini/gemma families, minus the Live, robotics,
  // video and computer-use rows that share the prefix (MEDIA already drops
  // image, TTS, embedding and transcription ids).
@@ -145,9 +146,9 @@ export function normalizeProviderModels(connection: ProviderConnectionRecord, pa
  return models;
 }
 const cachedModelSchema=z.object({connectionId:z.string().max(100),preset:z.string(),id:z.string().min(1).max(200),label:z.string().max(160),enabled:z.boolean(),chatEligible:z.boolean(),capabilities:z.object({chat:z.boolean(),vision:z.boolean().optional(),tools:z.boolean().optional(),reasoning:z.boolean().optional()}).strict(),outputModalities:z.array(z.string().max(30)).max(10),contextWindow:z.number().positive().max(10_000_000).optional(),pricing:z.object({inputPerMillion:z.number().nonnegative().finite().optional(),outputPerMillion:z.number().nonnegative().finite().optional(),source:z.string().max(200),updatedAt:z.number().nonnegative().finite()}).strict().optional()}).strict();
-const cacheSchema=z.object({revision:z.string().max(100),catalog:z.object({connectionId:z.string().max(100),models:z.array(cachedModelSchema).max(MAX_MODELS),fetchedAt:z.number().nonnegative().finite().optional(),stale:z.boolean(),assurance:z.literal("catalog-only")}).strict()}).strict();
+const cacheSchema=z.object({omitted:z.array(cachedModelSchema).max(MAX_MODELS).optional(),revision:z.string().max(100),catalog:z.object({connectionId:z.string().max(100),models:z.array(cachedModelSchema).max(MAX_MODELS),fetchedAt:z.number().nonnegative().finite().optional(),stale:z.boolean(),assurance:z.literal("catalog-only")}).strict()}).strict();
 export interface LegacyProviderConnection extends ProviderConnectionRecord { legacy: true; managedIn: "engines" | "connections" | "images"; legacyError?: string }
-interface Cached { revision: string; catalog: ProviderCatalog }
+interface Cached { revision: string; catalog: ProviderCatalog; omitted?: ProviderModel[] }
 /** The ordering a catalog refresh took when it began (flux-key-health.ts): what its answer is allowed to change. */
 export type CatalogEvidence={seq:number;generation:number;id:string};
 // Presentation only: keep the raw cache schema and provider routing records intact.
@@ -193,33 +194,65 @@ export class ProviderConnectionsService {
   if (connection.preset !== "chatgpt" || !this.options.signIns?.isPlanModelRefused) return presented;
   return { ...presented, models: presented.models.filter(model => !this.options.signIns?.isPlanModelRefused?.(connection.revision, model.id)) };
  }
+ private readSaved(connection:ProviderConnectionRecord,suffix:string):Cached|undefined {
+  const file=join(this.options.cacheDir,connection.id+suffix),stat=lstatSync(file);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>MAX_BYTES)throw new Error("invalid cache");
+  const parsed=cacheSchema.safeParse(JSON.parse(readFileSync(file,"utf8")));
+  if(!parsed.success)throw new Error("invalid cache");
+  const saved=parsed.data as Cached;
+  if(saved.revision===connection.revision&&saved.catalog.connectionId===connection.id&&[...saved.catalog.models,...(saved.omitted??[])].every(model=>model.connectionId===connection.id&&model.preset===connection.preset))return saved;
+ }
  private readCache(connection:ProviderConnectionRecord):ProviderCatalog {
   if("legacyError" in connection && connection.legacyError)return{connectionId:connection.id,models:[],stale:false,assurance:"catalog-only",error:{code:"unavailable",message:String(connection.legacyError)}};
   if(!this.cache.has(connection.id))try{
-    const file=join(this.options.cacheDir,connection.id+".json"),stat=lstatSync(file);
-    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>MAX_BYTES)throw new Error("invalid cache");
-    const parsed=cacheSchema.safeParse(JSON.parse(readFileSync(file,"utf8")));
-    if(!parsed.success)throw new Error("invalid cache");
-    if(parsed.data.revision===connection.revision&&parsed.data.catalog.connectionId===connection.id&&parsed.data.catalog.models.every(model=>model.connectionId===connection.id&&model.preset===connection.preset))this.cache.set(connection.id,parsed.data as Cached);
+    const saved=this.readSaved(connection,".json");
+    if(saved){
+     if(!saved.omitted)try{
+      const history=this.readSaved(connection,".previous.json");
+      if(history){
+       const current=new Set(saved.catalog.models.map(row=>row.id));
+       saved.omitted=history.catalog.models.filter(row=>!current.has(row.id));
+      }
+     }catch{/* A missing or unreadable history cannot invalidate the current list. */}
+     this.cache.set(connection.id,saved);
+    }
   }catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")this.cache.set(connection.id,{revision:connection.revision,catalog:{connectionId:connection.id,models:[],stale:false,assurance:"catalog-only",error:{code:"invalid-catalog",message:"The saved catalog is unreadable. Refresh this provider; its key is preserved."}}});}
   const cached=this.cache.get(connection.id);if(!cached||cached.revision!==connection.revision)return{connectionId:connection.id,models:[],stale:false,assurance:"catalog-only"};
   return this.present(connection,{...cached.catalog,stale:cached.catalog.stale||!cached.catalog.fetchedAt||this.now()-cached.catalog.fetchedAt>CACHE_TTL});
  }
- getCatalog(id:string):ProviderCatalog {const connection=this.resolve(id);if(!connection)throw Object.assign(new Error("Model connection not found."),{status:404});if(this.options.resolveAlias?.(id)){const catalog=this.getCatalog("legacy-flux");return{...catalog,connectionId:id,models:catalog.models.map(model=>({...model,connectionId:id}))};}return this.readCache(connection);}
- list():PublicProviderConnection[]{return this.records().map(connection=>{const preset=presetInfo(connection.preset),catalog=this.readCache(connection),signIn=isSignInPreset(connection.preset)?this.options.signIns?.info(connection.id):undefined;return{id:connection.id,preset:connection.preset,label:connection.label,enabled:connection.enabled,revision:connection.revision,baseUrl:preset.baseUrl,protocol:preset.protocol,configured:true,...("legacy" in connection?{legacy:true,managedIn:connection.managedIn}:{}),state:catalog.error||signIn?.state==="needs-sign-in"?"needs-attention":catalog.fetchedAt?"catalog-ready":"saved",catalog,...(signIn?{signIn}:{})};});}
+ getCatalog(id:string, use:"current"|"selection"="current"):ProviderCatalog {const connection=this.resolve(id);if(!connection)throw Object.assign(new Error("Model connection not found."),{status:404});if(this.options.resolveAlias?.(id)){const catalog=this.getCatalog("legacy-flux",use);return{...catalog,connectionId:id,models:catalog.models.map(model=>({...model,connectionId:id}))};}
+  return use==="selection" ? this.displayCatalog(connection) : this.readCache(connection);
+ }
+ // Omitted chat rows preserve routing and picker choices, never evidence of current access.
+ private displayCatalog(connection:ProviderConnectionRecord):ProviderCatalog {
+  const catalog=this.readCache(connection),cached=this.cache.get(connection.id);
+  if(!connection.enabled||cached?.revision!==connection.revision||!cached.omitted?.length)return catalog;
+  return this.present(connection,{...catalog,models:[...catalog.models,...cached.omitted]});
+ }
+ list():PublicProviderConnection[]{
+  return this.records().map(connection=>{
+   const preset=presetInfo(connection.preset),catalog=this.displayCatalog(connection);
+   const plan=isSignInPreset(connection.preset),signIn=plan?this.options.signIns?.info(connection.id):undefined;
+   const refused=!plan&&connection.preset!=="flux"&&keyRejected(preset.baseUrl,connection.key);
+   return {id:connection.id,preset:connection.preset,label:connection.label,enabled:connection.enabled,revision:connection.revision,
+    baseUrl:preset.baseUrl,protocol:preset.protocol,configured:true,...("legacy" in connection?{legacy:true,managedIn:connection.managedIn}:{}),
+    state:catalog.error||signIn?.state==="needs-sign-in"?"needs-attention":catalog.fetchedAt?"catalog-ready":"saved",
+    catalog,...(signIn?{signIn}:{}),...(refused?{keyRejected:true}:{})};
+  });
+ }
  /** Whose account every saved connection id is, without its models: what a screen needs to name the payer before (or without) the
   * catalogs. An old Flux id kept as an alias is no row of its own any more, but its bots still spend the one Flux key's credit. */
  names(aliasIds:readonly string[]=[]):KnownConnection[]{
-  const rows=this.records().map(({id,preset,label})=>({id,preset,label}));
+  const rows=this.records().map(({id,preset,label,revision})=>({id,preset,label,revision}));
   return[...rows,...aliasIds.filter(id=>!rows.some(row=>row.id===id)).map(id=>({id,preset:"flux" as const,label:presetInfo("flux").label,alias:true as const}))];
  }
  async refreshDue(signal?:AbortSignal):Promise<void>{
   for(const connection of this.records()){
    if(signal?.aborted)return;
    if(!connection.enabled||("legacyError" in connection&&connection.legacyError))continue;
-   const catalog=this.readCache(connection),attempt=this.attempted.get(connection.id);
+   const attempt=this.attempted.get(connection.id);
    const attemptedAt=attempt?.revision===connection.revision?attempt.at:-Infinity;
-   if(this.now()-Math.max(catalog.fetchedAt??-Infinity,attemptedAt)<MODEL_CATALOG_REFRESH_MS)continue;
+   if(this.now()-attemptedAt<MODEL_CATALOG_REFRESH_MS)continue;
    await this.refresh(connection.id,signal).catch(()=>{});
   }
  }
@@ -256,6 +289,9 @@ export class ProviderConnectionsService {
   const connection=this.resolve(id);if(!connection)throw Object.assign(new Error("Model connection not found."),{status:404});
   if(!connection.enabled)throw Object.assign(new Error("Enable this connection before refreshing models."),{status:409});
   const previous=this.readCache(connection),controllerSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(15_000)]):AbortSignal.timeout(15_000);
+  // Only raw rows for this revision can go back on disk. Picker labels and ordering are derived.
+  const stored=this.cache.get(id);
+  const prior=stored?.revision===connection.revision?stored:undefined;
   const active=()=>{const current=this.resolve(id);if(!current||!current.enabled||current.revision!==connection.revision)throw new CatalogFailure("connection-changed");};
   try{
    // A key the provider is known to refuse (or that is blocked) is not sent to the catalog route at all.
@@ -271,7 +307,7 @@ export class ProviderConnectionsService {
     if(isFluxHost(url))headers={...headers,...fluxUsageHeaders({feature:"other"})};
     const response=await this.fetcher(url.toString(),{headers,signal:controllerSignal,redirect:"error"});active();
     if(!response.ok){
-     const blocked=isFluxHost(url)&&await blockedFluxKey(response);
+     const blocked=isFluxHost(url)&&await blockedFluxKey(response, url);
      void response.body?.cancel().catch(()=>{});
      if(blocked)throw new CatalogFailure("forbidden",response.status);
      throw new CatalogFailure(catalogStatusCode(response.status,isSignInPreset(connection.preset)),response.status);}
@@ -285,11 +321,39 @@ export class ProviderConnectionsService {
     if(connection.preset!=="anthropic"||!object(data)||data.has_more!==true){
      const catalog:ProviderCatalog={connectionId:id,models:all,fetchedAt:this.now(),stale:false,assurance:"catalog-only"};
      active();if(!this.mayPublish(id,token,evidence)){this.report(connection,"ok",undefined,evidence);return this.readCache(connection);}
-     mkdirSync(this.options.cacheDir,{recursive:true,mode:0o700});writeFileAtomic(join(this.options.cacheDir,id+".json"),JSON.stringify({revision:connection.revision,catalog}),{mode:0o600});this.cache.set(id,{revision:connection.revision,catalog});this.report(connection,"ok",undefined,evidence);return this.present(connection,catalog);
+     const cached={revision:connection.revision,catalog};
+     const encoded=JSON.stringify(cached);
+     if(Buffer.byteLength(encoded)>MAX_BYTES)throw new CatalogFailure("invalid-catalog");
+     mkdirSync(this.options.cacheDir,{recursive:true,mode:0o700});
+     const omitted:ProviderModel[]=[];
+     if(prior){
+      // A returning row still needs its old record until the current file commits.
+      const rows=[...prior.catalog.models.filter(row=>!seen.has(row.id)),...(prior.omitted??[])];
+      if(rows.length){
+       const retained:ProviderModel[]=[];
+       const history={revision:connection.revision,catalog:{...catalog,models:retained}};
+       let bytes=Buffer.byteLength(JSON.stringify(history));
+       // Newest first, counting UTF-8 bytes including the envelope and array separators.
+       for(const row of rows){
+        if(omitted.length+all.length>=MAX_MODELS)break;
+        bytes+=Buffer.byteLength(JSON.stringify(row))+(retained.length?1:0);
+        if(bytes>MAX_BYTES)break;
+        retained.push(row);
+        if(!seen.has(row.id))omitted.push(row);
+       }
+       writeFileAtomic(join(this.options.cacheDir,id+".previous.json"),JSON.stringify(history),{mode:0o600});
+      }
+     }
+     writeFileAtomic(join(this.options.cacheDir,id+".json"),encoded,{mode:0o600});
+     this.cache.set(id,{...cached,omitted});this.report(connection,"ok",undefined,evidence);return this.present(connection,catalog);
     }
     if(typeof data.last_id!=="string"||!data.last_id||data.last_id.length>200||data.last_id===cursor)throw new CatalogFailure("invalid-catalog");cursor=data.last_id;
    }
    throw new CatalogFailure("invalid-catalog");
-  }catch(error){const code=error instanceof CatalogFailure?error.code:"offline";if(code==="unauthorized"||(code==="forbidden"&&error instanceof CatalogFailure&&(error.httpStatus===401||error.httpStatus===403)))this.report(connection,"refused",code,evidence);const catalog:ProviderCatalog={...previous,stale:Boolean(previous.fetchedAt),error:{code,message:messages[code],...(error instanceof CatalogFailure&&error.httpStatus!==undefined?{httpStatus:error.httpStatus}:{})},assurance:"catalog-only"};if(!this.mayPublish(id,token,evidence))return this.readCache(connection);if(this.resolve(id)?.revision===connection.revision)this.cache.set(id,{revision:connection.revision,catalog});return this.present(connection,catalog);}
+  }catch(error){const code=error instanceof CatalogFailure?error.code:"offline";if(code==="unauthorized"||(code==="forbidden"&&error instanceof CatalogFailure&&(error.httpStatus===401||error.httpStatus===403)))this.report(connection,"refused",code,evidence);const catalog:ProviderCatalog={...(prior?.catalog??previous),stale:Boolean(previous.fetchedAt),error:{code,message:messages[code],...(error instanceof CatalogFailure&&error.httpStatus!==undefined?{httpStatus:error.httpStatus}:{})},assurance:"catalog-only"};if(!this.mayPublish(id,token,evidence))return this.readCache(connection);if(this.resolve(id)?.revision===connection.revision){
+    this.cache.set(id,{revision:connection.revision,catalog,omitted:prior?.omitted});
+   }
+   return this.present(connection,catalog);
+  }
  }
 }

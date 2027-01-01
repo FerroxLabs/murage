@@ -29,6 +29,10 @@
 // hold a clean full-duplex call. Everything after the frame (Silero, the
 // voice gate, Flux's endpointing) is the same code on both.
 
+import { isFluxCheckReason } from "../../shared/flux-refusal";
+import { CALL_EVENT } from "./bot-call-event";
+import { currentCall, endCall } from "./call";
+import { Microphone } from "./microphone";
 import { desktopCallerHeaders } from "./live-events";
 import { callNative, onNativeEvent, type CallAudioEvent } from "./native-shell";
 import type { SileroVad } from "./silero-vad";
@@ -280,22 +284,36 @@ export class VoiceGate {
 
 /** The desktop: Chromium's echo-cancelled getUserMedia capture. */
 export class WebAudioFrameSource implements FrameSource {
-  private stream: MediaStream | null = null;
+  private capture?: Microphone;
   private context: AudioContext | null = null;
   private node: ScriptProcessorNode | null = null;
 
   get opened() {
-    return this.stream !== null;
+    return this.node !== null;
   }
 
   async open(onFrame: (frame: Float32Array) => void): Promise<void> {
-    if (this.stream) return;
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      video: false,
-    });
+    if (this.capture) return;
+    const owner = currentCall();
+    const capture = this.capture = new Microphone(() => {
+      if (this.capture !== capture) return;
+      this.close();
+      if (owner && endCall(owner)) {
+        window.dispatchEvent(new CustomEvent(CALL_EVENT, { detail: { type: "call.note", text: "The call ended because the microphone stopped." } }));
+      }
+    }, "call");
+    try {
+      const stream = await capture.open({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 });
+      if (stream && !capture.closed) this.connect(stream, onFrame);
+    } catch (error) {
+      if (this.capture === capture) this.close();
+      throw error;
+    }
+  }
+
+  private connect(stream: MediaStream, onFrame: (frame: Float32Array) => void) {
     this.context = new AudioContext({ sampleRate: RATE });
-    const source = this.context.createMediaStreamSource(this.stream);
+    const source = this.context.createMediaStreamSource(stream);
     // ScriptProcessor rather than an AudioWorklet: it is the capture path the
     // echo measurements above were taken with, it needs no separate module
     // file in the bundle, and 64 ms frames are light work for the main
@@ -309,12 +327,12 @@ export class WebAudioFrameSource implements FrameSource {
   }
 
   close() {
+    this.capture?.close();
+    this.capture = undefined;
     if (this.node) this.node.onaudioprocess = null;
     this.node?.disconnect();
-    for (const track of this.stream?.getTracks() ?? []) track.stop();
     void this.context?.close().catch(() => undefined);
     this.node = null;
-    this.stream = null;
     this.context = null;
   }
 }
@@ -981,7 +999,7 @@ export class FluxMic extends Capture implements CallMic {
       if (!res.ok) {
         // the end names a transcription failure whatever the server called
         // it; the call says so and listens again (isTranscriptionFailure)
-        emit(this.ends, { code: 1, reason: body?.reason === "budget" ? "budget" : "transcription-failed" });
+        emit(this.ends, { code: 1, reason: body?.reason === "budget" || isFluxCheckReason(body?.reason) ? body.reason : "transcription-failed" });
         return;
       }
       emit(this.lines, { text: typeof body?.text === "string" ? body.text : "", partial: false, ...(speech ? { speech } : {}), endedAt, ...began(beganAt) });

@@ -923,3 +923,22 @@ it("3A13 Settings opens the managed memory’s own bot editor", async () => {
   await press(link!);
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "toggleSettings", open: true, botId: "moss", intent: expect.objectContaining({ section: "memory" }) }));
 });
+
+it("FS9 Settings record Forget also opens the selection", async () => {
+  boundary((path, body) => {
+    if (path === "/api/memory/status") return status;
+    if (body?.action === "list") return { records: [record] };
+    if (body?.action === "inspect") return { record, evidence: [], lineage: [] };
+    if (body?.action === "forget") return { similar: [{ id: "one", text: "Short replies please.", kind: "memory", place: "Your memory" }] };
+    return null;
+  });
+  const { container } = mount(createElement(MemorySettings, { botId: "first" }));
+  await settle(); await settle();
+  await press(button(container, "Inspect memory"));
+  await press(container.querySelector<HTMLInputElement>("[data-memory-detail-id] input[type=checkbox]")!);
+  await press(button(container, "Forget memory"));
+  const offered = container.textContent;
+  await press(button(container, "Keep them"));
+  expect(offered).toContain("Forget these 0 too");
+  expect(container.textContent).not.toContain("Short replies please.");
+});

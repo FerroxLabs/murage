@@ -48,6 +48,16 @@ describe("1.0.8 Windows environment check reads the real envelopes", () => {
     expect(result).toMatchObject({ ok: true, cwdKnown: true });
   });
 
+  it("recognizes the profile in a Git Bash home without making HOME a known shell value", () => {
+    const checked = compareCheck(hand(handedMap), CWD, bashOut, "win32");
+    expect(checked.ok && checked.bashHomeMatchesProfile).toBe(true);
+    if (checked.ok) expect(checked.env.HOME).toBeUndefined();
+    const changed = bashOut.replace(/\0HOME=[^\0]+/, "\0HOME=/c/other");
+    expect(changed !== bashOut).toBe(true);
+    expect(compareCheck(hand(handedMap), CWD, changed, "win32")).not.toHaveProperty("bashHomeMatchesProfile");
+    expect(compareCheck(hand({ ...handedMap, HOME: "C:\\other" }), CWD, bashOut, "win32")).not.toHaveProperty("bashHomeMatchesProfile");
+  });
+
   it("a case alias in what the SHELL printed is still held", () => {
     const printed = JSON.parse(psOut) as { env: [string, string][] };
     printed.env.push(["path", "C:\\elsewhere"]);

@@ -32,6 +32,7 @@
 import { FluxMark } from "./ProviderIcons";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Check, Loader2, TriangleAlert, X } from "lucide-react";
 
 import { api, useStore, type ConfigStatus } from "@/state/store";
@@ -119,7 +120,7 @@ export interface PasteKeysBodyProps {
 export const HELP_SIMPLE = "Paste a note with several keys. Murage reads it on this computer and saves nothing until you choose.";
 
 export const HELP =
-  "Review several keys from a note or .env file. Recognition happens on this computer; scanning saves nothing. Model keys add separate connections in Models. Service keys update the same settings above. Flux Router uses its single editor in Models.";
+  "Review several keys from a note or .env file. Recognition happens on this computer; scanning saves nothing. Model keys add separate connections under API keys. Service keys update the same settings above. Flux Router uses its single editor in Models.";
 
 /** Rendering only, so every state has a test that does not need a server. */
 export function PasteKeysBody({
@@ -273,11 +274,11 @@ function PasteKeyRow({
       ) : (
         <div className="mt-1 text-[12px] leading-relaxed text-ink-secondary">
           {target === "flux"
-            ? "Manage Flux Router in Models. Opening Models clears this pasted copy; enter your key in the Flux Router card to connect."
+            ? "Manage Flux Router on its own page. Opening it clears this pasted copy; enter your key in the Flux Router card to connect."
             : ambiguous && !target
             ? "This prefix is used by more than one service, so Murage will not guess. Pick where it goes."
             : addsConnection
-              ? "Adds a separate connection in Models. Existing accounts and their keys are kept."
+              ? "Adds a separate connection under API keys. Existing accounts and their keys are kept."
             : statusUnknown
               ? "Waiting for saved-key status before offering Add or Replace."
             : target
@@ -325,7 +326,7 @@ function PasteKeyRow({
               ) : (
                 <>
                   {target !== "flux" && <Check size={12} />}
-                  {target === "flux" ? "Open Flux Router in Models" : addsConnection ? "Add connection" : statusUnknown ? "Checking saved key…" : alreadySaved ? "Replace key" : "Add key"}
+                  {target === "flux" ? "Open Flux Router" : addsConnection ? "Add connection" : statusUnknown ? "Checking saved key…" : alreadySaved ? "Replace key" : "Add key"}
                 </>
               )}
             </button>
@@ -518,7 +519,7 @@ export function PasteKeys() {
     held.current = createPasteController({
       render: setRows,
       save: (target, value) => {
-        if (target === "flux") throw new Error("Use the Flux Router card in Models to connect this key.");
+        if (target === "flux") throw new Error("Use the Flux Router page to connect this key.");
         const provider = PROVIDERS[target];
         if (provider.modelPreset) {
           const input = { action: "create" as const, preset: provider.modelPreset, key: value };
@@ -557,10 +558,9 @@ export function PasteKeys() {
             setNavigationError("Save or dismiss the other pasted keys before opening Models. Nothing has been moved.");
             return;
           }
-          controller.dismiss(id);
+          // The Flux key editor is on another page: this box must hold nothing unsaved before the page changes.
+          flushSync(() => controller.dismiss(id));
           dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "flux-router-key" });
-          // This box sits on Models itself since 0.1.62: take the cursor up to
-          // the Flux Router card rather than leave it where it was.
           focusSettingsField(FLUX_KEY_FIELD_SELECTOR);
         } else void controller.accept(id);
       }}

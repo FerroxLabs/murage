@@ -46,7 +46,11 @@ const START = "Sat Nov 21 11:00:00 2026";
 const fullListings = () => ps.calls.filter((call) => call.args.includes("-A"));
 let killed: Array<{ pid: number; signal: string | number | undefined }> = [];
 
-beforeEach(() => {
+beforeEach(({ onTestFinished }) => {
+  // The process-tree reader also selects its own backend for the Darwin ps fixture.
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+  onTestFinished(() => { Object.defineProperty(process, "platform", platform); });
   ps.calls.length = 0;
   ps.alive.clear();
   ps.listing = { delayMs: 0, fail: false, rows: [`${ROOT} 1 ${START} mcp-server`] };

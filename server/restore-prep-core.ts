@@ -1,3 +1,4 @@
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { cancelOpenRecords } from "./decision/records.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -65,6 +66,7 @@ export type RestoreNote = { component: string; action: string };
 export interface RestoreIo {
   state: string;
   files: Set<string>;
+  ownerFiles?: Iterable<string>;
   /** Parsed JSON of a stored path, undefined when it is not stored. Refuses a component over MAX_JSON_BYTES or invalid JSON. */
   read(path: string): unknown;
   write(path: string, value: unknown): void;
@@ -293,7 +295,7 @@ export function prepareRestoredRecords(io: RestoreIo, opts: RestorePrepOptions):
     write("webhooks.json", webhooks);
   }
   for (const path of ["delegations.json", "browser-cleanups.json"]) quarantine(path);
-  for (const path of files) {
+  for (const path of io.ownerFiles ?? files) {
     if (path === "skill-state/every-bot.json") write(path, { version: 1, marks: {} });
     else if (/^skill-state\/[^/]+\/staged\.json$/.test(path)) quarantine(path);
     else if (/^skill-state\/[^/]+\/skills\.json$/.test(path)) {
@@ -351,6 +353,7 @@ export function prepareRestoredDatabase(db: DatabaseSync, opts: RestoreDbOptions
     db.exec("DROP TABLE IF EXISTS restore_boot_wait; DROP TABLE IF EXISTS restore_job_marks");
     // Folder-trust activity is never restored (fuigo-trust Q36/Q44): an archive that still carries it loses it here.
     db.exec("DROP TABLE IF EXISTS thread_folder_trust_activity");
+    clearAlarmConsent(db);
     // A-M2: a home whose database has no messages table yet (a fresh or marker-only file) has nothing to expire.
     const hasMessages = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").get());
     const update = hasMessages ? db.prepare("UPDATE messages SET json=? WHERE thread_id=? AND id=?") : undefined;

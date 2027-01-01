@@ -1,12 +1,12 @@
 {
   "generatedBy": "src/lib/settings-controls.test.ts (SETTINGS_CONTROLS_WRITE=1)",
   "counts": {
-    "app": 85,
+    "app": 99,
     "bot": 42,
     "botIndexed": 42,
     "dataSetting": 42,
-    "controlAnchors": 71,
-    "dynamicControlAnchors": 16
+    "controlAnchors": 78,
+    "dynamicControlAnchors": 21
   },
   "dataSetting": [
     "bot.access.app-access",
@@ -60,22 +60,27 @@
     "backups-heading",
     "bot-email-heading",
     "bring-your-ai-heading",
+    "browser-bot-options-heading",
+    "browser-external-heading",
     "calls-settings-title",
     "claude-accounts-heading",
     "claude-code-import-heading",
     "companion-heading",
+    "computer-folders-heading",
     "computer-settings-heading",
-    "connections-heading",
+    "computer-stop-heading",
     "default-computer-heading",
     "diagnostics-heading",
     "discord-app-setup-heading",
     "discord-settings-title",
     "file-display-heading",
+    "flux-router-heading",
     "health-heading",
     "image-daily-check-heading",
     "image-settings-heading",
     "language-heading",
     "local-models-heading",
+    "mcp-manual-heading",
     "memory-audience-heading",
     "memory-browser-heading",
     "memory-connection-heading",
@@ -104,6 +109,7 @@
     "search-settings-heading",
     "setup-heading",
     "shortcuts-heading",
+    "signin-heading",
     "skill-scan-rules-heading",
     "skills-settings-title",
     "slack-app-setup-heading",
@@ -111,8 +117,8 @@
     "spend-limit-heading",
     "startup-heading",
     "storage-heading",
-    "telegram-settings-title",
     "time-zone-heading",
+    "tips-heading",
     "tool-calls-heading",
     "updates-heading",
     "usage-by-routine-heading",
@@ -123,7 +129,8 @@
     "whats-new-heading",
     "whatsapp-allow-heading",
     "whatsapp-groups-heading",
-    "whatsapp-settings-title"
+    "whatsapp-settings-title",
+    "who-pays-heading"
   ],
   "controlHomes": [
     {
@@ -155,6 +162,14 @@
       "owner": "general.bring-your-ai"
     },
     {
+      "anchor": "browser-bot-options-heading",
+      "owner": "browser.bot-options"
+    },
+    {
+      "anchor": "browser-external-heading",
+      "owner": "browser.external"
+    },
+    {
       "anchor": "calls-settings-title",
       "owner": "calls.calls"
     },
@@ -171,16 +186,20 @@
       "owner": "companion.pairing"
     },
     {
+      "anchor": "computer-folders-heading",
+      "owner": "computer.folders"
+    },
+    {
       "anchor": "computer-settings-heading",
       "owner": "companion.computer"
     },
     {
-      "anchor": "connections-heading",
-      "owner": "connections.apps"
+      "anchor": "computer-stop-heading",
+      "owner": "computer.stop"
     },
     {
       "anchor": "default-computer-heading",
-      "owner": "companion.computer"
+      "owner": "computer.default"
     },
     {
       "anchor": "diagnostics-heading",
@@ -197,6 +216,10 @@
     {
       "anchor": "file-display-heading",
       "owner": "botDefaults.file-display"
+    },
+    {
+      "anchor": "flux-router-heading",
+      "owner": "models.flux"
     },
     {
       "anchor": "health-heading",
@@ -217,6 +240,10 @@
     {
       "anchor": "local-models-heading",
       "owner": "models.local-servers"
+    },
+    {
+      "anchor": "mcp-manual-heading",
+      "owner": "mcp.manual"
     },
     {
       "anchor": "memory-audience-heading",
@@ -331,6 +358,10 @@
       "owner": "about.shortcuts"
     },
     {
+      "anchor": "signin-heading",
+      "owner": "subscriptions.signin"
+    },
+    {
       "anchor": "skill-scan-rules-heading",
       "owner": "skills.scan-rules"
     },
@@ -359,12 +390,12 @@
       "owner": "backups.storage"
     },
     {
-      "anchor": "telegram-settings-title",
-      "owner": "channels.telegram"
-    },
-    {
       "anchor": "time-zone-heading",
       "owner": "general.time-zone"
+    },
+    {
+      "anchor": "tips-heading",
+      "owner": "general.tips"
     },
     {
       "anchor": "tool-calls-heading",
@@ -409,6 +440,10 @@
     {
       "anchor": "whatsapp-settings-title",
       "owner": "channels.whatsapp"
+    },
+    {
+      "anchor": "who-pays-heading",
+      "owner": "whoPays.bots"
     }
   ],
   "appControls": [
@@ -665,19 +700,37 @@
       "modelControl": null
     },
     {
+      "card": "general.tips",
+      "control": "Tips",
+      "kind": "switch",
+      "key": "localStorage murage.tips.level",
+      "default": "on",
+      "source": "src/components/settings/rows/GeneralRows.tsx",
+      "modelControl": null
+    },
+    {
+      "card": "general.tips",
+      "control": "Reset tips",
+      "kind": "button",
+      "key": "localStorage murage.tips.closed",
+      "default": null,
+      "source": "src/components/settings/rows/GeneralRows.tsx",
+      "modelControl": null
+    },
+    {
       "card": "general.startup",
       "control": "Keep running when the window closes",
       "kind": "switch",
-      "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = macOS true, else false",
-      "default": null,
-      "source": "src/components/StartupSettings.tsx:8; electron/background-lifecycle.mjs:3-8",
+      "key": "Electron preferences keepRunning via window.muragebox.startup.update({keepRunning}) (main process, electron/background-lifecycle.mjs); unset = on with tray or Dock",
+      "default": true,
+      "source": "src/components/StartupSettings.tsx:9; electron/background-lifecycle.mjs:3-8",
       "modelControl": null
     },
     {
       "card": "general.startup",
       "control": "Start when I sign in",
       "kind": "switch",
-      "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin",
+      "key": "OS login item via window.muragebox.startup.update({startAtLogin}); read from login.openAtLogin, automatic on first enable or pairing",
       "default": false,
       "source": "src/components/StartupSettings.tsx:13",
       "modelControl": "start-at-login"
@@ -1173,6 +1226,33 @@
       "default": null,
       "source": "src/components/skills/SkillsSettings.tsx:62",
       "modelControl": null
+    },
+    {
+      "card": "connections.claude-code",
+      "control": "Show Review and Import",
+      "kind": "switch",
+      "key": "PATCH /api/config {claudeCodeImport:{enabled}} (reads nothing)",
+      "default": false,
+      "source": "src/components/ClaudeCodeImportCard.tsx:77",
+      "modelControl": "enabled"
+    },
+    {
+      "card": "connections.claude-code",
+      "control": "Review what will be copied",
+      "kind": "button",
+      "key": "POST /api/claude-code-import {scope, dryRun:true} (names only)",
+      "default": null,
+      "source": "src/components/ClaudeCodeImportCard.tsx:94",
+      "modelControl": "review"
+    },
+    {
+      "card": "connections.claude-code",
+      "control": "Import",
+      "kind": "button",
+      "key": "POST /api/claude-code-import {scope, dryRun:false, dryRunId}",
+      "default": null,
+      "source": "src/components/ClaudeCodeImportCard.tsx:95",
+      "modelControl": "import"
     },
     {
       "card": "memory.overview",
@@ -1805,6 +1885,33 @@
       "modelControl": "policy"
     },
     {
+      "card": "models.flux",
+      "control": "Replace Flux Router key",
+      "kind": "button",
+      "key": "FluxConnectionMutation.replace",
+      "default": null,
+      "source": "src/components/FluxRouterConnection.tsx",
+      "modelControl": "replace"
+    },
+    {
+      "card": "subscriptions.signin",
+      "control": "Sign in to a plan",
+      "kind": "button",
+      "key": "modelSignIn.start",
+      "default": null,
+      "source": "src/components/SubscriptionSignIn.tsx",
+      "modelControl": "plans"
+    },
+    {
+      "card": "whoPays.bots",
+      "control": "Accounts by bot",
+      "kind": "list",
+      "key": "bot.modelSelection (read only)",
+      "default": null,
+      "source": "src/components/settings/pages/WhoPaysPage.tsx",
+      "modelControl": "saved-keys"
+    },
+    {
       "card": "models.providers",
       "control": "API key (Model API key)",
       "kind": "password",
@@ -1848,6 +1955,15 @@
       "default": null,
       "source": "src/components/ModelsSettings.tsx:~195-199",
       "modelControl": null
+    },
+    {
+      "card": "models.providers",
+      "control": "Saved connections and replacement",
+      "kind": "list",
+      "key": "ProviderConnectionMutation.update",
+      "default": null,
+      "source": "src/components/ModelsSettings.tsx",
+      "modelControl": "saved-keys"
     },
     {
       "card": "models.engines",
@@ -2597,31 +2713,13 @@
       "modelControl": "servers"
     },
     {
-      "card": "connections.claude-code",
-      "control": "Show Review and Import",
-      "kind": "switch",
-      "key": "PATCH /api/config {claudeCodeImport:{enabled}} (reads nothing)",
-      "default": false,
-      "source": "src/components/ClaudeCodeImportCard.tsx:77",
-      "modelControl": "enabled"
-    },
-    {
-      "card": "connections.claude-code",
-      "control": "Review what will be copied",
-      "kind": "button",
-      "key": "POST /api/claude-code-import {scope, dryRun:true} (names only)",
+      "card": "mcp.manual",
+      "control": "Manual setup guidance",
+      "kind": "readout",
+      "key": "none (guidance)",
       "default": null,
-      "source": "src/components/ClaudeCodeImportCard.tsx:94",
-      "modelControl": "review"
-    },
-    {
-      "card": "connections.claude-code",
-      "control": "Import",
-      "kind": "button",
-      "key": "POST /api/claude-code-import {scope, dryRun:false, dryRunId}",
-      "default": null,
-      "source": "src/components/ClaudeCodeImportCard.tsx:95",
-      "modelControl": "import"
+      "source": "src/components/settings/pages/McpPage.tsx",
+      "modelControl": "guide"
     },
     {
       "card": "channels.telegram",
@@ -3128,6 +3226,15 @@
       "modelControl": "on"
     },
     {
+      "card": "companion.browser",
+      "control": "Can use your browser",
+      "kind": "switch",
+      "key": "bot.chrome via bot PATCH or browser-off POST",
+      "default": false,
+      "source": "src/components/BrowserGrantSwitches.tsx:38",
+      "modelControl": "bot-grant"
+    },
+    {
       "card": "companion.pairing",
       "control": "Turn on: Phone and other devices",
       "kind": "switch",
@@ -3228,7 +3335,7 @@
     },
     {
       "card": "companion.pairing",
-      "control": "Revoke {device}",
+      "control": "Remove {device}",
       "kind": "button",
       "key": "muragebox.companion.revoke(deviceId)",
       "default": null,
@@ -3257,9 +3364,9 @@
       "card": "companion.pairing",
       "control": "Keep this computer awake while a phone is paired",
       "kind": "switch",
-      "key": "muragebox.companion.keepAwake(enabled)",
-      "default": false,
-      "source": "src/components/KeepAwakeOffer.tsx:15",
+      "key": "muragebox.companion.keepAwake(enabled) with a paired phone",
+      "default": "mains",
+      "source": "src/components/KeepAwakeOffer.tsx:16-24",
       "modelControl": null
     },
     {
@@ -3288,6 +3395,384 @@
       "default": null,
       "source": "src/components/CompanionSection.tsx:850",
       "modelControl": null
+    },
+    {
+      "card": "companion.pairing",
+      "control": "Download from the App Store",
+      "kind": "link",
+      "key": "none (opens the app store)",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:79",
+      "modelControl": "store-apple"
+    },
+    {
+      "card": "companion.pairing",
+      "control": "Get it on Google Play",
+      "kind": "link",
+      "key": "none (opens the app store)",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:79",
+      "modelControl": "store-google"
+    },
+    {
+      "card": "browser.extension",
+      "control": "Add Murage for Chrome",
+      "kind": "button",
+      "key": "POST /api/browser-extension/setup action=open-store",
+      "default": null,
+      "source": "src/components/settings/pages/ChromeSettingsCard.tsx:59",
+      "modelControl": "store"
+    },
+    {
+      "card": "browser.extension",
+      "control": "Not now",
+      "kind": "button",
+      "key": "localStorage murage.settings.chrome=dismissed",
+      "default": null,
+      "source": "src/components/settings/pages/ChromeSettingsCard.tsx:94",
+      "modelControl": "dismiss"
+    },
+    {
+      "card": "browser.extension",
+      "control": "I’ve added it",
+      "kind": "button",
+      "key": "localStorage murage.settings.chrome=added",
+      "default": null,
+      "source": "src/components/settings/pages/ChromeSettingsCard.tsx:61",
+      "modelControl": "added"
+    },
+    {
+      "card": "browser.extension",
+      "control": "Browser to connect",
+      "kind": "select",
+      "key": "browser choice for this connection attempt",
+      "default": "chrome",
+      "source": "src/components/settings/pages/ChromeSettingsCard.tsx:72",
+      "modelControl": "browser"
+    },
+    {
+      "card": "browser.extension",
+      "control": "Connect my browser",
+      "kind": "button",
+      "key": "POST /api/browser-extension/setup action=connect",
+      "default": null,
+      "source": "src/components/settings/pages/ChromeSettingsCard.tsx:108",
+      "modelControl": "connect"
+    },
+    {
+      "card": "browser.extension",
+      "control": "Check connection",
+      "kind": "button",
+      "key": "GET /api/browser-extension/setup",
+      "default": null,
+      "source": "src/components/settings/pages/ChromeSettingsCard.tsx:76",
+      "modelControl": "check"
+    },
+    {
+      "card": "browser.bot-options",
+      "control": "Choose a bot",
+      "kind": "select",
+      "key": "none (page selection)",
+      "default": null,
+      "source": "src/components/settings/pages/BrowserPage.tsx:27",
+      "modelControl": "bot"
+    },
+    {
+      "card": "browser.bot-options",
+      "control": "Browser and profile for this bot",
+      "kind": "choice",
+      "key": "browserChoice and browserProfile via bot PATCH",
+      "default": "builtin",
+      "source": "src/components/BrowserChoice.tsx:45",
+      "modelControl": "choice"
+    },
+    {
+      "card": "browser.bot-options",
+      "control": "Connect Chrome for this bot",
+      "kind": "button",
+      "key": "POST /api/bots/:id/browser-choice/open-chrome",
+      "default": null,
+      "source": "src/components/ConnectChromeSteps.tsx:47",
+      "modelControl": "setup"
+    },
+    {
+      "card": "browser.bot-options",
+      "control": "Connection, approval and site access",
+      "kind": "composite",
+      "key": "GET or POST /api/bots/:id/browser-extension and approved-site rules",
+      "default": null,
+      "source": "src/components/BrowserExtensionPanel.tsx:236",
+      "modelControl": "activity"
+    },
+    {
+      "card": "browser.profiles",
+      "control": "Browser profile name (rename)",
+      "kind": "text",
+      "key": "PATCH /api/config browserProfileReplacementPatch (config.browserProfiles[].name, max 40)",
+      "default": null,
+      "source": "src/components/SettingsModal.tsx:613",
+      "modelControl": "profiles"
+    },
+    {
+      "card": "browser.profiles",
+      "control": "Browser profiles list",
+      "kind": "list",
+      "key": "config.browserProfiles (read; used by bots via bot.browserProfile)",
+      "default": null,
+      "source": "src/components/SettingsModal.tsx:583",
+      "modelControl": "profiles"
+    },
+    {
+      "card": "browser.profiles",
+      "control": "Delete browser profile",
+      "kind": "button",
+      "key": "PATCH /api/config browserProfileReplacementPatch (removes profile, wipes partition)",
+      "default": null,
+      "source": "src/components/SettingsModal.tsx:643",
+      "modelControl": "profiles"
+    },
+    {
+      "card": "browser.profiles",
+      "control": "Refresh profiles",
+      "kind": "button",
+      "key": "GET /api/config",
+      "default": null,
+      "source": "src/components/SettingsModal.tsx:655",
+      "modelControl": null
+    },
+    {
+      "card": "browser.external",
+      "control": "Allow external browser tools",
+      "kind": "switch",
+      "key": "POST /api/browser-extension/clients {action:'enabled', enabled}",
+      "default": false,
+      "source": "src/components/BrowserExternalClients.tsx:27",
+      "modelControl": "external"
+    },
+    {
+      "card": "browser.external",
+      "control": "Agent name",
+      "kind": "text",
+      "key": "POST /api/browser-extension/clients {action:'pair', label}",
+      "default": "",
+      "source": "src/components/BrowserExternalClients.tsx:30",
+      "modelControl": "external"
+    },
+    {
+      "card": "browser.external",
+      "control": "Browser profile (for pairing)",
+      "kind": "select",
+      "key": "POST /api/browser-extension/clients {action:'pair', profileId}",
+      "default": null,
+      "source": "src/components/BrowserExternalClients.tsx:31",
+      "modelControl": "external"
+    },
+    {
+      "card": "browser.external",
+      "control": "Pair agent",
+      "kind": "button",
+      "key": "POST /api/browser-extension/clients {action:'pair', label, profileId}",
+      "default": null,
+      "source": "src/components/BrowserExternalClients.tsx:32",
+      "modelControl": "external"
+    },
+    {
+      "card": "browser.external",
+      "control": "Revoke {agent}",
+      "kind": "button",
+      "key": "POST /api/browser-extension/clients {action:'revoke', clientId}",
+      "default": null,
+      "source": "src/components/BrowserExternalClients.tsx:34",
+      "modelControl": "external"
+    },
+    {
+      "card": "browser.external",
+      "control": "MCP configuration to add to the agent",
+      "kind": "readout",
+      "key": "read-only (config returned by pair)",
+      "default": null,
+      "source": "src/components/BrowserExternalClients.tsx:36",
+      "modelControl": null
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Turn on pairing",
+      "kind": "switch",
+      "key": "muragebox.companion.start or stop",
+      "default": false,
+      "source": "src/components/PhonePage.tsx:176",
+      "modelControl": "enable"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Show the code",
+      "kind": "button",
+      "key": "muragebox.companion.pairing",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:179",
+      "modelControl": "pair"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Browser address and typed code",
+      "kind": "readout",
+      "key": "muragebox.companion.state",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:269",
+      "modelControl": "code"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Paired devices and refresh",
+      "kind": "list",
+      "key": "muragebox.companion.state",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:323",
+      "modelControl": "devices"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Remove paired device",
+      "kind": "button",
+      "key": "muragebox.companion.revoke(deviceId)",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:343",
+      "modelControl": "remove"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Can view and control a bot’s computer",
+      "kind": "switch",
+      "key": "muragebox.companion.cloudDesktop(deviceId, next)",
+      "default": false,
+      "source": "src/components/PhonePage.tsx:351",
+      "modelControl": "computer-view"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Share and ask",
+      "kind": "switch",
+      "key": "muragebox.companion.shareAsk(deviceId, next)",
+      "default": false,
+      "source": "src/components/PhonePage.tsx:356",
+      "modelControl": "share"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Keep this computer awake",
+      "kind": "switch",
+      "key": "muragebox.companion.keepAwake",
+      "default": false,
+      "source": "src/components/PhonePage.tsx:328",
+      "modelControl": "awake"
+    },
+    {
+      "card": "remote.pairing",
+      "control": "Away from home",
+      "kind": "button",
+      "key": "muragebox.companion.remoteAccess",
+      "default": null,
+      "source": "src/components/PhonePage.tsx:371",
+      "modelControl": "connection"
+    },
+    {
+      "card": "computer.permissions",
+      "control": "Open System Settings",
+      "kind": "button",
+      "key": "desktop permOpenSettings accessibility and screen",
+      "default": null,
+      "source": "src/components/MacLocalControl.tsx:82",
+      "modelControl": "mac-settings"
+    },
+    {
+      "card": "computer.permissions",
+      "control": "Check again",
+      "kind": "button",
+      "key": "desktop localControl.retry",
+      "default": null,
+      "source": "src/components/MacLocalControl.tsx:85",
+      "modelControl": "mac-check"
+    },
+    {
+      "card": "computer.permissions",
+      "control": "Enable, retry or disable local control",
+      "kind": "button",
+      "key": "desktop localControl enable, retry or disable",
+      "default": null,
+      "source": "src/components/LinuxLocalControl.tsx:150",
+      "modelControl": "linux-control"
+    },
+    {
+      "card": "computer.permissions",
+      "control": "Local control guide",
+      "kind": "button",
+      "key": "none (opens a guide)",
+      "default": null,
+      "source": "src/components/LinuxLocalControl.tsx:185",
+      "modelControl": "linux-guide"
+    },
+    {
+      "card": "computer.stop",
+      "control": "Stop now",
+      "kind": "button",
+      "key": "POST /api/local-computer/interrupt",
+      "default": null,
+      "source": "src/components/settings/pages/ComputerPage.tsx:33",
+      "modelControl": "stop"
+    },
+    {
+      "card": "computer.default",
+      "control": "Default computer for new bots",
+      "kind": "choice",
+      "key": "PATCH /api/config {computer:{defaultForNewBots:\"off\"|\"this\"|\"vm\"|\"cloud\"}} (read at new-bot creation only)",
+      "default": "This computer",
+      "source": "src/components/DefaultComputerRow.tsx:44",
+      "modelControl": "default"
+    },
+    {
+      "card": "computer.default",
+      "control": "Open a bot’s computer setting",
+      "kind": "link",
+      "key": "none (opens bot settings at computer)",
+      "default": null,
+      "source": "src/components/settings/pages/ComputerPage.tsx:60",
+      "modelControl": "per-bot"
+    },
+    {
+      "card": "computer.default",
+      "control": "Hosted computers",
+      "kind": "switch",
+      "key": "features.cloudBoxComputers",
+      "default": false,
+      "source": "src/components/HostedComputersRow.tsx:31",
+      "modelControl": "hosted"
+    },
+    {
+      "card": "computer.folders",
+      "control": "Saved folder decisions",
+      "kind": "list",
+      "key": "GET /api/folder-trust?saved=1",
+      "default": null,
+      "source": "src/components/SavedFolderTrust.tsx:31",
+      "modelControl": "saved"
+    },
+    {
+      "card": "computer.folders",
+      "control": "Forget folder decision",
+      "kind": "button",
+      "key": "DELETE /api/folder-trust?key",
+      "default": null,
+      "source": "src/components/SavedFolderTrust.tsx:44",
+      "modelControl": "forget"
+    },
+    {
+      "card": "computer.folders",
+      "control": "More answers",
+      "kind": "button",
+      "key": "GET /api/folder-trust?saved=1 with cursor",
+      "default": null,
+      "source": "src/components/FolderTrustRecords.tsx:91",
+      "modelControl": "more"
     },
     {
       "card": "companion.script-access",
@@ -3399,21 +3884,12 @@
     },
     {
       "card": "companion.computer",
-      "control": "Default computer for new bots",
-      "kind": "choice",
-      "key": "PATCH /api/config {computer:{defaultForNewBots:\"off\"|\"this\"|\"vm\"|\"cloud\"}} (read at new-bot creation only)",
-      "default": "This computer",
-      "source": "src/components/DefaultComputerRow.tsx:44",
-      "modelControl": "default"
-    },
-    {
-      "card": "companion.computer",
       "control": "Local VM status and Re-check",
       "kind": "button",
       "key": "GET /api/local-computer (read-only status)",
       "default": null,
       "source": "src/components/LocalComputerSection.tsx:257",
-      "modelControl": null
+      "modelControl": "vm-status"
     },
     {
       "card": "companion.computer",
@@ -3476,96 +3952,6 @@
       "key": "POST /api/local-computer/remove",
       "default": null,
       "source": "src/components/LocalComputerSection.tsx:416",
-      "modelControl": null
-    },
-    {
-      "card": "companion.computer",
-      "control": "Browser profile name (rename)",
-      "kind": "text",
-      "key": "PATCH /api/config browserProfileReplacementPatch (config.browserProfiles[].name, max 40)",
-      "default": null,
-      "source": "src/components/SettingsModal.tsx:613",
-      "modelControl": "profiles"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Browser profiles list",
-      "kind": "list",
-      "key": "config.browserProfiles (read; used by bots via bot.browserProfile)",
-      "default": null,
-      "source": "src/components/SettingsModal.tsx:583",
-      "modelControl": "profiles"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Delete browser profile",
-      "kind": "button",
-      "key": "PATCH /api/config browserProfileReplacementPatch (removes profile, wipes partition)",
-      "default": null,
-      "source": "src/components/SettingsModal.tsx:643",
-      "modelControl": "profiles"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Refresh profiles",
-      "kind": "button",
-      "key": "GET /api/config",
-      "default": null,
-      "source": "src/components/SettingsModal.tsx:655",
-      "modelControl": null
-    },
-    {
-      "card": "companion.computer",
-      "control": "Allow external browser tools",
-      "kind": "switch",
-      "key": "POST /api/browser-extension/clients {action:'enabled', enabled}",
-      "default": false,
-      "source": "src/components/BrowserExternalClients.tsx:27",
-      "modelControl": "external"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Agent name",
-      "kind": "text",
-      "key": "POST /api/browser-extension/clients {action:'pair', label}",
-      "default": "",
-      "source": "src/components/BrowserExternalClients.tsx:30",
-      "modelControl": "external"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Browser profile (for pairing)",
-      "kind": "select",
-      "key": "POST /api/browser-extension/clients {action:'pair', profileId}",
-      "default": null,
-      "source": "src/components/BrowserExternalClients.tsx:31",
-      "modelControl": "external"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Pair agent",
-      "kind": "button",
-      "key": "POST /api/browser-extension/clients {action:'pair', label, profileId}",
-      "default": null,
-      "source": "src/components/BrowserExternalClients.tsx:32",
-      "modelControl": "external"
-    },
-    {
-      "card": "companion.computer",
-      "control": "Revoke {agent}",
-      "kind": "button",
-      "key": "POST /api/browser-extension/clients {action:'revoke', clientId}",
-      "default": null,
-      "source": "src/components/BrowserExternalClients.tsx:34",
-      "modelControl": "external"
-    },
-    {
-      "card": "companion.computer",
-      "control": "MCP configuration to add to the agent",
-      "kind": "readout",
-      "key": "read-only (config returned by pair)",
-      "default": null,
-      "source": "src/components/BrowserExternalClients.tsx:36",
       "modelControl": null
     },
     {
@@ -4458,6 +4844,19 @@
       }
     },
     {
+      "id": "general.tips",
+      "section": "general",
+      "anchor": "tips-heading",
+      "advanced": false,
+      "surface": "any",
+      "label": "Tips",
+      "home": {
+        "page": "general",
+        "card": "general.appearance",
+        "mode": "Simple"
+      }
+    },
+    {
       "id": "general.startup",
       "section": "general",
       "anchor": "startup-heading",
@@ -4666,6 +5065,19 @@
       }
     },
     {
+      "id": "connections.claude-code",
+      "section": "skills",
+      "anchor": "claude-code-import-heading",
+      "advanced": true,
+      "surface": "desktop",
+      "label": "Claude Code setup",
+      "home": {
+        "page": "skills",
+        "card": "connections.claude-code",
+        "mode": "Advanced"
+      }
+    },
+    {
       "id": "memory.overview",
       "section": "memory",
       "anchor": "memory-heading",
@@ -4848,8 +5260,47 @@
       }
     },
     {
-      "id": "models.providers",
+      "id": "models.flux",
       "section": "models",
+      "anchor": "flux-router-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Flux Router",
+      "home": {
+        "page": "models",
+        "card": "models.flux",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "subscriptions.signin",
+      "section": "subscriptions",
+      "anchor": "signin-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "AI subscriptions",
+      "home": {
+        "page": "models",
+        "card": "models.accounts",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "whoPays.bots",
+      "section": "whoPays",
+      "anchor": "who-pays-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Who pays",
+      "home": {
+        "page": "models",
+        "card": "models.accounts",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "models.providers",
+      "section": "providers",
       "anchor": "models-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4862,7 +5313,7 @@
     },
     {
       "id": "models.engines",
-      "section": "models",
+      "section": "engines",
       "anchor": "engines-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4875,7 +5326,7 @@
     },
     {
       "id": "models.paste-keys",
-      "section": "models",
+      "section": "providers",
       "anchor": "paste-any-keys",
       "advanced": false,
       "surface": "desktop",
@@ -4888,7 +5339,7 @@
     },
     {
       "id": "models.existing-keys",
-      "section": "models",
+      "section": "providers",
       "anchor": "existing-keys-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4901,7 +5352,7 @@
     },
     {
       "id": "models.catalogs",
-      "section": "models",
+      "section": "engines",
       "anchor": "model-catalogs-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4914,11 +5365,11 @@
     },
     {
       "id": "models.local-servers",
-      "section": "models",
+      "section": "localModels",
       "anchor": "local-models-heading",
-      "advanced": true,
+      "advanced": false,
       "surface": "desktop",
-      "label": "Local model servers",
+      "label": "Local servers",
       "home": {
         "page": "models",
         "card": "models.engines",
@@ -4927,7 +5378,7 @@
     },
     {
       "id": "models.claude-accounts",
-      "section": "models",
+      "section": "subscriptions",
       "anchor": "claude-accounts-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4940,7 +5391,7 @@
     },
     {
       "id": "botDefaults.new-bot-effort",
-      "section": "models",
+      "section": "whoPays",
       "anchor": "new-bot-effort-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4953,7 +5404,7 @@
     },
     {
       "id": "models.command-lines",
-      "section": "models",
+      "section": "engines",
       "anchor": "engine-command-lines-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4966,7 +5417,7 @@
     },
     {
       "id": "webSearch.search",
-      "section": "webSearch",
+      "section": "tools",
       "anchor": "search-settings-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4979,7 +5430,7 @@
     },
     {
       "id": "webSearch.images",
-      "section": "webSearch",
+      "section": "tools",
       "anchor": "image-settings-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4992,7 +5443,7 @@
     },
     {
       "id": "webSearch.voice",
-      "section": "webSearch",
+      "section": "tools",
       "anchor": "voice-settings-heading",
       "advanced": false,
       "surface": "desktop",
@@ -5005,7 +5456,7 @@
     },
     {
       "id": "webSearch.provider-keys",
-      "section": "webSearch",
+      "section": "tools",
       "anchor": "search-keys-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5018,7 +5469,7 @@
     },
     {
       "id": "webSearch.daily-check",
-      "section": "webSearch",
+      "section": "tools",
       "anchor": "image-daily-check-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5031,7 +5482,7 @@
     },
     {
       "id": "webSearch.voice-key",
-      "section": "webSearch",
+      "section": "tools",
       "anchor": "voice-key-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5070,27 +5521,27 @@
     },
     {
       "id": "connections.mcp",
-      "section": "connections",
+      "section": "mcp",
       "anchor": "mcp-servers-heading",
-      "advanced": true,
+      "advanced": false,
       "surface": "desktop",
-      "label": "Connected tools details",
+      "label": "MCP servers",
       "home": {
-        "page": "connections",
+        "page": "mcp",
         "card": "connections.mcp",
         "mode": "Simple"
       }
     },
     {
-      "id": "connections.claude-code",
-      "section": "connections",
-      "anchor": "claude-code-import-heading",
+      "id": "mcp.manual",
+      "section": "mcp",
+      "anchor": "mcp-manual-heading",
       "advanced": true,
       "surface": "desktop",
-      "label": "Claude Code setup",
+      "label": "Command, values and key header",
       "home": {
-        "page": "connections",
-        "card": "connections.claude-code",
+        "page": "mcp",
+        "card": "mcp.manual",
         "mode": "Advanced"
       }
     },
@@ -5200,13 +5651,13 @@
     },
     {
       "id": "companion.browser",
-      "section": "computer",
+      "section": "browser",
       "anchor": "browser-settings-heading",
       "advanced": false,
       "surface": "desktop",
       "label": "Built-in browser",
       "home": {
-        "page": "computer",
+        "page": "browser",
         "card": "computer.browser",
         "mode": "Simple"
       }
@@ -5222,6 +5673,115 @@
         "page": "companion",
         "card": "companion.pairing",
         "mode": "Simple"
+      }
+    },
+    {
+      "id": "browser.extension",
+      "section": "browser",
+      "anchor": "browser-extension-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "home": {
+        "page": "browser",
+        "card": "browser.extension",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "browser.bot-options",
+      "section": "browser",
+      "anchor": "browser-bot-options-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "home": {
+        "page": "browser",
+        "card": "browser.bot-options",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "browser.profiles",
+      "section": "browser",
+      "anchor": "browser-profiles-heading",
+      "advanced": true,
+      "surface": "desktop",
+      "label": "Profile",
+      "home": {
+        "page": "browser",
+        "card": "browser.profiles",
+        "mode": "Advanced"
+      }
+    },
+    {
+      "id": "browser.external",
+      "section": "browser",
+      "anchor": "browser-external-heading",
+      "advanced": true,
+      "surface": "desktop",
+      "home": {
+        "page": "browser",
+        "card": "browser.external",
+        "mode": "Advanced"
+      }
+    },
+    {
+      "id": "remote.pairing",
+      "section": "remote",
+      "anchor": "remote-pairing-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "home": {
+        "page": "remote",
+        "card": "remote.pairing",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "computer.permissions",
+      "section": "computer",
+      "anchor": "computer-permissions-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "home": {
+        "page": "computer",
+        "card": "computer.permissions",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "computer.stop",
+      "section": "computer",
+      "anchor": "computer-stop-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "home": {
+        "page": "computer",
+        "card": "computer.stop",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "computer.default",
+      "section": "computer",
+      "anchor": "default-computer-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "home": {
+        "page": "computer",
+        "card": "computer.default",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "computer.folders",
+      "section": "computer",
+      "anchor": "computer-folders-heading",
+      "advanced": true,
+      "surface": "desktop",
+      "home": {
+        "page": "computer",
+        "card": "computer.folders",
+        "mode": "Advanced"
       }
     },
     {
@@ -5447,15 +6007,15 @@
     },
     {
       "id": "about.health",
-      "section": "about",
+      "section": "repair",
       "anchor": "health-heading",
       "advanced": false,
       "surface": "any",
       "label": "Health",
       "home": {
-        "page": "about",
+        "page": "repair",
         "card": "about.health",
-        "mode": "Advanced"
+        "mode": "Simple"
       }
     }
   ],

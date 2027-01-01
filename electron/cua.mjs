@@ -37,6 +37,7 @@ const {
   createUnavailableLinuxRuntime,
 } = require("./cua-linux-runtime.cjs");
 const {
+  X11_FILES,
   cleanupAppImageCuaBundle,
   reapStaleAppImageCuaBundles,
   stageAppImageCuaBundle,
@@ -112,24 +113,28 @@ function ensureLinuxRuntime() {
       return linuxRuntime;
     }
     try {
-      let bundledDriverPath;
+      let bundledDriverPath, previousDriverPath;
       if (app.isPackaged && !process.env.CUA_DRIVER_PATH) {
-        bundledDriverPath = path.join(process.resourcesPath, "cua-linux-x64", "cua-driver");
+        const x11 = support.session === "x11";
+        const folder = x11 ? "cua-x11-x64" : "cua-linux-x64";
+        const files = x11 ? X11_FILES : undefined;
+        bundledDriverPath = path.join(process.resourcesPath, folder, "cua-driver");
         // AppImage builders may normalize the read-only resource tree to 0755
         // or 0775. Always copy only the pinned binaries to a fresh 0700
         // process-owned directory and verify their hashes after the copy, so
         // every AppImage follows the same execution invariant.
         if (process.env.APPIMAGE) {
-          reapStaleAppImageCuaBundles();
-          linuxBundleStage ??= stageAppImageCuaBundle({ resourcesPath: process.resourcesPath });
+          reapStaleAppImageCuaBundles({ files });
+          linuxBundleStage ??= stageAppImageCuaBundle({ resourcesPath: process.resourcesPath, folder, files });
           bundledDriverPath = linuxBundleStage.driverPath;
         }
+        if (x11) previousDriverPath = path.join(path.dirname(bundledDriverPath), "cua-driver-previous");
       }
       linuxRuntime = createLinuxCuaRuntime({
         getUserData: () => app.getPath("userData"),
         connectionStore,
-        bundledDriverPath,
-        port: { postMessage: (message) => harnessPort?.postMessage(message) },
+        bundledDriverPath, previousDriverPath,
+        getPort: () => harnessPort,
         onChange: (connection) => stateListener(connection),
       });
     } catch (error) {
@@ -153,7 +158,7 @@ function ensureWindowsRuntime() {
       resourcesPath: process.resourcesPath,
       runtimeDir: path.join(userData, "cua-runtime"),
       preferenceStore,
-      port: { postMessage: (message) => harnessPort?.postMessage(message) },
+      getPort: () => harnessPort,
       native: windowsNative() ?? {},
       arm64: async () => app.runningUnderARM64Translation === true,
       pins: { driver: WINDOWS_DRIVER_SHA256 },
@@ -265,6 +270,7 @@ async function confirmMacDaemonExit(pid, start) {
 
 /** The harness process ended (D20): a stop of a live or starting generation, cause restart. */
 export function onCuaHarnessExit(proc) {
+  if (proc === harnessPort) harnessPort = null;
   if (process.platform === "win32" && windowsRuntime) windowsRuntime.onHarnessExit(proc);
 }
 
@@ -673,7 +679,11 @@ export async function stopCua(cause = "quit") {
     // Retry must preserve the attached driver's recovery state until the app exits.
     if (cause === "restart" && !embeddedHost && current?.reasonCode === "driver-stuck") return;
     const generation = current?.generation;
-    if (generation && embeddedHost) postToHarness(hostMessages.withdrawnMessage(generation, cause === "update" ? "update" : cause === "restart" ? "restart" : "quit"));
+    if (generation && embeddedHost && cause === "restart") {
+      restartAnnounced = true;
+      postToHarness(hostMessages.restartMessage(generation));
+    }
+    if (generation && embeddedHost) await hostMessages.withdrawDriver(harnessPort, generation, cause === "update" ? "update" : cause === "restart" ? "restart" : "quit");
     if (embeddedHost) {
       // The daemon's pid is read before the stop (the SDK reports no connection once stopped).
       const pid = daemonPid ?? embeddedHost.connection?.()?.pid;
@@ -710,6 +720,8 @@ export async function stopCua(cause = "quit") {
 
 // The owner's one click (Retry, or turning computer use on): the only path
 // that restarts the host with grant:true, so the macOS prompts appear here.
+// The server waits for a driver only while such a restart runs, ready or not at its end.
+let restartAnnounced = false;
 async function macEnable({ restart, grant = true }) {
   // A no-grant re-read in flight must not swallow the owner's grant click.
   if (macRetry && grant && !macRetryGrant) await macRetry.catch(() => {});
@@ -741,7 +753,11 @@ async function macEnable({ restart, grant = true }) {
       message: error instanceof Error ? error.message : String(error),
     };
   }
-  })().finally(() => { macRetry = null; });
+  })().finally(() => {
+    macRetry = null;
+    if (restartAnnounced) postToHarness(hostMessages.restartMessage(null));
+    restartAnnounced = false;
+  });
   return macRetry;
 }
 

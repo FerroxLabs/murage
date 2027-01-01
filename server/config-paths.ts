@@ -14,6 +14,7 @@ import { rebaseStoredPath, type Constructors } from "./stored-paths.ts";
 export const REHOME_FAILED_TEXT = "This Claude account's folder could not be set up in the new location. Remove the account and add it again.";
 
 const refusedClis = new Set<string>();
+export const hasRefusedCli = () => refusedClis.size > 0;
 setInstanceConfigOverlay((instances) => {
   if (!refusedClis.size) return instances;
   const next: InstanceConfigMap = { ...instances };
@@ -44,6 +45,9 @@ export function managedCliConstructors(stored: string, instanceId: string, previ
   }
   const shaped = !!tail && (
     (tail.length >= 2 && /^codex-\d+\.\d+\.\d+-/.test(tail[0]!) && tail.every(part => part && part !== "." && part !== ".."))
+    || (tail.length === 4 && /^claude-[a-zA-Z0-9]{6}$/.test(tail[0]!) && tail[1] === ".local" && tail[2] === "bin" && /^claude(?:\.exe)?$/.test(tail[3]!))
+    || (tail[0] === "npm" && /^[\w-]+$/.test(tail[1] ?? "") && /^build-[a-zA-Z0-9]{6}$/.test(tail[2] ?? "")
+      && (tail.length === 5 && tail[3] === "bin" && tail[4] === tail[1] || tail.length === 4 && tail[3] === tail[1] + ".cmd"))
     || (tail.length === 4 && tail[0] === "fuigo" && tail[1] === instanceId && ID.test(tail[1]!) && /^\d+\.\d+\.\d+-[0-9a-f-]+$/.test(tail[2]!) && /^fuigo(?:\.exe)?$/.test(tail[3]!)));
   return root => shaped ? [join(root, "managed-engines", ...tail!)] : [];
 }

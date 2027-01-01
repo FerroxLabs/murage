@@ -1,9 +1,10 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Brain, Info } from "lucide-react";
 import { api, useStore, type Bot } from "@/state/store";
 import { useDesktopSurface } from "@/lib/use-surface";
+import { RevealedSetting } from "./settings/AdvancedModeCard";
 import { useSettingsMode } from "@/lib/settings-mode";
 import { openSettingsAddress } from "@/lib/open-settings-address";
 import { onSignedOut, sessionSignedOut } from "@/lib/session-check";
@@ -176,6 +177,7 @@ function FreshStartRow({ bot, status, clearStatus }: { bot: Pick<Bot, "id" | "na
 
 export function BotFreshStartAction({ bot, active = true }: { bot: Pick<Bot, "id" | "name">; active?: boolean }) {
   const desktop = useDesktopSurface(), mode = useSettingsMode();
+  const revealed = useContext(RevealedSetting)?.id === "bot.memory.clear-revoked-marks";
   const { state, dispatch } = useStore();
   const [observed, setObserved] = useState<FreshStartOutcome>();
   useEffect(() => onSignedOut(() => setObserved(undefined)), []);
@@ -192,6 +194,6 @@ export function BotFreshStartAction({ bot, active = true }: { bot: Pick<Bot, "id
   }, [active, desktop, bot.id]);
   const status = observed?.botId === bot.id ? observed : undefined;
   if (desktop !== true || !active) return null;
-  if (mode === "simple") return <div className="rounded-xl bg-card p-4"><p className="text-[13px] text-ink">{t("freshStart.label")}</p>{status && <p role="status" aria-live="polite" className="mt-2 text-[13px] text-ink">{outcomeCopy(status, bot.name)}</p>}<button type="button" className={`${button} mt-2`} onClick={() => openSettingsAddress({ scope: "bot", botId: bot.id, section: "memory", name: "clear-revoked-marks" }, { botIds: state.bots.map(b => b.id), selectedBotId: bot.id }, dispatch)}>{t("freshStart.setAdvanced")}</button></div>;
+  if (mode === "simple" && !revealed) return <div className="rounded-xl bg-card p-4"><p className="text-[13px] text-ink">{t("freshStart.label")}</p>{status && <p role="status" aria-live="polite" className="mt-2 text-[13px] text-ink">{outcomeCopy(status, bot.name)}</p>}<button type="button" className={`${button} mt-2`} onClick={() => openSettingsAddress({ scope: "bot", botId: bot.id, section: "memory", name: "clear-revoked-marks" }, { botIds: state.bots.map(b => b.id), selectedBotId: bot.id }, dispatch, "advanced")}>{t("freshStart.setAdvanced")}</button></div>;
   return <FreshStartRow key={`${bot.id}:${bot.name}`} bot={bot} status={status} clearStatus={() => setObserved(undefined)} />;
 }

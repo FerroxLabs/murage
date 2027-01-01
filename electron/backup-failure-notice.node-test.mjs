@@ -75,12 +75,12 @@ test("a manual backup that returned is announced once, with the folder label and
  assert.deepEqual(backupResultNotice(done(),null,"Backups"),{key:J,title:"Backup saved and checked",body:"Your workspace is backed up to Backups."});
  const skipped=done({lastSkipped:{jobId:J,count:2,items:[{path:"config.json.bak-20260918-openaicompat",reason:"unrecognised"},{path:"config.json.bak-xxx",reason:"unrecognised"}],bots:{}}});
  const notice=backupResultNotice(skipped,null,"Backups");
- assert.equal(notice.body,"Your workspace is backed up to Backups. 2 items were left out. Settings → Backups lists them.");
+ assert.equal(notice.body,"Your workspace is backed up to Backups. 2 items were left out. Settings → Backups and storage lists them.");
  assert.ok(!notice.body.includes("config.json"));
- assert.equal(backupResultNotice(done({lastSkipped:{count:1}}),null,null).body,"Your workspace is backed up to your backup folder. 1 item was left out. Settings → Backups lists it.");
+ assert.equal(backupResultNotice(done({lastSkipped:{count:1}}),null,null).body,"Your workspace is backed up to your backup folder. 1 item was left out. Settings → Backups and storage lists it.");
  const recovered={path:"messages.db",reason:"recovered-rows"};
  assert.equal(backupResultNotice(done({lastSkipped:{count:1,items:[recovered]}}),null,null).body,"Your workspace is backed up to your backup folder. Recovered database fragments were not included. They are still on this computer.");
- assert.equal(backupResultNotice(done({lastSkipped:{count:2,items:[recovered,{path:"a",reason:"special"}]}}),null,null).body,"Your workspace is backed up to your backup folder. Recovered database fragments were not included. They are still on this computer. 1 item was left out. Settings → Backups lists it.");
+ assert.equal(backupResultNotice(done({lastSkipped:{count:2,items:[recovered,{path:"a",reason:"special"}]}}),null,null).body,"Your workspace is backed up to your backup folder. Recovered database fragments were not included. They are still on this computer. 1 item was left out. Settings → Backups and storage lists it.");
  assert.equal(backupResultNotice(done(),J,"Backups"),null,"the same backup is never announced twice");
 });
 
@@ -136,4 +136,11 @@ test("the desktop announces on the commit that stops the schedule, outside backu
  const main=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
  assert.match(main,/onCommitted:state=>\{sentinelHost\?\.backupCommitted\(state\);if\(backupStopCommitted\(state\)&&!desktopRecoveryMode\)setImmediate/);
  assert.match(main,/const announceLastBackupFailure=serialAnnouncer\(announceLastBackupFailureNow\)/);
+});
+
+test("not complete on the desktop notice without disclosing the document",()=>{
+ const notice=backupResultNotice(done({lastSkipped:{count:1,items:[{path:"workspaces/project/report.doc",reason:"unreadable"}]}}),null,"Backups");
+ assert.match(notice.title,/not complete/i);
+ assert.match(notice.body,/Backups.*1 item/);
+ assert.doesNotMatch(notice.body,/report|project/);
 });

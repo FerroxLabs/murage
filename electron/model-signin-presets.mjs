@@ -46,6 +46,10 @@ export const SIGNIN_CONNECTION_IDS = Object.freeze({ chatgpt: "signin-chatgpt", 
 
 export const SIGNIN_PROVIDERS = Object.freeze(["chatgpt", "supergrok"]);
 
+/** The plans this app starts a new sign-in for. A Grok plan signs in through Grok's own program (the grokAgent engine); a sign-in
+ * made before that keeps its tokens fresh until its bots have moved (server/grok-plan-move.ts). Cloud homes still start both. */
+export const DESKTOP_NEW_SIGNINS = Object.freeze(["chatgpt"]);
+
 /** The one switch per provider. Default on. Set the variable to 0, off or
  * false to hide the button, refuse new sign-ins and stop routing turns,
  * without touching the saved tokens. Flip the default here to ship it off. */

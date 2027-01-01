@@ -1,4 +1,5 @@
 import { pinEngineAccount } from "../engine-account-env.ts";
+import { mergeModelCatalog } from "../model-catalog-refresh.ts";
 import { createHash } from "node:crypto";
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
 import { renderDriverReplay, textForNativeSession } from '../turn-context.ts';
@@ -147,7 +148,7 @@ export function museChildEnv(
   return env;
 }
 
-/** Signed in: this instance has its own key, or Muse's saved sign-in file EXISTS (never opened, never read).
+/** A candidate login: only the instance key is known, the file is never opened.
  *  Windows' `%APPDATA%\muse` is probe 6 (GAP-MUSE-PROBES.md). */
 export function museSignedIn(
   instance: Record<string, string>, env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform,
@@ -962,6 +963,8 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
 
     const refreshModels = (options?: { manual?: boolean; noLimits?: boolean; ownerTurn?: boolean }): Promise<void> => {
       if (refreshing) return refreshing;
+      // Registry scans (manual or periodic) must not revoke the catalogue authorizing a live session.
+      if (options?.manual !== undefined && [...threads.values()].some(state => state.active)) return Promise.resolve();
       if (!checkExecutable(options?.manual === true)) return Promise.resolve();
       if (powerBlocked() && !options?.noLimits && !options?.ownerTurn) return Promise.resolve();
       catalogLoaded = false;
@@ -1000,7 +1003,9 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           const id = asRecord(row).modelId;
           return typeof id === "string" && id.trim() === id && id && !contributorIds.has(id) && !museContributorModel(id, asRecord(row)) ? [id] : [];
         }));
-        catalog = museCatalog(result, config.model) ?? { default: "", options: [], source: "live" };
+        // Keep display names only. A turn still requires current regularIds membership.
+        const listed = museCatalog(result, config.model) ?? { default: "", options: [], source: "live" };
+        catalog = mergeModelCatalog({ ...catalog, options: catalog.options.filter(row => !contributorIds.has(row.id)) }, listed);
         catalogLoaded = true;
       };
       // Publish before work can await or invoke callbacks.
@@ -1922,7 +1927,8 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           return { state: "available", reason: signInNeededLine(DRIVER_KIND, "Muse Code", MUSE_SIGN_IN_NOTE), authenticated: false, version };
         }
         return {
-          state: "available", authenticated: true, version, billing: input.environment[MUSE_KEY_ENV]?.trim() ? "metered" : "subscription",
+          state: "available", version,
+          ...(input.environment[MUSE_KEY_ENV]?.trim() ? { authenticated: true, billing: "metered" as const } : { authUnverified: true as const }),
           ...(!catalogLoaded ? { versionNote: MUSE_MODELS_LOADING_NOTE } : {}),
         };
       },

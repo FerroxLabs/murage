@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.next }}
+      claude: ${{ steps.claude.outputs.version }}
       sha: ${{ steps.version.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +69,10 @@ jobs:
           echo "current=$current" >> "$GITHUB_OUTPUT"
           echo "next=$next" >> "$GITHUB_OUTPUT"
 
+      - name: Refresh the Claude shell list
+        id: claude
+        run: node scripts/refresh-claude-shapes.mjs
+
       # Release API access belongs only to assemble. Keep a reviewable patch too.
       - name: Prepare the version bump for review
         env:
@@ -76,7 +81,7 @@ jobs:
           npm pkg set "version=$VERSION"
           test "$(node -p "require('./package.json').version")" = "$VERSION"
           git diff --check
-          git diff --binary -- package.json > release-version.patch
+          git diff --binary -- package.json server/drivers/murage-exec.shapes > release-version.patch
           echo "The open-pr job opens or reuses the version-bump PR and dispatches CI. This patch is retained for review." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -106,3 +111,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
           SHA: ${{ needs.prepare.outputs.sha }}
+          CLAUDE_VERSION: ${{ needs.prepare.outputs.claude }}

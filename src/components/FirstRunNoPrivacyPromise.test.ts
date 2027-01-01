@@ -178,15 +178,18 @@ describe("first run makes no promise that typed text stays on this computer", ()
       "de.json": "Ältere Entwürfe bleiben auf diesem Gerät. ",
       "fr.json": "Les anciens brouillons restent sur cet appareil. ",
     };
-    // Only the named recordings and excluded backup fragments. Scan every surrounding sentence.
-    const localFiles: Readonly<Record<string, string>> = {
+    // These exact reviewed details describe files or text still visible in an editor.
+    // Scan every surrounding sentence and every other key.
+    const reviewedDetails: Readonly<Record<string, string>> = {
       [`${join("en-ux", "face-g5.json")}::ux.face-g5.skill.privacy`]: "Screen frames can contain visible text and stay on this computer.",
       "de.json::ux.face-g5.skill.privacy": "Bildschirmbilder können sichtbaren Text enthalten und bleiben auf diesem Computer.",
       "fr.json::ux.face-g5.skill.privacy": "Les captures peuvent contenir du texte visible et restent sur cet ordinateur.",
       "fr.json::settings.backups.recovered": "Les fragments récupérés de la base de données ont été exclus. Ils restent sur cet ordinateur.",
+      "en.json::memoryPanel.change.hint": "{name} uses the new words once Murage has saved them. Until then your words stay here. The old words go under Earlier versions.",
+      "en.json::memoryPanel.draft.hint": "Your text stays here for you to copy or discard and won’t be merged or saved automatically.",
     };
     const toScan = (path: string, value: string): string => {
-      const sentence = localFiles[path];
+      const sentence = reviewedDetails[path];
       if (sentence) return value.replace(sentence, "");
       const opening = olderDrafts[path.slice(0, path.indexOf("::"))];
       return path.endsWith("::composer.olderDrafts") && opening && value.startsWith(opening) ? value.slice(opening.length) : value;

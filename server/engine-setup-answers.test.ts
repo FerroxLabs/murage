@@ -70,18 +70,19 @@ describe("engine setup questions in the owner's words", () => {
     expect(words(CLAUDE).answer).toContain("Open the page again");
     expect(words(CLAUDE).answer).not.toContain("Use Terminal");
     expect(words(CLAUDE).answer).not.toContain("Open install in Terminal");
-    expect(words(ENGINE).answer).toContain("Open install in Terminal");
+    expect(words(CLAUDE).answer).not.toContain("Open setup window");
+    expect(words(ENGINE).answer).toContain("Open setup window");
     expect(words(ENGINE).answer).toContain("Terminal is a window for typed commands.");
     // q1026-gapengine 5c14de1a65 (FIXR :31977, FABLE AGREE :31979): the Get Node.js card replaced the nodejs.org link
     expect(words(ENGINE).limits).toContain("If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again.");
     expect(words(CLAUDE).answer).not.toContain("nodejs.org");
-    expect(words(ROUTER).limits).toContain("SuperGrok or X Premium");
-    // 61eb13530d (in 1.0.25 685e4130ed): 1.0.25 ships this sentence, not the 1.0.21-removed Unofficial badge
-    expect(words(PLAN).limits).toContain("xAI has not published the Grok sign-in for other apps yet");
+    // GROKPLANWAY-1029: a Grok plan signs in through Grok's own program
+    expect(words(ROUTER).answer).toContain("Grok runs in Grok's own program.");
+    expect(words(PLAN).limits).toContain("your bots then move there with the same chats");
     expect(words(PLAN).engines).not.toContain("claude");
     expect(words(ROUTER).answer).toMatch(/^Which one do you pay for: ChatGPT, Grok or Claude\?/);
     expect(words(PLAN).answer).toContain("your bots can use the plan on Fuigo with nothing to install, or on Codex if you have it installed.");
-    expect(words(PLAN).answer).toContain("The Codex and Grok apps are separate.");
+    expect(words(PLAN).answer).toContain("The Codex app is separate.");
     expect(words(CLAUDE).answer).toContain("tell me what it shows");
     expect(words(PLAN).url).toContain("#use-a-plan-you-already-have");
     expect(words(ROUTER).url).toContain("#use-a-plan-you-already-have");

@@ -96,7 +96,7 @@ it("retired provider output still releases only its matching late-write resource
       ledgerCompletionSources: new WeakMap([[lease, completionSource]]), ledgerProviderInstances: new WeakMap([[lease, "fixture-instance"]]),
       registry: { get: () => undefined }, terminalPreparations: new WeakMap(),
       event, lateProjectWrites, endHeldWriteWaits, botOutsideWrites: { ledger }, memoryDispatches: new Map(), shouldIgnoreProviderEvent: () => true,
-      pendingRoomStops: new Map(), projectTurnLeases: { bind: vi.fn(), heldByStop: () => false, complete: vi.fn() }, internalCapabilities: { activeGeneration: () => "new-generation", completeProviderTurn: vi.fn(), dispatchingGeneration: (_thread: string, turnId: string) => turnId === identity.turnId ? identity.generation : undefined }, retireAttention, internalTurnOwners: new Map(),
+      pendingRoomStops: new Map(), endedLeaseTurns: new WeakMap(), projectTurnLeases: { bind: vi.fn(), heldByStop: () => false, complete: vi.fn() }, internalCapabilities: { activeGeneration: () => "new-generation", completeProviderTurn: vi.fn(), dispatchingGeneration: (_thread: string, turnId: string) => turnId === identity.turnId ? identity.generation : undefined }, retireAttention, internalTurnOwners: new Map(),
     });
     vi.advanceTimersByTime(250);
     expect(release).toHaveBeenCalledTimes(1);

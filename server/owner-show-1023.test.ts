@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 import { r1Providers } from "./testing/r1-provider-fixtures.ts";
+import { REPLY_WITHHELD } from "./owner-display.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -201,7 +202,8 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows his
       expect(where.length, t.diag).toBe(3);
       const all = where.join("\n");
       for (const key of [SK, GHP, AKIA, SK.slice(8, 28), GHP.slice(4, 24), AKIA.slice(4)]) expect(all, t.diag).not.toContain(key);
-      expect(where.map(text => /«redacted \d+ chars»/.test(text)), t.diag).toEqual([true, true, true]);
+      expect(where.slice(0, 2), t.diag).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
+      expect(where[2], t.diag).toMatch(/`aws: «redacted 20 chars»`$/);
     }
   }, 180_000);
 

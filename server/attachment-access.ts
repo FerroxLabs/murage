@@ -1,3 +1,4 @@
+import { ATTACHMENT_HEADER } from "../shared/attachment-tags.ts";
 import { inertBot } from "./store.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -101,12 +102,16 @@ function filenameTokensIn(text: string): string[] {
 }
 /** THE definition of "a message references a stored picture", shared by visibility
  * (threadsReferencingAttachment) and adoption (the message observer): the
- * message's structured attachment paths plus every filename-shaped token anywhere
- * in its JSON (attached-image tags, markdown images, plain text), matched without
+ * message's structured attachment paths, image tag paths and filename-shaped tokens
+ * outside attachment headers (markdown images, plain text), matched without
  * regard to case. Basenames retain their first spelling; compare with {@link sameAttachmentName}. */
 export function attachmentReferencesIn(messageJson: string, structuredPaths: readonly string[] = []): string[] {
   const names: string[] = [], seen = new Set<string>();
-  for (const ref of [...structuredPaths, ...filenameTokensIn(messageJson)]) {
+  const references = messageJson.replace(ATTACHMENT_HEADER, (tag, kind) => {
+    const path = kind === "attached-image" && /[ \t]path=\\*"([^"]*)"/.exec(tag)?.[1];
+    return path ? " " + (attachmentNameFromRef(path) ?? "") + " " : " ";
+  });
+  for (const ref of [...structuredPaths, ...filenameTokensIn(references)]) {
     const name = attachmentNameFromRef(ref);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase()); names.push(name);

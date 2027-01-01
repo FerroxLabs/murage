@@ -1590,7 +1590,7 @@ it("W-P04B-CAPTURE: a captureBotDeletion error after replacing the roster still 
   } finally { p04Sql("messages.db", "DROP TRIGGER p04_capture"); }
 }, 90_000);
 
-it("W-P04B-OWED: removal failure after DELETE is reported and the next erase retries", async () => {
+it("W-P04B-OWED: removal failure after DELETE is reported and the next erase retries", () => withP04RunningFixture(async () => {
   const bot = await newCopyBot("Copy owed bot");
   const first = await remember("p04-owed-first", "Linden guide.");
   const retry = await remember("p04-owed-retry", "Alder guide.");
@@ -1606,8 +1606,13 @@ it("W-P04B-OWED: removal failure after DELETE is reported and the next erase ret
       "delete stands and Forget reports the copy still owed").toEqual({ deleted: 200, warning: true, listed: false, forgot: 200, pending: true, copy: before });
   } finally { rmSync(fault, { force: true }); }
   const after = await forgetRecord(retry);
-  expect({ status: after.status, pending: after.body?.pending ?? [], copy: copyBytes() }, "later erase clears the recovery copy debt").toEqual({ status: 200, pending: [], copy: [] });
-}, 90_000);
+  expect({ status: after.status, copy: copyBytes() }, "later erase clears the recovery copy").toEqual({ status: 200, copy: [] });
+  // The erase commits before the background revocation walk finishes.
+  expect([[], ["derived"]], "only asynchronous derived cleanup may remain at the erase reply").toContainEqual(after.body?.pending ?? []);
+  await expect.poll(async () => (await setup("GET", "/api/memory/status")).forget, { timeout: 15_000 })
+    .toMatchObject({ finished: true, pending: [] });
+  expect(copyBytes()).toEqual([]);
+}), 90_000);
 
 it("W-P04B-KEPT-LINK: matching only a retained place link then rolling back keeps the copy", async () => {
   const id = await remember("p04-retained-link", "The fir lane.");

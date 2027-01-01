@@ -122,6 +122,7 @@ describe("an engine change or an app close around a run waiting for the person",
       // utility-process port does in the app.
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     if (packaged) child.on("message", (message: { type?: string; secret?: string }) => {
       if (message?.type === "murage:desktop-secret" && message.secret) desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": message.secret };

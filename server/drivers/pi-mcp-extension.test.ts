@@ -535,6 +535,8 @@ describe("Pi MCP extension registration", () => {
     const allow = await tools[0].execute("call-2", {}, undefined, undefined, { ui: { confirm: async (title: string) => { asked.push(title); return true; } } });
     expect(asked).toHaveLength(2);
     expect(allow).toMatchObject({ content: [{ type: "text", text: "ran it" }] });
+    const broken = await tools[0].execute("call-3", null, undefined, undefined, { ui: { confirm: async (title: string) => { asked.push(title); return true; } } }).catch(String);
+    expect({ broken, prompts: asked.length }).toEqual({ broken: expect.stringMatching(/object/i), prompts: 2 });
     await handlers.get("session_shutdown")?.();
   });
 

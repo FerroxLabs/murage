@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join,sep } from "node:path";
 import { createHash,randomBytes,randomUUID } from "node:crypto";
 import { afterEach,expect,it,vi } from "vitest";
+import { sweepScratch } from "../electron/backup-archive.mjs";
 import { BackupRestic,type ResticRunner } from "./backup-restic.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 vi.mock("node:fs",async importOriginal=>{const actual=await importOriginal<typeof import("node:fs")>();return {...actual,openSync:vi.fn(actual.openSync),readSync:vi.fn(actual.readSync),readFileSync:vi.fn(actual.readFileSync)};});
@@ -119,4 +120,18 @@ it("a verified upload leaves no full local copy of the archive behind, and a fai
  const bad=restoredFixture(path=>writeFileSync(path,Buffer.alloc(3*65536+17,38)));expect(await bad.adapter.store(bad.input,bad.receipt)).toMatchObject({state:"needs-review",error:"restore-mismatch"});
  expect(readdirSync(bad.options.workDirectory).filter(name=>/^capture-/.test(name))).toHaveLength(1);
  expect(readdirSync(bad.options.workDirectory).filter(name=>/^restore-/.test(name))).toEqual([]);
+});
+
+it("removes only old transfer scratch and refuses a linked work directory",()=>{
+ const {root,options}=fixture(), work=options.workDirectory, outside=join(root,"outside"), linked=join(root,"linked");
+ mkdirSync(work);mkdirSync(outside);
+ const old="restore-Abc123", kept="capture-Def456", link="capture-Ghi789";
+ mkdirSync(join(outside,old));mkdirSync(join(work,old));mkdirSync(join(work,kept));
+ symlinkSync(outside,join(work,link),"junction");
+ symlinkSync(outside,linked,"junction");
+ sweepScratch(work,kept);
+ expect(readdirSync(work).sort()).toEqual([kept,link]);
+ expect(()=>sweepScratch(linked)).toThrow();
+ expect(readdirSync(outside)).toEqual([old]);
+ expect(actualFs.lstatSync(linked).isSymbolicLink()).toBe(true);
 });

@@ -227,6 +227,16 @@ describe("assertSafeToWipe refuses", () => {
 });
 
 describe("safeWipeSync and safeWipe", () => {
+  it.each(["leaf", "parent"])("refuses a linked %s even when both directories are disposable", kind => {
+    const real = join(scratch, "real-" + kind), link = join(scratch, "link-" + kind);
+    mkdirSync(join(real, "child"), { recursive: true });
+    symlinkSync(real, link, "junction");
+    const target = kind === "leaf" ? link : join(link, "child");
+    expect(() => safeWipeSync(target, { noLinks: true })).toThrow(SafeWipeRefused);
+    expect(existsSync(join(real, "child"))).toBe(true);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
   it("delete an admitted directory and tolerate a missing one", async () => {
     const a = join(scratch, "a"); mkdirSync(join(a, "deep"), { recursive: true }); writeFileSync(join(a, "deep", "f"), "x");
     expect(safeWipeSync(a, opts)).toBe(a);

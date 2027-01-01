@@ -240,3 +240,35 @@ test("main.mjs: a backup restart whose close can't finish marks this window as u
   context.desktopBackupTool.status = () => ({ checking: false });
   assert.equal(context.backupUnavailableReason(), "tool");
 });
+
+for (const platform of ["darwin", "win32", "linux"]) {
+  test(`${platform}: cold Backup mode uses the tool check before opening a dialog`, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "murage-cold-mode-"));
+    const tool = toolOn(platform, root, []);
+    try {
+      const { createInstallationRecoveryController } = await import("./installation-recovery-controller.mjs");
+      const calls = [];
+      const controller = createInstallationRecoveryController({
+        isTrustedSender: () => true, isAvailable: () => true,
+        encryptedAvailable: () => Boolean(tool.capability.currentTool()),
+        verifyEncrypted: async () => { calls.push("check"); return tool.capability.requireFresh(); },
+        chooseEncryptedDestination: () => { calls.push("save"); return null; },
+      });
+      const answer = await controller.handle({}, { action: "backup-encrypted" });
+      assert.deepEqual({ calls, error: answer.error }, platform === "linux"
+        ? { calls: ["check"], error: "BACKUP_UNAVAILABLE" } : { calls: ["check", "save"], error: null });
+    } finally { tool.restore(); safeWipeSync(root); }
+  });
+}
+
+for (const stage of ["before", "after"]) test(`Restart into Backup mode verifies a tool lost ${stage} confirmation`, async () => {
+  const calls = [];
+  let ready = stage === "after";
+  const mode = createBackupModeController({
+    supported: () => ready, verifyEncrypted: async () => { calls.push("check"); ready = true; },
+    readActivity: () => ({ bots: [], groups: [] }), confirm: () => { calls.push("confirm"); ready = false; return true; },
+    prepare: () => async () => {}, restart: () => calls.push("restart"),
+  });
+  const result = await mode.restart().catch(error => error.message);
+  assert.deepEqual({ result, calls }, { result: { restarting: true }, calls: [...(stage === "before" ? ["check"] : []), "confirm", "check", "restart"] });
+});

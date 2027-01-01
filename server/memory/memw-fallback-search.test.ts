@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { database } from "../database.ts";
+import { ensureScope } from "./policy.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { blockMemoryIndexReader, closeMemoryIndexReader, readerTestHooks, resetScanAdmission, unblockMemoryIndexReader } from "./index-reader.ts";
 import { clearMemorySearchCache, searchMemory, type MemorySearchBridge } from "./search.ts";
@@ -75,4 +76,35 @@ it("open-counter control: unblocked, the same search opens the index (the counte
   expect(result.hits.some(hit => hit.id === record.id)).toBe(true);
   expect(opens.length).toBeGreaterThan(0);
   expect(opens.every(countsAsIndex)).toBe(true);
+});
+
+it("a blocked index during catch-up finds the reader's note behind 10,000 newer pending notes of another bot", async () => {
+  captureAndPublish(FACTS[2]!);
+  const db = database(), scope = ensureScope("bot", "neighbour");
+  db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    INSERT INTO memory_records SELECT 'foreign-'||i,1,?,'fact','harbour restaurant private','owner-statement','active',0,1,NULL,NULL,1 FROM n`).run(scope);
+  db.exec("INSERT INTO memory_projection_receipts SELECT id,1,0,'pending','pending',NULL FROM memory_records WHERE id GLOB 'foreign-*'");
+  blockMemoryIndexReader();
+  const result = await searchMemory("harbour restaurant", accessFor().access, failingBridge(), { allowance: allowance() });
+  expect(result.hits.map(hit => hit.text)).toEqual([FACTS[2]]);
+});
+
+it("a catch-up search prepares the same record checks once per walk while reading the pending notes", async () => {
+  captureAndPublish(FACTS[2]!);
+  const db = database(), scope = ensureScope("bot", "bot");
+  db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<400)
+    INSERT INTO memory_records SELECT 'older-'||i,1,?,'fact','garden','owner-statement','active',0,1,NULL,NULL,1 FROM n`).run(scope);
+  db.exec("INSERT INTO memory_projection_receipts SELECT id,1,0,'pending','pending',NULL FROM memory_records WHERE id GLOB 'older-*'");
+  captureAndPublish("A harbour restaurant note.");
+  const access = accessFor().access, prepare = db.prepare;
+  let checks = 0;
+  db.prepare = ((sql: string) => {
+    if (sql.startsWith("SELECT r.kind,r.state") || sql.startsWith("SELECT octet_length(text) AS n FROM memory_records")) checks++;
+    return prepare.call(db, sql);
+  }) as typeof db.prepare;
+  try {
+    const result = await searchMemory("harbour restaurant", access, failingBridge(), { allowance: allowance(), caller: "tool" });
+    expect(result.hits.map(hit => hit.text)).toContain("A harbour restaurant note.");
+    expect(checks, "the same checks were compiled for each pending record").toBeLessThan(20);
+  } finally { db.prepare = prepare; }
 });

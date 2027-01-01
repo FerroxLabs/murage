@@ -87,9 +87,11 @@ export function realProviderRegistry(): ProviderRegistry {
 export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
   if(context && !isInternalPortContext(context)) throw new Error("FIXTURE_CONTEXT_REFUSED");
   const maps = [
-    "roomStopRequests",
+    "routineWorkers", "pendingRoomHolds", "inlineAnswers",
+    "followUpStops", "routineStartLevels", "pressedFor", "signInNext", "signInRunning", "followUpsSeen",
+    "roomStopRequests", "birthStates",
     "answersInFlight", "liveSubtasks", "routinePublicationWaiters", "stopHitByRequest", "terminalPublications",
-    "internalTurnOwners", "internalResponseBindings", "decisionAuthorities", "decisionProvenance",
+    "internalTurnOwners", "internalResponseBindings", "decisionAuthorities", "decisionProvenance", "ownerContinuationProvenance", "ownerRaisedSecretCards",
     "decisionBotLevels", "decisionRequestTargets", "decisionRecoveryContexts", "decisionRecoveryByGeneration", "turnRequestByGeneration",
     "turnEngineByThread", "routineWakeByTurn", "routinePeerSources", "roomTurnRequests",
     "refusedLeases", "admittedLedgerLeases", "memoryDispatches", "botTurnOrigins",
@@ -121,10 +123,12 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "unconfirmedStoppedHandoffs", "memcoreRoomSessionMembers",
     // dispatch closure state added by the Projects line and the direct-run input tracking: each an empty Map at index.ts module load
     "directRunInputs", "engineStopNoted", "projectHandoffs",
+    "stoppedLimitChats",
     // the one automatic Flux busy resend (12fab26744) and the Flux access waits its digest reads: each an empty Map at module load
     "busyInputs", "busyCandidates", "busyDeletionHolds", "fluxAccessPending", "fluxAccessDispatches",
   ];
   const sets = [
+    "waitingPresses",
     "ledgerRefusalAwaitingHandback", "refusedTerminalDecisions",
     "outsideFlights", "owedRoutineDeliveries", "queuedRoutineDeliveries", "toolStartedTurns",
     "cappedRoomRoots", "reportedUnconfirmedDirectStops", "desktopActionCalls", "desktopActionWithdrawn", "userChromeConnected", "rebindAfterHold", "lastResortMessages",
@@ -132,10 +136,12 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "imagesNotSentNoted", "routineOriginThreads", "localVmLifecycleBusy", "checkpointRestoreLeases",
     "outsideWorkMarks", "heldDispatches", "heldScans", "askerWakeRetry", "delegationRetryBots",
     "finalizingDelegations", "deferredDelegationRetries", "leadAtDispatch", "sharedApprovedRequests", "heldScanAgain",
-    "pageLockNoted", "archivingBots", "skillSetupFlights", "ownerRaisedSecretCards",
+    "pageLockNoted", "archivingBots", "skillSetupFlights",
     "restartStoppedSends", "roomRequestEndsWaiting", "roomSettlesWaiting",
   ];
   const weakmaps = [
+    "handOverStops",
+    "endedLeaseTurns",
     // The real ledger-admission writer owns every completion source entry.
     "ledgerCompletionSources", "ledgerLeasesByAdmission", "ledgerProviderInstances",
     "noIdRefusalsRetired", "noIdRetries", "owedRefusalWrites", "lateTurnsOfMessage",
@@ -171,8 +177,13 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "inboxChangedTimer", fresh: () => null, reason: "No inbox flush timer has been scheduled in this case." },
     { name: "lastPushBadge", fresh: () => 0, reason: "Production's initial push badge counter." },
     { name: "fuigoCustodyUnresolved", fresh: () => 0, reason: "Production's boot value: no custody file exists in any shipped build (O1 m2 S1a F1/F3), so the D1.6 admission fence stays open." },
+    { name: "startupRoutine", fresh: () => "none", reason: "Initial routine state before discovery at startup." },
     { name: "routineDispatchOpen", fresh: () => false, reason: "Routine dispatch remains closed until the real lifecycle opens it." },
     { name: "ROUTINE_RESULT_PUBLICATION_WAIT_MS", fresh: () => indexSourceData("ROUTINE_RESULT_PUBLICATION_WAIT_MS"), reason: "Production's exact bounded result-publication wait." },
+    ...["typedNow", "hostToolList"].map(name => ({ name, fresh: () => undefined, reason: "Initially unset until the first send or tool refresh." })),
+    ...["waitingForSignIns", "noticesUnavailable"].map(name => ({ name, fresh: () => false, reason: "No pending sign-in or failed notice at startup." })),
+    { name: "recentBuiltInSignInWall", fresh: () => undefined, reason: "No built-in engine sign-in page has opened at startup." },
+    { name: "owedWhileFull", fresh: () => 0, reason: "No failed settlements at startup." },
     { name: "leftBehindAnswers", fresh: () => undefined, reason: "The production reader fills its own answer cache on first use." },
     { name: "threadDepsCache", fresh: () => undefined, reason: "Production's initially uninitialized dependency cache." },
     { name: "unresolvedFrameDrops", fresh: () => 0, reason: "Production-default scoped stream diagnostic counter." },

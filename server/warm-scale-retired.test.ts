@@ -1,8 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// WARM-SCALE guard (extreme-scale rule, 1.0.18; a GUARD, not red-before: no shipped tree fails it, and it goes red when the warmer's
-// retired early return, lineage-warm.ts:235, is skipped). On a real server with the fake engine:
+// WARM-SCALE guard (extreme-scale rule, 1.0.18). On a real server with the fake engine:
 //   - the file is retired (readTimeRetired) after its first completed turn, so the read-time warmer has no per-turn work;
 //   - a send to a thread of 200,000 messages reads the same statements bound to the thread as a send to one of 1,000 (+ a small slack),
 //     and its prompt reaches the engine within the same budget;
@@ -67,8 +66,20 @@ const replyStored = (threadId: string, t0: number) => {
   const db = new DatabaseSync(file("messages.db"), { readOnly: true });
   try { return Boolean(db.prepare("SELECT 1 FROM messages WHERE thread_id=? AND role='bot' AND kind='text' AND at>=? LIMIT 1").get(threadId, t0)); } finally { db.close(); }
 };
-/** One send: seconds to the 202, to the engine's prompt and to the stored reply, and the statements bound to the thread from the send
- * until the warmer is observed idle: a warmer that judges the history in the background shows up here, not in the reply. The idle flag
+async function completedBy(threadId: string, messageId: string, deadline: number) {
+  const db = new DatabaseSync(file("messages.db"), { readOnly: true });
+  try {
+    const receipt = db.prepare(`SELECT 1 FROM send_attempts
+      WHERE thread_id=? AND message_id=? AND phase='terminal' AND terminal_outcome='completed' AND cleanup_owed=0`);
+    while (Date.now() <= deadline) {
+      if (receipt.get(threadId, messageId)) return Date.now() <= deadline;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return false;
+  } finally { db.close(); }
+}
+/** One send: seconds to the 202, to the engine's prompt and to the first stored reply, and the statements bound to the thread from the
+ * send until the warmer is observed idle after that send settles. Background history work shows up in the count. The idle flag
  * can trail the reply by ~15 s on a retired file (it clears on the memory worker's next idle call), so the deadline is generous, and a
  * warmer still busy at it fails the guard (a partial count is never accepted). */
 const WARM_WAIT_MS = 90_000;
@@ -76,14 +87,17 @@ async function send(bot: { id: string; threadId: string }, text: string) {
   rmSync(fixture.fixtureDumpPath, { force: true });
   await ask({ start: bot.threadId }, "window-open");
   const t0 = Date.now();
-  expect((await api("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId })).status).toBe(202);
+  const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId });
+  expect(sent.status).toBe(202);
   const acceptedS = (Date.now() - t0) / 1000;
   await until(() => existsSync(fixture.fixtureDumpPath), 60_000);
   const promptS = (Date.now() - t0) / 1000;
   await until(() => replyStored(bot.threadId, t0), 60_000);
   const replyS = (Date.now() - t0) / 1000;
-  // one shared deadline: each idle request gets only the time left, and an idle answer that lands after the deadline does not count
+  // Streamed text and warmer idle can both precede the terminal fold.
   const deadline = t0 + WARM_WAIT_MS;
+  expect(await completedBy(bot.threadId, sent.body?.message?.id ?? "", deadline),
+    "the measured send did not complete successfully by the deadline").toBe(true);
   let idle = false;
   for (let left = deadline - Date.now(); left > 0; left = deadline - Date.now()) {
     const seen = (await ask({ idle: true }, "idle.json", left)).idle === true;

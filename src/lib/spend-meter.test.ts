@@ -61,6 +61,16 @@ describe("spendState", () => {
 });
 
 describe("limit field and dollars", () => {
+  it.each([
+    ["20,50", 20.5], ["20,5", 20.5], ["20.50", 20.5], ["0,01", 0.01], ["0,00", null],
+    ["1,000", 1000], ["1.000,50", 1000.5], ["1,000.50", 1000.5], [" $ 1 000,50 ", 1000.5],
+    ["1,000,000.00", 1_000_000], ["1,000,000.01", undefined],
+    ["1.000", undefined], ["1,000,50", undefined], ["20,5000", undefined], ["1.00,50", undefined],
+    ["20,", undefined], ["2 0", undefined], ["2$0", undefined], ["$", undefined],
+  ])("reads or refuses the amount %j", (input, expected) => {
+    expect(parseLimitInput(input)).toBe(expected);
+  });
+
   it("parses and formats", () => {
     expect(parseLimitInput("$1,000")).toBe(1000);
     expect(parseLimitInput("")).toBeNull();

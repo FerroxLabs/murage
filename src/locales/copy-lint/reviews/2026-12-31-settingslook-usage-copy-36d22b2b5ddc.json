@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "settingslook-copy-reader",
+    "account": "Independent read-only Astra review of the Settings frame, Overview and Usage copy in eight languages"
+  },
+  "author": "cl-1029-setlooka",
+  "date": "2026-12-31",
+  "base": "dcfe2d461128f62ebe548d1b1b24a38bbe60ccc3",
+  "scope": "Spanish and Hindi revisions for Usage and cost",
+  "strings": {
+    "es:settings.usagePage.mostReplies": {
+      "text": "Mayor número de respuestas este mes",
+      "en": "Most replies this month",
+      "verdict": "pass"
+    },
+    "hi:settings.ai.note.usage": {
+      "text": "आपकी सीमाएँ, आप किसे कितना भुगतान करते हैं और एक सामान्य दिन में आपका उपयोग।",
+      "en": "Your limits, what you pay and to whom, and a usual day.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

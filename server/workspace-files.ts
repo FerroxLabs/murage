@@ -34,6 +34,7 @@ import type { Artifact } from "../shared/artifacts.ts";
 import { providerCloseDeadlineMs } from "./drivers/child-teardown.ts";
 import { ProjectFolderLeaseError, type ProjectFolderLeases } from "./project-folder-leases.ts";
 import { describeThrow, type ProjectTurnLeases } from "./project-turn-leases.ts";
+import { splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
 import type { Store } from "./store.ts";
 import { ensureTaskWorkspace, selectFileWorkspace } from "./workspace.ts";
 import { SURFACE_QUERY } from "./sse-visibility.ts";
@@ -60,6 +61,7 @@ export interface WorkspaceFilesDeps {
   dataDir: string;
   database: () => DatabaseSync;
   store: Store;
+  shownMessage?: (thread: string, id: string) => Record<string, unknown> | undefined;
   /** Same scope resolver Files and register_artifact already use. */
   artifactScopes: () => ArtifactScope[];
   /** F4-T1: the in-process writer registry every local bot turn holds on its
@@ -899,7 +901,6 @@ async function commitWorkspaceFile(deps: WorkspaceFilesDeps, request: WorkspaceW
     assertUnchanged(observed.directories);
     if (create) {
       if (lstatOptional(observed.path)) fail("already-exists", "A file with that name already exists. Choose another name.");
-      // a hard link where the drive has one; exFAT/FAT and shares without hard links reserve the name instead (never over a file)
       try { publishNoReplace(temp, observed.path); }
       catch (error) { if (errno(error) === "EEXIST") fail("already-exists", "A file with that name already exists. Choose another name."); throw error; }
       committed = true;
@@ -1021,6 +1022,31 @@ function errorResult(code: WorkspaceFileErrorCode, error: string, currentRevisio
   return { status: WORKSPACE_FILE_ERROR_STATUS[code], headers: NO_STORE, body };
 }
 
+/** Only names from this chat's visible messages. A path in the transcript is never opened or returned. */
+function sentFiles(deps: WorkspaceFilesDeps, { scope, displayPath }: WorkspaceRootInfo, limit: number) {
+  const { threadId, botId } = scope;
+  if (!deps.shownMessage || deps.store.botByThread(threadId)?.id !== botId) return [];
+  const onBranch = deps.store.branchMembershipKnown(threadId);
+  const files = new Map<string, { name: string; messageId: string }>();
+  const rows = deps.database().prepare(`SELECT id FROM messages WHERE thread_id=? AND role='user' AND kind='text'
+    AND (instr(text, '<attached-') OR instr(text, '<pasted-text')) ORDER BY at DESC, rowid DESC`);
+  for (const { id } of rows.iterate(threadId)) {
+    if (typeof id !== "string" || !onBranch(id)) continue;
+    const message = deps.shownMessage(threadId, id);
+    if (message?.role !== "user" || message.automation || message.sharedFrom || typeof message.text !== "string") continue;
+    const sent = splitTranscriptAttachments(message.text, { hidePasteWrappers: true });
+    const add = (path: string, name: string) => {
+      if (displayPath && (path === join(displayPath, name))) return;
+      if (!files.has(path)) files.set(path, { name, messageId: id });
+    };
+    for (const file of sent.files) add(file.path, file.name);
+    sent.images.forEach((path, i) => add(path, sent.imageNames![i]!));
+    sent.pastedFiles?.forEach((name, i) => add(`\0${id}/${i}`, name));
+    if (files.size > limit) break;
+  }
+  return [...files.values()];
+}
+
 const batches = new Map<string, { directory: string; folders: Map<string, string> }>();
 
 export async function workspaceFilesRoute(request: DelegatedRequest, deps: WorkspaceFilesDeps): Promise<DelegatedResult> {
@@ -1034,9 +1060,13 @@ export async function workspaceFilesRoute(request: DelegatedRequest, deps: Works
     if (path === WORKSPACE_FILES_ROUTES.root || path === WORKSPACE_FILES_ROUTES.list || path === WORKSPACE_FILES_ROUTES.search) {
       if (request.method !== "GET") fail("invalid-request", "Workspace discovery uses GET.");
       if (path === WORKSPACE_FILES_ROUTES.root) {
-        const { scope } = queryParams(url, []);
+        const { scope, values } = queryParams(url, ["sentLimit"]);
+        const limit = Number(values.sentLimit ?? 5);
+        if (!Number.isSafeInteger(limit) || limit < 1) fail("invalid-request", "Invalid sent file limit.");
         const resolved = resolveWorkspaceRoot(deps, scope);
-        return { status: 200, headers: NO_STORE, body: { ...resolved.info, folderId: currentFolderId(scope, resolved) } };
+        const sent = resolved.info.state === "ready" ? sentFiles(deps, resolved.info, limit) : [];
+        return { status: 200, headers: NO_STORE, body: { ...resolved.info, folderId: currentFolderId(scope, resolved),
+          ...(sent.length ? { sentFiles: sent.slice(0, limit), moreSent: sent.length > limit } : {}) } };
       }
       const listing = path === WORKSPACE_FILES_ROUTES.list;
       const { scope, values } = queryParams(url, listing ? ["directory", "cursor"] : ["query", "cursor", "revisions", "directory"]);

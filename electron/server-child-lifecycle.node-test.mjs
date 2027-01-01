@@ -122,7 +122,7 @@ test("W-H113b every harness stop site waits out a slow clean close, ends a stuck
         awaitOwnedWork,SERVER_CHILD_STOP_TIMEOUT_MS,stopDesktopCompanion:done,stopCua:done,beginCuaShutdown(){},
         process:{resourcesPath:"/package",env:{PATH:"/runtime"}},path:{join:(...parts)=>parts.join("/")},utilityProcess:{fork(){}},trackOwnedServerChild(){},
         runInstallationRecoveryWorker:async()=>({ok:true})};
-      const run=new Function(...Object.keys(scope),"let serverProc = {}; "+lift("async function runDesktopRecovery(","function initializeBackgroundLifecycle()")+"; return runDesktopRecovery;")(...Object.values(scope));
+      const run=new Function(...Object.keys(scope),"let serverProc = {}; "+lift("async function runDesktopRecovery(","\nfunction ")+"; return runDesktopRecovery;")(...Object.values(scope));
       return run("review",{});
     },
   };

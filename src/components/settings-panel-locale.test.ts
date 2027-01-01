@@ -23,6 +23,16 @@ import "@/lib/settings-copy";
 
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
 
+vi.mock("./settings/bot-settings-words", async (orig) => {
+  const words = await orig<typeof import("./settings/bot-settings-words")>();
+  const { languageCode } = await import("@/lib/i18n");
+  return {
+    ...words,
+    botSettingsWord: (...args: Parameters<typeof words.botSettingsWord>) =>
+      languageCode() === "zz" ? `⟦settings-bots.${args[0]}⟧` : words.botSettingsWord(...args),
+  };
+});
+
 vi.mock("@/state/store", async (orig) => ({
   ...(await orig<typeof import("@/state/store")>()),
   useStore: () => ({ state: store.state, dispatch: () => {} }),

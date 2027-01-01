@@ -133,7 +133,7 @@ it("1.0.7: the owner's Claude Code starting a shell or a search on every tool ca
   expect(lines).toHaveLength(1);
   expect(w.deletions.pending()).toHaveLength(1);
   // what Health (HealthIssues.tsx:125) and Settings > Engines (EnginesSettings.tsx:567) show of these notices: the server line as sent, never "by itself" (MAIN 12-01T20:44:38Z)
-  expect(owedSettingsLines(owedNote(w.deletions.notices()))).toEqual(["Claude Code is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed."]);
+  expect(owedSettingsLines(owedNote(w.deletions.notices()))).toEqual(["Claude Code is still open. Close it and press Finish now, or Murage will try again at the next start."]);
   // the line it owes is about this bot's conversation (its chats show it, not every chat); delsimple: nothing finishes it in this process
   // once the engine closes, so the line is not marked byItself and the window offers Try again now (MAIN-RULING 2026-12-01T19:13:17Z Q1)
   expect(w.deletions.notices().map((notice) => [notice.id, notice.tryAgain, "byItself" in notice, notice.botIds])).toEqual([["owed:claude", true, false, [BOT]]]);

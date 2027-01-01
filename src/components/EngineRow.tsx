@@ -24,12 +24,16 @@ export interface EngineRowProps {
   onFix: (action: RouteFixAction) => void;
   /** The fix is busy (a sign-in is running): the button says so to assistive tech and ignores presses. */
   busy?: boolean;
+  /** The row around it already says the name and where it stands. */
+  bare?: boolean;
+  /** Another card on the page has the button. */
+  noFix?: boolean;
   /** Something after the line: the model, the account label, Hide, Disable. */
   children?: ReactNode;
   className?: string;
 }
 
-export function EngineRow({ name, state, onFix, busy = false, children, className }: EngineRowProps) {
+export function EngineRow({ name, state, onFix, noFix = false, busy = false, bare = false, children, className }: EngineRowProps) {
   const { fix } = state;
   return (
     <div
@@ -39,9 +43,9 @@ export function EngineRow({ name, state, onFix, busy = false, children, classNam
       data-selectable={state.selectable ? "true" : "false"}
       className={["flex flex-wrap items-center gap-x-3 gap-y-1", className].filter(Boolean).join(" ")}
     >
-      <span className="min-w-0 max-w-full truncate text-[13px] font-medium text-ink" title={name}>{name}</span>
-      <span role="status" data-route-line className={`min-w-0 flex-1 basis-full text-[12px] sm:basis-48 ${TONE_TEXT[state.tone]}`}>{state.line}</span>
-      {fix && (
+      {!bare && <><span className="min-w-0 max-w-full truncate text-[13px] font-medium text-ink" title={name}>{name}</span>
+      <span role="status" data-route-line className={`min-w-0 flex-1 basis-full text-[12px] sm:basis-48 ${TONE_TEXT[state.tone]}`}>{state.line}</span></>}
+      {fix && !noFix && (
         <button
           type="button"
           data-route-fix={fix.action}

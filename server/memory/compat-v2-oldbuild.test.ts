@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { downgradeInstallationMemorySchema } from "../installation-memory-downgrade.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
@@ -79,6 +80,8 @@ it("W-COMPAT (4): the f6ae52c670 build opens the V2 file, recalls a live record 
   const markers = Number(db.prepare("SELECT count(*) AS n FROM memory_scope_bindings WHERE id LIKE 'memory-v2:%'").get()!.n);
   expect(markers).toBeGreaterThan(0);
   await offline();
+  // Prepare the folder the way the owner steps back to the last format this build can open.
+  expect(await downgradeInstallationMemorySchema(DATA_DIR, 13)).toMatchObject({ status: "downgraded", to: 13 });
 
   const tree = olderBuildTree(), at = (path: string) => import(pathToFileURL(join(tree, "server", path)).href);
   const old = {

@@ -353,7 +353,7 @@ it("R8 500 old messages at the first connection: no notice, newest listed, a new
 }, 150000);
 
 it("R0 never connected: zero sockets to any mail server and no email tools; a connected mailbox does hold one", () => {
-  const off = "Email is off. Turn it on in Settings > Bot email.";
+  const off = "Email is off. Turn it on in Settings > Connected apps > Bot email.";
   expect([never.events, never.established, never.email ?? null, never.tools, connectedContact.events > 0, connectedContact.established > 0])
     .toEqual([0, 0, null, [200, off, 200, off], true, true]);
 });

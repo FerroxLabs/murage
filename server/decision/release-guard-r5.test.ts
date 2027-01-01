@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // All commands are inert. Only links and files in isolated scratch roots change.
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { firstSystemRoot } from '../testing/no-limits-paths.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -108,7 +108,14 @@ it.each(['updatedInput', 'replay'] as const)('R5 explicit %s final writer retain
   } finally { f.dispose(); }
 });
 it.each(['dd if=/dev/zero of=disk', 'shred -n 1 disk'])('R5 dangling device destination still detects a wipe: %s', command => {
-  const cwd = scratch(); unlinkSync(join(cwd, 'disk')); symlinkSync('/dev/sda', join(cwd, 'disk'));
+  const cwd = scratch(), link = join(cwd, 'disk');
+  unlinkSync(link); symlinkSync('/dev/sda', link);
+  // Some runners actually have this disk. Check the hold there before testing a dangling alias.
+  if (statSync(link, { throwIfNoEntry: false })?.isBlockDevice()) {
+    expect(noLimitsWipe(command, { cwd })).toMatchObject({ rule: 'disk-erase' });
+    expect(inspect(command, cwd).wipes.map(wipe => wipe.hit.rule)).toEqual(['disk-erase']);
+    unlinkSync(link); symlinkSync('/dev/fixture-absent-disk', link);
+  }
   // MAIN RULING 2026-11-13 narrow-wipe (Sean): a dangling alias has no resolved raw disk.
   expect(noLimitsWipe(command, { cwd })).toBeNull();
   expect(inspect(command, cwd).wipes).toEqual([]);

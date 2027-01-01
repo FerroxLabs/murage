@@ -33,6 +33,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { startDesktopShell, PARENT_PORT_PRELUDE, type DesktopShell } from "./testing/desktop-shell.ts";
 import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mcp.ts";
@@ -743,4 +744,40 @@ it("the desktop fixture parent port keeps independent listeners and removes only
   const result=spawnSync(process.execPath,["--import",PARENT_PORT_PRELUDE,"--input-type=module","-e",script],{encoding:"utf8",timeout:10_000});
   expect(result.error).toBeUndefined();
   expect(result.status,result.stderr).toBe(0);
+});
+
+it.each([true, false])("renewal retries only for a live turn (Stop=%s)", async stop => {
+  const root = mkdtempSync(join(tmpdir(), "relay-stop-")), dump = join(root, "launch.json");
+  mkdirSync(join(root, ".murage"));
+  writeFileSync(join(root, ".murage", "config.json"), JSON.stringify({
+    engineDiscovery: "explicit", instances: { claude: { driver: "claudeAgent", config: { cli: FAKES.claude },
+      environment: { FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODE: "hang" } } },
+  }));
+  const desktop = await startDesktopShell({ home: root });
+  // Only the call under test should ask the desktop for renewal, never the engine's readiness probe.
+  const peer = await startFakeRemoteMcp({ auth: "bearer", listsWithoutSignIn: true });
+  const calls = () => peer.requests.filter(row => row.body.includes('"method":"tools/call"')).length;
+  try {
+    const path = "/api/mcp/servers/notes";
+    expect((await desktop.desktop("POST", "/api/mcp/servers", { name: "notes", url: peer.mcpUrl, confirmLocal: "this-computer", auth: "oauth" })).status).toBe(201);
+    expect((await desktop.desktop("PATCH", path, { enabled: true })).status).toBe(200);
+    const renew = (accessToken: string) => desktop.commit("PUT", path + "/secrets", { origin: peer.origin, oauth: { signedInAt: 1, accessToken } });
+    expect((await renew("expired")).status).toBe(200);
+    const { bot } = (await desktop.desktop("POST", "/api/bots", { name: "Relay fixture", modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).body;
+    const chat = "/api/bots/" + bot.id;
+    expect((await desktop.desktop("POST", chat + "/messages", { threadId: bot.threadId, text: "__fixture_hold_authority__" })).status).toBe(202);
+    await expect.poll(() => existsSync(dump), { timeout: 15_000 }).toBe(true);
+    const env = withTurnSecrets(JSON.parse(readFileSync(dump, "utf8"))).mcpConfig.mcpServers.notes.env;
+    const pending = fetch(desktop.base + "/api/internal/mcp-remote/notes", {
+      method: "POST", headers: { authorization: `Bearer ${env.MURAGE_MCP_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "echo", arguments: {} } }),
+    });
+    await expect.poll(() => desktop.privateMessages.some(row => row.type === "murage:mcp-token-rejected" && row.name === "notes")).toBe(true);
+    expect(calls()).toBe(1);
+    if (stop) expect((await desktop.desktop("POST", chat + "/interrupt", { threadId: bot.threadId })).status).toBe(200);
+    expect((await renew(peer.mintAccessToken())).status).toBe(200);
+    const answer = await pending;
+    expect(calls()).toBe(stop ? 1 : 2);
+    expect(answer.ok).toBe(!stop);
+  } finally { await desktop.stop(); await peer.close(); await removeTempDir(root); }
 });

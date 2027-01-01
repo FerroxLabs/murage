@@ -171,3 +171,41 @@ it('pop-out store ignores even a mounted chat Stop', async () => {
   expect(interrupt).not.toHaveBeenCalled();
   expect(container.textContent).not.toContain(ENGINE_STOP_UNCONFIRMED_SENTENCE);
 });
+
+it.each(["builtin", "extension"])("pop-out Stop targets only the mounted turn through a chat switch (%s)", async mode => {
+  const view = mode === "builtin" ? ownBrowserBot : extensionBot;
+  const mounted = { threadId: 't1', title: 'First', createdAt: 1, busy: true, turnStartedAt: 10, browserMounted: true };
+  const sibling = { threadId: 't2', title: 'Second', createdAt: 2, busy: true, turnStartedAt: 20 };
+  const posts: unknown[] = [];
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url) !== "/api/bots/b1/interrupt") return original(url, init);
+    posts.push([init?.method, JSON.parse(String(init?.body))]);
+    return new Response(JSON.stringify({ error: "Still working", code: "provider_stop_unconfirmed" }), { status: 409 });
+  });
+  const button = () => document.querySelector<HTMLButtonElement>('button[aria-label="Stop this turn"]');
+  bot = { ...view([mounted, sibling]), busy: true };
+  mount(h(BrowserPopout, { botId: "b1" }));
+  await settleAll(500);
+  bot = { ...bot, threadId: sibling.threadId };
+  await settleAll(2200);
+  expect(button()).toBeTruthy();
+  await act(async () => button()!.click());
+  await settleAll(100);
+  expect(posts).toEqual([["POST", { threadId: "t1", queueIds: [], turnStartedAt: 10 }]]);
+  expect(document.body.textContent).toContain("Still working");
+  const old = button();
+  bot = { ...bot, tasks: [{ ...mounted, turnStartedAt: 30 }, sibling] };
+  await settleAll(2200);
+  expect(button()).not.toBe(old);
+  expect(document.body.textContent).not.toContain("Still working");
+  old?.click();
+  expect(posts).toHaveLength(1);
+  await act(async () => button()!.click());
+  expect(posts.at(-1)).toEqual(["POST", { threadId: "t1", queueIds: [], turnStartedAt: 30 }]);
+  for (const tasks of [[sibling], [{ ...mounted, turnStartedAt: undefined }], [mounted, { ...sibling, browserMounted: true }]]) {
+    bot = { ...bot, tasks };
+    await settleAll(2200);
+    expect(button()).toBeNull();
+  }
+});

@@ -150,25 +150,34 @@ it.skipIf(process.platform !== 'linux')('W-FRESH-SAVE a save, then a natural que
   expect(held.length, 'setup: one memory helper is running').toBe(1);
   for (const pid of held) process.kill(pid, 'SIGSTOP');
   try {
+    const threadB = await thread();
+    expect(threadB, 'setup: a second thread was made').not.toBe('');
+    const request = 'Please find it: which marker was it?';
+    plan({ query: QUESTION, limit: 2 });
+    const before = await say(request, threadB);
+    expect(before.current?.status, 'setup: the search before the fresh save answered').toBe(200);
+    // The ranked list can include captured owner lines as well as explicit saves.
+    const rankedIds = (before.current?.result?.hits ?? []).slice(0, 2).map((hit: { id: string }) => String(hit.id));
+    expect(new Set(rankedIds).size, 'setup: two ranked hits fill the limit').toBe(2);
+
     const words = 'The gate fixture marker marlin8830 means the late shipment.';
     plan({ words });
     const saved = await say(words);
     expect(saved, `setup: the fresh save: ${JSON.stringify(saved)}`).toMatchObject({ kind: 'save', status: 200, result: { state: 'active' } });
     const id = String(saved.result.candidateId);
     // a brand-new thread of the same bot, the natural question, nothing waited for
-    const threadB = await thread();
-    expect(threadB, 'setup: a second thread was made').not.toBe('');
+    const threadC = await thread();
+    expect(threadC, 'setup: a fresh search thread was made').not.toBe('');
     plan({ query: QUESTION, limit: 2 });
-    const found = await say('Please find it: which marker was it?', threadB);
+    const found = await say(request, threadC);
     const answer = found.current?.result ?? {}, hits: string[] = (answer.hits ?? []).map((hit: any) => String(hit.id));
     expect(receipts()[id], 'setup: the fresh save was still waiting for the word index when it was asked for').toBe('pending');
     expect(found.current?.status, `setup: the search answered: ${JSON.stringify(found.current)}`).toBe(200);
     expect(hits.includes(id), `the fresh save is in the new thread's answer: ${JSON.stringify(answer)}`).toBe(true);
     expect({ partial: answer.partial === true, keyword: answer.recallMode !== undefined, missed: answer.missed === true, paged: answer.nextCursor !== undefined, fallback: answer.recentFallback === true, incomplete: answer.coverageComplete === false },
       `the answer is a FULL one: ${JSON.stringify({ ...answer, hits: hits.length })}`).toEqual({ partial: false, keyword: false, missed: false, paged: false, fallback: false, incomplete: false });
-    // (an older save can be in the word index while its receipt still reads pending: the ranked places are judged by what they hold)
-    expect({ ranked: hits.slice(0, 2).every(hit => older.includes(hit)), after: hits.indexOf(id) >= 2, added: hits.slice(2).every(hit => receipts()[hit] === 'pending'), extra: hits.length - 2 <= 5 },
-      `the places up to the limit stay with the older saves the word index ranks, and only saves still waiting for the index come after them, the fresh one among them: ${hits.join(' ')}`).toEqual({ ranked: true, after: true, added: true, extra: true });
+    expect({ ranked: hits.slice(0, 2), after: hits.indexOf(id) >= 2, added: hits.slice(2).every(hit => receipts()[hit] === 'pending'), extra: hits.length - 2 <= 5 },
+      'the ranked hits keep their exact places and the fresh save comes after them').toEqual({ ranked: rankedIds, after: true, added: true, extra: true });
     expect(JSON.stringify(answer.hits).includes('marlin8830'), 'the answer carries the saved words').toBe(true);
   } finally { resume(); }
 }, 420000);

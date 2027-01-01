@@ -1,0 +1,620 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "daychat-followup-copy-reader",
+    "account": "Independent read-only Opus review of the desktop follow-up wording in eight languages"
+  },
+  "author": "cl-1029-daychat",
+  "date": "2026-12-31",
+  "base": "7d4800fbe9a7967943e1bbd1a76649d7ee462cae",
+  "scope": "Desktop follow-up and routine waiting copy, in eight languages",
+  "strings": {
+    "en:ux.l2b.health.issue.deletion.matters": {
+      "text": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.issue.deletion.canDo": {
+      "text": "Nothing to do now. Murage will try again when it starts.",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.retry": {
+      "text": "Finish now",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.trying": {
+      "text": "Checking",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage could not try just now. Murage will try again at the next start.",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.open": {
+      "text": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.unchecked": {
+      "text": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.held": {
+      "text": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.using": {
+      "text": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.unchanged": {
+      "text": "Nothing changed yet. Murage will try again at the next start.",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.aside": {
+      "text": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.grouped": {
+      "text": "These {n} conversations still have copies waiting to be removed.",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.deletion.waitingEngine": {
+      "text": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "en:runtimeError.waiting.computer.routine": {
+      "text": "{place} in line. Waiting for the routine to finish.",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "de:runtimeError.waiting.computer.routine": {
+      "text": "{place} in der Warteschlange. Die Routine muss erst fertig werden.",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.issue.deletion.matters": {
+      "text": "Nein. Murage versucht es beim nächsten Start erneut. Sobald das Programm geschlossen ist, kannst du auch Jetzt abschließen wählen.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "Nein. Murage versucht es beim nächsten Start erneut. Sobald das Programm geschlossen ist, kannst du auch Jetzt abschließen wählen. Einige Kopien können erst nach dem nächsten Update von Murage entfernt werden.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.issue.deletion.canDo": {
+      "text": "Du musst jetzt nichts tun. Murage versucht es beim nächsten Start erneut.",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.retry": {
+      "text": "Jetzt abschließen",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.trying": {
+      "text": "Wird geprüft",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage konnte es gerade nicht versuchen. Murage versucht es beim nächsten Start erneut.",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.open": {
+      "text": "{name} ist noch geöffnet. Schließe das Programm und wähle Jetzt abschließen. Sonst versucht Murage es beim nächsten Start erneut.",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.unchecked": {
+      "text": "Murage konnte nicht prüfen, ob {name} geöffnet ist. Wähle Jetzt abschließen, um es erneut zu prüfen. Sonst versucht Murage es beim nächsten Start.",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.held": {
+      "text": "Ein anderes Programm verwendet die Dateien von {name}. Schließe es und wähle Jetzt abschließen. Sonst versucht Murage es beim nächsten Start erneut.",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.using": {
+      "text": "{name} verwendet gerade den eigenen Verlauf. Wähle Jetzt abschließen, sobald der Verlauf frei ist. Sonst versucht Murage es beim nächsten Start erneut.",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.unchanged": {
+      "text": "Es hat sich noch nichts geändert. Murage versucht es beim nächsten Start erneut.",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.aside": {
+      "text": "{name} hat beim Bereinigen eine neue Datei angelegt. Murage versucht es beim nächsten Start erneut.",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.grouped": {
+      "text": "Für diese {n} Unterhaltungen müssen noch Kopien gelöscht werden.",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.deletion.waitingEngine": {
+      "text": "Für {name} müssen noch Kopien gelöscht werden. Murage versucht es beim nächsten Start erneut.",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:runtimeError.waiting.computer.routine": {
+      "text": "{place} en la cola. Esperando a que termine la rutina.",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.issue.deletion.matters": {
+      "text": "No. Murage volverá a intentarlo la próxima vez que se inicie. También puedes pulsar Terminar ahora cuando cierres el programa.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "No. Murage volverá a intentarlo la próxima vez que se inicie. También puedes pulsar Terminar ahora cuando cierres el programa. Algunas copias tendrán que esperar a la próxima actualización de Murage.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.issue.deletion.canDo": {
+      "text": "No tienes que hacer nada por ahora. Murage volverá a intentarlo la próxima vez que se inicie.",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.retry": {
+      "text": "Terminar ahora",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.trying": {
+      "text": "Comprobando",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage no pudo intentarlo ahora. Murage volverá a intentarlo la próxima vez que se inicie.",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.open": {
+      "text": "{name} sigue abierto. Ciérralo y pulsa Terminar ahora, o Murage volverá a intentarlo la próxima vez que se inicie.",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.unchecked": {
+      "text": "Murage no pudo comprobar si {name} está abierto. Pulsa Terminar ahora para comprobarlo de nuevo, o espera al próximo inicio de Murage.",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.held": {
+      "text": "Otro programa está usando los archivos de {name}. Ciérralo y pulsa Terminar ahora, o espera al próximo inicio de Murage.",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.using": {
+      "text": "{name} está usando su historial. Pulsa Terminar ahora cuando quede libre, o espera al próximo inicio de Murage.",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.unchanged": {
+      "text": "Todavía no ha cambiado nada. Murage volverá a intentarlo la próxima vez que se inicie.",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.aside": {
+      "text": "{name} creó un archivo durante la limpieza. Murage volverá a intentarlo la próxima vez que se inicie.",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.grouped": {
+      "text": "Todavía quedan copias por eliminar de estas {n} conversaciones.",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.deletion.waitingEngine": {
+      "text": "En {name} quedan copias de conversaciones por eliminar. Murage volverá a intentarlo la próxima vez que se inicie.",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:runtimeError.waiting.computer.routine": {
+      "text": "{place} dans la file. En attente de la fin de la routine.",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.issue.deletion.matters": {
+      "text": "Non. Murage réessaiera au prochain démarrage. Tu peux aussi choisir Terminer maintenant après avoir fermé le programme.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "Non. Murage réessaiera au prochain démarrage. Tu peux aussi choisir Terminer maintenant après avoir fermé le programme. Certaines copies devront attendre la prochaine mise à jour de Murage.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.issue.deletion.canDo": {
+      "text": "Rien à faire pour l’instant. Murage réessaiera au prochain démarrage.",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.retry": {
+      "text": "Terminer maintenant",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.trying": {
+      "text": "Vérification en cours",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage n’a pas pu réessayer maintenant. Murage réessaiera au prochain démarrage.",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.open": {
+      "text": "{name} est encore ouvert. Ferme le programme et choisis Terminer maintenant, ou attends le prochain démarrage de Murage.",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.unchecked": {
+      "text": "Murage n’a pas pu vérifier si {name} est ouvert. Choisis Terminer maintenant pour vérifier à nouveau, ou attends le prochain démarrage de Murage.",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.held": {
+      "text": "Un autre programme utilise les fichiers de {name}. Ferme-le et choisis Terminer maintenant, ou attends le prochain démarrage de Murage.",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.using": {
+      "text": "{name} utilise son historique. Choisis Terminer maintenant dès qu’il est libre, ou attends le prochain démarrage de Murage.",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.unchanged": {
+      "text": "Rien n’a encore changé. Murage réessaiera au prochain démarrage.",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.aside": {
+      "text": "{name} a créé un fichier pendant le nettoyage. Murage réessaiera au prochain démarrage.",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.grouped": {
+      "text": "Il reste des copies à supprimer pour ces {n} discussions.",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.deletion.waitingEngine": {
+      "text": "Il reste des copies à supprimer dans {name}. Murage réessaiera au prochain démarrage.",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:runtimeError.waiting.computer.routine": {
+      "text": "कतार में {place}। रूटीन पूरी होने का इंतज़ार है।",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.issue.deletion.matters": {
+      "text": "नहीं। Murage अगली बार शुरू होने पर फिर कोशिश करेगा। प्रोग्राम बंद होने के बाद आप “अभी पूरा करें” भी दबा सकते हैं।",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "नहीं। Murage अगली बार शुरू होने पर फिर कोशिश करेगा। प्रोग्राम बंद होने के बाद आप “अभी पूरा करें” भी दबा सकते हैं। कुछ कॉपियों के लिए Murage के अगले अपडेट तक इंतज़ार करना होगा।",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.issue.deletion.canDo": {
+      "text": "अभी कुछ करने की ज़रूरत नहीं है। Murage अगली बार शुरू होने पर फिर कोशिश करेगा।",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.retry": {
+      "text": "अभी पूरा करें",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.trying": {
+      "text": "जाँच हो रही है",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage अभी कोशिश नहीं कर सका। Murage अगली बार शुरू होने पर फिर कोशिश करेगा।",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.open": {
+      "text": "{name} अभी खुला है। उसे बंद करके “अभी पूरा करें” दबाएँ, या Murage अगली बार शुरू होने पर फिर कोशिश करेगा।",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.unchecked": {
+      "text": "Murage जाँच नहीं सका कि {name} खुला है या नहीं। फिर से जाँचने के लिए “अभी पूरा करें” दबाएँ, या Murage के अगली बार शुरू होने का इंतज़ार करें।",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.held": {
+      "text": "कोई दूसरा प्रोग्राम {name} की फ़ाइलें इस्तेमाल कर रहा है। उसे बंद करके “अभी पूरा करें” दबाएँ, या Murage के अगली बार शुरू होने का इंतज़ार करें।",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.using": {
+      "text": "{name} अपना इतिहास इस्तेमाल कर रहा है। इतिहास इस्तेमाल में न होने पर “अभी पूरा करें” दबाएँ, या Murage के अगली बार शुरू होने का इंतज़ार करें।",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.unchanged": {
+      "text": "अभी तक कुछ नहीं बदला है। Murage अगली बार शुरू होने पर फिर कोशिश करेगा।",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.aside": {
+      "text": "सफ़ाई के दौरान {name} ने एक नई फ़ाइल बनाई। Murage अगली बार शुरू होने पर फिर कोशिश करेगा।",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.grouped": {
+      "text": "इन {n} बातचीत की कुछ कॉपियाँ अब भी हटानी बाकी हैं।",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.deletion.waitingEngine": {
+      "text": "{name} में बातचीत की कुछ कॉपियाँ अब भी हटानी बाकी हैं। Murage अगली बार शुरू होने पर फिर कोशिश करेगा।",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:runtimeError.waiting.computer.routine": {
+      "text": "順番待ちで{place}です。ルーティンが終わるのを待っています。",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.issue.deletion.matters": {
+      "text": "いいえ。Murageは次回の起動時にもう一度試します。プログラムを閉じたあとに「今すぐ完了する」を押すこともできます。",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "いいえ。Murageは次回の起動時にもう一度試します。プログラムを閉じたあとに「今すぐ完了する」を押すこともできます。一部のコピーはMurageの次回のアップデート後に処理されます。",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.issue.deletion.canDo": {
+      "text": "今は何もしなくて大丈夫です。Murageは次回の起動時にもう一度試します。",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.retry": {
+      "text": "今すぐ完了する",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.trying": {
+      "text": "確認中",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murageは今は試せませんでした。Murageは次回の起動時にもう一度試します。",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.open": {
+      "text": "{name}はまだ開いています。閉じて「今すぐ完了する」を押すか、Murageの次回の起動までお待ちください。",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.unchecked": {
+      "text": "{name}が開いているか確認できませんでした。「今すぐ完了する」で再確認するか、Murageの次回の起動までお待ちください。",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.held": {
+      "text": "別のプログラムが{name}のファイルを使用しています。そのプログラムを閉じて「今すぐ完了する」を押すか、Murageの次回の起動までお待ちください。",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.using": {
+      "text": "{name}は履歴を使用しています。使用が終わったら「今すぐ完了する」を押すか、Murageの次回の起動までお待ちください。",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.unchanged": {
+      "text": "まだ何も変わっていません。Murageは次回の起動時にもう一度試します。",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.aside": {
+      "text": "整理中に{name}が新しいファイルを作りました。Murageは次回の起動時にもう一度試します。",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.grouped": {
+      "text": "この{n}件の会話には、まだ削除されていないコピーがあります。",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.deletion.waitingEngine": {
+      "text": "{name}に、まだ削除されていないコピーがあります。Murageは次回の起動時にもう一度試します。",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:runtimeError.waiting.computer.routine": {
+      "text": "{place} na fila. Aguardando a rotina terminar.",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.issue.deletion.matters": {
+      "text": "Não. O Murage vai tentar de novo na próxima vez que abrir. Você também pode clicar em Concluir agora depois de fechar o programa.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "Não. O Murage vai tentar de novo na próxima vez que abrir. Você também pode clicar em Concluir agora depois de fechar o programa. Algumas cópias precisam esperar pela próxima atualização do Murage.",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.issue.deletion.canDo": {
+      "text": "Você não precisa fazer nada agora. O Murage vai tentar de novo na próxima vez que abrir.",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.retry": {
+      "text": "Concluir agora",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.trying": {
+      "text": "Verificando",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.retryFailed": {
+      "text": "O Murage não conseguiu tentar agora. O Murage vai tentar de novo na próxima vez que abrir.",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.open": {
+      "text": "{name} ainda está aberto. Feche o programa e clique em Concluir agora, ou espere até a próxima vez que o Murage abrir.",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.unchecked": {
+      "text": "O Murage não conseguiu verificar se {name} está aberto. Clique em Concluir agora para verificar de novo, ou espere até a próxima vez que o Murage abrir.",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.held": {
+      "text": "Outro programa está usando os arquivos de {name}. Feche o programa e clique em Concluir agora, ou espere até a próxima vez que o Murage abrir.",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.using": {
+      "text": "{name} está usando o próprio histórico. Quando estiver livre, clique em Concluir agora ou espere até a próxima vez que o Murage abrir.",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.unchanged": {
+      "text": "Nada mudou por enquanto. O Murage vai tentar de novo na próxima vez que abrir.",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.aside": {
+      "text": "{name} criou um arquivo durante a limpeza. O Murage vai tentar de novo na próxima vez que abrir.",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.grouped": {
+      "text": "Ainda há cópias destas {n} conversas para remover.",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.deletion.waitingEngine": {
+      "text": "Ainda há cópias em {name} para remover. O Murage vai tentar de novo na próxima vez que abrir.",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:runtimeError.waiting.computer.routine": {
+      "text": "排在{place}。正在等例程结束。",
+      "en": "{place} in line. Waiting for the routine to finish.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.issue.deletion.matters": {
+      "text": "不会。Murage 会在下次启动时重试。关闭相关程序后，也可以点击“立即完成”。",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.issue.deletion.mattersSomeUpdate": {
+      "text": "不会。Murage 会在下次启动时重试。关闭相关程序后，也可以点击“立即完成”。部分副本要等到 Murage 下次更新后再处理。",
+      "en": "No. Murage will try again at the next start. You can also press Finish now once the program is closed. Some copies need Murage's next update.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.issue.deletion.canDo": {
+      "text": "现在无需操作。Murage 会在下次启动时重试。",
+      "en": "Nothing to do now. Murage will try again when it starts.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.retry": {
+      "text": "立即完成",
+      "en": "Finish now",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.trying": {
+      "text": "正在检查",
+      "en": "Checking",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.retryFailed": {
+      "text": "Murage 现在无法重试。Murage 会在下次启动时重试。",
+      "en": "Murage could not try just now. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.open": {
+      "text": "{name} 仍在运行。关闭它后点击“立即完成”，也可以等 Murage 下次启动时重试。",
+      "en": "{name} is still open. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.unchecked": {
+      "text": "Murage 无法确认 {name} 是否正在运行。点击“立即完成”可再次检查，也可以等 Murage 下次启动时重试。",
+      "en": "Murage could not check whether {name} is open. Press Finish now to check again, or Murage will try at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.held": {
+      "text": "另一个程序正在使用 {name} 的文件。关闭该程序后点击“立即完成”，也可以等 Murage 下次启动时重试。",
+      "en": "Another program is using {name}'s files. Close it and press Finish now, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.using": {
+      "text": "{name} 正在使用自己的历史记录。等历史记录不再被占用后点击“立即完成”，也可以等 Murage 下次启动时重试。",
+      "en": "{name} is using its history. Press Finish now when it stops using the history, or Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.unchanged": {
+      "text": "目前没有变化。Murage 会在下次启动时重试。",
+      "en": "Nothing changed yet. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.aside": {
+      "text": "{name} 在清理时创建了新文件。Murage 会在下次启动时重试。",
+      "en": "{name} started a new file during cleanup. Murage will try again at the next start.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.grouped": {
+      "text": "这 {n} 个会话还有副本等待删除。",
+      "en": "These {n} conversations still have copies waiting to be removed.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.deletion.waitingEngine": {
+      "text": "{name} 还有副本等待删除。Murage 会在下次启动时重试。",
+      "en": "{name} still has copies waiting to be removed. Murage will try again at the next start.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"train9-union\",\n      \"account\": \"Mechanical check of the two reviewer lists against their parents\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-memhold-copyrev\",\n      \"account\": \"Independent read-only review of the approved SR07c handoff in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev3\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the 11 rescue and file display strings MAIN approved in q1026-copyreview2 r3, and of this reviewers list (wrote, proposed and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sr11c-copyrev\",\n      \"account\": \"Independent Opus read-only SR11c copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev\",\n      \"account\": \"fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the three trigger link texts in eight languages and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev2\",\n      \"account\": \"second fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the six No limits summaries the first seat (q1026-gg4-copyrev) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev3\",\n      \"account\": \"third fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the de and hi No limits summaries the second seat (q1026-gg4-copyrev2) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-t1fixB-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"fencecopy1-opus-copyrev\",\n      \"account\": \"claude opus 5.5, cl-rv-fencecopy1 read-only Forget-fence copy review (sendNotice.forgotten, the will-not-be-sent table); wrote none of the strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-landforget-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-landforget r4: memoryNotes.rescueFolder in English as Sean approved it (SEAN-YES H130w) and its seven translations against it, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-projfix-core r8: the six de, es, hi, ja, pt-br and zh threadsAtOnce corrections the q1026-projfix-core-copyrev seat proposed, the other ten strings, and this reviewers list; wrote, proposed and reviewed none of them before, except that the shipped fr threadsAtOnceHelp text is its own correction, which the lane applied and the q1026-projfix-core-copyrev seat then reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fix-unstick2-h204p-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-fix-unstick2 H204p: reviewed memoryRecall.murageRestartToSend in en/de/es/fr/hi/ja/pt-br/zh against each pack's murageNotStarted, engine-hook-repair-failed and restoreBlocked wording and MURAGE_RESTART_TO_SEND_LINE; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r10: this reviewers list after the merge of fix/1026-final 7bb723a765 into fix/1026-p01b-default-on (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-gg4 r6: this reviewers list after the merge of fix/1026-final af5396584f into fix/1026-gg4 (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-final-r34-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-final r34: this reviewers list after the merge of fix/1026-gg4 95ef2598fa into fix/1026-final (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-droidwin-copy-review\",\n      \"account\": \"Independent read-only review of the Droid for Windows card across eight locale catalogs\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-h48copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-h48copyrev: memoryReview.statePast (H48 Past) in eight languages, with a blind second Opus read; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-p09copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4-union\",\n      \"account\": \"builder seat q1026-mergetrain4: mechanical union of the train 3 (wip/1026-train3-1219 2960731deb, q1026-droidwin) and fix/1026-red10 ae057375e2 (q1026-h48copyrev, q1026-p09copyrev) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4\",\n      \"account\": \"Train 5 copy review for the eight incoming payment hint strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-nightlyreds-copyreview\",\n      \"account\": \"Independent read-only review of the project settings strings in eight supported locales\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev\",\n      \"account\": \"r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-cloudempty r171: the eight alwaysOn and the es and hi whileOff texts the q1026-cloudempty-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before, except that the shipped ja alwaysOn text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8b-r2-mergerev\",\n      \"account\": \"fresh read-only merge seat for the Train 8b side integration: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifypill: the fr needsYouMore and ja needsYouMore/finishedBy texts the q1026-notifypill-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifycount: this reviewers list entry pair and the five texts corrected after the first seat's fails; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-mergerev\",\n      \"account\": \"fresh read-only merge seat for q1026-notifypillrace: the reviewers list after the union of the notifypill and Train 8 rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifyfix r195 (Notify me defect fixes): the five new or changed Notify me strings in eight languages and this reviewers list entry; wrote none of them, except that the shipped ja pill.finishedJob text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the q1026-notifyfix merge of Train 8: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the Train 8 intake of the notch pill and Notify me fix lanes: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev2\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-sidebar-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-sidebar: the new and changed sidebar strings in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1027-cutnotice merge of dev/1027-next: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looksmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-looksmall: the quick panel failure title in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev\",\n      \"account\": \"claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-listrev\",\n      \"account\": \"claude opus subagent, third fresh read-only seat for cl-1027-looktoday: the three cl-1027-looktoday entries of this reviewers list and no other text; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-lookhealth: the nine strings the cl-1027-lookhealth-copyrev seat reworded, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int3-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the third train of 1.0.27: the reviewers list after the union of the cutnotice, looksmall, looktoday and lookhealth rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"noanswer1027-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookneeds-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookneeds: the two new Needs you lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int4-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the fourth train of 1.0.27: the reviewers list after the union of the noanswer1027 and lookneeds rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-sidebar-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-sidebar merge of dev/1027-next: the reviewers list after the union of both sides' rows, and the same-as-english list without the two rows of a removed label\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-fuigoaccounts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-fuigoaccounts: the four model source lines and the two sign-in error lines in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-signinwords-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-signinwords: the two Fuigo sign-in refusal lines in eight languages; wrote none of them; proposed the no Flux Router fix in the two pt-br lines, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-ghsmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-ghsmall: the three memory page reload strings in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-ghsmall-copyrev2\",\n      \"account\": \"claude subagent, second fresh read-only copy seat for cl-1028-ghsmall: the es and hi memorySettings.upToDate texts the first seat proposed, the other memory page reload strings again, and this reviewers list entry pair; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-ghsmall-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for cl-1028-ghsmall: the reviewers list after the union of the cl-1028-ghsmall and 1.0.27 rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-memfiles-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-wajournal-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-wajournal: the two new WhatsApp lines in eight languages and this reviewers list entry; wrote none of the submitted text; proposed the corrected de, ja and pt-br otherPhone lines and the corrected hi setAside line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-wajournal-r2-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-wajournal-r2: two WhatsApp status lines in eight languages and this reviewers list entry; wrote none of the submitted text; proposed the corrected en, fr and pt-br setAside lines and the corrected fr and hi wipeFailed lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1028-trial-mergerev\",\n      \"account\": \"claude subagent, fresh read-only merge seat for the 1.0.28 trial merge: the reviewers list after the union of the 1.0.28 branch rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-smallrest-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-smallrest: the one line for a forgotten memory whose notebook is still to clean, in eight languages, and this reviewers list entry; wrote none of them; proposed the hi and ja fixes\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl1028channels3-copyrev\",\n      \"account\": \"claude opus subagent, independent read-only copy review of the Telegram waiting line in 8 languages; wrote none of the original lines; proposed the pt-br fix, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-r3-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the Full access claim lines and example table rows in eight languages; drafted none of them; suggested corrections to some hi, ja and zh lines, which the author applied and this seat re-checked\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-backupshow-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-backupshow-r2: the waiting line for a backup folder that is not there, in eight languages; wrote none of the first texts; proposed the corrections in de, es, hi and ja, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-upmodels-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-upmodels-r2: the dictation price line in eight languages and this reviewers list entry; wrote none of them; proposed the eingestellt fix in the German line and this entry's corrected wording\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-cards-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-cards: the approval card lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-topbar: the chat bar, side panel, Today and Usage page strings in eight languages; wrote none of them, and proposed the sixteen replacement texts that the cl-1028-topbar-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-topbar: the sixteen texts the first seat proposed and 38 later texts; wrote none of them, and proposed the pt-br browser.takeOverTip text that the cl-1028-topbar-copyrev seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r2: the first and last texts of the two usage breakdown strings, and the two cl-1028-topbar-r2 entries of this reviewers list; wrote none of the texts, and proposed the two German ones that the cl-1028-topbar-r2-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r2: the two usage breakdown strings in eight languages; wrote none of them, and proposed the two Chinese replacement texts and this entry's wording, which the cl-1028-topbar-r2-copyrev seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev3\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1028-topbar-r2: the three bot settings panel strings in eight languages; wrote none of them, and proposed the two German replacement texts that the cl-1028-topbar-r2-copyrev4 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev4\",\n      \"account\": \"claude opus subagent, fourth fresh read-only copy seat for cl-1028-topbar-r2: the two German replacement texts of the bot settings panel, and the reviewers list after the merge, with this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker: the model picker strings in eight languages, their same-as-english entries and this reviewers list entry pair; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker: only texts reworded after the first seat's fails; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-picker merge of dev/1027-next: the reviewers list after the union of both sides' rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r2-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r2: the picker words of the second round and links.json; wrote none of them; its proposals for ten strings are reviewed by cl-1028-picker-r2-copyrev2\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r2-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker-r2: only the ten strings reworded after the first seat's fails, and the reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r2-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-picker-r2 merge of dev/1027-next: only the reviewers list after the union of both sides' rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r4-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r4: the two picker lines about a server on this computer in eight languages, and this reviewers list entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-words-copyrev\",\n      \"account\": \"claude sonnet subagent, fresh read-only copy seat for cl-1028-words: one shortened Connected apps sentence in eight languages; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r7-copyrev1\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r7: the ten find and inject strings in eight languages; wrote none of them, and proposed the two German inject texts that the cl-1028-topbar-r7-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r7-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r7: the two German inject texts, and the reviewers list with this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-r2-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-levels-r2: the changed Level words in eight languages; drafted none of them; its corrections to four lines were applied word for word\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"levels-copy-reader\",\n      \"account\": \"Independent read-only review of the eight access level translations for 1.0.28\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-audience-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-audience: the two Someone else lines of Memory review in eight languages, and this reviewers list entry; wrote none of them; proposed the pt-br line with the day in brackets, which ships as proposed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-browser-app: the browser card, Browser tab, screen and attachment strings in eight languages; wrote none of them and proposed new wording for five, which the cl-1028-browser-app-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app: the six strings worded anew after the cl-1028-browser-app-copyrev seat; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev3\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1028-browser-app: Continue on the browser card, its message, the two short lines under More in the Browser tab, in eight languages; wrote none of them and proposed new wording for the site access line, which the cl-1028-browser-app-copyrev4 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev4\",\n      \"account\": \"claude opus subagent, fourth fresh read-only copy seat for cl-1028-browser-app: the site access line in eight languages after the cl-1028-browser-app-copyrev3 seat, and this reviewers list with the rows of the 1.0.27 lanes; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-r2-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-browser-app-r2: the four new lines of My Chrome (direct) and the two reworded causes in eight languages, and this reviewers list entry; wrote none of them and proposed new wording for six, which the cl-1028-browser-app-r2-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-r2-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app-r2: the three Hindi and three Chinese lines worded anew after the cl-1028-browser-app-r2-copyrev seat, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memory-notice-reader\",\n      \"account\": \"Independent read-only review of the memory notice in eight languages and this registry entry\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-screentruth-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-screentruth: the five new sentences in eight languages, and this reviewers list entry; wrote none of them; proposed the wording of eight lines (the rename sentence in six languages, two pt-br lines), then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-smallrows-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-smallrows: the restored sign-in and engine-closing lines and the stopped-threads line in eight languages, the reviewers list after the merge with this entry, and the same-as-English list; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"outlookwords-reader\",\n      \"account\": \"Independent read-only Astra review of Outlook guidance in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallrows-repair-reader\",\n      \"account\": \"Independent read-only review of the draft choice and metered sign-in wording in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-fullredse-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-fullredse: the new and changed 1.0.28 lines in eight languages and the links and same-as-English lists; wrote none of them; failed fifteen lines and proposed new wording, which the cl-1028-fullredse-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-fullredse-copyrev2\",\n      \"account\": \"claude subagent, second fresh read-only copy seat for cl-1028-fullredse: the fifteen lines worded anew after the cl-1028-fullredse-copyrev seat, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"approval-menu-reader\",\n      \"account\": \"Independent read-only review of the Ask first instructions in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"wipe-help-reader\",\n      \"account\": \"Independent read-only review of wipe and deletion guidance in eight languages and the reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"page-join-reader\",\n      \"account\": \"Independent read-only review of the merged Settings, Memory and Files reviewer lists and pinned copy files\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-setparts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-setparts: the new Settings page part strings in eight languages, and this reviewers list entry; wrote none of the first texts; proposed thirteen replacement texts, then passed them as applied (not an independent review of those thirteen)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-setframe-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-setframe: the three settings page frame lines in eight languages, the thirteen replacement texts recorded by cl-1029-setparts-copyrev, and this reviewers list entry; wrote none of the first texts; proposed the replacement texts for the three Hindi frame lines (not an independent review of those three)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-setpages-copyrev\",\n      \"account\": \"claude subagents, fresh read-only copy seats for cl-1029-setpages: the redrawn Settings page strings in eight languages, and this reviewers list entry; the first two seats read every string and proposed replacement texts; two other seats, who wrote none of them, read every changed string and passed it\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"facelift-copy-reader\",\n      \"account\": \"Independent review of the facelift screens and language packs, excluding recorder corrections\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"facelift-recorder-reader\",\n      \"account\": \"Independent review of recorder corrections and the picker link and reviewer inventories\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-memoryui-copyrev\",\n      \"account\": \"two claude subagents, fresh read-only copy seats for cl-1029-memoryui: the memory panel words in eight languages, four languages each; wrote none of the drafts; proposed the 78 replacement texts that ship\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memory-draft-copy-review\",\n      \"account\": \"Independent read-only review of the memory draft sentence and two buttons in eight languages and this entry. Wrote none of the drafts.\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-filesui-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-filesui: the Files panel words in eight languages and this lane's same-as-English entry; wrote none of the drafts; proposed the fixes, then passed the corrected texts\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"relwords-copy-reader\",\n      \"account\": \"Independent read-only review of the 1.0.28 release page in eight languages and the reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-answercards-copyrev\",\n      \"account\": \"claude subagents, fresh read-only copy seats for cl-1029-answercards: the answer card and waiting message lines in eight languages; wrote none of them; proposed the corrections of the first round, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"facelift-wording-reader\",\n      \"account\": \"Independent read-only review of the joined facelift wording corrections and reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"flux-refusal-copy-reader\",\n      \"account\": \"gpt-6.3-astra read-only, codex acct9\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"stuck-words-reader\",\n      \"account\": \"gpt-6.3-astra read-only, codex acct7\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"waitlimit-1029-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-waitlimit: the 1.0.29 usage limit and waiting message lines in eight languages; wrote none of the drafts; proposed the seven replacement texts that ship, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"step-size-copy-reader\",\n      \"account\": \"Independent read-only review of the step size card, Edit message, chat help in eight languages and reviewer list.\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"routine-cost-copy-reader\",\n      \"account\": \"Independent read-only review of the Today routine cost words in eight languages and the reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"startconnect-copy-reader\",\n      \"account\": \"Independent review of the Ember first start screens by the connection card lane\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"startui-copy-reader\",\n      \"account\": \"Independent wording review of first connection cards by the first start screens lane\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"desktop-words-reader\",\n      \"account\": \"gpt-6.3-astra read-only, independent desktop interface and help review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"MAIN\",\n      \"account\": \"MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"question-notice-copy-reader\",\n      \"account\": \"Independent read-only review of the two open-question notices in eight languages and the reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rv-1027-setappsjoin-astra\",\n      \"account\": \"Astra independent review seat for the Connected Apps merge\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rv-1027-settingscopy2-astra\",\n      \"account\": \"Astra independent review seat for Settings copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"daychat-followup-copy-reader\",\n      \"account\": \"Independent read-only Opus review of the desktop follow-up wording in eight languages\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

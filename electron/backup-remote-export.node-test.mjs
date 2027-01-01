@@ -1,3 +1,4 @@
+import {createRequire,syncBuiltinESMExports} from "node:module";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createHash} from "node:crypto";
@@ -31,4 +32,18 @@ test("downloadFolderShared: another owner is shared, Windows never is, a missing
   assert.equal(downloadFolderShared("/x",{platform:"linux",uid:1000,stat:stat(1000,0o40700)}),false);
   assert.equal(downloadFolderShared("C:\\x",{platform:"win32",uid:undefined,stat:stat(0,0o40777)}),false);
   assert.equal(downloadFolderShared("/missing",{platform:"linux",uid:1000,stat:()=>{throw Error("ENOENT");}}),false);
+});
+test("desktop export copies and checks the downloaded archive away from main",async t=>{
+ const f=fixture(t);
+ const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+ const start=source.indexOf("exportDownloaded:async(copy,folder)=>");
+ const worker=source.includes("resolveSshTools,runArchiveWorker")?(await import("./backup-archive.mjs")).runArchiveWorker:undefined;
+ const send=new Function("control","installation","app","exportRemoteBackup","runArchiveWorker","remoteBackupAttestation","return ({"+source.slice(start,source.indexOf("\n",start))+"}).exportDownloaded")(f.sourceRoot,f.installation,{getPath:()=>f.installation},exportRemoteBackup,worker,new AbortController());
+ const fs=createRequire(import.meta.url)("node:fs"),open=fs.openSync;
+ let opens=0;fs.openSync=(file,...args)=>{if(file===f.copy.archivePath)opens++;return open(file,...args);};syncBuiltinESMExports();
+ try{
+  const result=await send(f.copy,f.destination);
+  assert.deepEqual(readFileSync(result.archivePath),f.bytes);
+  assert.equal(opens,0);
+ }finally{fs.openSync=open;syncBuiltinESMExports();}
 });

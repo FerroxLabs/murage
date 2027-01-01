@@ -13,6 +13,10 @@ import { Store } from "../store.ts";
 import { PublishOperations, expectedFingerprint, publishAnswerAllowed, siteSlug } from "./publish-ops.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { wireThread } from "../transcript-page.ts";
+import { addTurnParents, bindProviderTurn, closeTurnLineage, openTurnLineage } from "../memory/lineage-write.ts";
+import { commitRevoke } from "../memory/revoke-commit.ts";
+import { refsLookup } from "../memory/deny-read.ts";
+import type { LineageAudience } from "../memory/lineage-types.ts";
 
 const TOKEN = "nfp_SECRET_TOKEN_123";
 let workspace = "";
@@ -882,4 +886,24 @@ it.each(["ask", "unlimited"] as const)("a new site is on record before its files
   expect(next.sitesFor(f.bot.id)).toEqual([{ siteId: "site-1", name: "my-shop", url: "https://my-shop.netlify.app", lastPublishedAt: 0, lastFileCount: 0, origin: "created", needsAttention: true }]);
   await next.ownerTakeDown(f.bot.id, "site-1");
   expect(next.sitesFor(f.bot.id)).toEqual([]);
+});
+
+it("a failure notice rests on what its turn read: deleting that chat withholds it from everyone but the owner, and it is never the turn's reply", async () => {
+  const f = await fixture();
+  const other = f.store.createTask(f.bot.id, "Earlier", false)!;
+  const read = f.store.appendMessage(other.threadId, { role: "bot", kind: "text", text: "The garden opens in spring." });
+  const turn = openTurnLineage(database(), { threadId: f.actor.threadId, turnId: "lineage-turn" });
+  addTurnParents(turn, [{ kind: "line", threadId: other.threadId, messageId: read.id }]);
+  bindProviderTurn(turn, "provider-turn");
+  for (let i = 0; i < 501; i++) writeFileSync(join(workspace, "site", `f${i}.txt`), "x");
+  await expect(f.operations.publish({ ...f.actor, turnId: "provider-turn" }, { folder: "site", name: "shop" })).rejects.toMatchObject({ code: "too-many-files" });
+  const notice = f.store.messagesFor(f.actor.threadId).find(row => row.text?.startsWith("This folder has more than 500 files"))!;
+  expect(notice.turnId).toBeUndefined();
+  expect(f.store.markTerminalAssistantMessage(f.actor.threadId, "provider-turn")).toBeNull();
+  const seen = (audience: LineageAudience | null) => refsLookup(database(), [{ kind: "line", threadId: f.actor.threadId, messageId: notice.id }], { audience }).state;
+  const guest: LineageAudience = { owner: false, scopeIds: [] };
+  expect([seen(null), seen(guest)]).toEqual(["shown", "shown"]);
+  commitRevoke(database(), { kind: "thread", threadId: other.threadId, cause: "delete-conversation" });
+  expect([seen(null), seen(guest)]).toEqual(["shown", "withheld"]);
+  closeTurnLineage(turn);
 });

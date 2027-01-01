@@ -5,6 +5,7 @@
 // asks before registering — the classic miss is a path the terminal sees
 // but this GUI app can't.
 import { useFrameDraft } from "@/lib/settings-drafts";
+import { SettingsModelCheck } from "./ModelCatalogCheck";
 import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { Check, ChevronDown, Loader2, TriangleAlert } from "lucide-react";
@@ -16,7 +17,8 @@ import { EngineManagement } from "./EngineManagement";
 import { ClaudeAccountsSettings } from "./ClaudeAccountsSettings";
 import { EngineGroupLabel } from "./EngineGroupLabel";
 import { EngineSetup, needsCli, needsSignIn } from "./EngineSetup";
-import { EngineSignInButton } from "./EngineSignInButton";
+import { currentLocalEngineLogin, engineSignInSurface } from "@/lib/engine-signin-surface";
+import { EngineSignInButton, secondaryButton } from "./EngineSignInButton";
 import { InstanceProviderMark } from "./ProviderIcons";
 import { engineFamilies, engineFamilyHeader } from "@/lib/provider-model-picker-dialog";
 import { engineLocalLine, LOCAL_MODELS_TITLE, OPEN_LOCAL_MODELS_EVENT } from "@/lib/local-models-view";
@@ -237,7 +239,65 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
   );
 }
 
-export function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { instance: InstanceInfo; settingControl?: string; commandInAdvanced?: boolean }) {
+function EngineAccount({ instance }: { instance: InstanceInfo }) {
+  const { instanceId, driverKind, displayName: name } = instance;
+  const { refreshInstances } = useStore();
+  const desktop = engineSignInSurface(currentLocalEngineLogin(), typeof document === "undefined" ? undefined : document) === "desktop";
+  const [shown, setShown] = useState<{ name: string; account: string }>();
+  const [key, setKey] = useState(false);
+  const [confirm, setConfirm] = useState<string>();
+  const [error, setError] = useState(false);
+  const busy = useEngineChanging(instanceId);
+  const command = (action: "account" | "signOut", account?: string) => api("/api/engine-signin-recipe", { method: "POST", body: JSON.stringify({ instanceId, action, account }) });
+  useEffect(() => {
+    setShown(undefined);
+    setKey(false);
+    if (!desktop || instance.snapshot.authenticated !== true) return;
+    let active = true;
+    void command("account").then(result => { if (!active) return; setKey(result.key === true); if (result.name && result.account) setShown(result); }).catch(() => {});
+    return () => { active = false; };
+  }, [desktop, instanceId, instance.snapshot]);
+  const signOut = async () => {
+    if (!confirm || confirm !== shown?.account) return;
+    const release = claimEngineChange(instanceId);
+    if (!release) return;
+    try {
+      if (!(await command("signOut", confirm)).ok) throw new Error();
+      setShown(undefined);
+      await refreshInstances();
+    } catch { setShown(undefined); setError(true); void refreshInstances().catch(() => {}); }
+    finally { release(); setConfirm(undefined); }
+  };
+  const confirming = shown && confirm === shown.account;
+  const keyOnly = ["minimax", "deepseekAgent", "grok", "openai-compat"].includes(driverKind);
+  const guidance = keyOnly ? "engines.removeAtSource"
+    : driverKind === "copilotAgent" || driverKind === "ompAgent" ? "engines.signOutCommand" : "engines.signOutInApp";
+  if (instance.snapshot.authenticated !== true) return instance.install?.signInCommand
+    ? <EngineSignInButton secondary className="mt-1" instanceId={instanceId} name={name} command={instance.install.signInCommand} /> : null;
+  if (key) return <p data-testid="engine-key-in-use" className="mt-2 text-[12px] text-ink-secondary">{t("engines.noAccount", { name })} {t("engines.removeAtSource")}</p>;
+  if (!instance.install?.signInCommand) {
+    if (!desktop || ["fuigoAgent", "piAgent", "boxAgent"].includes(driverKind)) return null;
+    return <p className="mt-2 text-[12px] text-ink-secondary">{t(guidance, { name })}</p>;
+  }
+  return <div data-testid="engine-other-account" className="mt-2">
+    <p className="break-all text-[12px] text-ink-secondary">{shown ? t("modelSignIn.signedInAs", { email: shown.name }) : t("engines.otherAccount")}</p>
+    <div className="mt-1 flex flex-wrap gap-2">
+      <EngineSignInButton secondary instanceId={instanceId} name={name} command={instance.install?.signInCommand} />
+      {desktop && shown && !confirming && <button type="button" className={secondaryButton} disabled={busy} onClick={() => { setError(false); setConfirm(shown.account); }}>{t("modelSignIn.signOut")}</button>}
+    </div>
+    {desktop && !shown && <p className="mt-2 text-[12px] text-ink-secondary">{t(guidance, { name })}</p>}
+    {confirming && <div className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
+      <p role="status">{t("engines.signOutHere", { name })}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className={secondaryButton} disabled={busy} onClick={() => void signOut()}>{t("modelSignIn.signOut")}</button>
+        <button type="button" className={secondaryButton} disabled={busy} onClick={() => setConfirm(undefined)}>{t("projects.common.cancel")}</button>
+      </div>
+    </div>}
+    {error && <p role="alert" className="mt-1 text-[12px] text-danger">{t("modelSignIn.signOutFailed")}</p>}
+  </div>;
+}
+
+export function EngineBlock({ instance, settingControl, commandInAdvanced = false, inRow = false, signInOnCard = false }: { instance: InstanceInfo; /** Another card on the page installs it and signs in to it. */ signInOnCard?: boolean; settingControl?: string; commandInAdvanced?: boolean; /** Inside an account row that already names the engine and says where it stands. */ inRow?: boolean }) {
   const { refreshInstances, dispatch } = useStore();
   // One place, one name (spec UX rule): this link is the same destination the
   // picker's empty Local rail row uses.
@@ -302,9 +362,9 @@ export function EngineBlock({ instance, settingControl, commandInAdvanced = fals
   return (
     <div ref={root}>
       <div className="flex flex-wrap items-center gap-2 text-[13px]">
-        <span className={cn("size-1.5 shrink-0 rounded-full", instance.cli ? "bg-accent" : "bg-raised-hover")} />
-        <InstanceProviderMark instance={instance} size={14} />
-        <EngineRow name={instance.displayName} state={route} onFix={onFix} busy={busy && route.fix?.action === "turnOn"} className="min-w-0 flex-1">
+        {!inRow && <><span className={cn("size-1.5 shrink-0 rounded-full", instance.cli ? "bg-accent" : "bg-raised-hover")} />
+        <InstanceProviderMark instance={instance} size={14} /></>}
+        <EngineRow name={instance.displayName} state={route} onFix={onFix} noFix={signInOnCard && /^(install|repair|signIn)$/.test(route.fix?.action ?? "")} bare={inRow} busy={busy && route.fix?.action === "turnOn"} className="min-w-0 flex-1">
         {/* 1.0.21: no file path on the row, in any mode (the command lines in Advanced show where each engine runs from).
             Hide and Disable sit together at the row's end. */}
         <span className="ml-auto flex shrink-0 items-center gap-3">
@@ -360,15 +420,12 @@ export function EngineBlock({ instance, settingControl, commandInAdvanced = fals
           </>}
         </p>
       )}
-      {instance.enabled !== false && instance.install && !isNetworkOnly(instance) && (needsCli(instance) || needsSignIn(instance)) && (
+      {!signInOnCard && instance.enabled !== false && instance.install && !isNetworkOnly(instance) && (needsCli(instance) || needsSignIn(instance)) && (
         <div data-engine-fix-target tabIndex={-1} className="outline-none"><EngineSetup instance={instance} className="mt-2" commandInAdvanced={commandInAdvanced} /></div>
       )}
       {/* SU11(a): a signed-in engine on this computer can change account: its own sign-in runs again and replaces the one it holds. */}
-      {instance.enabled !== false && instance.install?.signInCommand && !isNetworkOnly(instance) && instance.snapshot.state === "available" && (instance.snapshot.authenticated === true || (instance.snapshot.authUnverified && instance.snapshot.authenticated !== false)) && (
-        <div data-testid="engine-other-account" className="mt-2">
-          {instance.snapshot.authenticated === true && <p className="text-[12px] text-ink-secondary">{t("engines.otherAccount")}</p>}
-          <EngineSignInButton secondary className="mt-1" instanceId={instance.instanceId} name={instance.displayName} command={instance.install.signInCommand} />
-        </div>
+      {instance.enabled !== false && !isNetworkOnly(instance) && instance.snapshot.state === "available" && (instance.snapshot.authenticated === true || (instance.snapshot.authUnverified && instance.snapshot.authenticated !== false)) && (
+        <EngineAccount key={instance.instanceId} instance={instance} />
       )}
       {instance.enabled !== false && !instance.install && instance.snapshot.renewSignIn !== true && instance.snapshot.reason && (route.state === "signIn" || route.state === "install" || route.state === "repair") && (
         <p role="status" data-engine-fix-target tabIndex={-1} className="mt-1 text-[12px] text-ink outline-none">{instance.snapshot.reason}</p>
@@ -569,8 +626,8 @@ type EngineFamily = { primary: InstanceInfo; members: InstanceInfo[] };
 /** Not on this computer: no program found, no path the owner chose, nothing installed to repair or update. Fuigo is
  *  built in and never counts. */
 export function engineNotInstalled(instance: InstanceInfo): boolean {
-  return instance.driverKind !== "fuigoAgent" && !isNetworkOnly(instance) && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
-    && !instance.cli && !instance.snapshot.version;
+  return instance.driverKind !== "fuigoAgent" && instance.driverKind !== "minimax" && !isNetworkOnly(instance) && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
+    && !instance.snapshot.authUnverified && !instance.cli && !instance.snapshot.version;
 }
 /** Fuigo first, then the installed engines in the server's order; a family whose every member is not installed goes to "More engines". */
 export function splitEngineFamilies(families: EngineFamily[]): { shown: EngineFamily[]; more: EngineFamily[] } {
@@ -590,7 +647,7 @@ export function EnginesSettings() {
   const shellLine = shellEnvironmentLine(state.shellEnvironment);
   // Engine copies of deleted conversations Murage is still removing: one quiet line each, and Try again now as on Health (H282: packaged
   // macOS pauses Sentinel, so the Health issue may never be raised; a copy that stays is told only by the retry's answer).
-  const owedLines = owedSettingsLines(state.owedNote);
+  const owedLines = owedSettingsLines(state.owedNote, t);
   // 1.0.21 (Sean's live 1.0.20 walk): Fuigo leads, then every engine that is on this computer; the ones that are not
   // installed wait behind one "More engines" row, closed, so a dozen install commands never fill the first screen.
   const [moreOpen, setMoreOpen] = useState(false);
@@ -610,6 +667,7 @@ export function EnginesSettings() {
 
   return (
     <div className="flex flex-col gap-5">
+      <SettingsModelCheck />
       <p className="text-[13px] text-ink-secondary">{t("settings.fluxSpendLimits")}</p>
       {shellLine && (
         <div role="status" className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/5 p-3 text-[12px] leading-relaxed text-ink">

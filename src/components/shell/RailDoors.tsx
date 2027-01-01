@@ -50,6 +50,7 @@ const TIP = {
 
 /** "Needs you, 3 waiting" / "Needs you, nothing waiting" / "Needs you: details not yet available"; "may be out of date" when stale. */
 export function needsDoorName(count: number | undefined, stale: boolean): string {
+  if (stale && count === 0) return t("ux.l2a.door.needsStale", { label: t("ux.l2a.door.needsYou") });
   const base = count === undefined
     ? t("ux.l2a.door.needsUnknown")
     : count === 0 ? t("ux.l2a.door.needsNone") : t("ux.l2a.door.needsWaiting", { n: count });

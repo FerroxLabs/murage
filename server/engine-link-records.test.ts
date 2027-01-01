@@ -17,7 +17,7 @@ const ENGINE = "cap:engines.set-up-from-the-app";
 const entry = (id: string) => CAPABILITY_ENTRIES.find((candidate) => candidate.id === id)!;
 const SIGN_IN_CLAUDE = "[Sign in to Claude](murage://engine/sign-in?engine=claude)";
 const SET_UP_CLAUDE = "murage://engine/set-up?engine=claude";
-const CHANNEL = "open Murage on your computer, Settings, Models & engines, Engines";
+const CHANNEL = "On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.";
 
 const REACH: ReadonlyArray<readonly [string, string, string]> = [
   ["Hey Ember, sign into Claude", CLAUDE, SIGN_IN_CLAUDE],
@@ -42,14 +42,14 @@ describe("the records carry the page's table", () => {
     for (const link of ["murage://plan/chatgpt", "murage://plan/supergrok", SET_UP_CLAUDE]) expect(entry(ROUTER).answer).toContain(link);
   });
 
-  it("Grok is said to be unpublished by xAI, and nothing switches a bot", () => {
+  it("Grok is said to run in its own program, and nothing switches a bot", () => {
     for (const id of [PLAN, ROUTER]) {
-      // 61eb13530d (in 1.0.25 685e4130ed; capability-db.test.ts "1.0.21 removed" the Unofficial badge): 1.0.25 ships these words
-      expect(entry(id).answer, id).toMatch(/xAI has not published (this sign-in|it) for other apps yet/);
+      // GROKPLANWAY-1029: a Grok plan signs in through Grok's own program
+      expect(entry(id).answer, id).toMatch(/in Grok's own program/);
       expect(entry(id).answer, id).toMatch(/[Nn]othing switches a\s+bot/);
-      expect(entry(id).answer, id).toContain(id === PLAN ? "For a bot on Claude Code, you change its engine to Fuigo or Codex first." : "For a bot on Claude Code, change its engine first.");
+      expect(entry(id).answer, id).toContain(id === PLAN ? "For a bot on Claude Code, you change its engine first: Fuigo or Codex for ChatGPT." : "For a bot on Claude Code, change its engine first.");
     }
-    expect(entry(ROUTER).answer).toContain("pick a ChatGPT or Grok model in the model picker");
+    expect(entry(ROUTER).answer).toContain("pick a ChatGPT model on Fuigo or Codex, or a Grok model on Grok, in the model picker");
   });
 
   it("Claude opens with the page's sentence and the two links, and the bot does not run the login", () => {

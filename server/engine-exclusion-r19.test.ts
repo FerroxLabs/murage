@@ -8,7 +8,7 @@
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +24,7 @@ import { homeKey } from "./engine-plan-core.ts";
 import { importsOf } from "./engine-structure-check.ts";
 import { proc, useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, canaryHits, walDatabase, type Fixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
+import { retryResultLine } from "../src/lib/deletion-notes.ts";
 import { validateEngineExclusionResource } from "../scripts/engine-exclusion-resource.mjs";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -128,6 +129,253 @@ describe("an engine's files are changed only while that engine is closed", () =>
     expect(run(fx, planned).failed).toEqual([]);
   });
 
+  it("logs the failed Fuigo process enumeration without logging local paths", () => {
+    const fx = buildFixture("fuigo", scratch);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    fake.onProcesses = () => {
+      throw Object.assign(new Error(fx.root), { code: "EACCES" });
+    };
+    const planned = planEngineHistory(job(fx));
+    expect(planned.homeReasons?.[key(fx)]).toBe("engine-unchecked");
+    expect(writes()).toEqual([]);
+    expect(warn.mock.calls.flat().join("\n")).toContain("fuigo engine-unchecked: enumeration (EACCES)");
+    expect(warn.mock.calls.flat().join("\n")).not.toContain(fx.root);
+  });
+
+  it("finishes a chat deletion beside a process whose unreadable arguments belong to a different home", async () => {
+    const fx = buildFixture("fuigo", scratch);
+    const data = join(fx.root, "data");
+    const db = new DatabaseSync(join(data, "messages.db"));
+    openDatabases.push(db);
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0 });
+    engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
+    const pid = 4243, other = join(scratch, "other-profile");
+    fake.processes = [{ ...proc("node", ["node"], pid), argv: null }];
+    fake.environments.set(pid, { HOME: other, USERPROFILE: other });
+    try {
+      const { report } = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
+      expect(report.failed).toEqual([]);
+      expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+      expect(deletions.pending()).toEqual([]);
+      expect(fx.checkBystanders()).toEqual([]);
+    } finally { deletions.dispose(); }
+  });
+
+  /** Claude Code's folder for this chat, with a transcript that also names another working folder: Murage keeps that transcript. */
+  const mixedClaude = () => {
+    const fx = buildFixture("claude", scratch);
+    const transcript = join(claudeProject(fx), "sess-mixed.jsonl");
+    writeFileSync(transcript, dump({ type: "user", cwd: fx.folders[0], sessionId: "sess-mixed", message: "words that stay" }) + dump({ type: "user", cwd: "/somebody/elses/folder", sessionId: "sess-mixed", message: "other work" }));
+    const db = new DatabaseSync(join(fx.root, "data", "messages.db"));
+    openDatabases.push(db);
+    const deletions = new ConversationDeletions({ dataDir: join(fx.root, "data"), database: () => db, owedGraceMs: 0 });
+    engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
+    return { fx, transcript, deletions, kept: { what: "Claude Code's history of this conversation", where: "Claude Code's project history, filed under a name another folder shares" } };
+  };
+
+  it.each(["Fuigo still open", "both closed"] as const)("a kept mixed transcript is told and nothing is called removed: %s", async (state) => {
+    const { fx, transcript, deletions, kept } = mixedClaude();
+    const other = buildFixture("fuigo", scratch);
+    const closeClaude = fake.openEngine("claude"), closeFuigo = fake.openEngine("fuigo");
+    const press = async (open: boolean) => {
+      const bytes = readFileSync(transcript, "utf8");
+      const answer = await deletions.retryNow();
+      expect.soft(answer.leftovers).toContainEqual(kept);
+      expect.soft(retryResultLine(answer)).toContain(`${kept.what}, in ${kept.where}.`);
+      expect.soft(readFileSync(transcript, "utf8")).toBe(bytes);
+      expect.soft(answer.finished).toEqual([]);
+      expect.soft(retryResultLine(answer)).not.toContain("Removed from");
+      if (open) expect.soft(answer.line).toContain("Fuigo is still open");
+      expect.soft(deletions.pending()).toHaveLength(open ? 1 : 0);
+    };
+    try {
+      await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: [...fx.homes, ...other.homes] }, () => true);
+      expect(deletions.pending()[0]?.owed?.items.map(item => item.engine).sort()).toEqual(["claude", "fuigo"]);
+      closeClaude();
+      if (state === "Fuigo still open") await press(true);
+      closeFuigo();
+      await press(false);
+      expect(readFileSync(claudeHistory(fx), "utf8")).not.toContain(C("claude"));
+    } finally { deletions.dispose(); }
+  });
+
+  it("a synced folder that keeps a mixed transcript is not called removed", async () => {
+    const { fx, transcript, deletions, kept } = mixedClaude();
+    mkdirSync(join(dirname(fx.homes[0]!.home), ".tmp.driveupload"), { recursive: true });
+    try {
+      const { report } = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
+      expect(report.leftovers).toContainEqual(kept);
+      expect(readFileSync(transcript, "utf8")).toContain("words that stay");
+      expect(deletions.notices()).toEqual([]);
+      expect(deletions.pending()).toEqual([]);
+    } finally { deletions.dispose(); }
+  });
+
+  it.each(["idle", "open press", "closed press", "unchecked press", "failed probe", "startup", "missing proof", "unproven unchecked home", "another pending chat", "helper waits for update"] as const)(
+    "leaves only the outstanding homes to finish: %s", async (action) => {
+      const fx = buildFixture("fuigo", scratch);
+      const other = buildFixture("claude", scratch);
+      const data = join(fx.root, "data");
+      const db = new DatabaseSync(join(data, "messages.db"));
+      openDatabases.push(db);
+      const pauseBackgroundRuns = vi.fn(async (_engines: string[]) => () => {});
+      const closedSessions: string[] = [];
+      const holdHomes = vi.fn(async (homes: Fixture["homes"]) => {
+        closedSessions.push(...homes.map(home => home.engine));
+        return { skipped: [], release: () => {} };
+      });
+      const options = { dataDir: data, database: () => db, owedGraceMs: 1_000, pauseBackgroundRuns, holdHomes, appVersion: () => "1.0.29" };
+      const deletions = new ConversationDeletions(options);
+      let refuseProbe = false;
+      const jobs: EngineHistoryJob["kind"][] = [];
+      engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => {
+        jobs.push(message.kind);
+        if (refuseProbe && message.kind === "probe") worker.emit("error", new Error("process check unavailable"));
+        else worker.emit("message", { type: "result", result: runEngineHistoryJob(message) });
+      }) as unknown as Worker;
+      const close = fake.openEngine("fuigo");
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      try {
+        const { report } = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: [...fx.homes, ...other.homes] }, () => true);
+        expect(report.failed).toEqual([fx.homes[0]!.home]);
+        expect(pauseBackgroundRuns).toHaveBeenCalledWith(["claude"]);
+        expect(closedSessions).toEqual(["claude"]);
+        expect(deletions.pending()[0]?.homesVerified).toEqual([key(other)]);
+        pauseBackgroundRuns.mockClear();
+        holdHomes.mockClear();
+        closedSessions.length = 0;
+        const remaining = canaryHits(fx.root, fx.canaries);
+        expect(remaining.length).toBeGreaterThan(0);
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(deletions.notices()).toContainEqual(expect.objectContaining({ id: "owed:fuigo", tryAgain: true }));
+
+        const backgroundPass = vi.spyOn(deletions, "drain");
+        if (action === "idle") {
+          const probes = fake.processCalls;
+          await vi.advanceTimersByTimeAsync(300_000);
+          expect(backgroundPass).not.toHaveBeenCalled();
+          expect([pauseBackgroundRuns.mock.calls, holdHomes.mock.calls, closedSessions]).toEqual([[], [], []]);
+          expect(fake.processCalls).toBe(probes);
+        } else if (action === "open press") {
+          const renewed = join(fx.gone[0]!, "s-1", "chat_history.jsonl");
+          const text = dump({ text: "the open program wrote this again" });
+          mkdirSync(join(renewed, ".."), { recursive: true });
+          writeFileSync(renewed, text);
+          const beforePress = canaryHits(fx.root, fx.canaries);
+          const priorJobs = jobs.length;
+          const answer = await deletions.retryNow();
+          // every press checks the home that was clean before too; the open one is never paused, held or changed
+          expect([pauseBackgroundRuns.mock.calls, holdHomes.mock.calls, closedSessions]).toEqual([[[["claude"]]], [[other.homes]], ["claude"]]);
+          expect([...new Set(jobs.slice(priorJobs))]).toEqual(["probe", "removeTrees", "plan"]);
+          expect(existsSync(renewed) ? readFileSync(renewed, "utf8") : null).toBe(text);
+          expect(answer.line).toContain("Fuigo is still open");
+          expect(answer.finished).toEqual([]);
+          expect(deletions.notices()).toHaveLength(1);
+          expect(canaryHits(fx.root, fx.canaries)).toEqual(beforePress);
+        } else if (action === "another pending chat") {
+          const second = buildFixture("claude", scratch);
+          const threadId = "standalone-thread";
+          const folder = join(data, "workspaces", "fixture-bot", "threads", threadId);
+          mkdirSync(folder, { recursive: true });
+          const secondText = "another deleted conversation";
+          writeFileSync(claudeHistory(second), dump({ project: folder, display: secondText }));
+          const closeSecond = fake.openEngine("claude");
+          await runConversationDeletion(deletions, { threadIds: [threadId], engineHomes: second.homes }, () => true);
+          closeSecond();
+          const answer = await deletions.retryNow();
+          expect(readFileSync(claudeHistory(second), "utf8")).not.toContain(secondText);
+          expect(pauseBackgroundRuns.mock.calls).toEqual([[["claude"]], [["claude"]]]);
+          expect(closedSessions).toEqual(["claude", "claude"]);
+          expect(answer.line).toContain("Fuigo is still open");
+          expect(answer.line).not.toContain("Claude Code is still open");
+          expect(answer.finished).toEqual([]); // the other chat's Fuigo copy is still owed
+          expect(deletions.pending()).toHaveLength(1);
+          expect(canaryHits(fx.root, fx.canaries)).toEqual(remaining);
+          close();
+          expect((await deletions.retryNow()).finished).toEqual(["fuigo"]);
+          expect(deletions.pending()).toEqual([]);
+          expect(readFileSync(claudeHistory(second), "utf8")).not.toContain(secondText);
+        } else if (action === "helper waits for update") {
+          const entries = deletions.pending();
+          entries[0]!.owed!.items.push({ engine: "claude", home: key(other), code: "helper-unloadable", version: "1.0.29", named: true, since: Date.now() });
+          writeFileSync(deletions.journal, dump(entries));
+          close();
+          fake.openEngine("claude");
+          const answer = await deletions.retryNow();
+          expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+          expect(closedSessions).toEqual(["fuigo"]);
+          expect(answer.still).toEqual([{ engine: "claude", code: "helper-unloadable", label: "Claude Code" }]);
+          expect(deletions.notices()).toEqual([expect.objectContaining({ id: "owed:claude", waitsForUpdate: true })]);
+          expect(deletions.pending()[0]?.owed?.items).toContainEqual(expect.objectContaining({ engine: "claude", version: "1.0.29" }));
+        } else if (action === "missing proof" || action === "unproven unchecked home") {
+          const reconstructed = "an omitted home still has this conversation";
+          writeFileSync(claudeHistory(other), dump({ project: fx.folders[0], display: reconstructed }));
+          const entries = deletions.pending();
+          delete entries[0]!.homesVerified;
+          writeFileSync(deletions.journal, dump(entries));
+          close();
+          if (action === "unproven unchecked home") {
+            const pid = 4243;
+            const home = dirname(other.homes[0]!.home);
+            fake.processes = [{ ...proc("node", ["node"], pid), argv: null }];
+            fake.environments.set(pid, { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: other.homes[0]!.home });
+            const answer = await deletions.retryNow();
+            expect(answer.still).toContainEqual(expect.objectContaining({ engine: "claude", code: "engine-unchecked" }));
+            expect(answer.line).toContain("could not check whether Claude Code is open");
+            expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+            expect(pauseBackgroundRuns.mock.calls).toEqual([[["fuigo"]]]);
+            expect(closedSessions).toEqual(["fuigo"]);
+            expect(answer.finished).toEqual([]); // Claude Code's copy is still owed
+            expect(readFileSync(claudeHistory(other), "utf8")).toContain(reconstructed);
+            fake.processes = [];
+          }
+          const answer = await deletions.retryNow();
+          expect(answer.finished).toEqual(action === "missing proof" ? ["fuigo"] : ["claude"]);
+          expect(readFileSync(claudeHistory(other), "utf8")).not.toContain(reconstructed);
+          expect(deletions.pending()).toEqual([]);
+        } else if (action === "unchecked press" || action === "failed probe") {
+          close();
+          if (action === "failed probe") refuseProbe = true;
+          else fake.processes = [{ ...proc("node"), argv: null }];
+          const answer = await deletions.retryNow();
+          expect([pauseBackgroundRuns.mock.calls, holdHomes.mock.calls, closedSessions]).toEqual([[], [], []]);
+          expect(answer.line).toContain("could not check whether Fuigo is open");
+          expect(answer.finished).toEqual([]);
+          expect(canaryHits(fx.root, fx.canaries)).toEqual(remaining);
+          expect(deletions.notices()).toContainEqual(expect.objectContaining({ text: expect.stringContaining("could not check whether Fuigo is open"), tryAgain: true }));
+          fake.processes = [];
+          refuseProbe = false;
+          expect((await deletions.retryNow()).finished).toEqual(["fuigo"]);
+          expect(deletions.pending()).toEqual([]);
+          expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+          expect(deletions.notices()).toEqual([]);
+        } else {
+          close();
+          if (action === "closed press") {
+            const [answer, repeated] = await Promise.all([deletions.retryNow(), deletions.retryNow()]);
+            expect(answer.finished).toEqual(["fuigo"]);
+            expect(repeated).toMatchObject({ started: 0, finished: [], unchanged: true });
+            expect(pauseBackgroundRuns.mock.calls).toEqual([[["fuigo", "claude"]]]);
+            expect(closedSessions).toEqual(["fuigo", "claude"]);
+          } else {
+            await vi.advanceTimersByTimeAsync(300_000);
+            expect(backgroundPass).not.toHaveBeenCalled();
+            expect(canaryHits(fx.root, fx.canaries)).toEqual(remaining);
+            const restarted = new ConversationDeletions(options);
+            try {
+              await restarted.reconcile(() => false, () => {});
+              expect(restarted.pending()).toEqual([]);
+            } finally { restarted.dispose(); }
+          }
+          expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+          expect(deletions.notices()).toEqual([]);
+        }
+        if (action === "idle") expect(canaryHits(fx.root, fx.canaries)).toEqual(remaining);
+        else if (action !== "open press") expect(fx.checkBystanders()).toEqual([]);
+      } finally { deletions.dispose(); vi.useRealTimers(); }
+    },
+  );
+
   it("who counts as the engine: its program, its package under node or python, its bundle; not this process, not another user's, not a bystander", () => {
     const node = (script: string) => proc("/usr/local/bin/node", ["/usr/local/bin/node", script]);
     const closed = (engine: string, list: NativeProcess[]) => processState(engine, list, 1);
@@ -211,7 +459,7 @@ describe("an engine's files are changed only while that engine is closed", () =>
     const first = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
     expect(first.report.failed).toContain(fx.homes[0]!.home);
     expect(writes()).toEqual([]);
-    expect(deletions.notices().map((item) => [item.text, item.tryAgain])).toEqual([["Fuigo is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.", true]]);
+    expect(deletions.notices().map((item) => [item.text, item.tryAgain])).toEqual([["Fuigo is still open. Close it and press Finish now, or Murage will try again at the next start.", true]]);
     release();
     expect((await deletions.retryNow()).finished).toEqual(["fuigo"]);
     expect(deletions.pending()).toEqual([]);
@@ -238,7 +486,7 @@ describe("an engine's files are changed only while that engine is closed", () =>
   });
 
   it("the owner's words", () => {
-    expect(ownerNoticeText("Codex", "engine-open")).toBe("Codex is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(ownerNoticeText("Codex", "engine-open")).toBe("Codex is still open. Close it and press Finish now, or Murage will try again at the next start.");
     expect(ownerNoticeText("Claude Code", "engine-open")).not.toMatch(/—|–|\bsafe(ly|ty)?\b|\bunsafe\b/i);
   });
 });

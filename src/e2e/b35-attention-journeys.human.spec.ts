@@ -131,7 +131,8 @@ test("a Telegram-originated request is attention, opens its exact card, and the 
   await openPendingApprovals(page);
   await openNeedsRow(page, item.id);
   const entry = page.locator(`[data-needs-row="${item.id}"]`);
-  await expect(entry).toContainText("Approval requested");
+  await expect(entry).toContainText("Journey Chief wants to run a command");
+  await expect(entry).toContainText(ACTION);
   await entry.getByRole("button", { name: "Open request", exact: true }).click();
   // A request that waits is held by the box over the message field, not by a row of the chat: this one, by its own id.
   await expect(page.locator(`[data-request-actions="${await requestOf(item)}"]`)).toBeVisible({ timeout: 15_000 });

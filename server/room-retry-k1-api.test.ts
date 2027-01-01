@@ -2,7 +2,7 @@
 // route (POST /api/groups/:id/messages, the route sendGroup posts to) on a booted server: its K1 send key (room_requests.send_id).
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { api, desktopApi, home } from "./testing/index-harness.ts";
 import * as ids from "../src/lib/send-id.ts";
 
@@ -42,3 +42,13 @@ it("control: two presses with fresh ids (the old handler) store two messages, so
   // the second is queued behind the first turn, so only its request row (not yet a transcript line) shows it
   expect((await pressTwice("retry-room-control", ["fresh-press-one-aaaaaaaa", "fresh-press-two-bbbbbbbb"])).requests).toBe(2);
 }, 60_000);
+
+describe("room Retry send id", () => {
+  it("is stable per row, distinct across rows, and fits the server's key (16 to 80 of A-Za-z0-9_-)", () => {
+    const a = "0b9f6c1e-52aa-4d3e-9c1b-7a8d2e4f6a10";
+    expect(roomRetrySendId(a)).toBe(roomRetrySendId(a));
+    expect(roomRetrySendId(a)).not.toBe(roomRetrySendId("1c9f6c1e-52aa-4d3e-9c1b-7a8d2e4f6a10"));
+    expect(roomRetrySendId(a)).toMatch(/^[A-Za-z0-9_-]{16,80}$/);
+    expect(roomRetrySendId("x")).toMatch(/^[A-Za-z0-9_-]{16,80}$/);
+  });
+});

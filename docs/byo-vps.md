@@ -31,7 +31,7 @@ not one that also holds things you would not hand to the agent.
 ## The required SSH config alias
 
 Murage connects only through a named alias in your `~/.ssh/config`. You type the alias into
-App Settings → Connections, nothing else. The alias block is load-bearing, not a convenience: every bot
+Settings → Computer, nothing else. The alias block is load-bearing, not a convenience: every bot
 action becomes a `docker exec` over SSH, and without multiplexing each one pays a full SSH handshake; without
 keepalives and a connect timeout, a VPS that drops off the network hangs the bot's turn instead of failing it.
 Set the block up like this:

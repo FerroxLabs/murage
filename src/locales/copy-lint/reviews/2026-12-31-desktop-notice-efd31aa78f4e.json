@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "desktop-copy",
+  "date": "2026-12-31",
+  "base": "13b1d2ddcd5fd80e63c8678f5cd5874e1e7d9155",
+  "scope": "German desktop notice",
+  "strings": {
+    "de:sendNotice.forgetUnreadable": {
+      "text": "Murage konnte nicht prüfen, was es vergessen sollte. Nur du kannst diese Nachricht sehen, und sie wird nicht gesendet.",
+      "en": "Murage couldn’t check what you asked it to forget. Only you can see this message. It won’t be sent.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

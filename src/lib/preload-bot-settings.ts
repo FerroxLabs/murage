@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Bot settings loads on first use (a phone that never opens it never downloads it). Opening it cold
-// shows the loading spinner for the chunk, and React then holds the real dialog back for its 300 ms
-// Suspense reveal throttle, so the dialog arrived about 300 ms after the chunk was already in. Loading
-// the chunk when the person shows intent (hover, focus, press) or, on a desktop, once the app is idle
-// means the dialog opens with no fallback at all.
+// shows the loading spinner for the chunk, and React then holds the page back for its 300 ms
+// Suspense reveal throttle, so the page arrived about 300 ms after the chunk was already in. Loading
+// the chunk when the person shows intent (hover, focus, press)
+// means the page opens with no fallback at all.
 import type { ComponentType } from "react";
 import type { Bot } from "@/state/store";
 
@@ -28,7 +28,3 @@ export function preloadBotSettings(): void { void loadBotSettings().catch(() => 
  * directly instead. */
 export const loadedBotSettings = (): Dialog | null => loaded;
 export function subscribeBotSettings(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; }
-/** True on a pointer-and-hover device: the only place an idle prefetch is free. */
-export function canPrefetchWhenIdle(): boolean {
-  try { return typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches; } catch { return false; }
-}

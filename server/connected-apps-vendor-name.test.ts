@@ -257,6 +257,7 @@ const SOURCE_DIRS = ["server", "shared", "src", "electron", "companion/src"];
 const INTERNAL_IDENTIFIERS: Record<string, string[]> = {
   "electron/launch-secret.mjs": ["MURAGE_COMPOSIO_BROKER_TOKEN", "MURAGE_FLUX_COMPOSIO_BROKER_TOKEN"],
   "server/bot-access-levels.ts": ["COMPOSIO_MULTI_EXECUTE_TOOL"],
+  "server/routine-sources.ts": ["COMPOSIO_MULTI_EXECUTE_TOOL"],
   "server/composio-lifecycle.ts": ["composio-broker"],
   "server/installation-decision-downgrade.ts": ["composio-admission.json"],
   "server/restore-owner-state.ts": ["composio-admission.json"],

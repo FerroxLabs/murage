@@ -2,6 +2,8 @@
 // should never have to remember: the app has an email gate in front of it,
 // and below `md` the sidebar is a drawer rather than a column.
 import { expect, test as base, type Locator, type Page } from "./page-error-guard";
+import { welcomeShouldShow } from "../lib/first-run-welcome";
+import type { SetupView } from "../../shared/setup";
 
 export { expect };
 
@@ -35,6 +37,22 @@ export async function dismissFirstRunWelcome(page: Page): Promise<void> {
   await expect(welcome).toBeHidden();
 }
 
+/** Use the start controls when a feature's shared fixture has yet to reach the workspace. */
+export async function openAfterFirstStart(page: Page, url: string): Promise<void> {
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.ok() && response.request().method() === "GET" && new URL(response.url()).pathname === "/api/setup" && !new URL(response.url()).search),
+    page.goto(url),
+  ]);
+  const view: SetupView = await response.json();
+  if (view.shortStart && (view.next === "hello" || view.next === "chat")) {
+    const start = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: /What should I call you\?|^What would you like help with/ }) });
+    await start.getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(start).toBeHidden();
+  } else if (!view.shortStart && welcomeShouldShow(view, false)) {
+    await dismissFirstRunWelcome(page);
+  }
+}
+
 /** The bot list. On desktop it is always in the layout; below `md` it slides
  *  in over the chat and has to be opened first, so a spec that just asserted
  *  visibility would pass on an off-screen drawer. */
@@ -57,6 +75,11 @@ export async function openSidebar(page: Page): Promise<Locator> {
   const expand = sidebar.getByRole("button", { name: "Expand sidebar", exact: true });
   if (await expand.isVisible()) await expand.click();
   return sidebar;
+}
+
+export function selectChief(sidebar: Locator | Page, id: string) {
+  // The Chief's crown can sit over the button center. Press the face.
+  return sidebar.locator(`[data-sidebar-select="${id}"]`).click({ position: { x: 20, y: 20 } });
 }
 
 /** Opens a project's own conversation from the sidebar: its row shows its chats (1.0.29), and Main is the first of them. */

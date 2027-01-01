@@ -32,6 +32,7 @@ import {
 import { runQueuedStart } from "./ask-turn-device.ts";
 import { sendStore, type SendRow } from "./send-store.ts";
 import type { BotRecord, Message } from "./store.ts";
+import { sendAgain, shownSends } from "./testing/held-send.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 
@@ -625,6 +626,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       env: { ...env, ...powerBlockTestEnv() },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
 
     const deadline = Date.now() + 20_000;
@@ -716,7 +718,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
   );
 
   it(
-    "drains the queue after an interrupt — stop-then-steer",
+    "keeps the queue after an interrupt until Send again",
     async () => {
       const bot = await newBot("steerStop", "Stoppable");
 
@@ -724,7 +726,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       expect(first.status).toBe(202);
       expect((await botById(bot.id)).busy).toBe(true);
 
-      const queued = await api("POST", `/api/bots/${bot.id}/messages`, { text: "after stop please" });
+      const queued = await api("POST", `/api/bots/${bot.id}/messages`, { text: "after stop please", sendId: "waiting-after-stop-1", noSteer: true });
       expect(queued.body.queued).toBe(true);
 
       // wait for the prompt to be genuinely in flight before stopping it
@@ -737,14 +739,22 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       }, "the hung prompt");
       expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
 
-      // the interrupt settles the hung turn (ACP cancel grace), and the
-      // drain consumes the queue: its message loses the queued flag while
-      // the steered turn waits on the still-missing gate
+      // the interrupt settles the hung turn (ACP cancel grace); the message stays
+      // in view and starts nothing by itself
+      await until(async () => !(await botById(bot.id)).busy, "the stopped turn's end");
+      await new Promise((r) => setTimeout(r, 2_000));
+      expect(await shownSends(api, bot.threadId)).toEqual([["after stop please", "refused"]]);
+      expect((await botById(bot.id)).messages.some((m: any) => m.text === "after stop please" && !m.queued)).toBe(false);
+
+      // Send again runs it: its message loses the queued flag while the turn
+      // waits on the still-missing gate
+      const again = await sendAgain(api, bot, "waiting-after-stop-1");
+      expect(again.status, JSON.stringify(again.body)).toBe(202);
       await until(async () => {
         const snapshot = await botById(bot.id);
         const message = snapshot.messages.find((m: any) => m.text === "after stop please");
         return Boolean(message) && !message.queued;
-      }, "the post-interrupt drain");
+      }, "the message sent again");
 
       writeFileSync(stopGate, "open");
       let snapshot: any;

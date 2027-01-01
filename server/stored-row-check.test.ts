@@ -64,13 +64,19 @@ describe("every reader of the messages json column uses the one decoder", () => 
     "server/send-attempt-compat.ts", // inspect the role and marker before reversible projection (send-failure-recovery.test.ts)
     "server/turn-context.ts", // legacy recovery note for a retained cursor (compact-command-live-1021.test.ts)
     "server/memory/session-proof.ts", // retained-session changes and cited sources (session-proof.test.ts)
+    "server/phones/quiet.ts", // sealed timer history and the current owner line
     "server/memory/revoke-commit.ts", // a carried line's copyOf, read to hide the copies of a forgotten span (writeCopies)
+    "server/restored-branches.ts", // restore checks both the original and the reconnected row with rowToMessage
   ]);
   /** Writers that encode a whole row: storedJson. */
   const ENCODES = new Set(["server/message-db.ts", "server/restore-prep-core.ts"]);
   /** file + a substring of the statement (SELECT through the end of its FROM line) or of the write's line: the reason it may read or
    *  write the column without the decoder. */
   const ALLOW: Array<[string, string, string]> = [
+    ["server/installation-memory-downgrade.ts", "json_set(json,'$.steerUnconfirmed',json('true')) WHERE thread_id=? AND id=?", "offline step back marks a retained send uncertain while preserving its stored row"],
+    ["server/project-copy-cleanup.ts", "SELECT text,json FROM messages WHERE thread_id=? AND id=?", "compares the live message bytes to the recovery copy on a read-only connection"],
+    ["server/project-copy-cleanup.ts", "SELECT thread_id,id,text,json FROM messages", "reads the recovery copy's original bytes for the same compare"],
+    ["server/restored-branches.ts", "json_set(json,'$.parentId',?) WHERE thread_id=? AND id=? RETURNING rowid,json", "reconnects a verified parent and decodes the resulting row without rewriting unrelated fields"],
     ["server/send-attempt-compat.ts", "json_set(json,'$.sendAttemptCompat'", "export changes only the exclusion marker, role and kind so unrelated values survive downgrade"],
     ["server/send-attempt-compat.ts", "json_remove(json_set(json,'$.role'", "import restores only the validated role and kind and removes the marker after replay exclusion"],
     ["server/decision/records.ts", "json_set(json,'$.card.emailSend.draft.text','')", "upgrade erases unsigned draft text only"],

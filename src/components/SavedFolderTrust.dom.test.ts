@@ -4,6 +4,7 @@
 //
 // D5 (1.0.25, MAIN ruling): a folder is trusted once per install and Settings lists it with a revoke. The shipped Computer & browser
 // page, driven as an owner drives it: the list comes from GET /api/folder-trust?saved=1, Forget sends DELETE key= and the list is read again.
+import "@/lib/settings-copy";
 import { createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
@@ -51,7 +52,7 @@ const forgetButton = (key: string) => document.querySelector<HTMLButtonElement>(
 describe("D5 Settings lists every folder answer with a Forget", () => {
   it("the Computer & browser page carries the list: one row per stored answer, newest read from the server", async () => {
     fixture.records = [row("/work/one"), row("/work/two", { decision: "reject", consent: undefined })];
-    mount(h(ComputerPage, { mode: "advanced" } as never));
+    mount(h(ComputerPage, { page: "computer", mode: "advanced", desktop: true, cloud: false, anchor: null }));
     await vi.waitFor(() => expect(rows()).toEqual(["/work/one", "/work/two"]), { timeout: 3000 });
     expect(document.querySelector('[data-testid="saved-folder-trust"] [data-testid="folder-trust-records"] .font-medium')?.textContent).toBe("Folders you decided on");
     expect(fixture.calls.filter((call) => call.path === "/api/folder-trust?saved=1")).toHaveLength(1);

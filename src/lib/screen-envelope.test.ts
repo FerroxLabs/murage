@@ -69,6 +69,12 @@ describe("screen envelope", () => {
   it("names the screen from the view, overlays first", () => {
     const base: HelpScreenInput = { activeView: "chat", bot: { id: "b1", name: "Max" }, connected: true };
     expect(resolveHelpScreen({ ...base, settingsPage: "usage" }).screen).toBe("settings:usage");
+    for (const settingsPage of ["subscriptions", "providers", "engines", "localModels", "whoPays"]) {
+      expect(resolveHelpScreen({ ...base, settingsPage }).screen, settingsPage).toBe("settings:models");
+    }
+    for (const [settingsPage, help] of [["tools", "webSearch"], ["browser", "computer"], ["remote", "companion"], ["mcp", "connections"], ["repair", "about"]]) {
+      expect(resolveHelpScreen({ ...base, settingsPage }).screen, settingsPage).toBe(`settings:${help}`);
+    }
     expect(resolveHelpScreen({ ...base, settingsPage: "nope" }).screen).toBe("settings:general");
     expect(resolveHelpScreen({ ...base, botSettingsOpen: true }).screen).toBe("bot:b1");
     expect(resolveHelpScreen({ ...base, pluginsOpen: true }).screen).toBe("apps");
