@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
+import { pidAlive } from "./procs.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import {
   birth, boot, call, chiefOf, chiefOnClaude, eventsOf, heldTurn, onDisk, paidScan, posixOnly, residentConfig, residentOptions,
@@ -46,10 +47,11 @@ posixOnly("ENGINE-DEFAULT held disposal", () => {
     if (stop) {
       expect(settled, "PATCH must stay pending through the birth response").toBe(false);
       expect(eventsOf(w).some(e => e.event === "close" && e.pid === siblingPid)).toBe(false);
+      expect(pidAlive(siblingPid!)).toBe(true);
       writeFileSync(join(w.home, "sibling-term-gate"), "release");
     }
     expect((await change).status).toBe(200);
-    if (stop) expect(eventsOf(w).some(e => e.event === "close" && e.pid === siblingPid)).toBe(true);
+    if (stop) expect(pidAlive(siblingPid!), "the sibling is gone when the PATCH responds").toBe(false);
     await birth(w, "fuigo");
     const messages = (await call(w, "GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages;
     if (!stop) expect(JSON.stringify(messages)).toContain("the engine it was using was turned off or changed in Settings");

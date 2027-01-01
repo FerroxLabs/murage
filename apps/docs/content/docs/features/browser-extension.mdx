@@ -5,6 +5,8 @@ description: Connect an existing browser to Murage with explicit permissions and
 
 Murage for Chrome is in the Chrome Web Store. A release build of Murage shows an **Open Chrome Web Store** button in the setup card and in a bot's Browser panel, so you can add it in one step. It has been exercised in isolated Chromium fixtures and fresh Windows Chrome, Edge and Brave profiles through the native helper.
 
+In the small browser window, **Stop** asks the bot to stop the chat turn using that browser. Switching chats in the main window doesn’t change which turn the button targets. The button appears when Murage can identify a single chat using the browser.
+
 ## Connect your browser
 
 Ask a bot to use your browser. It can offer a setup card in the conversation with **Set up** and **Not now**. Your original request stays in that conversation. After connecting, choose **Check connection and continue**; reconnection by itself never repeats the task.
@@ -15,6 +17,8 @@ Development setup requires the unpacked extension and a registered local helper 
 
 The panel distinguishes a running helper from a connected browser profile. Choose the intended profile when more than one is connected. Do not use your personal browser profile for development qualification.
 
+In **Settings → Browser**, choose **Add Murage for Chrome** to open the store. Once you have added it, choose **I’ve added it**, then **Connect my browser**. **Not now** dismisses the suggestion. The built-in browser works without the extension.
+
 ## Control a task
 
 Bots use explicitly assigned tabs. A named group shows the bot's work area. Sharing a tab gives access to that tab; moving a tab into a group is not consent.
@@ -23,9 +27,11 @@ Use **Pause** or **Stop** in the extension. Stop remains in effect after reconne
 
 Site access and action approval are separate. Allowing a site does not approve purchases, messages or deletions. A page requesting an action is not your permission. Password, payment-detail and other protected pages are handed to you, unless the bot is at No limits. Relevant page text and images can reach the model provider configured in Murage; the local helper does not make all model processing local.
 
+Flux Router may retain page content sent to a model. The model provider’s own storage policy also applies. Flux memory may be unavailable in chats that use Murage for Chrome.
+
 ## Other agents
 
-**Settings > Computer & browser > Browser access for other agents** is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.
+**Settings > Browser > Browser access for other agents** is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.
 
 Murage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases are handed to you. Other changes follow how you chose the bot asks in your browser, under Use my Chrome setup below.
 

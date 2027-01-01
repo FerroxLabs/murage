@@ -12,21 +12,21 @@ it('keeps premium multipliers and discovers live per-model effort without a star
   const catalog = { default: 'auto', options: [{ id: 'auto', label: 'Auto' }, { id: 'deep', label: 'Deep · 2x', variants: [{ id: 'max', label: 'Max' }] }] };
   vi.mocked(discoverAcpModels).mockResolvedValue(catalog);
   expect(copilotSupport.resolveModelsOnCreate).toBe(false);
-  await copilotSupport.isAuthenticated({ HOME: '/isolated-unused' }, { cli: 'fake' } as never);
+  await copilotSupport.isAuthenticated({ COPILOT_HOME: '/isolated-unused' }, { cli: 'fake' } as never);
   expect(discoverAcpModels).not.toHaveBeenCalled();
-  expect(await resolveCopilotModels({ HOME: '/isolated-models' }, { cli: 'fake' })).toEqual(catalog);
+  expect(await resolveCopilotModels({ COPILOT_HOME: '/isolated-models' }, { cli: 'fake' })).toEqual(catalog);
   expect(copilotModelLabel({ id: 'deep', label: 'Deep' }, { configOptions: [{ id: 'model', type: 'select', options: [{ value: 'deep', _meta: { copilotUsage: '2x' } }] }] })).toBe('Deep · 2x');
   expect(copilotSupport.install?.command?.linux).toBe("curl -fsSL https://gh.io/copilot-install | bash");
 });
 it('uses an empty discovery for explicit sign-in checks, sharing its result', async () => {
   vi.mocked(discoverAcpModels).mockClear().mockResolvedValue({ default: 'auto', options: [{ id: 'auto', label: 'Auto' }] });
-  const env = { HOME: '/isolated-login' };
+  const env = { COPILOT_HOME: '/isolated-login' };
   expect(await copilotSignedIn(env, { cli: 'fake' })).toBe(true);
   expect(await copilotSignedIn(env, { cli: 'fake' })).toBe(true);
   expect(discoverAcpModels).toHaveBeenCalledTimes(1);
   expect(discoverAcpModels).toHaveBeenCalledWith(env, 'fake', ['--acp', '--stdio'], expect.objectContaining({ variants: false }));
   vi.mocked(discoverAcpModels).mockRejectedValue(new AcpDiscoveryRpcError(-32000, 'Not signed in'));
-  expect(await copilotSignedIn({ HOME: '/isolated-expired' }, { cli: 'fake' })).toBe(false);
+  expect(await copilotSignedIn({ COPILOT_HOME: '/isolated-expired' }, { cli: 'fake' })).toBe(false);
 });
 it('falls back to offered Auto and accepts its unset value without weakening explicit model confirmation', async () => {
   const config = (currentValue?: string) => ({ configOptions: [{ id: 'model', type: 'select', currentValue, options: [{ value: 'auto' }, { value: 'deep' }] }] });
@@ -77,7 +77,7 @@ it('a late Copilot catalog cannot overwrite a newer sign-in', async () => {
   let refuse!: (error: Error) => void;
   vi.mocked(discoverAcpModels).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
     .mockResolvedValueOnce({ default: 'auto', options: [{ id: 'auto', label: 'Auto' }] });
-  const env = { HOME: '/isolated-late' }, config = { cli: 'fake' };
+  const env = { COPILOT_HOME: '/isolated-late' }, config = { cli: 'fake' };
   const old = resolveCopilotModels(env, config);
   await resolveCopilotModels(env, config);
   refuse(new AcpDiscoveryRpcError(-32000, 'Not signed in'));

@@ -163,6 +163,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "cloud-home:connect-start",
   "cloud-home:connect-status",
   "cloud-home:disconnect",
+  "cloud-home:join-waitlist",
   "cloud-home:list-bots",
   "cloud-home:list-engines",
   "cloud-home:list-homes",
@@ -196,6 +197,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "desktop-workspace:set-interactive",
   // desktop
   "desktop:artifact-action",
+  "desktop:call-active",
   "desktop:capabilities",
   "desktop:export-diagnostics",
   "desktop:open-chat",

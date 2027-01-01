@@ -24,6 +24,14 @@ export const groupDeletionKey = (groupId: string): string => `group:${groupId}`;
  * that is not loaded yet, or only partly, also lacks it). Work addressed to a bot with no such record is kept, never settled. */
 export const botDeletionKey = (botId: string): string => `bot:${botId}`;
 
+/** A thread tombstone alone cannot prove which bot owned a deleted task. */
+export const taskDeletionKey = (botId: string, threadId: string): string => `task:${botId}:${threadId}`;
+
+export function recordTaskOwner(db: DatabaseSync, botId: string, threadId: string): void {
+  db.prepare("INSERT OR IGNORE INTO owner_deleted_threads SELECT ?, deleted_at FROM owner_deleted_threads WHERE thread_id=?")
+    .run(taskDeletionKey(botId, threadId), threadId);
+}
+
 /** Hand-offs queued from a deleted conversation must not outlive its deletion record. Called in the transaction that writes the record:
  * the queue rows go (started ones too: their turn needs no second chance once its conversation is gone), in the same commit. A database
  * without the table has nothing to remove. */

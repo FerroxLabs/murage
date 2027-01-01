@@ -18,7 +18,7 @@ describe("1.0.20 T1/B2: Murage's own setup failure card", () => {
     expect(visible).toContain("Murage couldn&#x27;t start this reply because its delete protection could not be set up.");
     expect(visible).not.toContain("Send it again");
     expect(visible).toContain("Retry");
-    expect(visible).not.toContain("Models");
+    expect(visible).not.toMatch(/Models|Open Settings/);
     expect(visible).not.toContain("pick another model");
     expect(visible).not.toContain("wipe-guard");
     expect(details).toContain("wipe-guard-invalid-turn");
@@ -32,11 +32,11 @@ describe("1.0.20 T1/B2: Murage's own setup failure card", () => {
   });
   it.each(["invalid_api_key", "usage_limit_reached", "rate_limit_exceeded", "model_not_found"])("an engine's own bare code %s keeps its card: Models offered, not Murage's line", code => {
     const [visible, details] = render(code, code).split("<details");
-    expect(visible).toContain("Models");
+    expect(visible).toContain("Open Settings");
     expect(visible).not.toContain("Murage couldn");
     expect(visible + details).toContain(code);
   });
   it("an engine's own error still offers Models (control)", () => {
-    expect(render("The engine process exited unexpectedly").split("<details")[0]).toContain("Models");
+    expect(render("The engine process exited unexpectedly").split("<details")[0]).toContain("Open Settings");
   });
 });

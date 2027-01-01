@@ -7,6 +7,7 @@
 // e2e pattern), and asserts each time that the asking bot RECEIVES THE WORDS of its teammate's reply and that no "Reply withheld", checking or
 // no-answer line reaches the bot or the owner's rows. It also records how long the revocation window stays open after each change (LP-MEASURE
 // lines on stdout), so the no-holds build can be judged on the risk that a fresh reply reads "checking" and comes back as no-answer.
+import { buildNativeMeter } from "./memory/testing/native-meter-build.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { transcriptReaders } from "./testing/transcript-readers.ts";
 import { denyLookup } from "./memory/deny-read.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -27,8 +29,6 @@ const DESKTOP_SECRET = "1ee7fa4710ee7fa4".repeat(4);
 /** Every line a user must never see in place of a teammate's words. */
 const BAD = /Reply withheld|deleted or changed|Reply left out|still being checked|no answer|Checking this reply/i;
 const HELPER_WORDS = "hello from fake acp";
-/** How long the setup-held teammate's engine takes to answer initialize (case h): the SIGTERM lands well inside it. */
-const SETUP_HOLD_MS = 12_000;
 
 describe("Lee_J / Phantom: delegated team replies after permission, roster and settings changes (real server, fake engines)", () => {
   let child: ChildProcess;
@@ -38,6 +38,7 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
   let setupGate = "";
   /** Extra server environment for one flow (g holds the helper's MCP readiness, so the prompt waits for it, not for the default bound). */
   let extraEnv: Record<string, string> = {};
+  let setupHook = "";
   let promptDump = "";
   let stderr = "";
   const traces: Array<{ op: string; text?: string; eventId?: string; channel?: string }> = [];
@@ -81,7 +82,7 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     // 30a1b3b2ce introduced host-power containment. Like testing/setup.ts,
     // this standalone fake-engine child needs the in-memory, test-only seam;
     // the production wrapper still refuses an unprotected real engine.
-    const fakePower = "data:text/javascript," + encodeURIComponent("globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;");
+    const fakePower = "data:text/javascript," + encodeURIComponent("globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;" + setupHook);
     // 00770cb0db / 182ba5e2c9 deliberately pace the idle drain across minutes.
     // c55ce49a57 extends this existing harness seam to that pace. This scenario
     // tests reply privacy through many revokes, with every reply assertion intact;
@@ -309,15 +310,14 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     promptDump = join(home, "lead-prompt.json");
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: {
-      lead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_LOG: join(home, "lead-rpc.jsonl") }, config: { cli: FAKE_CLI, fullAuto: true } },
+      lead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_FULL_LOG: join(home, "lead-rpc-full.jsonl"), FAKE_ACP_RPC_LOG: join(home, "lead-rpc.jsonl") }, config: { cli: FAKE_CLI, fullAuto: true } },
       // f-person's lead: the same delegating lead, with every request it gets logged whole (the MCP servers each session is handed)
       personLead: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "delegate-peer", FAKE_ACP_RPC_FULL_LOG: join(home, "person-lead-rpc.jsonl") }, config: { cli: FAKE_CLI, fullAuto: true } },
       asker: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "ask-peer" }, config: { cli: FAKE_CLI, fullAuto: true } },
       helper: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy" }, config: { cli: FAKE_CLI, fullAuto: true } },
       helperGate: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile }, config: { cli: FAKE_CLI, fullAuto: true } },
-      helperGate2: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate2File }, config: { cli: FAKE_CLI, fullAuto: true } },
-      // held in provider setup, before any turn id: the engine answers initialize only after SETUP_HOLD_MS (fake-acp-cli.ts FAKE_ACP_INIT_DELAY_MS)
-      helperSetupGate: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy", FAKE_ACP_INIT_DELAY_MS: String(SETUP_HOLD_MS) }, config: { cli: FAKE_CLI, fullAuto: true } },
+      helperGate2: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gate2File, FAKE_ACP_PROMPT_DUMP: gate2File + ".prompt" }, config: { cli: FAKE_CLI, fullAuto: true } },
+      helperSetupGate: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "happy", FAKE_ACP_INIT_GATE_FILE: join(home, "initialize") }, config: { cli: FAKE_CLI, fullAuto: true } },
       // its turn stays open and ends "cancelled" when the closing server cancels it (fake-acp-cli.ts cancel-ack): a close, never an owner Stop
       helperCancelAck: { driver: "grokAgent", environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "cancel-ack" }, config: { cli: FAKE_CLI, fullAuto: true } },
       // provider setup held: the engine announces its MCP servers ready only once the gate file exists, and the prompt (with the hand-off's submit) waits for it
@@ -523,11 +523,14 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
       await waitWindowClosed(`${c.label}: before the hand-off`);
       const seen = await snapshotSeen();
       expect((await api("POST", `/api/bots/${etaLead.id}/messages`, { text: `${c.label}-setup: please pick this up` })).status).toBe(202);
-      // the teammate's turn has begun and its engine has not answered initialize yet: the SIGTERM lands in provider setup, before any turn id
-      const sentAt = Date.now();
-      await waitUntil(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === slow.id)?.busy || false, 10_000, `${c.label}: the teammate never began its turn`);
-      await sleep(500);
-      expect(Date.now() - sentAt).toBeLessThan(SETUP_HOLD_MS / 2);
+      const initialize = join(home, "initialize");
+      await waitUntil(async () => {
+        const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+        try {
+          const row = db.prepare("SELECT submitted_at FROM pending_delegations WHERE source_thread_id=? AND phase='started'").get(etaLead.threadId);
+          return row && (c.label === "s" ? row.submitted_at !== null : row.submitted_at === null && existsSync(initialize + ".waiting"));
+        } finally { db.close(); }
+      }, 10_000, `${c.label}: the hand-off never reached its shutdown barrier`);
       await waitForExit(child, { signal: c.signal });
       // what the closing server left on disk: the hand-off still queued, no attempt spent on the closing engines, nothing held for the owner
       const parked = (() => {
@@ -543,7 +546,8 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
         server: stderr.split("\n").filter(line => /delegation|handoff|hand-off|settle|closing/i.test(line)).slice(-15).map(line => line.slice(0, 240)) });
       const closingReceipt = existsSync(join(home, ".murage", "delegation-receipts.json")) && readFileSync(join(home, ".murage", "delegation-receipts.json"), "utf8").includes(etaLead.threadId);
       // as a crash leaves it: still started, no busy retry spent, nothing held, and no receipt written by the closing server
-      expect({ ...parked, handedOver: undefined, closingReceipt }).toEqual({ queued: true, phase: "started", attempts: 0, held: null, handedOver: undefined, closingReceipt: false });
+      expect({ ...parked, closingReceipt }).toEqual({ queued: true, phase: "started", attempts: 0, held: null, handedOver: c.label === "s", closingReceipt: false });
+      if (c.label !== "s") writeFileSync(initialize, "");
       await start();
       const restartedAt = Date.now();
       // the next server settles it once (delegations.ts settleAfterFailure): never handed over, it runs again and the teammate's words come back;
@@ -569,9 +573,17 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
 
   it("g. a restart while a hand-off is set up but not yet handed to the provider: it runs on the next start, with no retry spent and no second prompt", async () => {
     await record("g", async () => {
-      // the prompt waits for the helper's MCP readiness (the gate), never for the default 15 s bound: the hand-off stays started and unsubmitted until we stop
-      extraEnv = { MURAGE_ACP_MCP_READY_MS: "120000" };
-      await fresh("g");
+      // MCP readiness now comes after submitted_at. Hold only the first server, before the hand-off commits submission.
+      setupHook = `
+        import { registerHooks } from "node:module";
+        registerHooks({ load(url, ctx, next) {
+          const result = next(url, ctx);
+          if (!url.endsWith("/server/index.ts")) return result;
+          return { ...result, source: String(result.source).replace("const validateDirectSubmission =",
+            'if (opts?.delegationRun) { console.error("fixture: hand-off before submission"); await new Promise(() => {}); } $&') };
+        } });
+      `;
+      try { await fresh("g"); } finally { setupHook = ""; }
       const setupHelper = await makeBot("SetupHelper", "Golf", "helperSetup");
       const golfLead = await makeBot("GolfLead", "Golf", "lead");
       await only([golfLead.id, setupHelper.id]);
@@ -585,8 +597,7 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
         try { db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true }); return db.prepare("SELECT id, phase, started_at, submitted_at, accepted_turn_id, start_attempts, item FROM pending_delegations").all() as any; }
         catch { return []; } finally { try { db?.close(); } catch { /* closed */ } }
       };
-      // the barrier: the prompt is written and the row stamped started, nothing handed over (the engine holds its MCP readiness behind the gate)
-      const cut = await waitUntil(async () => rows().find(r => r.phase === "started" && r.started_at !== null && r.submitted_at === null && r.accepted_turn_id === null) || false, 60_000, "g: the hand-off never reached provider setup");
+      const cut = await waitUntil(async () => stderr.includes("fixture: hand-off before submission") && rows().find(r => r.phase === "started" && r.started_at !== null && r.submitted_at === null && r.accepted_turn_id === null) || false, 60_000, "g: the hand-off never reached provider setup");
       await stop();
       const after = rows().find(r => r.id === cut.id);
       measure({ kind: "g-after-shutdown", row: after ? { phase: after.phase, startAttempts: after.start_attempts, attempts: JSON.parse(after.item).attempts } : null });
@@ -594,7 +605,6 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
       expect(after && { attempts: JSON.parse(after.item).attempts, held: after.phase === "started" && after.started_at === null, submitted: after.submitted_at }).toEqual({ attempts: 0, held: false, submitted: null });
       writeFileSync(setupGate, "go");
       await start();
-      extraEnv = {};
       const restartedAt = Date.now();
       const returned = await waitUntil(async () => { const b = await bot(golfLead.id); return b.messages.find((m: any) => !seen.has(`${b.threadId}:${m.id}`) && m.role === "bot" && m.kind === "text" && m.from?.botId === setupHelper.id) || false; }, 30_000, "g: the hand-off's result never came back after the restart")
         .catch(async error => { throw new Error(`${(error as Error).message.slice(0, 300)}\nrows: ${JSON.stringify(rows()).slice(0, 3000)}\nlead tail: ${JSON.stringify((await bot(golfLead.id)).messages.slice(-8).map((m: any) => [m.id, m.role, m.kind, String(m.text ?? m.tool?.name ?? "").slice(0, 160)]))}`); });
@@ -611,6 +621,41 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
       }).toEqual({ words: true, couldNotStart: 0, held: 0, prompts: 1, pending: 0 });
       expect(badRows(await newOwnerRows(seen)).map(m => `${m.where}: ${String(m.text).slice(0, 120)}`)).toEqual([]);
     });
+  }, 600_000);
+
+  it.each(["helperSetup", "helperGate2"])("two tasks for a room teammate (%s)", async engine => {
+    await fresh(engine);
+    const first = await makeBot("RoomLead", "Echo", "lead");
+    const second = await makeBot("RoomHelper", "Echo", engine);
+    const memberIds = [first.id, second.id];
+    const { body: { group } } = await api("POST", "/api/groups", { name: "Echo room", memberIds,
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: first.id } } });
+    await only(memberIds);
+    await waitWindowClosed(engine);
+    const setup = engine === "helperSetup";
+    const gate = setup ? setupGate : gate2File;
+    const marker = gate + (setup ? ".waiting" : ".prompt");
+    writeFileSync(gate, "go");
+    for (const task of ["one", "two"]) {
+      const seen = await snapshotSeen();
+      if (task === "two") {
+        rmSync(gate);
+        rmSync(marker, { force: true });
+      }
+      expect([200, 202]).toContain((await api("POST", `/api/groups/${group.id}/messages`, { text: `${task}: please pick this up` })).status);
+      if (task === "two") {
+        try {
+          await waitUntil(async () => existsSync(marker), 60_000, engine);
+          expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active", excludedThreadIds: [qAsker.threadId] })).status).toBe(200);
+        } finally { writeFileSync(gate, "go"); }
+      }
+      const replies = async () => (await bots()).groups.find(g => g.id === group.id).messages.filter((m: any) =>
+        !seen.has(`${group.threadId}:${m.id}`) && m.role === "bot" && m.from?.botId === second.id);
+      await waitUntil(async () => (await replies()).length > 0 || (await bots()).groups.find(g => g.id === group.id).messages.some((m: any) =>
+        !seen.has(`${group.threadId}:${m.id}`) && m.tool?.name?.startsWith("Delegation to @RoomHelper did not finish")), 60_000, task);
+      await idleBots(memberIds);
+      expect((await replies()).map((m: any) => m.text), task).toEqual([expect.stringContaining(setup ? HELPER_WORDS : "echo:")]);
+    }
   }, 600_000);
 
   it("f. a settings change, then a fresh task inside a team room and inside a person's conversation (what rooms and people get)", async () => {
@@ -829,6 +874,76 @@ describe("Lee_J / Phantom: delegated team replies after permission, roster and s
     expect({ repeated, opened, outcomes }).toEqual({ repeated: true, opened: "session/load",
       outcomes: ["g-room-base", "g-room-straddle", "g-room-0s", "g-room-after-window"].map(label => ({ label, words: true, bindingRefused: false })) });
   }, 600_000);
+
+  it("h. a direct chat: the lead woken after delegate_bot keeps its session across the wake and the owner's next turn", async () => {
+    await record("h", async () => {
+      await fresh("h");
+      await only([lead.id, helper.id]);
+      await waitWindowClosed("h: before");
+      const from = stderr.length;
+      const first = await delegateOnce("h-1", lead, helper);
+      const second = await delegateOnce("h-2", lead, helper);
+      expectWords(first); expectWords(second);
+      const resets = stderr.slice(from).split("\n").filter(line => line.includes(`continuation reset thread=${lead.threadId} `)).map(line => line.slice(line.indexOf("reason=")));
+      expect(resets).toEqual([]);
+    });
+  }, 300_000);
+
+  it("i. room: another sender's line during the wake stays out of the first sender's wake, and the wake's reply is hidden from that sender's door", async () => {
+    const CANARY = "other room participant";
+    await record("i", async () => {
+      const meter = mkdtempSync(join(tmpdir(), "room-meter-"));
+      homes.push(meter);
+      extraEnv = { MURAGE_ENGINE_EXCLUSION_PATH: buildNativeMeter(meter) };
+      try { await fresh("i"); } finally { extraEnv = {}; }
+      const roomLead = await makeBot("RoomLead", "India", "lead"), roomHelper = await makeBot("RoomHelper", "India", "helperGate");
+      const made = await api("POST", "/api/groups", { name: "India room", memberIds: [roomLead.id, roomHelper.id], setup: { bulletin: "team room", defaultResponder: { kind: "member", botId: roomLead.id } } });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const room = made.body.group as { id: string; threadId: string };
+      const roomRows = async () => ((await bots()).groups.find((g: any) => g.id === room.id)?.messages ?? []) as any[];
+      const full = join(home, "lead-rpc-full.jsonl");
+      rmSync(gateFile, { force: true });
+      const seen = await snapshotSeen();
+      // the owner's desktop (its signed context) hands the lead a task; the lead delegates it and the teammate holds it
+      expect([200, 202]).toContain((await api("POST", `/api/groups/${room.id}/messages`, { text: "i-owner: please pick this up" })).status);
+      await waitUntil(async () => (await bot(roomHelper.id)).busy || false, 60_000, "i: the teammate never got the task");
+      await idleBots([roomLead.id]);
+      // the unsigned context writes in the room (to the teammate, so the lead runs no turn of its own for it) while the task is out
+      const proof = process.env.MURAGE_TEST_DOOR_TOKEN!;
+      const sent = await fetch(`${BASE}/api/groups/${room.id}/messages`, {
+        method: "POST", headers: { "content-type": "application/json", "x-murage-companion": "1", "x-murage-door-token": proof, "x-murage-companion-token": proof },
+        body: JSON.stringify({ text: `@RoomHelper ${CANARY}` }),
+      });
+      expect(sent.status).toBe(202);
+      const ack = await sent.json() as { threadId: string; queued?: boolean };
+      expect(ack.threadId).toBe(room.threadId);
+      await waitUntil(async () => (await roomRows()).some((m: any) => String(m.text ?? "").includes(CANARY)) || false, 30_000, `i: missing room line (queued ${ack.queued})`);
+      // Make the second copy visible to recall before the lead wakes, even on a slow memory worker.
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+      try {
+        const notes = db.prepare(`SELECT 1 FROM memory_checkpoint_heads h JOIN memory_records r ON r.id=h.record_id AND r.version=h.record_version
+          WHERE h.thread_id=? AND h.state='active' AND r.state='active' AND instr(r.text,?)>0`);
+        await waitUntil(async () => notes.get(room.threadId, CANARY) || false, 60_000, "i: the other sender's line never reached working notes");
+      } finally { db.close(); }
+      writeFileSync(gateFile, "go");
+      const resumed = await waitUntil(async () => (await roomRows()).find((m: any) => !seen.has(`${room.threadId}:${m.id}`) && m.role === "bot" && m.from?.botId === roomLead.id && /LEAD RESUMED/.test(String(m.text ?? ""))) || false, 90_000, "i: the lead's wake never answered the room");
+      await idleBots([roomLead.id, roomHelper.id]);
+      const prompts = readFileSync(full, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter((m: any) => m.method === "session/prompt").map((m: any) => JSON.stringify(m.params?.prompt ?? null));
+      const wakes = prompts.filter(p => p.includes("Results came back for work you handed over."));
+      expect(wakes.length).toBeGreaterThan(0);
+      const result = (await roomRows()).find((m: any) => String(m.id).startsWith("dres-") && !seen.has(`${room.threadId}:${m.id}`));
+      expect(result).toBeTruthy();
+      const { signed, unsigned } = await transcriptReaders(BASE, room.threadId);
+      const shown = (rows: typeof signed) => [result.id, resumed.id].map(id => rows.some(row => row.id === id));
+      const mentions = (rows: typeof signed) => rows.filter(row => row.text?.includes(CANARY)).map(row => row.role);
+      const trace = { queued: ack.queued, signed: mentions(signed), unsigned: mentions(unsigned), result: result.text?.includes(CANARY),
+        wakes: wakes.map(p => ({ line: p.indexOf(CANARY), echo: p.indexOf("echo:"), results: p.indexOf("Results came back for work you handed over.") })) };
+      expect({ otherLine: wakes.some(p => p.includes(CANARY)), paired: shown(signed), unsigned: shown(unsigned) }, JSON.stringify(trace))
+        .toEqual({ otherLine: false, paired: [true, true], unsigned: [false, false] });
+      expect(mentions(signed)).toEqual([]);
+      expect(mentions(unsigned)).toContain("user");
+    });
+  }, 300_000);
 
   it("e. data from 1.0.2 with a frozen \"[Reply withheld]\" row: after the upgrade start the owner sees the teammate's words beside it", async () => {
     await record("e", async () => {

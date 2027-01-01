@@ -55,7 +55,7 @@ function fixture(failure?: 'project' | 'terminal', change?: string) {
     pendingReplies: new WeakMap(), releasedAdmissions: new WeakSet(), releasedSpeech: new WeakMap(),
     ledgerLeasesByAdmission: new WeakMap([[source.admission, lease]]),
     ledgerCompletionSources: new WeakMap([[lease, source]]), ledgerProviderInstances: new WeakMap([[lease, 'fixture-instance']]),
-    admittedLedgerLeases: new Map([[generation, lease]]), memoryDispatches: receipts, pendingRoomStops: new Map(),
+    admittedLedgerLeases: new Map([[generation, lease]]), hostComputerThreads: new Map(), appClosing: false, retireWaitingReply: noop, memoryDispatches: receipts, pendingRoomStops: new Map(), endedLeaseTurns: new WeakMap(),
     lateProjectWrites: { complete: noop }, endHeldWriteWaits: noop,
     projectTurnLeases: { bind: () => true, heldByStop: () => false, complete: () => { if (failure === 'project') throw Error('fixture write failed'); } },
     prepareTerminalEvent: (event: Parameters<typeof turnOutcome>[0]) => {

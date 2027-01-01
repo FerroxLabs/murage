@@ -133,7 +133,7 @@ function movedFixture(edit: (doc: Record<string, any>) => void = () => {}) {
   writeFileSync(join(DATA_DIR, ".murage-root.json"), JSON.stringify({ schema: 1, root: previous, previous: [] }));
   bootDataRoots();
   const f = fixture(DATA_DIR), doc = JSON.parse(readFileSync(f.file, "utf8"));
-  doc.routines.find((routine: { id: string }) => routine.id === f.other.id).attachments = [{ kind: "image", path: join(previous, "attachments", leaf), mime: "image/png" }];
+  doc.routines.find((routine: { id: string }) => routine.id === f.other.id).attachments = [{ id: "fixture-attachment", name: leaf, kind: "image", path: join(previous, "attachments", leaf), size: 1 }];
   edit(doc);
   writeFileSync(f.file, JSON.stringify(doc, null, 2));
   return f;
@@ -145,10 +145,13 @@ it("A52 W2d a held startup does not rebase attachment paths in routines.json bef
   lift();
   expect(hashes(f.root), "a held startup must not rewrite routines.json").toEqual(before);
   expect(opened.caught).toBeInstanceOf(PersistedStateRecoveryError);
-  // Lifting the fault: startup opens (the journal check passes) and the old-root path is no longer stored.
-  expect(readFileSync(f.file, "utf8")).toContain(join(previous, "attachments", leaf));
+  const savedPath = () => {
+    const { routines } = JSON.parse(readFileSync(f.file, "utf8")) as { routines: Array<{ id: string; attachments?: Array<{ path: string }> }> };
+    return routines.find(routine => routine.id === f.other.id)?.attachments?.[0]?.path;
+  };
+  expect(savedPath()).toBe(join(previous, "attachments", leaf));
   f.open();
-  expect(readFileSync(f.file, "utf8")).not.toContain(join(previous, "attachments", leaf));
+  expect(savedPath()).toBe(join(DATA_DIR, "attachments", leaf));
 });
 it("A52 W2e an exhausted routines.json commit holds startup before the attachment rebase rewrites routines.json", () => {
   const f = movedFixture(doc => { doc.runsCommit = Number.MAX_SAFE_INTEGER; }), before = hashes(f.root);

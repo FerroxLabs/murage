@@ -145,8 +145,14 @@ describe("every config key saveConfig accepts reaches config.json", () => {
     telegram: { first: { targetBotId: "bot-a" }, second: { targetBotId: "bot-b" } }, slack: { first: { targetBotId: "bot-a" }, second: { targetBotId: "bot-b" } },
     discord: { first: { targetBotId: "bot-a" }, second: { targetBotId: "bot-b" } }, whatsapp: { first: { readReceipts: true }, second: { readReceipts: false } },
     notifications: { first: { previewContent: false }, second: { previewContent: true } }, spend: { first: { monthlyLimitUsd: 25 }, second: { monthlyLimitUsd: 50 } },
+    limitWarnings: {
+      first: { enabled: true, thresholds: "standard", flux: null, plans: {} },
+      second: { enabled: false, thresholds: "earlier", flux: null, plans: {} },
+    },
     engineDiscovery: { first: "explicit", second: "automatic" }, hermesProfilesPinned: { first: true, second: false },
     newBots: { first: { effort: "high" }, second: { effort: null }, afterSecond: {} },
+    newBotModel: { first: { instanceId: "engine-a", model: "chat-a" }, second: { instanceId: "engine-b", model: "chat-b" } },
+    newBotPayer: { first: "a".repeat(64), second: "b".repeat(64) },
     computer: { first: { defaultForNewBots: "off" }, second: { defaultForNewBots: "vm" } },
     claudeCodeImport: { first: { enabled: true }, second: { enabled: false } },
     engineSetup: { first: { sources: { src_aaaaaaaaaaaaaaaaaaaaaaaa: { optIn: true, epoch: 1 } } }, second: { sources: { src_aaaaaaaaaaaaaaaaaaaaaaaa: { optIn: false, epoch: 2 } } } },
@@ -863,6 +869,13 @@ describe("configuration boundaries", () => {
 });
 
 describe("default fleet", () => {
+  it("adds the documented Gemini configuration without losing the desktop engines", () => {
+    const gemini = { driver: "geminiAgent", config: { cli: "custom-gemini" } };
+    const configured = parseStoredConfig({ instances: { gemini } });
+    expect(instanceConfigs(configured)).toMatchObject({ ...instanceConfigs({}), gemini });
+    expect(instanceConfigs({ ...configured, engineDiscovery: "explicit" })).toEqual({ gemini: { ...gemini, environment: {} } });
+  });
+
   it("ships Qwen and Hermes as custom-only engines", () => {
     const map = instanceConfigs({});
     expect(map.qwen).toEqual({ driver: "qwenAgent", environment: {} });

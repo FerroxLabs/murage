@@ -126,6 +126,9 @@ describe("the engine Today names", () => {
     expect(primaryEngine([{ instanceId: "fuigo", displayName: "Fuigo", driverKind: "fuigoAgent", snapshot: { state: "available", authenticated: false } }], ["fuigo"])).toMatchObject({ id: "fuigo", state: "ready" });
     expect(engineState({ instanceId: "a", displayName: "A", snapshot: { state: "available" } })).toBe("ready");
   });
+  it("keeps an unanswered Codex version out of missing engines", () => {
+    expect(engineState({ instanceId: "codex", displayName: "Codex", snapshot: { state: "unavailable", authUnverified: true } })).toBe("checking");
+  });
   it("reads a sign-in check that did not answer as checking, and Today never says signed in for it", () => {
     expect(engineState({ instanceId: "a", displayName: "A", snapshot: { state: "available", authUnverified: true } })).toBe("checking");
     const tags = texts(base({ engine: { id: "codex", label: "Codex", state: "checking", line: "" } }));
@@ -248,8 +251,8 @@ describe("Today slice 1.0.18: head and Done today", () => {
   it("builds the lead line from its parts, dropping every part at 0", () => {
     const input = { needs: 0, working: 0, ran: 0, failed: 0, quiet: false };
     expect(leadLine({ needs: 6, working: 4, ran: 18, failed: 2, quiet: true })).toEqual([
+      { key: "ux.l2a.today.lead.bots", params: { n: 4 } },
       { key: "ux.l2a.today.lead.need", params: { n: 6 } },
-      { key: "ux.l2a.today.lead.working", params: { n: 4 } },
       { key: "ux.l2a.today.lead.ran", params: { n: 18 } },
       { key: "ux.l2a.today.lead.failed", params: { n: 2 } },
     ]);
@@ -257,7 +260,7 @@ describe("Today slice 1.0.18: head and Done today", () => {
     expect(leadLine({ ...input, quiet: true })).toEqual([{ key: "ux.l2a.today.lead.quiet" }]);
     expect(leadLine(input)).toEqual([]);
     // a run that failed ran; one that was missed did not, and neither finished. Yesterday's are not today's.
-    expect(routinesRanToday([run({ id: "a" }), run({ id: "b", status: "failed" }), run({ id: "m", status: "missed" }), run({ id: "s", status: "cancelled" }), run({ id: "c", finishedAt: at(8) - 86_400_000, scheduledFor: at(8) - 86_400_000 })], now)).toEqual({ ran: 2, failed: 2 });
+    expect(routinesRanToday([run({ id: "a" }), run({ id: "b", routineId: "r2", status: "failed" }), run({ id: "m", routineId: "r3", status: "missed" }), run({ id: "s", status: "cancelled" }), run({ id: "c", finishedAt: at(8) - 86_400_000, scheduledFor: at(8) - 86_400_000 })], now)).toEqual({ ran: 2, failed: 2 });
   });
 
   it("an engine that stops the bots is a notice with a button; one that is only slow or offline stays a chip (1.0.27)", () => {

@@ -23,7 +23,7 @@ entries:
     limits: >
       Desktop app only: finish on the computer running Murage. xAI has not published the Grok sign-in
       for other apps yet, so it can be turned off; it needs SuperGrok or X Premium. Never put a sign-in code or key in a chat.
-    settings_path: Settings → Models & engines → Use a plan you already have
+    settings_path: Settings → AI subscriptions → Use a plan you already have
     platforms: [mac, windows, linux]
     engines: [fuigo, codex, grok, qwen, hermes, openai-compatible]
     anchors:
@@ -56,7 +56,7 @@ entries:
     limits: >
       xAI has not published the Grok sign-in for other apps yet; it needs SuperGrok or X Premium. A Claude plan cannot be used
       through Fuigo.
-    settings_path: Settings → Models & engines → Use a plan you already have
+    settings_path: Settings → AI subscriptions → Use a plan you already have
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
@@ -87,8 +87,8 @@ entries:
       Signed in means the login worked.
     limits: >
       A Claude plan cannot be used through Fuigo. Never put a sign-in code or key in a chat.
-      On Telegram, Slack and other channels say: open Murage on your computer, Settings, Models & engines, Engines.
-    settings_path: Settings → Models & engines → Engines
+      On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
@@ -117,20 +117,20 @@ entries:
       Reply with [Sign in to Grok](murage://engine/sign-in?engine=grok) or
       [Set up Kimi Code](murage://engine/set-up?engine=kimi). Engine words: claude, codex, grok, kimi,
       cursor. Never run the login. Without a button: press Install if it shows; it needs no Terminal.
-      Terminal is a window for typed commands. Open install in Terminal copies the command and opens
-      a blank one; nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press
+      Terminal is a window for typed commands. Open setup window copies the install command and opens
+      a blank Terminal window. Nothing has started yet. Paste (Cmd V on a Mac, right click elsewhere), press
       Enter, wait, then press Check again. Press Sign in and follow the steps. No button?
       Tell your bot what shows.
     limits: >
       If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again. Never put a
-      sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Models & engines, Engines.
-    settings_path: Settings → Models & engines → Engines
+      sign-in code or key in a chat. On Telegram, Slack and other channels say: open Murage on your computer, Settings, Engines.
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
       - settings-card:models/engines
       - "file:electron/main.mjs#clipboard.writeText(result.command);"
-      - "file:src/locales/en.json#\"setup.openInstall\": \"Open install in Terminal\""
+      - "file:src/locales/en.json#\"setup.openInstall\": \"Open setup window\""
       - "file:src/locales/en.json#\"engineInstall.install\": \"Install {name}\""
       - "file:src/locales/en.json#\"signInWindow.again\": \"Open the page again\""
       - "file:src/components/EngineSetup.tsx#setup.getNode"
@@ -150,11 +150,11 @@ entries:
       - Use Grok Imagine for image generation
       - Generate pictures with my xAI key
     answer: >
-      Yes. With an xAI key added under Models & engines, open Settings, then Search, images and dictation, then Image
+      Yes. With an xAI key added under API keys, open Settings, then Web, images and built-in tools, then Image
       generation, pick the xAI connection and choose Grok Imagine Image 2.0. A bot can then make and
       edit images with it.
     limits: Choose the Grok Imagine model yourself, because xAI has no default image model.
-    settings_path: Settings → Search, images and dictation → Image generation
+    settings_path: Settings → Web, images and built-in tools → Image generation
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
@@ -200,18 +200,18 @@ entries:
       Codex default takes precedence. Saved choices, including Claude Sonnet 5, GPT-6.1 Sol and GPT-5.6 Sol,
       stay as they are. The picker marks the current catalog recommendation.
     limits: >
-      Desktop Murage bundles Fuigo 1.0.54; install or update Claude Code and Codex separately.
+      Desktop Murage bundles Fuigo 1.0.57; install or update Claude Code and Codex separately.
       Cloud home includes Claude Code and Codex.
       Describe your model from the turn’s engine
       facts, not these recommendations.
-    settings_path: Settings → Models & engines → Engines
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux, cloud]
     engines: [claude, codex]
     anchors:
       - settings-card:models/engines
       - 'file:server/drivers/claude.ts#default: "claude-sonnet-5-5"'
       - 'file:server/drivers/claude.ts#id: "claude-fable-5-2"'
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.54"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.57"'
       - 'file:server/drivers/codex-catalog.ts#default: "gpt-6.2-sol"'
       - file:server/default-engine.ts#export function defaultModel
       - file:server/capabilities-primer.ts#const modelId =
@@ -231,7 +231,7 @@ entries:
       Flux Router. Murage always runs Muse Code on a regular model, never a Contributor model, and if Muse
       won't take a regular model, Murage doesn't send your message.
     limits: Not on Murage Cloud yet. At Ask first and Auto, Muse Code cannot write files; it writes files only at Full access or No limits. Install and update it from Meta yourself.
-    settings_path: Settings → Models & engines → Engines
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [muse]
     anchors:
@@ -253,12 +253,12 @@ entries:
       - Can Command Code see images in Murage?
       - Is Command Code on Murage Cloud?
     answer: >
-      Yes, in the desktop app. Install Command Code (npm install -g command-code, which needs Node.js), then run
-      cmd login in a terminal or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage
+      Yes, in the desktop app. In Settings, Engines, press Install Command Code. It needs Node.js
+      with npm. Then press Sign in, run cmd login in a terminal, or set COMMAND_CODE_API_KEY. Command Code bills your own account. Murage
       always runs it in its ask mode at every level, so each write or command reaches Murage's approvals. A bot can
       send it images, and your Murage tools and MCP servers are handed to it.
-    limits: Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Install and update it yourself.
-    settings_path: Settings → Models & engines → Engines
+    limits: Not on Murage Cloud yet. Murage lists the models Command Code offers; a reasoning level shows only when Command Code offers one with a model. Use Update Command Code for a copy installed by Murage. For a separate copy, use its original installer.
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [commandcode]
     anchors:
@@ -285,7 +285,7 @@ entries:
       KIRO_API_KEY. Kiro bills your own account. Murage keeps Kiro's Autopilot off at every level, so it asks before each
       write or command and Murage's approvals answer. Your Murage tools and MCP servers are handed to it.
     limits: Not on Murage Cloud yet. Kiro takes text only, so Murage sends it no images, and a reasoning level shows only when the engine offers one with a model. Install and update it yourself.
-    settings_path: Settings → Models & engines → Engines
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [kiro]
     anchors:
@@ -313,7 +313,7 @@ entries:
       asks and Murage's approvals answer at your level. A bot can send it images, and your Murage tools and MCP servers
       are handed to it.
     limits: Not on Murage Cloud yet. OMP sits with the custom engines, uses the providers you set up in it, and a reasoning level shows only when the engine offers one with a model. Install and update it yourself.
-    settings_path: Settings → Models & engines → Engines
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [omp]
     anchors:
@@ -342,7 +342,7 @@ entries:
       does not confirm it, so each command reaches Murage's approvals. A bot can send it images, and your Murage tools and MCP
       servers are handed to it.
     limits: Not on Murage Cloud yet. Devin's approvals allow once only, and a reasoning level shows only when the engine offers one with a model. Install and update it yourself.
-    settings_path: Settings → Models & engines → Engines
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [devin]
     anchors:
@@ -365,13 +365,13 @@ entries:
       - Where do I sign in to an engine?
       - Connect Claude, Codex or Grok to Murage
     answer: >
-      Open Settings, then Models & engines. Murage starts the AI apps installed on your computer (Claude, Codex,
+      Open Settings, then Engines. Murage starts the AI apps installed on your computer (Claude, Codex,
       Grok, Cursor, Kimi, Droid, Antigravity, OpenCode, Qwen, Hermes, Pi, Muse Code), so sign in to the one you want
-      with your own account, and Murage uses that sign-in. To use a plan you already pay for, press Continue with
+      with your own account, and Murage uses that sign-in. To use a plan you already pay for, open AI subscriptions and press Continue with
       ChatGPT or Continue with Grok. For Flux models, press Sign in with Flux Router on the Flux Router card or paste a key.
     limits: >
       Engines that are not ready stay in the list with the reason and the next step. On a phone or in a browser, finish the sign-in on the computer.
-    settings_path: Settings → Models & engines
+    settings_path: Settings → Engines
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
@@ -390,13 +390,13 @@ entries:
       - What version of Fuigo comes with Murage?
       - Which Fuigo is bundled with this Murage?
     answer: >
-      Desktop Murage bundles Fuigo 1.0.54, so it is the version your bots use unless you point Murage at another Fuigo yourself.
+      Desktop Murage bundles Fuigo 1.0.57, so it is the version your bots use unless you point Murage at another Fuigo yourself.
     limits: >
-      Older release notes name the Fuigo that shipped with that release; 1.0.54 is the current one.
+      Older release notes name the Fuigo that shipped with that release; 1.0.57 is the current one.
     platforms: [mac, windows, linux]
     engines: [fuigo]
     anchors:
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.54"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.57"'
     verified: 1.0.24
     since: 1.0.24
     doc: providers#built-in-engines

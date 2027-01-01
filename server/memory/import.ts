@@ -1,7 +1,7 @@
 import { recordImpliedSql } from "./deny-rule.ts";
 import { type Partition, partitionScopeKey, isHomePartition } from "../execution-audience.ts";
 import { teamMemoryKey } from "../team-identities.ts";
-import { notebookRoot } from "../workspace.ts";
+import { notebookRoot, visibleNotebookText } from "../workspace.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, readFileSync, lstatSync, realpathSync, readdirSync, existsSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -111,7 +111,7 @@ function selectionItem(selection:ImportSelection,roster:MemoryRoster):ImportItem
     // Owner-opted notebook sync (`unverified-import`) is lane D's documented exception to the learning guard; the partition key keeps it inside this notebook's own partition.
     const key = partitionScopeKey(selection.botId, partition); if (!key) throw new Error("MEMORY_IMPORT_PARTITION_DENIED");
     const parts=[...relative(DATA_DIR, notebookRoot(selection.botId, partition)).split(sep),...selection.topic?["memory",selection.topic]:[partition.kind === "general" ? "GENERAL.md" : "MEMORY.md"]];
-    text=readSelected(parts);path=join(DATA_DIR,...parts);scopeId=ensureScope("bot",key);scopeLabel=`Private notebook: ${selection.botId}`;
+    path=join(DATA_DIR,...parts);text=visibleNotebookText(selection.botId,path,readSelected(parts));scopeId=ensureScope("bot",key);scopeLabel=`Private notebook: ${selection.botId}`;
   } else {
     const section=selection.section.trim();
     if(section.length>60||section&&!roster.bots.some(bot=>(bot.section?.trim()||"")===section)&&!roster.groups.some(group=>(group.section?.trim()||"")===section))throw new Error("MEMORY_IMPORT_SECTION_UNKNOWN");

@@ -171,6 +171,7 @@ describe.skipIf(!REAL)("H132 Codex on Murage's Flux key: its hosted picture tool
         FLUX_API_KEY: FLUX_FIXTURE_KEY },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 60_000;
     for (;;) {

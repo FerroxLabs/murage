@@ -17,7 +17,23 @@ export function lookup(st:ShellState,name:string):string|undefined {
  if(windowsHome&&lower==='homedrive')return windowsHome[1];if(windowsHome&&lower==='homepath')return windowsHome[2];if(windowsHome&&lower==='userprofile')return st.home;
  // WIPE-NARROW known names: the system drive and the Windows folder card as their folders do, even when the host environment omits them
  const systemDrive=windowsHome?.[1]??st.drive??'C:';if(lower==='systemdrive')return systemDrive;if(lower==='systemroot'||lower==='windir')return systemDrive+'\\Windows';
+ if(lower==='programfiles'||lower==='programdata'){
+  const drive=[...st.env.keys()].reverse().find(key=>key.toLowerCase()==='systemdrive');
+  return (drive===undefined?'C:':st.env.get(drive))+(lower==='programfiles'?'\\Program Files':'\\ProgramData');
+ }
  return undefined;
+}
+// The profile drive is still a possible reading when the engine omits its Windows environment.
+export function systemDrives(env:Iterable<[string,string|undefined]>) {
+ const drives=new Set(['C:']);
+ for(const [name,value] of env)if(/^(systemdrive|systemroot|windir)$/i.test(name)&&value&&/^[a-z]:(?:[\\/]|$)/i.test(value))drives.add(value.slice(0,2).toUpperCase());
+ return drives;
+}
+function parameterValues(st:ShellState,name:string) {
+ const value=lookup(st,name),lower=name.toLowerCase();
+ if(st.dialect==='sh'||!/^(systemdrive|systemroot|windir)$/.test(lower)||[...st.env.keys()].some(key=>key.toLowerCase()===lower))return [value];
+ const suffix=lower==='systemdrive'?'':'\\Windows';
+ return [...new Set([value,...[...systemDrives(st.env)].map(drive=>drive+suffix)])];
 }
 const globRegex=(pattern:string)=>new RegExp('^'+pattern.replace(/[.+^${}()|[\]\\]/g,'\\$&').replaceAll('*','.*').replaceAll('?','.')+'$');
 function trimPattern(value:string,pattern:string,op:string):string {
@@ -40,7 +56,7 @@ function parameter(p:Extract<WordPart,{k:'var'}>,st:ShellState):Value[] {
  if(array){const items=st.arrays?.get(array[1]!)??[];return array[2]==='@'?items:array[2]==='*'?[known(items.map(v=>v.k==='known'?v.s:'').join((lookup(st,'IFS')??' ')[0]??''))]:[items[Number(array[2])]??known('')];}
  if(p.op==='other')return [opaque('parameter-operator')];
  if(p.name.startsWith('for:'))return [opaque('for-variable')];
- const candidates=st.vars?.get(p.name)??(st.dialect!=='sh'?[...st.vars??[]].find(([name])=>name.toLowerCase()===p.name.toLowerCase())?.[1]:undefined),found=candidates?.values.length?candidates.values:candidates?.opaque?['\0opaque']:[lookup(st,p.name)];
+ const candidates=st.vars?.get(p.name)??(st.dialect!=='sh'?[...st.vars??[]].find(([name])=>name.toLowerCase()===p.name.toLowerCase())?.[1]:undefined),found=candidates?.values.length?candidates.values:candidates?.opaque?['\0opaque']:parameterValues(st,p.name);
  // A value the parent process did not export may be unset here. Under nounset that reading aborts and has no effects, so it is dropped.
  const policy=unsetPolicy(st),maybe:(string|undefined)[]=candidates?.maybeUnset?[...found.filter(value=>value!==undefined),undefined]:found,values=policy==='abort'&&!p.op&&maybe.length>1?maybe.filter(value=>value!==undefined):maybe;
  // MAIN RULING 2026-11-17T09:59Z: an alternative that aborts the expansion is dropped; the others are still read.
@@ -110,9 +126,16 @@ const namesPlace=(s:string)=>/^\.\.?(?:[\\/]|$)|[\p{L}\p{N}]/u.test(s)&&!/^[\\/]
 /** The text sh or PowerShell hands a Windows child for a double-quoted word: each variable as its value. A piece with no value to go by gets a
  * name of its own, so it is never a target and the rest is still read. Git Bash on Windows has the system drive's names too, also when the caller's environment
  * leaves them out. */
-export const childText=(value:Value,word:Word,st:ShellState):string=>{let whole=value.k==='known';
- const text=word.parts.map(p=>{if(p.k==='lit')return p.s;if(p.k==='var'&&!p.op&&st.dialect==='sh'&&!st.env.has(p.name)&&/^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR)$/.test(p.name)){whole=false;return lookup({...st,dialect:'cmd'},p.name)!;}const v=expandWord({raw:'',parts:[p]},st);if(v.k==='known'&&(v.candidates??[v.s]).every(namesPlace))return v.s;whole=false;return 'unread-piece';}).join('');
- return whole&&value.k==='known'?value.s:text;};
+export const childTexts=(value:Value,word:Word,st:ShellState):string[]=>{let whole=value.k==='known',count=1;
+ const parts=word.parts.map(p=>{
+  if(p.k==='lit')return p.s;
+  if(p.k==='var'&&!p.op&&st.dialect==='sh'&&!st.env.has(p.name)&&/^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR|PROGRAMFILES|PROGRAMDATA)$/.test(p.name)){
+   const choices=parameterValues({...st,dialect:'cmd'},p.name);whole=false;count=Math.max(count,choices.length);return choices;
+  }
+  const v=expandWord({raw:'',parts:[p]},st);if(v.k==='known'&&(v.candidates??[v.s]).every(namesPlace))return v.s;whole=false;return 'unread-piece';
+ });
+ if(whole&&value.k==='known')return [value.s];
+ return Array.from({length:count},(_,i)=>parts.map(part=>typeof part==='string'?part:part[i]??part[0]).join(''));};
 /** Conservative literal-only producers; this never runs a process or reads a file. */
 // Item 4(b): ~user names a user home; a server whose own home sits elsewhere (/root, a service dir) still reads it as one.
 const otherHome=(home:string,user:string,platform?:NodeJS.Platform)=>{const base=home.replace(/[\\/][^\\/]+$/,'');return (/^(?:\/home|\/Users|[a-z]:[\\/]Users)$/i.test(base)?base:platform==='darwin'?'/Users':platform==='win32'?base:'/home')+'/'+user;};

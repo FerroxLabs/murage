@@ -11,7 +11,8 @@
 // would see, not Playwright's round trips.
 import type { Page } from "@playwright/test";
 
-import { dismissFirstRunWelcome, expect, test } from "./fixtures";
+import { expect, openAfterFirstStart, test } from "./fixtures";
+import { prepareLegacyChecklist } from "./first-run-chief";
 import { HARNESS_URL, desktopHeaders } from "./rig";
 
 const HELD_MS = 2_500;
@@ -41,13 +42,10 @@ async function askForTheNameAgain(app: Page) {
   await harness("PUT", "/api/config", { profile: { name: "" } });
   await harness("POST", "/api/setup/reopen", { step: "hello" });
   await expect.poll(async () => stepOf(await harness("GET", "/api/setup"), "hello").done).toBe(false);
-  await app.reload();
-  const welcome = app.getByRole("dialog", { name: "Welcome to Murage", exact: true });
+  await openAfterFirstStart(app, app.url());
   const name = app.getByRole("textbox", { name: "Your name" });
   const log = app.getByTestId("chat-scroll");
   await expect(async () => {
-    // H05's welcome covers the first name card. Reopening the question can keep the earlier acknowledgement.
-    if (await welcome.isVisible()) await dismissFirstRunWelcome(app);
     await log.evaluate((el) => {
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
       el.scrollTop = 0;
@@ -117,6 +115,7 @@ async function pressToWorkingMs(page: Page): Promise<number> {
 
 test.use({
   app: async ({ page }, use) => {
+    await prepareLegacyChecklist();
     page.on("pageerror", (error) => console.error(`PAGE ERROR: ${error.message}`));
     await page.addInitScript(() => {
       try { window.localStorage.setItem("murage-email-gate", "skipped"); window.localStorage.setItem("help.seen.chat.level-chip", "1"); } catch { /* the gate just renders */ }
@@ -201,6 +200,8 @@ test("with reduced motion asked for, the working line holds still and still says
   await app.reload();
   const day = app.getByRole("checkbox", { name: /Organise my day/i });
   await expect(day).toBeEnabled();
+  await expect(day).not.toBeChecked();
+  await day.check();
   await expect(day).toBeChecked();
   await app.getByRole("checkbox", { name: /Brief me every morning/i }).uncheck();
   await app.getByRole("checkbox", { name: /Make sense of these notes/i }).uncheck();

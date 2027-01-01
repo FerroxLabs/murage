@@ -22,6 +22,9 @@ const NO_LOCAL_MODELS = `data:text/javascript,${encodeURIComponent(`
 const ports = new Set(${JSON.stringify(LOCAL_HOSTS.map(host => new URL(host.baseUrl).port))}), real = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(String(input?.url ?? input));
+  if (process.env.FIXTURE_GATEWAY_MODEL && url.port === "8888") return Promise.resolve(Response.json({ data: [{ id: process.env.FIXTURE_GATEWAY_MODEL }] }));
+  if (process.env.FIXTURE_OPENROUTER_MODEL && url.hostname === "openrouter.ai" && url.pathname === "/api/v1/models")
+    return Promise.resolve(Response.json({ data: [{ id: process.env.FIXTURE_OPENROUTER_MODEL, architecture: { output_modalities: ["text"] }, supported_parameters: ["tools"] }] }));
   return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && ports.has(url.port)
     ? Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) }))
     : real(input, init);

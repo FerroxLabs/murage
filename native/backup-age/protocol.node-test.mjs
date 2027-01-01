@@ -168,3 +168,18 @@ test("CHILD_CLOSED byte barrier waits for delayed stdout and rejects invalid cou
   assert.match(native, /return \{code, total\}/);
   assert.match(native, /CHILD_CLOSED\\t0\\t" \+ std::to_string\(result.bytes\)/);
 });
+
+test("only a fully drained decrypt can report validation progress and a rising release hash count",()=>{
+  function drained(){
+    const wire=createControlProtocol(nonce,"decrypt",1024);
+    wire.receive(prepared);wire.command("START");wire.plaintext(5);wire.receive(frame("CHILD_CLOSED","0","5"));
+    return wire;
+  }
+  const wire=drained();
+  assert.equal(wire.command("PROGRESS"),frame("PROGRESS").toString());
+  wire.command("RELEASE");
+  assert.equal(wire.receive(frame("HASH","500"))[0].fields[0],"500");
+  assert.throws(()=>wire.receive(frame("HASH","500")));
+  assert.throws(()=>drained().receive(frame("HASH","1")));
+  assert.throws(()=>createControlProtocol(nonce,"private-stage").command("PROGRESS"));
+});

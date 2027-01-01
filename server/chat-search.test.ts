@@ -120,9 +120,13 @@ import { groupedSearchWork, GROUPED_WALK_ROWS } from "./message-db.ts";
 it("P6 budget: 300 chats of 4,000 rows advance to the oldest match within every request budget", async () => {
   const db = database();
   db.exec("DROP TABLE IF EXISTS messages_fts");
+  // what the store does for the Inbox on every new row is no part of this search, and is 80 of its 86 s when it runs 1.2 million times
+  const triggers = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='messages' AND sql LIKE '%INSERT ON messages%'").all() as { name: string; sql: string }[];
+  for (const trigger of triggers) db.exec(`DROP TRIGGER "${trigger.name}"`);
   db.exec(`WITH RECURSIVE t(v) AS (VALUES(0) UNION ALL SELECT v+1 FROM t WHERE v<299), n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4000)
     INSERT INTO messages(thread_id,id,at,role,kind,text,json)
     SELECT 't'||t.v,'m'||n.v,n.v,'user','text','no match','{}' FROM t CROSS JOIN n`);
+  for (const trigger of triggers) db.exec(trigger.sql);
   put("last", "oldest-match", 0);
   const ordered = scope([...Array.from({length:300},(_,i)=>`t${i}`),"last"]);
   const seen: string[] = []; let from;

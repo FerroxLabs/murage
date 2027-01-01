@@ -28,7 +28,7 @@ import { settleWal } from "../wal-maintenance.ts";
 import { integrityFlags } from "./integrity-flags.ts";
 import { lineageRepairPending } from "./schema.ts";
 import { isCloudHome } from "../cloud-home/role.ts";
-import { CLOUD_HOME_FREE_SPACE_STEP } from "../db-busy.ts";
+import { CLOUD_HOME_FREE_SPACE_STEP, isLockBusy, OWNER_SEND_QUEUE_MS } from "../db-busy.ts";
 import { reclaimVacuumWaiting, readTimeJudgeRetired, nextReclaimStep, reclaimApplies, reclaimCertified, reclaimShortOfDisk, rootSetReclaimStatus } from "./root-set-reclaim.ts";
 import { ensureRootSetWorklist, ROOT_SET_WORKLIST_TABLE } from "./upgrade-app-tables.ts";
 import { REWRITE_FILE_JS, rewriteFile, verifyDerivedRows } from "../branch-index.ts";
@@ -648,7 +648,12 @@ try {
     if (workerData.forget) db.exec("PRAGMA temp_store=FILE");
     db.exec("PRAGMA auto_vacuum=INCREMENTAL");
     rewriteFile(db);
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    // The rewrite is in the log until this folds it. SQLite never waits (busy_timeout) for another connection's running checkpoint, and the
+    // server's copier starts one on a log this size: busy is asked again, within the wait this connection has (as sqlite-checkpoint.ts foldLogWithin)
+    for (const until = Date.now() + 60000; number("wal_checkpoint(TRUNCATE)") !== 0 && until - Date.now() > 25;) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      db.exec("PRAGMA busy_timeout=" + Math.max(0, until - Date.now()));
+    }
   }
   db.close();
   parentPort.postMessage({ ok: true, vacuumed: worthwhile });
@@ -824,7 +829,12 @@ export async function clearFreedPages(db: DatabaseSync, options: { freeDiskBytes
       const done = await (forgetVacuumInFlight ??= reclaimWorker({ file: mainFile(db), forget: true }, options.hold).finally(() => { forgetVacuumInFlight = null; }));
       if (!done.ok || !done.vacuumed) return false;
       verifyDerivedRows(db); // a rewrite that moved rowids sends the derived transcript tables back to be filled
-      markForgetVacuumDone(db);
+      // a passing lock is waited out here, so the rewrite never runs again for it; not in the owner write line, where a message may be waiting for this Forget
+      for (const until = Date.now() + OWNER_SEND_QUEUE_MS; ;) {
+        try { markForgetVacuumDone(db); break; }
+        catch (error) { if (!isLockBusy(error) || Date.now() > until) throw error; }
+        await pause(100);
+      }
     }
     return handBackFreePages(db);
   } catch { return false; }

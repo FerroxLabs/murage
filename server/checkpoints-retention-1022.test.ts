@@ -85,7 +85,7 @@ it("Q22DISK-CKPT a pruned checkpoint whose objects are still on disk is refused,
   expect(readFileSync(join(cwd, "notes.md"), "utf8")).toBe("turn 69\n");
 }, 120_000);
 
-/** A folder with a small file, then large files (one grown from a tracked small file, one with a line break in its name),
+/** A folder with a small file, then large files (one grown from a tracked small file, one with an unusual name),
  * an excluded secret and a .gitignore that tries to re-include the large ones; returns the first and second checkpoint. */
 async function largeFolder() {
   const { bot, cwd } = workspace();
@@ -96,7 +96,7 @@ async function largeFolder() {
   writeFileSync(join(cwd, "video.raw"), "");
   truncateSync(join(cwd, "video.raw"), 21 * MB);
   truncateSync(join(cwd, "grows.dat"), 25 * MB);
-  const odd = join(cwd, "odd\nname.raw"); // a line break in a name must neither escape the cap nor add an ignore line
+  const odd = join(cwd, process.platform === "win32" ? "odd [name].raw" : "odd\nname.raw");
   writeFileSync(odd, ""); truncateSync(odd, 21 * MB);
   mkdirSync(join(cwd, "clips")); writeFileSync(join(cwd, "clips", "big.raw"), ""); truncateSync(join(cwd, "clips", "big.raw"), 21 * MB); // alone in an untracked folder
   writeFileSync(join(cwd, ".env"), "SECRET=1\n");

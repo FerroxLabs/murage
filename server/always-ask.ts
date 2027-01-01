@@ -724,6 +724,18 @@ function diskHit(name: string, texts: Array<string | undefined>): boolean {
   return name === "format-volume" || name === "clear-disk" || name === "initialize-disk" || name === "remove-partition" || name === "diskpart";
 }
 
+/** A Windows search can name C:/dev/source or look for the text /dev/sda.
+ * Only its own operands are reads. Redirects and downstream commands are separate visits. */
+function windowsSearch(cmd: SimpleCommand, ctx: WalkContext): boolean {
+  if (process.platform !== "win32" || !ctx.pwshStamped || cmd.program?.dialect !== "windows") return false;
+  const name = cmd.program.text.toLowerCase();
+  if (/^(?:get-childitem|gci|dir|select-string|sls|findstr(?:\.exe)?|where\.exe)$/.test(name)) return true;
+  // git grep can run a pager (-O) or a text converter. Admit only literal search options.
+  if (name !== "git" && name !== "git.exe") return false;
+  const args = cmd.args.map(literalText);
+  return args[0] === "grep" && args.every(arg => arg !== undefined && (!arg.startsWith("-") || /^-(?:-|[Finw]+)$/.test(arg)));
+}
+
 /** Devices ask wherever they are spelled: a device path in any candidate of
  * any operand, unless the command is a device reader and the operand sits
  * where it reads. */
@@ -737,7 +749,9 @@ function deviceHit(cmd: SimpleCommand, ctx: WalkContext): boolean {
         && (/^(?:\/|~|[a-z]:)/i.test(candidate.path) || (RISKY.has(cmd.name) || cmd.name === "touch") && !candidate.path.startsWith("-"))
         // M310: the place is looked up only for the doubt it may raise; with doubts off outside the owner's read nothing hears it
         && (strictMarks() || ownerDeny()) && canonPath(candidate.path, ctx, ownerDeny() && (interpreterKey(cmd.name) !== undefined || /^(?:source|\.|bash|sh|zsh|dash|ksh)$/.test(cmd.name)) ? "read" : "write").value) doubt("value-path");
-      if (deviceInWord(candidate.path) === undefined) continue;
+      const device = deviceInWord(candidate.path);
+      if (device === undefined) continue;
+      if (device.startsWith("/dev/") && candidate.kind !== "value" && !/[<>]/.test(candidate.path) && windowsSearch(cmd, ctx)) continue;
       if (!deviceReadPosition(cmd.name, texts, index)) return true;
     }
   }
@@ -1387,7 +1401,7 @@ function catastropheFirstLegacy(error: Unreadable, text: string, again: (part: s
 let deferred: AlwaysAskHit | null = null;
 /** The read in progress (`read`): its text, and every script file on disk it
  * runs unseen (1.0.5). Read after every other rule: any of them wins. */
-let unseen: { text: string; paths: string[] } | null = null;
+let unseen: { text: string; paths: string[]; uncertainLink?: true } | null = null;
 
 /** One write or delete the routine carve-out passed over, as the run's
  * history records it: the tool (`rm`, a redirect, `find -delete`, a
@@ -1978,10 +1992,10 @@ function readWhole(text: string, cwd: string | undefined, shell?: "pwsh", window
     // D4: the shape admits only through the unseen-script path below (a script the session already knows, or one the walk did not
     // record, never skips the placement and link checks or the owner waiver)
     if (bashShape !== undefined && (!unseen || unseen.paths.length === 0)) return unreadableHit();
-    if (!unseen || unseen.paths.length === 0) return found;
+    if (!unseen || unseen.paths.length === 0) return unseen?.uncertainLink ? unreadableHit() : found;
     const protectedScript = ownerDeny() ? protectedScriptHit(unseen.paths) : null;
     if (protectedScript) return protectedScript;
-    if (unprovenBash) return unreadableHit();
+    if (unprovenBash || unseen.uncertainLink) return unreadableHit();
     // a `bash -c` payload PowerShell hands on (Codex and ACP engines on
     // Windows) keeps the 1.0.5 ask; Git Bash's own text is read below
     if (windowsBash && bashShape === undefined) return unreadableHit();
@@ -2554,6 +2568,8 @@ function unseenShapeAdmits(text: string, paths: string[], cwd: string | undefine
   if (!shaped || shaped.commands.length === 0) return null;
   const { commands, piped } = shaped;
   const win = gitBash(cwd, options);
+  const windowsFolder = win ? startFolder(cwd, true) : undefined;
+  const fs = options.fs ?? DISK;
   // M-R9-alias: the walk resolves a link to the file it points at (`node alias.mjs` -> tool.mjs); the shape is about the
   // word the text spells, so a path no word names is matched back to the word that resolves to it (b18 ran this at Full access)
   const spelledPaths = paths.map((path) => {
@@ -2562,8 +2578,9 @@ function unseenShapeAdmits(text: string, paths: string[], cwd: string | undefine
     for (const word of words) {
       if (!shapePath(word)) continue;
       try {
-        const at = posixPath.resolve(cwd ?? "/", word);
-        if ((options.fs ?? DISK).realpath(at) === path) return at;
+        if (win && windowsFolder === undefined) continue;
+        const at = windowsFolder ? winPath.resolve(windowsFolder, word) : posixPath.resolve(cwd ?? "/", word);
+        if (fs.realpath(at) === (win ? fs.realpath(path) : path)) return at;
       } catch { /* not on disk */ }
     }
     return path;
@@ -2633,6 +2650,12 @@ function readRules(text: string, cwd: string | undefined): AlwaysAskHit | null {
   const ctx = newContext(ownerDeny() ? cwd : cwd || undefined, ownerDeny() ? activeSessionFiles?.runtimePaths : undefined);
   ctx.sessionEdits = activeSessionFiles?.sessionEdits;
   ctx.sessionFile = activeSessionFiles?.sessionFile ?? readSessionFile;
+  const found = readDialect(text, ctx);
+  if (unseen && ctx.loaders.uncertainLink) unseen.uncertainLink = true;
+  return found;
+}
+
+function readDialect(text: string, ctx: WalkContext): AlwaysAskHit | null {
   // `robocopy` is Windows' own: a line it opens is read as a POSIX shell,
   // PowerShell and cmd would each read it (`C:\Users\x` is a path to the
   // last two), and the first hit wins

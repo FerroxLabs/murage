@@ -77,7 +77,7 @@ function Page({ id }: { id: string }) {
   const { state, dispatch } = useStore();
   const group = state.groups.find((row) => row.id === id);
   useEffect(() => { if (group) dispatch({ type: "select", id }); }, [Boolean(group)]);
-  return group && !group.messagesUnloaded ? h(GroupView, { group }) : null;
+  return group ? h(GroupView, { group }) : null;
 }
 const openPage = async (id: string) => {
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => transport(typeof input === "string" && input.startsWith("/") ? `${server.info.url}${input}` : input, init));

@@ -52,10 +52,14 @@ process.env.MURAGE_USER_DATA = process.env.MURAGE_DATA_DIR;
 const dataDir = fs.realpathSync(process.env.MURAGE_DATA_DIR);
 ${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { FIXTURE_HOST_LOG: "path.join(dataDir, 'host-calls.log')", CUA_DRIVER_RS_TELEMETRY_ENABLED: "'0'", CUA_DRIVER_RS_UPDATE_CHECK: "'false'" } })}
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
-// B11a R-BIND admits a click only after the driver proves its target window.
-process.env.FAKE_CLAUDE_PERM_TOOL = 'mcp__computer__click';
-process.env.FAKE_CLAUDE_PERM_INPUT = '{"window_id":1}';
-process.env.FAKE_CLAUDE_PERM_DISPATCH = '1';
+const look = { tool: "mcp__computer__get_window_state", input: { pid: 7, window_id: 1 }, ask: true };
+const click = { tool: "mcp__computer__click", input: { window_id: 1, screen_view: "$last_screen_view" }, ask: true };
+process.env.FAKE_CLAUDE_PERM_STEPS_FILE = path.join(dataDir, "screen-steps.json");
+fs.writeFileSync(process.env.FAKE_CLAUDE_PERM_STEPS_FILE, JSON.stringify({ mount: "computer", messages: [[
+  { tool: "mcp__computer__bring_to_front", input: { window_id: 1 }, ask: true },
+  look,
+  click, // stale in the same reply as the look, so the host refreshes the view
+], [look], [click]] }));
 process.env.FAKE_CLAUDE_PERM_ANY_LINE = '1';
 const {registerHooks}=await import('node:module');
 registerHooks({load(url,context,next){
@@ -172,6 +176,6 @@ it.runIf(AUTO_REACHES_HOST).each([null, "local"] as const)("W-CHAIN control (com
   try {
     const turn = await dumpOf(marker);
     await expect.poll(async () => (await turnText(target.threadId)).includes("permission: "), { timeout: 20_000, message: "setup: the engine tried the click" }).toBe(true);
-    expect({ mounted: turn.mcpConfig?.mcpServers?.computer !== undefined, calls: hostCalls().slice(before) }, "W-CHAIN control: the owner's own turn").toEqual({ mounted: true, calls: ["list_windows", "click"] });
+    expect({ mounted: turn.mcpConfig?.mcpServers?.computer !== undefined, calls: hostCalls().slice(before) }, "W-CHAIN control: the owner's own turn").toEqual({ mounted: true, calls: ["list_windows", "bring_to_front", "list_windows", "get_window_state", "list_windows", "get_window_state", "list_windows", "get_window_state", "list_windows", "click"] });
   } finally { await api("POST", `/api/bots/${target.id}/interrupt`, { threadId: target.threadId }).catch(() => undefined); }
 }, 60_000);

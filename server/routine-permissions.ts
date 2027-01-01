@@ -16,7 +16,7 @@ import { providerPermissionForLevel } from "./turn-policy.ts";
 import { isStopLineKey } from "./stop-line.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { REDIRECT_TOOL, type CarvedTarget } from "./always-ask.ts";
-import { parseExactCommandKey } from "../shared/exact-command.ts";
+import { parseExactCommandKey, parseRoutineScriptKey } from "../shared/exact-command.ts";
 import { APP_ACTION_PREFIX, APP_LOOKUPS, isCurrentAppGrant } from "../shared/app-action-words.ts";
 import { CONNECTED_APPS_SERVER, exposedToolName } from "../shared/connected-app-names.ts";
 import { durableGrantAllowed } from "../shared/durable-grant-allowed.ts";
@@ -177,7 +177,7 @@ export function isRoutineGrantKey(key: unknown): key is string {
   if (key.startsWith("stop:browser:")) return false;
   // UX-TRUST-MOMENTS-1012 2.3.3, 2.3.4: never a payment, for a routine either
   if (!durableGrantAllowed(key)) return false;
-  if (isStopLineKey(key) || parseExactCommandKey(key) !== undefined) return true;
+  if (isStopLineKey(key) || parseExactCommandKey(key) !== undefined || parseRoutineScriptKey(key) !== undefined) return true;
   if (key.startsWith(APP_ACTION_PREFIX)) return isCurrentAppGrant(key);
   return ROUTINE_LOOKUP_KEYS.has(key);
 }

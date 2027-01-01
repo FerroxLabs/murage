@@ -39,6 +39,7 @@ if (process.argv[2] !== "pipe") {
     command: process.execPath,
     args: [...process.execArgv, fileURLToPath(import.meta.url), "pipe"],
     label: "Own-server Cua Driver",
+    childEnv: { MURAGE_CONTROL_TOKEN: controlToken },
     gate: { url: controlUrl, token: controlToken },
   });
 } else {

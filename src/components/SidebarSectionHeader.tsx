@@ -1,6 +1,7 @@
 import { BookOpen, ChevronDown, GripVertical, Loader2, MoreHorizontal } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import type { TeamSettingsFocus } from "@/lib/team-manage";
 import {
@@ -12,6 +13,7 @@ export function SidebarSectionHeader({
   name,
   collapsed,
   count,
+  working = 0,
   attention,
   onToggle,
   reorderable,
@@ -30,6 +32,7 @@ export function SidebarSectionHeader({
   collapsed: boolean;
   /** How many rows a folded section holds: in its tooltip, not drawn (1.0.28 design lock). */
   count?: number;
+  working?: number;
   /** The View button: this is the list's own heading, "Your bots" (1.0.28). */
   aside?: ReactNode;
   /** Folded over the chat that is on screen. */
@@ -50,7 +53,8 @@ export function SidebarSectionHeader({
   /** Teams only: rename, members and lead, delete (TeamSettingsDialog). */
   onManage?: (focus: TeamSettingsFocus) => void;
 }) {
-  const attentionLabel = attention ? sidebarAttentionLabel(attention) : "";
+  const attentionLabel = attention ? sidebarAttentionLabel(working ? { ...attention, working } : attention) : "";
+  const work = working > 0 && <span aria-hidden={attention ? true : undefined} className="shrink-0 whitespace-nowrap text-xs text-ink-secondary">{t("ux.l6b.rail.working", { n: working })}</span>;
   const onHeaderKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!reorderable || !event.altKey) return;
     if (event.key === "ArrowUp") {
@@ -80,10 +84,7 @@ export function SidebarSectionHeader({
         >
           <ChevronDown aria-hidden="true" className="sb-head__chev" />
           <span className="sb-head__label">{name}</span>
-          {/* A closed section follows the same rule its rows do: a count, in
-              colour, for the one thing waiting on you. Unread loses its badge
-              and working turns a ring instead of holding a coloured dot —
-              both are still counted in the label below. */}
+          {work}
           {attention && attention.waiting > 0 && (
             <span
               aria-hidden="true"
@@ -92,7 +93,7 @@ export function SidebarSectionHeader({
               {attention.waiting}
             </span>
           )}
-          {attention && attention.working > 0 && (
+          {attention && (working > 0 || attention.working > 0) && (
             <Loader2
               aria-hidden="true"
               size={11}
@@ -105,6 +106,7 @@ export function SidebarSectionHeader({
       ) : (
         <div className="sb-head__toggle cursor-default">
           <span className="sb-head__label">{name}</span>
+          {work}
           {refusal}
         </div>
       )}

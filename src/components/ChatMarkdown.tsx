@@ -17,7 +17,7 @@ import { EngineChatLink } from "./EngineChatLink";
 import { SettingsAddressLink } from "./SettingsAddressLink";
 import { parseSettingsAddress } from "@/lib/settings-address";
 import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import Markdown, { defaultUrlTransform, type Options, type UrlTransform } from "react-markdown";
+import Markdown, { defaultUrlTransform, type ExtraProps, type Options, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, Download, WrapText } from "lucide-react";
 import { codeFileName, codeLanguageLabel, codeLineLabel, parseFenceInfo, saveCodeSnippet } from "@/lib/code-block";
@@ -35,9 +35,9 @@ import { parseEngineChatLink } from "@/lib/engine-chat-link";
 import { GithubRefPill } from "./GithubRefPill";
 import { conversationLinkPath } from "@/lib/media-resolve";
 import { api } from "@/state/store";
-import { extractMath, rehypeChatMath } from "@/lib/chat-math";
+import { extractMath, rehypeChatMath, restoreMathSource } from "@/lib/chat-math";
 import { highlightCode } from "@/lib/code-highlight";
-import { questionFenceDisplay } from "@/lib/question-fence-display";
+import { blankHiddenFences, questionFenceDisplay } from "@/lib/question-fence-display";
 import { ChatMath } from "./ChatMath";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { trustedHtml, useSanitizerReady } from "@/lib/trusted-html";
@@ -399,7 +399,8 @@ export function clearChatMarkdownCache(): void {
   markdownCache.clear();
 }
 
-function ChatMarkdownComponent({ text: written, streaming = false, scope, questionCards, summary }: {
+function ChatMarkdownComponent({ text: written, streaming = false, scope, questionCards, summary, onTaskChange }: {
+  onTaskChange?: (offset: number, checked: boolean) => void;
   summary?: boolean;
   text: string;
   streaming?: boolean;
@@ -426,6 +427,12 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
           a: ({ children, href }) => children || href || written,
           code: ({ children, node }) => <code>{children || written.slice(node?.position?.start.offset, node?.position?.end.offset)}</code>,
         } : {
+          ...(onTaskChange && {
+            input: ({ checked }: { checked?: boolean }) => <input type="checkbox" defaultChecked={checked} />,
+            li: ({ className, children, node }: ComponentProps<"li"> & ExtraProps) => <li className={className}>
+              {className === "task-list-item" ? <label data-task={node?.position?.start.offset}>{children}</label> : children}
+            </li>,
+          }),
           span({ node: _node, ...props }: ComponentProps<"span"> & { node?: unknown }) {
             const index = (props as Record<string, unknown>)["data-chat-math"];
             const span = typeof index === "string" ? spans[Number(index)] : undefined;
@@ -558,9 +565,21 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
   // `streaming` and the language, so all of them are the key; a streaming message changes every chunk and is never kept.
   const drawn = streaming
     ? element
-    : markdownCache.render(text, `${scope?.botId ?? ""}\u0001${scope?.threadId ?? ""}\u0001${questionCards ?? ""}\u0001${localeVersion()}`, () => Markdown(element.props as Options));
+    : markdownCache.render(text, `${onTaskChange ? "tasks:" : ""}${scope?.botId ?? ""}\u0001${scope?.threadId ?? ""}\u0001${questionCards ?? ""}\u0001${localeVersion()}`, () => Markdown(element.props as Options));
   return (
-    <div className="chat-md min-w-0 [&>*+*]:mt-2">
+    <div className="chat-md min-w-0 [&>*+*]:mt-2" onChange={onTaskChange && (event => {
+      const box = event.target;
+      if (!(box instanceof HTMLInputElement) || box.type !== "checkbox") return;
+      const start = box.closest("label[data-task]")?.getAttribute("data-task");
+      if (start == null) return;
+      // Use the parsed list item, so examples in code blocks stay untouched.
+      const offset = source.indexOf("[", Number(start));
+      const markers = /\[[ xX]\]/g;
+      // Math placeholders hide marker-shaped text such as E[X] in the parsed prefix.
+      const before = restoreMathSource(source.slice(0, offset), spans);
+      const original = source === written ? offset : [...blankHiddenFences(written, questionCards).matchAll(markers)][before.match(markers)?.length ?? 0]?.index;
+      if (original != null && original >= 0) onTaskChange(original + 1, box.checked);
+    })}>
       {drawn}
       {preparing &&<p className="text-[13px] text-ink-secondary" role="status">{t("chat.preparingQuestion")}</p>}
     </div>

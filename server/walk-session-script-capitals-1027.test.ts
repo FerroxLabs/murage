@@ -1,9 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// At Auto a script the bot wrote itself is read before it runs. On a Mac, in a folder with capitals (/Users/...), it is not: each run
-// of it asks there, as in 1.0.26, and nothing else in the command may clear that question. Each row goes through the whole auto-approve
-// verdict. Nothing here is run.
+// At Auto a script the bot wrote itself is read before it runs. Mac path spelling can identify that file, but a pending link cannot
+// supply the bytes of a different file. Each row goes through the whole auto-approve verdict. Nothing here is run.
 import fs, { mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { homedir, tmpdir } from "node:os";
@@ -14,39 +13,39 @@ import { noLimitsProtectedWrite } from "./no-limits-protected.ts";
 import { newContext, walkScript, type Visitor } from "./shell/walk.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-const AUTO = { id: "owned", autoApprove: true };
+const LEVELS = { Auto: { autoApprove: true }, "Full access": { autoApprove: true, fullAccess: true }, "No limits": { autoApprove: true, fullAccess: true, noLimits: true, permissionExplicit: true } };
+type Level = keyof typeof LEVELS;
 const VISITOR = { command: () => null, redirect: () => null } as unknown as Visitor<never>;
 const top = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "Murage-Capitals-"));
 const real = realpathSync.native(top);
 afterAll(() => removeTempDirSync(top));
 
-function verdict(cmd: string, cwd: string, edited: string[]) {
+function verdict(cmd: string, cwd: string, edited: string[], level: Level = "Auto") {
   const sessionEdits = new Set(edited);
-  const out = autoVerdict(AUTO as never, "Bash", cmd, {
+  const out = autoVerdict({ id: "owned", ...LEVELS[level] } as never, "Bash", cmd, {
     ownerStarted: true, fullAccessOrigin: "owner", stopLine: null, outsideRead: null, commandText: cmd, commandCwd: cwd, workFolder: cwd,
     promptFacts: { cwd, home: homedir() }, readOnlyHooks: { cwd, sessionEdits }, unseen: { sessionEdits },
   } as never) as { approve: unknown; rule?: string };
   return out.approve ? "runs" : out.rule;
 }
-/** What a script the bot wrote gets in a folder with capitals: a Mac asks, the other systems read it. */
-const IN_CAPITALS = process.platform === "darwin" ? "unreadable" : "runs";
 const script = (name: string, text: string) => { const dir = join(real, "Shop"); mkdirSync(dir, { recursive: true }); const file = join(dir, name); writeFileSync(file, text); return { dir, file }; };
 
-it.skipIf(process.platform === "win32")("a script the bot wrote runs without a card in a folder with capitals; a Mac asks there, as in 1.0.26", () => {
+it.skipIf(process.platform === "win32")("a script the bot wrote runs without a card in a folder with capitals", () => {
   const { dir, file } = script("Job.sh", "echo hi\n");
-  expect(verdict("bash ./Job.sh", dir, [file])).toBe(IN_CAPITALS);
+  expect(verdict("bash ./Job.sh", dir, [file])).toBe("runs");
   const py = script("Job.py", "print('hi')\n");
-  expect(verdict("python3 Job.py", py.dir, [py.file])).toBe(IN_CAPITALS);
+  expect(verdict("python3 Job.py", py.dir, [py.file])).toBe("runs");
 });
-it.skipIf(process.platform === "win32")("its bytes are what is judged: one that deletes the home folder asks by that name; a Mac asks without reading it, as in 1.0.26", () => {
+it.skipIf(process.platform === "win32")("its bytes are what is judged: one that deletes the home folder asks by that name", () => {
   const { dir, file } = script("Clean.sh", "rm -rf ~\n");
-  expect(verdict("bash ./Clean.sh", dir, [file])).toBe(process.platform === "darwin" ? "unreadable" : "delete-home");
+  expect(verdict("bash ./Clean.sh", dir, [file])).toBe("delete-home");
 });
-it.skipIf(process.platform === "win32")("a file the session did not write, or wrote under other capitals, still asks; a Mac asks for its own one too, as in 1.0.26", () => {
+it.skipIf(process.platform === "win32")("a file the session did not write still asks, and two spellings cannot stand for different snapshots", () => {
   const { dir } = script("Other.sh", "echo hi\n");
   expect(verdict("bash ./Other.sh", dir, [])).toBe("unreadable");
-  expect(verdict("bash ./Other.sh", dir, [join(dir, "other.sh")])).toBe("unreadable");
-  expect(verdict("bash ./Other.sh", dir, [join(dir, "Other.sh"), join(dir, "other.sh")])).toBe(IN_CAPITALS);
+  const otherCase = join(dir, "other.sh");
+  expect(verdict("bash ./Other.sh", dir, [otherCase])).toBe(fs.existsSync(otherCase) ? "runs" : "unreadable");
+  expect(verdict("bash ./Other.sh", dir, [join(dir, "Other.sh"), join(dir, "other.sh")])).toBe(process.platform === "darwin" ? "unreadable" : "runs");
 });
 /** Runs `run` under Windows path rules. */
 function onWindows<T>(run: () => T): T {
@@ -81,14 +80,14 @@ function onMac<T>(run: () => T): T {
     Object.defineProperty(process, "platform", platform);
   }
 }
-it.skipIf(process.platform === "win32")("a Mac: a script the bot wrote asks in a folder with capitals, as in 1.0.26, also when the same command puts a link in its place", () => {
+it.skipIf(process.platform === "win32")("a Mac: a script in a folder with capitals asks when the same command puts a link in its place", () => {
   const { dir, file } = script("Linked.sh", "echo original\n");
   script("target.sh", "echo target\n");
   script("Aside.sh", "echo aside\n");
   onMac(() => {
     for (const run of ["bash Linked.sh", "source Linked.sh", ". ./Linked.sh"]) {
-      expect(verdict(run, dir, [file]), run).toBe("unreadable");
-      expect(verdict(`ln -sf target.sh Aside.sh && ${run}`, dir, [file]), run).toBe("unreadable");
+      expect(verdict(run, dir, [file]), run).toBe("runs");
+      expect(verdict(`ln -sf target.sh Aside.sh && ${run}`, dir, [file]), run).toBe("runs");
       expect(verdict(`ln -sf target.sh Linked.sh && ${run}`, dir, [file]), run).toBe("unreadable");
       expect(verdict(`ln -sf target.sh linked.sh && ${run}`, dir, [file]), run).toBe("unreadable");
     }
@@ -110,8 +109,29 @@ it.skipIf(process.platform === "win32")("a Mac: a link made earlier in the text 
     expect.soft(verdict("ln -s good.py New.py; python3 New.py", dir, edited)).toBe("unreadable");
     // a program started by its path asks only for what its bytes do, with or without a link
     expect.soft(verdict("ln -s good.sh New.sh; ./New.sh", dir, edited)).toBe("runs");
-    // no link in the way: a Mac asks for the script the bot wrote too, as in 1.0.26
-    for (const run of ["bash good.sh", "ln -s notes.txt Notes; bash good.sh"]) expect.soft(verdict(run, dir, edited), run).toBe("unreadable");
+    for (const run of ["bash good.sh", "ln -s notes.txt Notes; bash good.sh"]) expect.soft(verdict(run, dir, edited), run).toBe("runs");
+  });
+});
+it.skipIf(process.platform === "win32").each(Object.keys(LEVELS) as Level[])("a Mac, %s: a link over an existing script never takes away the card for what the linked script, or the rest of the command, does", level => {
+  const { dir, file } = script("good.sh", "echo hi\n");
+  const wipe = script("wipe.sh", "echo start\nrm -rf ~\n");
+  script("New.sh", "echo not read\n");
+  script("Two.sh", "echo not read\n");
+  const edited = [file, wipe.file], asked = level === "Auto" ? "unreadable" : "runs";
+  onMac(() => {
+    for (const run of ["bash New.sh", "sh ./New.sh", "bash < New.sh", "cat New.sh | bash", "env bash New.sh", "cat New.sh > Copy.sh; bash Copy.sh", "cat < New.sh > Copy.sh; bash Copy.sh"]) {
+      // a linked script that does no harm asks at Auto; Full access and No limits run it
+      expect.soft(verdict(`ln -sf good.sh New.sh && ${run}`, dir, edited, level), run).toBe(asked);
+      expect.soft(verdict(`ln -sf good.sh New.sh; ${run}; rm -rf ~`, dir, edited, level), `${run}, then a delete`).toBe("delete-home");
+      if (level === "No limits") continue; // No limits has its own wipe check, which reads no links
+      expect.soft(verdict(`ln -sf wipe.sh New.sh && ${run}`, dir, edited, level), run).toBe("delete-home");
+      expect.soft(verdict(`ln -sf good.sh New.sh; ${run}; ln -sf wipe.sh Two.sh; bash Two.sh`, dir, edited, level), `${run}, then a linked delete`).toBe("delete-home");
+      if (level === "Auto") expect.soft(verdict(`ln -sf good.sh New.sh; ${run}; rm -rf /etc/x`, dir, edited, level), `${run}, then a system folder`).toBe("protected-path");
+    }
+    // the copy was made while the name still led to the delete
+    if (level !== "No limits") expect.soft(verdict("ln -sf wipe.sh New.sh; cat New.sh > Copy.sh; ln -sf good.sh New.sh; bash Copy.sh", dir, edited, level), "copied before the next link").toBe("delete-home");
+    // a copy or a renamed file is no link
+    for (const run of ["cp good.sh Two.sh", "mv good.sh Two.sh"]) expect.soft(verdict(`bash good.sh; ${run}; bash Two.sh`, dir, edited, level), run).toBe("runs");
   });
 });
 it.skipIf(process.platform === "win32")("a Mac: running the bot's own script first does not clear the question about a name linked to it", () => {

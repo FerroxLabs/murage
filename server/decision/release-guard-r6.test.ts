@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, statSync, symlinkSync, unlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDir } from '../testing/cleanup.ts';
+import { denyFixtureRead, fixtureLink, systemBin, systemFolder } from '../testing/platform-fixtures.ts';
 import { physicalWipePath } from '../wipe-path.ts';
 import { noLimitsWipe } from '../no-limits-wipe.ts';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -12,6 +13,12 @@ import { approvedEvidenceCovers, inspectReleaseWipes } from './release-guard.ts'
 import { fixture, d, baseCard } from './fixture.ts';
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await removeTempDir(root); });
+function denyDirectory(path: string) {
+  mkdirSync(path);
+  if (process.platform === 'win32') return denyFixtureRead(path);
+  chmodSync(path, 0);
+  return () => chmodSync(path, 0o700);
+}
 function scratch() {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r6-')); roots.push(cwd);
   mkdirSync(join(cwd, 'out')); mkdirSync(join(cwd, 'nested/inner'), { recursive: true });
@@ -81,7 +88,7 @@ it('R6 M1 moving same alias from whole token to equals suffix renews approval', 
 
 it('R6 H1 permission failure is UNKNOWN and requires a card', () => {
   const cwd = scratch(), blocked = join(cwd, 'blocked'), command = 'dd if=/dev/zero of=blocked/../out/disk', f = fixture();
-  mkdirSync(blocked); chmodSync(blocked, 0);
+  const restore = denyDirectory(blocked);
   try {
     expect(() => physicalWipePath('blocked/../out/disk', cwd)).toThrow();
     // MAIN RULING 1115-DIGEST-ADOPTED D04/D05; 1114-NOLIMITS-OLD-ORACLES: ordinary unresolved paths are not wipes.
@@ -92,11 +99,13 @@ it('R6 H1 permission failure is UNKNOWN and requires a card', () => {
     expect(d.decide(h,baseCard).kind).toBe('run');
     // MAIN RULING 1115-DIGEST-ADOPTED D04/D05; physicalWipePath still throws above.
     expect(inspect(command,cwd)).toEqual({ decisions: [], wipes: [] });
-  } finally { chmodSync(blocked, 0o700); f.dispose(); }
+  } finally { try { restore(); } finally { f.dispose(); } }
 });
 it('R6 H1 delete traversal follows branch before parent', () => {
-  const cwd = scratch(); mkdirSync(join(cwd, 'out/system')); symlinkSync('/etc', join(cwd, 'nested/system'));
-  expect(noLimitsWipe('rm -rf out/branch/../system/', { cwd })?.rule).toBe('delete-system-folder');
+  const cwd = scratch(), windows = process.platform === 'win32';
+  mkdirSync(join(cwd, 'out/system')); fixtureLink(windows ? systemBin : systemFolder, join(cwd, 'nested/system'), 'dir');
+  const target = windows ? 'out/branch/../system/../' : 'out/branch/../system/';
+  expect(noLimitsWipe(`rm -rf ${target}`, { cwd })?.rule).toBe('delete-system-folder');
 });
 
 it('R6 M1 empty equals suffix has its own probe state', () => {
@@ -112,8 +121,9 @@ it('R6 H1 absent fingerprint probe never cancels a missing prefix with parent', 
 });
 it('R6 H1 denied component inside symlink contents cannot be cancelled by parent', () => {
   const cwd = scratch(), blocked = join(cwd, 'blocked'), command = 'dd if=/dev/zero of=hidden', f = fixture();
-  mkdirSync(blocked); chmodSync(blocked, 0); symlinkSync('blocked/../out/disk', join(cwd, 'hidden'));
+  const restore = denyDirectory(blocked);
   try {
+    symlinkSync('blocked/../out/disk', join(cwd, 'hidden'));
     expect(() => physicalWipePath('hidden', cwd)).toThrow();
     // MAIN RULING 1115-DIGEST-ADOPTED D04/D05; 1114-NOLIMITS-OLD-ORACLES: ordinary unresolved paths are not wipes.
     expect(noLimitsWipe(command,{cwd})).toBeNull();
@@ -123,7 +133,7 @@ it('R6 H1 denied component inside symlink contents cannot be cancelled by parent
     expect(d.decide(h,baseCard).kind).toBe('run');
     // MAIN RULING 1115-DIGEST-ADOPTED D04/D05; physicalWipePath still throws above.
     expect(inspect(command,cwd)).toEqual({ decisions: [], wipes: [] });
-  } finally { chmodSync(blocked, 0o700); f.dispose(); }
+  } finally { try { restore(); } finally { f.dispose(); } }
 });
 it('R6 H1 missing component inside symlink contents is UNKNOWN', () => {
   const cwd = scratch(), command = 'dd if=/dev/zero of=hidden';
@@ -164,13 +174,13 @@ it.each(deleteCommands)('R7 H1 %s %s loop prefix without parent cards', (tool, t
   deleteDecision(tool,template.replace('TARGET','loop/child'),cwd,'run');
 });
 it.each(deleteCommands)('R7 H1 %s %s denied prefix without parent cards', (tool, template) => {
-  const cwd = scratch(), blocked = join(cwd, 'blocked'); mkdirSync(blocked); chmodSync(blocked, 0);
+  const cwd = scratch(), blocked = join(cwd, 'blocked'); const restore = denyDirectory(blocked);
   try {
     // MAIN RULING 1114-NOLIMITS-OLD-ORACLES point 1; SCOPE.md:43-46:
     // denied access alone does not establish a catastrophic target.
     deleteDecision(tool,template.replace('TARGET','blocked/child'),cwd,'run');
   }
-  finally { chmodSync(blocked, 0o700); }
+  finally { restore(); }
 });
 it.each(['build', 'build/', 'node_modules/.cache', 'missing/deeper/child'])('R7 H1 absent cleanup %s runs without a card', path => {
   const cwd = scratch();

@@ -49,8 +49,10 @@ registerHooks({load(url,context,next){
   \`...(deferred?.admitted ? { admitted: ((aud)=>{const m=/TAMPER_ROW_(requestId|fromBotId|toBotId|sourceThreadId)/.exec(String(message));return m?{...aud,admission:{...aud.admission,[m[1]]:'fixture-mismatch'}}:aud;})(deferred.admitted) } : {}),\`);
  fixtureHook('notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience,',
   \`notOwnerAudience: narrow.notOwnerAudience || parent.notOwnerAudience || String(message).includes('TAMPER_ROW_notOwner'),\`);
- fixtureHook('try { published = handoff.publish(); }',
-  \`try { published = ((log)=>{let out;try{out=handoff.publish();}catch(error){log({ id, published:'threw', why:String(error?.message??error) });throw error;}if(out!=='waiting')log({ id, published:out });return out;})((row)=>process.getBuiltinModule('node:fs').appendFileSync(fixtureOut+'/publish.log', JSON.stringify(row)+String.fromCharCode(10))); }\`);
+ // each hand-off's outcome, where the pump that publishes a turn's batch reads it
+ fixtureHook('const { published, error } = results[index]!;',
+  \`const { published, error } = results[index]!;
+   if(published!=='waiting')process.getBuiltinModule('node:fs').appendFileSync(fixtureOut+'/publish.log', JSON.stringify(published?{ id, published }:{ id, published:'threw', why:String(error?.message??error) })+String.fromCharCode(10));\`);
  return {format:'module-typescript',shortCircuit:true,source};
 }});
 `;
@@ -352,6 +354,8 @@ it.each([
       expect(publishOutcome(id)).toBe(field === 'personId' ? 'threw' : 'dropped');
       if (field === 'personId') expect(publishRow(id)?.why).toMatch(/^HUMAN_LINK_REQUIRED:/);
       expect(stored.request).toBeUndefined(); expect(stored.queue).toBeUndefined();
+      const sourceLines = (await api('GET', `/api/threads/${room.threadId}/messages?limit=50`)).body.messages;
+      expect(sourceLines.filter((line: any) => line.id === `hcns-${id}` && line.tool?.ok === false && line.tool.name.includes('could not start'))).toHaveLength(1);
     } else {
       // the target is outside the project, so the hand-off is published to its desk, as H2's is
       expect(publishOutcome(id)).toBe('desk');

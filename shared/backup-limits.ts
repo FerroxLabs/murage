@@ -19,8 +19,8 @@
 
 /** Largest size limit Backups accepts, and what restore always accepts. */
 export { MAX_BACKUP_BYTES } from "./backup-max-bytes.mjs";
-/** Largest number of restorable items one backup holds. */
-export const MAX_BACKUP_FILES = 100_000;
+/** A million project files plus space for application records. */
+export const MAX_BACKUP_FILES = 1_001_000;
 /** Largest contents list inside one backup file. 100,000 items with long
  * nested paths need about 40 MiB. */
 export const MAX_BACKUP_MANIFEST_BYTES = 128 * 1024 ** 2;

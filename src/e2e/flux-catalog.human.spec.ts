@@ -27,11 +27,11 @@ export function useStoreIfAny(){return useStore();} export function useStore(){r
 });
 test.afterAll(async()=>{await vite?.close();safeWipeSync(cache);});
 
-test("cold Flux discovery reveals pinned chat with exact selection and preserves cache on failure",async({page},info)=>{
+for (const mode of ["reopen", "manual"]) test("cold Flux discovery reveals pinned chat with exact selection and preserves cache on failure "+mode,async({page},info)=>{
   const connection={id:"legacy-flux",preset:"flux",label:"Flux Router",enabled:true,configured:true,revision:"fixture-r1",baseUrl:"https://api.fluxrouter.ai/v1",protocol:"openai",state:"saved",catalog:{connectionId:"legacy-flux",models:[] as any[],stale:false,assurance:"catalog-only"}};
   let state:any=connection,refreshes=0,fail=false,release!:()=>void;
   const pending=new Promise<void>(resolve=>{release=resolve;});
-  await page.route("**/api/provider-connections",route=>route.fulfill({json:{connections:[state]}}));
+  await page.route("**/api/provider-connections{,?cached=1}",route=>route.fulfill({json:{connections:[state]}}));
   await page.route("**/api/provider-connections/legacy-flux/refresh",async route=>{
     refreshes++;
     if(fail){state={...state,catalog:{...state.catalog,stale:true,error:{code:"offline",message:"Fixture offline"}}};return route.fulfill({json:state.catalog});}
@@ -45,6 +45,7 @@ test("cold Flux discovery reveals pinned chat with exact selection and preserves
   const menu=modelPickerDialog(page);
   await expect(menu.locator('[data-model-choice]').filter({hasText:"Picks for you"})).toBeVisible();
   await expect.poll(()=>refreshes).toBe(1);await expect(menu.locator('[data-model-choice]').filter({hasText:"Flux Pinned Fixture Chat"})).toHaveCount(0);
+  await expect(menu.getByRole("button",{name:"Refresh",exact:true})).toBeDisabled();
   release();
   const search=modelSearch(menu);await search.fill("flux-pinned-fixture-chat");
   // Rows show a model's display name, not its raw id, since the picker stopped
@@ -56,9 +57,13 @@ test("cold Flux discovery reveals pinned chat with exact selection and preserves
   // The menu stays a moment so the check on the picked row is seen, then closes by itself.
   await expect(menu).toHaveCount(0);
   await trigger.click();await search.fill("flux-image-fixture-media");await expect(menu.locator('[data-model-choice]').filter({hasText:"Flux Image Fixture Media"})).toHaveCount(0);await expect(menu.getByText("No model with that name in any engine.")).toBeVisible();
+  if(mode==="manual"){
+    await search.fill("flux-pinned-fixture-chat");fail=true;await menu.getByRole("button",{name:"Refresh",exact:true}).click();
+  } else {
   // Its list is past its time: opening the menu reads it again, and an answer that fails keeps the last one, marked as such.
   await page.keyboard.press("Escape");await page.keyboard.press("Escape");await expect(menu).toHaveCount(0);
   state={...state,catalog:{...state.catalog,stale:true}};fail=true;await trigger.click();await search.fill("flux-pinned-fixture-chat");
+  }
   await expect.poll(()=>refreshes).toBe(2);await expect(pinned).toBeVisible();
   await expect(menu.getByRole("alert")).toBeVisible();
   await search.fill("");await expect(menu.getByRole("alert")).toBeVisible();await expect(menu.locator("[data-stale-catalog]")).toBeVisible();

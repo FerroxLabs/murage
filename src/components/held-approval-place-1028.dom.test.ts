@@ -19,6 +19,7 @@ vi.mock("@/lib/cloud-workspace", async original => ({ ...(await original<typeof 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 class InertObserver { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
 let clean: () => void, dispatch: (action: Action) => void, state: AppState, container: HTMLElement;
+let signedIn: boolean;
 
 const nova = { id: "bot-1", name: "Nova", threadId: "t-1", modelSelection: { instanceId: "codex", model: "fixture" } };
 const from = { botId: "bot-1", name: "Nova" };
@@ -49,6 +50,7 @@ beforeEach(() => {
   clean = installDOMHarness();
   localStorage.clear();
   cloud.home = false;
+  signedIn = false;
   vi.stubGlobal("CSS", { escape: (value: string) => value }); // jsdom has none; the ids here need no escaping
   vi.stubGlobal("ResizeObserver", InertObserver);
   vi.stubGlobal("IntersectionObserver", InertObserver);
@@ -56,9 +58,27 @@ beforeEach(() => {
   Element.prototype.scrollTo ??= function () {} as never;
   Element.prototype.scrollIntoView ??= function () {} as never;
   vi.stubGlobal("fetch", ((input: RequestInfo | URL) => Promise.resolve(json(String(input).includes("/api/cloud/engine-signins")
-    ? { bots: [{ id: "bot-1", name: "Nova", instanceId: "codex", engine: "codex", label: "Codex", signedIn: false, uses: null, signedInEngines: [] }] } : {}))) as typeof fetch);
+    ? { bots: [{ id: "bot-1", name: "Nova", instanceId: "codex", engine: "codex", label: "Codex", signedIn, uses: null, signedInEngines: [] }] } : {}))) as typeof fetch);
 });
 afterEach(() => { clean(); vi.unstubAllGlobals(); localStorage.clear(); });
+
+it("a running Cloud chat returns the real message box and its Stop when the bot signs in", async () => {
+  cloud.home = true;
+  vi.stubGlobal("muragecloud", { requestSignIn: async () => ({}) });
+  await show({ messages: [asked], activity: "working" });
+  const gate = () => container.querySelector('[data-testid="chat-signin-gate"]');
+  const stop = 'button[aria-label="Stop this turn"]';
+  await until(gate);
+  expect(container.querySelector("[data-composer]")).toBeNull();
+  expect(container.querySelectorAll(stop)).toHaveLength(1);
+
+  signedIn = true;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await until(() => !gate());
+  expect(container.querySelector("[data-composer-pill] textarea")).not.toBeNull();
+  expect(container.querySelector(`[data-composer] ${stop}`)).not.toBeNull();
+  expect(container.querySelectorAll(stop)).toHaveLength(1);
+});
 
 for (const room of [false, true]) {
   const where = room ? "room" : "chat", threadId = room ? "t-room" : "t-1";

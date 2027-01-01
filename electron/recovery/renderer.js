@@ -51,7 +51,7 @@ function render(state) {
   if (words["set-aside-foreign"]) byId("set-aside-foreign").textContent = words["set-aside-foreign"];
   // Only the sentence is shown; the code stays in diagnostics and in a
   // data attribute for support tools.
-  const error = state.error ? recoveryMessage(state) : "";
+  const error = !busy && state.error ? recoveryMessage(state) : "";
   byId("error").textContent = error;
   if (state.error) byId("error").dataset.code = state.error; else delete byId("error").dataset.code;
   byId("error").hidden = !error;
@@ -72,6 +72,8 @@ function render(state) {
   if (state.selection) {
     byId("backup-name").textContent = state.selection.name;
     byId("backup-summary").textContent = state.selection.encrypted?"Encrypted backup from Murage. It holds your settings, bots, conversations, files and channel history. Sign-ins to AI engines and messaging apps are not restored; you connect those again.":"Older unencrypted recovery file. Some items were left out of it (" + (state.selection.omittedCount ?? 0) + "), and connections need setting up again after the restore.";
+    const warning = globalThis.murageRecoveryMessages.incompleteBackup?.(state.selection.skipped);
+    if (warning) byId("backup-summary").textContent = warning + " " + byId("backup-summary").textContent;
     const skipped = globalThis.murageRecoveryMessages.skippedLines(state.selection.skipped, true);
     if (skipped.length) byId("backup-summary").textContent += " " + skipped.join(" ");
     byId("snapshot").textContent = state.selection.snapshotId;
@@ -98,8 +100,9 @@ function render(state) {
   }
   if (busy) byId("status").textContent = updatePause ? words["update-wait"] : "A large backup can take several minutes.";
   else if (error) byId("status").textContent = "";
-  else if (state.result?.ok) byId("status").textContent = [state.result.operation==="backup-encrypted"?"Backup saved and checked: "+state.result.path:state.result.operation==="restore-encrypted-new"?"Restored. Murage is restarting so you can review the restored copy; your current data stays as it is.":state.result.status === "reviewed-engines-disabled" ? "Approved. Murage is restarting with AI engines and schedules off." : state.result.status === "restored-review-required" ? "Restored, and paused until you review it. Your previous data is kept at: " + state.result.previousDataDir : state.result.status === "rolled-back" && state.result.selectionKept === true ? "The last restore into this copy is undone, and the copy is back as it was. Murage still opens this restored copy; to go back to your original data, choose Undo a restore again. The undone restore is kept at: " + (state.result.retainedCandidate || "the recovery folder") : state.result.status === "rolled-back" ? "Your previous data is back. The restored copy is kept at: " + (state.result.retainedCandidate || "the recovery folder") : "Backup saved: " + state.result.path, ...globalThis.murageRecoveryMessages.skippedLines(state.result.skipped)].join(" ");
-  else byId("status").textContent = selected ? "Nothing has been changed yet." : "";
+  else if (state.result?.status === "restored-review-required" && state.result.operation === "restore" && state.result.previousDataDir === null) byId("status").textContent = words["restore-setup-done"];
+  else if (state.result?.ok) byId("status").textContent = [globalThis.murageRecoveryMessages.incompleteBackup?.(state.result.skipped) || (state.result.operation==="backup-encrypted"?"Backup saved and checked: "+state.result.path:state.result.operation==="restore-encrypted-new"?"Restored. Murage is restarting so you can review the restored copy; your current data stays as it is.":state.result.status === "reviewed-engines-disabled" ? "Approved. Murage is restarting with AI engines and schedules off." : state.result.status === "restored-review-required" ? "Restored, and paused until you review it. Your previous data is kept at: " + state.result.previousDataDir : state.result.status === "rolled-back" && state.result.selectionKept === true ? "The last restore into this copy is undone, and the copy is back as it was. Murage still opens this restored copy; to go back to your original data, choose Undo a restore again. The undone restore is kept at: " + (state.result.retainedCandidate || "the recovery folder") : state.result.status === "rolled-back" ? "Your previous data is back. The restored copy is kept at: " + (state.result.retainedCandidate || "the recovery folder") : "Backup saved: " + state.result.path), ...globalThis.murageRecoveryMessages.skippedLines(state.result.skipped)].join(" ");
+  else byId("status").textContent = selected ? (globalThis.murageRecoveryMessages.incompleteBackup?.(state.selection.skipped) || "Nothing has been changed yet.") : "";
   if (changed) byId("page-heading").focus();
 }
 async function action(name) {
@@ -109,6 +112,8 @@ async function action(name) {
   try {
     const state = await window.murageRecovery.action(name, ["restore", "restore-separate", "restore-encrypted-new"].includes(name) ? current?.selection?.id : name === "activate" ? current?.review?.id : undefined);
     pending = false; render(state);
+    // A reloaded page has no outstanding action promise to deliver the result.
+    if (state.busy) window.setTimeout(() => void action("state"), 500);
   } catch {
     pending = false;
     render({ ...(current || {}), error: "RECOVERY_OPERATION_FAILED", busy: false });

@@ -1,3 +1,5 @@
+import { isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal";
+import { fluxCheckLine } from "../../shared/flux-refusal-copy";
 import { isSkillSwitchAction } from "../../shared/skill-request";
 // Call mode — the bot on the line.
 //
@@ -38,6 +40,8 @@ import { keepWordsAtCallSource } from "@/lib/drafts";
 import { createPortal } from "react-dom";
 import { Mic, MicOff, Phone } from "lucide-react";
 
+import { cardQuestions, spokenQuestionAction } from "./QuestionCard";
+import { pressOnly } from "../../shared/press-only";
 import { olderOpenCards, useStore, visibleMessages, type Bot, type OptionCardData } from "@/state/store";
 import { currentCall, deferCallCleanup, endCall } from "@/lib/call";
 import { publishCallBarState, type CallBarStatus } from "@/lib/call-bar";
@@ -48,6 +52,8 @@ import { speaker } from "@/lib/tts";
 import { CueCache } from "@/lib/tts/cue-cache";
 import type { CallReplyHeard } from "@/lib/tts";
 import { ACK_KEYS, AckGate, cueMayPlay, phaseAfterCue, pickAck, type AckKey } from "@/lib/call-ack";
+import { runToCancel } from "@/lib/room-host";
+import { runStart } from "@/lib/run-start";
 import { languageCode, t } from "@/lib/i18n";
 import { CALL_ADMISSION_UNKNOWN } from "../../shared/flux-stream-contract";
 import { localizedEngineClose } from "@/lib/plain-error";
@@ -57,7 +63,7 @@ import { callMicKind, createFallbackMic, type CallMic, type MicLine } from "@/li
 import { CallAudio, micFor, offerResumeWhenHeld, type CallAudioPath } from "@/lib/call-audio";
 import type { CallAudioEvent } from "@/lib/native-shell";
 import type { NativeClipPlayer } from "@/lib/tts/native-player";
-import { ANSWER_NEEDS_BUTTON, answersRequest, approvalAnswer, askAgain, isMarkedQuestion, promptSaid, remind, speechStarted, type AskedAloud } from "@/lib/call-answers";
+import { ANSWER_NEEDS_BUTTON, ANSWER_ON_SCREEN, answersRequest, approvalAnswer, askAgain, isMarkedQuestion, promptSaid, questionLine, questionPrompted, remind, speechStarted, type AskedAloud } from "@/lib/call-answers";
 import { answerCallQuestion, CALL_ENDPOINT_LONG_MS, CALL_ENDPOINT_MS, HeldLine, LONG_ENDPOINT_HOLD_MS, holdsOn, joinsTurn, micEndStep, turnTiming, VAD_ENDPOINT_LONG_MS, VAD_ENDPOINT_MS, MIN_SPEECH_SHARE, talkOverVerdict, UtteranceWords } from "@/lib/call-turns";
 import { callTrace, wordCount } from "@/lib/call-trace";
 import { newSendId } from "@/lib/send-id";
@@ -74,7 +80,7 @@ import { callStatusText } from "@/lib/call-status";
 import { auraPhaseFor } from "@/lib/call-aura";
 import { useKeyboardHints } from "@/lib/use-keyboard-hints";
 import { CallCaption } from "./CallCaption";
-import { isHostConsentApproval, isRoutineApproval, isSkillApproval, callQuestions, namedAloud, pendingApprovals, spokenApprovalPrompt, spokenQueueItem, spokenQueueList, QUEUE_OFFER, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
+import { allowNeedsPress, isRoutineApproval, isSkillApproval, callQuestions, pendingApprovals, spokenApprovalPrompt, spokenQueueItem, spokenQueueList, QUEUE_OFFER, QUEUE_WHICH, type Pending } from "@/lib/pending-approval";
 import { followingRequest, nextSelection, queueCommand, requestsWaiting, selectRequest, type QueueSelection } from "@/lib/approval-queue";
 import { holdForPlainWords, usePlainApprovalSettled } from "@/lib/plain-approval";
 import { cn } from "@/lib/cn";
@@ -346,6 +352,9 @@ export function Call({
   const messages = visibleMessages(bot);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  /** The run working in the call's own chat (src/lib/run-start.ts). */
+  const runRef = useRef<number | undefined>(undefined);
+  runRef.current = runStart({ bot }, threadRef.current);
   /** The last time anyone spoke on the call, for the "still on it" lines. */
   const lastSpeechAt = useRef(Date.now());
   // Rule 83: every open request in the visible branch, and the one the call
@@ -469,8 +478,10 @@ export function Call({
     needsButton: boolean;
     submitted: boolean;
   }) | null>(null);
-  const askedQuestion = useRef<{ requestId: string; messageId: string } | null>(null);
-  useEffect(() => speaker.onStart((text) => speechStarted(askedApproval.current, text)), []);
+  const askedQuestion = useRef<AskedAloud & { card: OptionCardData; requestId: string; messageId: string } | null>(null);
+  useEffect(() => speaker.onStart((text) => {
+    speechStarted(askedApproval.current, text);
+  }), []);
   /** A request or question waits for the owner, asked aloud yet or not. */
   const waitingRef = useRef(false);
   waitingRef.current = Boolean(approval) || callQuestions(olderOpenCards(bot, messages)).length > 0;
@@ -632,11 +643,11 @@ export function Call({
       if (!next) return null;
       const open = askedApproval.current;
       if (open?.requestId === next.requestId && !open.submitted) return next.text;
-      if (askedQuestion.current?.requestId === next.requestId) return next.text;
+      if (askedQuestion.current?.requestId === next.requestId || leftToScreen.current.has(next.requestId)) return next.text;
     }
   }, []);
 
-  const stopForBudget = useCallback((reason: "budget" | typeof CALL_ADMISSION_UNKNOWN = "budget") => {
+  const stopForBudget = useCallback((reason: "budget" | FluxCheckReason | typeof CALL_ADMISSION_UNKNOWN = "budget") => {
     if (budgetStopped.current || !alive.current || currentCall() !== bot.id) return;
     budgetStopped.current = true;
     // The native microphone owns the audio session: closing it also retires
@@ -649,7 +660,8 @@ export function Call({
       nativePlayer.current = null;
     }
     micRef.current?.close();
-    dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current });
+    // names no run, on purpose: the call is over, and nothing it asked for may go on spending
+    dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current, queueIds: [] });
     ackGate.current?.cancel();
     heldLine.current?.drop("stop");
     hostAbort.current?.abort();
@@ -662,6 +674,11 @@ export function Call({
     owed.current = [];
     setLookingUp(false);
     move("speaking");
+    if (isFluxCheckReason(reason)) {
+      endCall(bot.id);
+      dispatch({ type: "error", message: fluxCheckLine(reason) });
+      return;
+    }
     if (reason === CALL_ADMISSION_UNKNOWN) {
       endCall(bot.id);
       dispatch({ type: "error", message: t("providerError.unavailable.title", { provider: "Flux" }) });
@@ -686,9 +703,12 @@ export function Call({
       move("speaking");
       if (!duplex()) hush();
       const asked = askedApproval.current;
+      const spokenQuestion = askedQuestion.current;
+      questionPrompted(spokenQuestion, text, asked);
       const full = await speaker.speak(text, { botId: bot.id, voiceId: voiceRef.current, call: true, onBudget: stopForBudget, ...(onPlaying ? { onPlaying } : {}) });
       const stillMine = alive.current && currentCall() === bot.id && sayGeneration.current === mine;
       promptSaid(asked, text, stillMine && full);
+      promptSaid(spokenQuestion, text, stillMine && full);
       return stillMine;
     },
     [bot.id, hush, move, stopForBudget],
@@ -760,7 +780,7 @@ export function Call({
             { text: "", replyId: identity.replyId, threadId: identity.threadId, history: [], handDowns: handDowns.current, brief: true },
             event => {
               if (!alive.current || currentCall() !== bot.id || sayGeneration.current !== mine) return;
-              if (event.type === "error" && event.reason === "budget") { stopForBudget(); return; }
+              if (event.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) { stopForBudget(event.reason); return; }
               if (event.type === "sentence") sentences.push(event.text);
               if (event.type === "audio" && !playback && !controller.signal.aborted && sayGeneration.current === mine && event.callSessionId === identity.callSessionId && event.threadId === identity.threadId) {
                 playback = speaker.playCallReply(event, { botId: bot.id, voiceId: voiceRef.current, call: true, onBudget: stopForBudget, onPlaying }, controller.signal, told);
@@ -892,6 +912,7 @@ export function Call({
     // until it has been.
     const open = askedApproval.current;
     if (open) open.promptEndedAt = undefined;
+    if (askedQuestion.current) askedQuestion.current.promptBeganAt = askedQuestion.current.promptEndedAt = undefined;
     for (const requestId of [open && !open.submitted ? open.requestId : null, askedQuestion.current?.requestId ?? null]) {
       const text = requestId ? prompts.current.get(requestId) : undefined;
       if (requestId && text && !owed.current.some((p) => p.requestId === requestId)) owed.current.push({ requestId, text });
@@ -914,7 +935,7 @@ export function Call({
     lastSpeechAt.current = Date.now();
     // Work still running with the host off: back to working, as before the
     // hold. A prompt owed to the owner is asked first all the same.
-    if (!owed.current.length && busyRef.current && !hostOn.current) move("working");
+    if (!owed.current.length && busyRef.current && !waitingRef.current && !hostOn.current) move("working");
     else listenOrCatchUp();
   }, [listenOrCatchUp, move]);
 
@@ -979,6 +1000,8 @@ export function Call({
         type: "send",
         botId: bot.id,
         text,
+        // a call answers a question by its own id (answerCallQuestion), never by an ordinary line
+        questionHandle: "chat",
         // the hand-down finds its own message by it, not by its words
         ...(record?.sendId ? { sendId: record.sendId } : {}),
         threadId: threadRef.current,
@@ -1034,6 +1057,7 @@ export function Call({
       hostAbort.current?.abort();
       hostAbort.current = controller;
       const mine = ++sayGeneration.current;
+      const runAtWords = runRef.current;
       let stream: ReturnType<typeof speaker.stream> | null = null;
       let hostPlayback: Promise<boolean> | undefined;
       const hostHeard: CallReplyHeard = { heard: [], playingAt: null, ended: 0, cut: false };
@@ -1130,7 +1154,7 @@ export function Call({
           (event) => {
             if (!alive.current || currentCall() !== bot.id || turn.superseded) return;
             if (budgetStopped.current) return;
-            if (event.type === "error" && event.reason === "budget") { gate.cancel(); stopForBudget(); return; }
+            if (event.type === "error" && (event.reason === "budget" || isFluxCheckReason(event.reason))) { gate.cancel(); stopForBudget(event.reason); return; }
             if (event.type === "lookup") {
               lookedUp = true;
               setLookingUp(true);
@@ -1161,8 +1185,9 @@ export function Call({
             } else if (event.type === "cancel") {
               turn.acted = true;
               cancelledAt.current = Date.now();
+              const turnStartedAt = runToCancel(handDowns.current, messagesRef.current, runAtWords, runRef.current);
               for (const h of handDowns.current) if (h.state === "sending" || h.state === "accepted") h.state = "cancelled";
-              dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current });
+              dispatch({ type: "interrupt", botId: bot.id, threadId: threadRef.current, queueIds: [], turnStartedAt });
             } else if (event.type === "error") {
               failed = true;
               if (HOST_OFF_FOR_CALL.has(event.reason)) {
@@ -1732,6 +1757,7 @@ export function Call({
             requestId: open.requestId,
             behavior: allow ? "allow" : "deny",
             message: allow ? undefined : "Denied by the user, on a call.",
+            spoken: true,
             card: open.card,
             botName: bot.name,
             onError: (error: string, answerCode?: FreshAuthCode | DeliveryCode) => {
@@ -1774,7 +1800,25 @@ export function Call({
       }
 
       const openQuestion = continuing ? null : askedQuestion.current;
+      const action = openQuestion ? spokenQuestionAction(openQuestion.card, said) : undefined;
+      let kind = "speech";
       if (openQuestion && !unheard(openQuestion.requestId)) {
+        if (cardQuestions(openQuestion.card).length > 1) {
+          // more than a line can answer
+          askedQuestion.current = null;
+          leftToScreen.current.add(openQuestion.requestId);
+          setHeard("");
+          return void sayThenListen("I couldn't send that answer from the call. You can answer it on screen.");
+        }
+        // a card without display handles goes to the server as it always did, and is checked there
+        const clear = Boolean(action) || !openQuestion.card.requestHandle?.startsWith("q.");
+        kind = questionLine(openQuestion, clear, line.beganAt);
+        if (kind === "again") {
+          setHeard("");
+          return void sayThenListen(openQuestion.prompt!);
+        }
+      }
+      if (openQuestion && kind === "answer") {
         askedQuestion.current = null;
         move("working");
         // Through the thread's own respond route, with the request's own id
@@ -1788,7 +1832,7 @@ export function Call({
         // The card stays open on the client until the server's update lands:
         // `answering` keeps the narration from reading it out again meanwhile.
         answering.current = openQuestion.requestId;
-        void answerCallQuestion(threadRef.current, openQuestion.requestId, said).then((result) => {
+        void answerCallQuestion(threadRef.current, action ?? openQuestion.requestId, said).then((result) => {
           if (result === "sent" || !alive.current || currentCall() !== bot.id) return;
           if (result === "refused") {
             // a refusal will not change on a second try: say so once, leave
@@ -1805,6 +1849,7 @@ export function Call({
           // and asked again, with a word that the answer did not go through,
           // and the call leaves "working" to listen for it.
           if (askedQuestion.current && askedQuestion.current.requestId !== openQuestion.requestId) return;
+          openQuestion.promptBeganAt = openQuestion.promptEndedAt = undefined;
           askedQuestion.current = openQuestion;
           const text = prompts.current.get(openQuestion.requestId);
           if (text && !owed.current.some((p) => p.requestId === openQuestion.requestId)) {
@@ -1858,6 +1903,8 @@ export function Call({
         return;
       }
       sendTurn(whole, timing);
+      // the engine waits for the open question: its answer must still be heard
+      if (waitingRef.current && !hostOn.current) listen();
     };
     offTranscript = mic.onLine((line) => {
       try {
@@ -1872,7 +1919,7 @@ export function Call({
       }
     });
     offEnd = mic.onEnd(({ code, reason }) => {
-      if (reason === "budget" || reason === CALL_ADMISSION_UNKNOWN) { stopForBudget(reason); return; }
+      if (reason === "budget" || reason === CALL_ADMISSION_UNKNOWN || isFluxCheckReason(reason)) { stopForBudget(reason); return; }
       micLive.current = false;
       // a failed transcription ends its utterance with no line
       if (code !== 0) utteranceBegan.current = 0;
@@ -1970,7 +2017,7 @@ export function Call({
         setNote((prev) => (prev === CONNECT_TIMEOUT_NOTE ? null : prev));
         // held (the effect re-ran mid-hold): resume decides what comes next
         if (heldRef.current) return;
-        if (bot.busy && !approval && !question && !hostOn.current) move("working");
+        if (bot.busy && !waitingRef.current && !hostOn.current) move("working");
         else listenOrCatchUp();
       };
       // An answered bot call's opener is said before the microphone is attached (bot-call-session.ts).
@@ -2119,12 +2166,13 @@ export function Call({
       announceCount.current = false;
       choosingRequest.current = false;
     }
-    if (askedQuestion.current && question?.card?.requestId !== askedQuestion.current.requestId) {
-      askedQuestion.current = null;
-    }
+    if (askedQuestion.current && question?.card?.requestId !== askedQuestion.current.requestId) askedQuestion.current = null;
+    // Another request was asked after it and is settled: ask it again.
+    if (!approval && askedQuestion.current?.displaced) askedQuestion.current = null;
     if (answering.current && question?.card?.requestId !== answering.current) answering.current = null;
     // With the host on, the owner can keep talking while the engine works.
-    if (!approval && !question && bot.busy && phaseRef.current === "listening" && !hostOn.current && !heldRef.current) {
+    // A card left to the screen keeps the engine waiting: the owner can go on talking.
+    if (!waitingRef.current && bot.busy && phaseRef.current === "listening" && !hostOn.current && !heldRef.current) {
       move("working");
       hush();
     }
@@ -2145,7 +2193,7 @@ export function Call({
         card: approval.message.card,
         routine: isRoutineApproval(approval),
         skill: isSkillApproval(approval),
-        needsButton: isHostConsentApproval(approval) || !namedAloud(approval),
+        needsButton: allowNeedsPress(approval),
         submitted: false,
       };
       spokenIds.current.add(approval.message.id);
@@ -2173,13 +2221,21 @@ export function Call({
       answering.current !== question.card.requestId &&
       (phase !== "speaking" || held)
     ) {
-      askedQuestion.current = { requestId: question.card.requestId, messageId: question.id };
       spokenIds.current.add(question.id);
       const detail = question.card.subtitle.trim();
       const choices = question.card.options.length
         ? ` The options are ${question.card.options.join(", ")}.`
         : "";
-      askPrompt(question.card.requestId, `${bot.name} asks: ${detail}${/[.!?]$/.test(detail) ? "" : "."}${choices}`);
+      const asks = `${bot.name} asks: ${detail}${/[.!?]$/.test(detail) ? "" : "."}`;
+      if (pressOnly(question.card)) {
+        // Said once, then it is the screen's: the call goes on, and no line can answer it.
+        leftToScreen.current.add(question.card.requestId);
+        askPrompt(question.card.requestId, `${asks} ${ANSWER_ON_SCREEN}`);
+        return;
+      }
+      const prompt = `${asks}${choices}`;
+      askedQuestion.current = { requestId: question.card.requestId, card: question.card, messageId: question.id, prompt };
+      askPrompt(question.card.requestId, prompt);
       return;
     }
     // unheardMessages: a scrollback page loaded mid-call is not news.
@@ -2255,7 +2311,8 @@ export function Call({
         !hostOn.current &&
         phaseRef.current !== "speaking" &&
         !askedApproval.current &&
-        !askedQuestion.current
+        !askedQuestion.current &&
+        !waitingRef.current
       ) {
         move("working");
         hush();

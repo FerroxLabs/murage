@@ -6,8 +6,12 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { BASE, DESKTOP_HEADERS, desktopApi, home } from "./testing/index-harness.ts";
+
+beforeAll(async () => {
+  expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+});
 
 const dbPath = () => join(home, ".murage", "messages.db");
 function holdLock() {
@@ -128,7 +132,7 @@ for (const [how, words] of [["failed", "__fixture_fail_turn__ fixture work"], ["
   const bot = await newBot(), draft = randomUUID();
   const settled = () => {
     const reader = new DatabaseSync(dbPath(), { readOnly: true });
-    try { return reader.prepare("SELECT phase, delivery, terminal_outcome AS outcome FROM send_attempts WHERE thread_id=? ORDER BY created_at LIMIT 1").get(bot.threadId) as { phase: string; delivery: string; outcome: string | null } | undefined; }
+    try { return reader.prepare("SELECT phase, delivery, terminal_outcome AS outcome FROM send_attempts WHERE thread_id=? AND send_id=?").get(bot.threadId, draft) as { phase: string; delivery: string; outcome: string | null } | undefined; }
     finally { reader.close(); }
   };
   const send = desktop(bot.id, losing());

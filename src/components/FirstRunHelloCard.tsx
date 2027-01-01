@@ -211,7 +211,7 @@ export function FirstRunHelloCard({ settled, bot }: { settled: boolean; bot?: Bo
   const found = probeLine(view);
   const helperId = useId();
 
-  // A Cloud home asks the name and nothing else: no email, no Skip, and no look around "this computer".
+  // A Cloud home asks the name and nothing else: no email, and no look around "this computer".
   const cloud = isCloudHome();
   const valid = helloAnswerReady(name, email);
   const emailNote = helloEmailNote(email, emailChecked);
@@ -278,6 +278,7 @@ export function FirstRunHelloCard({ settled, bot }: { settled: boolean; bot?: Bo
             {copy.nameLabel}
             <input
               aria-label={copy.nameLabel}
+              maxLength={view?.shortStart ? 80 : undefined}
               placeholder={cloud ? undefined : copy.namePlaceholder}
               value={name}
               disabled={busy}
@@ -295,7 +296,7 @@ export function FirstRunHelloCard({ settled, bot }: { settled: boolean; bot?: Bo
               className={`mt-1.5 ${FIRST_RUN_INPUT} ${FIRST_RUN_FOCUS}`}
             />
           </label>
-          {!cloud && (<>
+          {!cloud && !view?.shortStart && (<>
           <label className="text-[13px] text-ink-secondary">
             {copy.emailLabel}
             <input
@@ -326,11 +327,9 @@ export function FirstRunHelloCard({ settled, bot }: { settled: boolean; bot?: Bo
           </>)}
           {/* One primary action, on the right; the ghost before it. */}
           <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
-            {!cloud && (
-              <button type="button" disabled={busy} onClick={() => void skip()} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
-                {copy.skip}
-              </button>
-            )}
+            <button type="button" disabled={busy} onClick={() => void skip()} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
+              {copy.skip}
+            </button>
             {/* A wrong email holds Continue (dimmed, aria-disabled) yet leaves it
                 pressable, so pressing it says why. No name, and it is off. */}
             <button

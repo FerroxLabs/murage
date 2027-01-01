@@ -5,7 +5,7 @@
 // "Send again" fills the composer without sending: an empty box takes the text, a typed draft keeps its words and gets the text after.
 import { act, createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
+import { cleanup, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
 import { readComposerDraft, setDraftSubject } from '../lib/drafts';
 import { initialState, type AppState, type Bot } from '../state/store';
 import { ChatView } from './ChatView';
@@ -108,7 +108,7 @@ it.each(["steerUnread", "steerUnconfirmed", "ordinary"])("R2 card transcript ret
   ] as unknown as Bot["messages"];
   const app = mount(h(ChatView, { bot }));
   await settle();
-  await settle();
+  await act(async () => { await vi.dynamicImportSettled(); });
   if (flag === "steerUnread") {
     expect(app.container.textContent).toContain("It may not have read this before it finished.");
     await sendAgain(app);
@@ -117,7 +117,26 @@ it.each(["steerUnread", "steerUnconfirmed", "ordinary"])("R2 card transcript ret
   } else if (flag === "steerUnconfirmed") {
     expect(app.container.textContent).toContain("hasn't confirmed yet");
   } else {
-    expect(app.container.textContent).toContain("Separate line");
-    expect(app.container.textContent?.match(/Friday/g)).toHaveLength(1);
+    const transcript = app.container.querySelector('[data-testid="chat-scroll"]')!;
+    const visibleText = () => {
+      // JSDOM textContent includes the folded card's hidden disclosure.
+      const copy = transcript.cloneNode(true) as Element;
+      copy.querySelectorAll("[hidden]").forEach(node => node.remove());
+      return copy.textContent ?? "";
+    };
+    const answers = () => visibleText().match(/Friday/g) ?? [];
+    expect(visibleText()).toContain("Separate line");
+    expect(answers()).toHaveLength(1);
+
+    const disclosure = transcript.querySelector<HTMLButtonElement>('button[aria-label^="Question from Fixture,"]')!;
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => { disclosure.click(); });
+    expect(answers()).toHaveLength(2);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+
+    press("Escape", disclosure);
+    expect(answers()).toHaveLength(1);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(disclosure);
   }
 });

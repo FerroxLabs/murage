@@ -8,6 +8,7 @@
 // (CoachMark.tsx) only then, so the first paint does not carry it. It also
 // gives the help panel its "Show hints again".
 import { useEffect, useState, type ComponentType } from "react";
+import { chatLevelName } from "@/lib/fold-words";
 import { useStore } from "@/state/store";
 import { registerHintsReset } from "@/components/help/HelpHost";
 import { HINT_DELAY_MS, HINT_MIN_WIDTH, hintAllowed, markHintSeen, pageCovered, resetHints } from "@/lib/hints-seen";
@@ -58,5 +59,7 @@ export function CoachMarks({ firstRun }: { firstRun: boolean }) {
   }, [botId, botName, firstRun, resets, sidePanel]);
 
   if (!showing || !Mark) return null;
-  return <Mark anchor={showing.anchor} textKey={showing.mark.text} params={{ name: showing.name }} onDone={() => setShowing(null)} />;
+  const level = showing.anchor.textContent?.trim() ?? "";
+  const textKey = level === chatLevelName("auto") ? showing.mark.text : "trayPanel.level";
+  return <Mark anchor={showing.anchor} textKey={textKey} params={{ name: showing.name, level }} onDone={() => setShowing(null)} />;
 }

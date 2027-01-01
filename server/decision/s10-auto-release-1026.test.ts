@@ -4,13 +4,14 @@
 // 1.0.25) is replaced by recover() alone: the old record is superseded once, ONE new card is presented, and the
 // stale Allow delivers nothing. Owners: recovery check + witness = q1026-carried-a.
 // Entry: the real boot path d.recover() over an installed queue source (as no-limits-queue-release-1019.test.ts).
-import {mkdtempSync,mkdirSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {expect,it,vi} from 'vitest';
 import {fixture,d,card,baseCard,baseRun} from './fixture.ts';
 import * as records from './records.ts';
 import {removeTempDir} from '../testing/cleanup.ts';
+import {fixtureLink,systemBin,systemFolder} from '../testing/platform-fixtures.ts';
 import {RELEASE_SUPERSEDED} from './release-guard.ts';
 
 it('A-W8 service recovery of an approved wipe saved under another fingerprint version: one supersede write, one presentation, no epoch rotation, no stale delivery',async()=>{
@@ -59,8 +60,10 @@ it('A-W8 service recovery of an approved wipe saved under another fingerprint ve
 // The rollback direction (a v5 card read by 1.0.25) runs 1.0.25 code; its comparator is the same exact equality (A-W5).
 type Fx=ReturnType<typeof fixture>;
 function liveWipeCard(f:Fx,root:string,key:string){
- mkdirSync(join(root,'out'));symlinkSync('/etc',join(root,'out','system'));
- const input={command:'rm -rf out/system/',cwd:root},outcome=d.decide(f.open(key,input,{tool:'Bash',toolCall:{name:'Bash',input}}),baseCard);
+ const windows=process.platform==='win32';
+ mkdirSync(join(root,'out'));fixtureLink(windows?systemBin:systemFolder,join(root,'out','system'),'dir');
+ const target=windows?'out/system/../':'out/system/';
+ const input={command:`rm -rf ${target}`,cwd:root},outcome=d.decide(f.open(key,input,{tool:'Bash',toolCall:{name:'Bash',input}}),baseCard);
  if(outcome.kind!=='card')throw Error('wipe card required');return outcome.ref;
 }
 function heldFromOtherVersion(f:Fx,id:string){

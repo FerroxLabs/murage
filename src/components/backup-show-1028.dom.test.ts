@@ -4,13 +4,15 @@
 //
 // The Backups page says only what Murage knows: the last checked backup with its own time, a green sign only when every
 // rule holds, what is not known beside it, what was left out by what is known, and what a restore does before the restart.
+import "@/lib/settings-copy";
 import { act, createElement, type FunctionComponent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StoreProvider, useStore } from "@/state/store";
+import { StoreProvider, useStore, type Action } from "@/state/store";
 import { OffsiteDetails, useBackupRemote, type RemoteController } from "./BackupRemoteSettings";
 import { setSettingsMode, settingsMode, SETTINGS_MODE_KEY } from "@/lib/settings-mode";
 import { BackupSettings } from "./BackupSettings";
+import BackupsPage from "./settings/pages/BackupsPage";
 import { StorageSettings } from "./StorageSettings";
 import { StorageList } from "./StorageList";
 import { setLocale } from "@/lib/i18n";
@@ -43,8 +45,10 @@ afterEach(async () => {
 });
 function SettingsDestination() {
   const { state } = useStore();
-  return createElement("output", null, state.appSettingsOpen && state.appSettingsSection === "about" && state.appSettingsAnchor);
+  return createElement("output", { "data-bots": state.bots.length }, state.appSettingsOpen && state.appSettingsSection === "about" && state.appSettingsAnchor);
 }
+let dispatch: ReturnType<typeof useStore>["dispatch"];
+function Roster() { dispatch = useStore().dispatch; return null; }
 /** The real page over a desktop bridge that answers `state`. */
 async function show(state: Record<string, unknown> | Error, { mode, remote, closed, backup }: { backup?: object; mode?: "simple" | "advanced"; remote?: unknown; closed?: unknown } = {}) {
   restart = vi.fn(async () => ({ restarting: false })); saveCopy = vi.fn(async () => ({ cancelled: true })); setUp = vi.fn(async () => ({ cancelled: true }));
@@ -56,26 +60,40 @@ async function show(state: Record<string, unknown> | Error, { mode, remote, clos
     ...(remote ? { backupRemote: { status: async () => remote } } : {}),
   };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))); });
+  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(Roster), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))); });
   await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
 }
 const card = () => host.querySelector("section")!;
-const title = () => card().querySelector("h3")!.textContent;
+const title = () => card().querySelector("h2, h3")!.textContent;
 const text = () => (card().textContent ?? "").replace(/\s+/g, " ");
 const green = () => card().getAttribute("data-backup-tone") === "ok";
 const button = (label: string, within: Element = host) => [...within.querySelectorAll("button")].find((node) => node.textContent === label);
 const press = async (label: string, within?: Element) => { const node = button(label, within); expect(node, label).toBeDefined(); await act(async () => { node!.click(); }); };
 
+it("Settings notices the tool recover even with daily backups off", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now });
+  const state = { ...base, enabled: false, schedule: { ...schedule, enabled: false }, supported: false, unavailable: "tool" };
+  await show(state);
+  expect(title()).toBe("Backups can't run right now.");
+  Object.assign(state, { supported: true, unavailable: undefined });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(title()).toBe("Daily backups are off. Nothing new is being backed up.");
+});
+
 describe("the first sentence", () => {
-  it("is the last checked backup with its own time, green, with what Murage does not know beside it", async () => {
-    await show(base);
+  it.each(["desktop", "legacy"])("shows the last checked backup and both unknowns without expanding the %s status card", async layout => {
+    if (layout === "desktop") await showBackupsPage();
+    else await show(base);
     expect(title()).toBe(`Backed up today at ${clock(at(26))}.`);
     expect(green()).toBe(true);
     expect(text()).toContain("Checked when it was made · 2.4 GB");
     expect(text()).toContain("Changes since then go into the next backup.");
+    for (const label of ["A copy on another disk", "Recovery key kept apart"]) {
+      const fact = [...card().querySelectorAll("dt")].find(node => node.textContent === label)?.nextElementSibling;
+      expect(fact?.closest("[hidden]")).toBeNull();
+      expect(fact?.textContent).toContain("Murage doesn't know");
+    }
     expect(text()).toContain("Next backupDaily at 02:00, only while Murage is open");
-    expect(text()).toMatch(/A copy on another diskMurage doesn't know/);
-    expect(text()).toMatch(/Recovery key kept apartMurage doesn't know/);
     await press("Save a copy", card());
     expect(saveCopy).toHaveBeenCalledTimes(1);
     expect(button("Back up now", card())!.disabled).toBe(false);
@@ -273,6 +291,24 @@ describe("what was left out", () => {
     expect(card().querySelector("[data-left-out=rebuildable]")!.textContent).toContain("Installed packages and caches in Moss's folder.");
     expect(text()).toContain("All 9 listed.");
   });
+  it("names a skipped chat and keeps message and thread ids off the page even for old receipts", async () => {
+    await show({ ...base, lastSkipped: { count: 2, items: [
+      { path: "messages.db/conversation thread-one/message row-one", reason: "unreadable" },
+      { path: "messages.db/conversation thread-two/message row-two", reason: "unreadable" },
+    ] } });
+    await act(async () => dispatch({ type: "hydrate", source: "http", sentAt: Date.now(), expired: false, computerControl: {}, groups: [],
+      bots: [{ id: "bot", name: "Moss", threadId: "thread-one", messages: [], tasks: [{ threadId: "thread-one", title: "Stock check", createdAt: 1 }] }],
+    } as unknown as Action));
+    expect(text()).toContain("without 2 messages");
+    await press("Show details");
+    expect.soft(text()).toContain("Stock check");
+    expect(text()).not.toMatch(/thread-one|thread-two|row-one|row-two/);
+  });
+  it("keeps a complete backup free of omission notices", async () => {
+    await show({ ...base, lastSkipped: { count: 0, items: [], bots: {} } });
+    expect(green()).toBe(true);
+    expect(text()).not.toMatch(/left out|Show details|notification settings/i);
+  });
   it("says which messages are missing", async () => {
     await show({ ...base, lastSkipped: { count: 5, items: [...messages, ...packages(2)] } });
     expect(green()).toBe(false);
@@ -416,6 +452,22 @@ describe("advice that can help", () => {
   });
 });
 
+it("a Windows backup stopped at its size limit is not described as never started",async()=>{
+  await show({...base,phase:"needs-review",captureFailure:{stage:"capture",code:"BACKUP_WINDOWS_SIZE_LIMIT"}});
+  expect(text()).toMatch(/20 GiB.*while it was being made.*stopped it.*no new backup/i);
+  expect(text()).not.toMatch(/hasn.t started|did not start/i);
+  expect(green()).toBe(false);
+});
+
+it.each(["card","Health"])("not complete on %s with the missing document's folder and count",async surface=>{
+  const status={...base,lastSkipped:{count:2,items:[{path:"workspaces/project/report.doc",reason:"unreadable"},{path:"workspaces/project/node_modules",reason:"rebuildable"}],bots:{}}};
+  await show(status);
+  const reading=(await import("./health/health-backup")).readBackup(status as BackupScheduleStatus,now);
+  expect(surface==="card"?text():reading?.line).toMatch(/not complete.*1 item.*project.*report\.doc/i);
+  expect(green()).toBe(false);
+  expect(reading?.state).toBe("look");
+});
+
 it.each(["heading", "setup"])("one press enables daily backups from the %s", async (entry) => {
   await show({ ...base, enabled: false, phase: "idle", schedule: { ...schedule, enabled: false } });
   const bridge = window.muragebox!.backupSchedule!;
@@ -556,7 +608,7 @@ describe("Backups and Storage pages", () => {
     expect(row).toBeTruthy();
     await act(async () => row!.click());
     expect(host.querySelector<HTMLInputElement>("#backup-catchup")?.disabled).toBe(true);
-    await press("Backups");
+    await press("Backups and storage");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Schedule and limits");
     expect(setUp).not.toHaveBeenCalled();
   });
@@ -681,7 +733,7 @@ it.each([
   expect.soft([settingsMode(), localStorage.getItem(SETTINGS_MODE_KEY)]).toEqual(["simple", "simple"]);
   const switchTo = async (mode: "simple" | "advanced") => {
     setSettingsMode(mode);
-    await act(async () => root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))));
+    await act(async () => root!.render(createElement(StoreProvider, null, createElement(SettingsDestination), createElement(Roster), createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))));
   };
   await switchTo("advanced");
   expect(host.querySelector(selector)).toBeTruthy();
@@ -739,7 +791,7 @@ it.each(["disabled", "enabled", "needs-review"])("explains upload consent and au
     expect.soft(consent.closest("label")!.textContent).toContain("verschlüsselte Sicherung");
     expect(host.textContent).toContain(state === "disabled" ? "Automatische Uploads sind aus" : state === "enabled" ? "Automatische Uploads sind aktiv" : "Automatische Uploads pausieren");
     expect(host.textContent).not.toMatch(/Changing the destination|Review the uncertain upload|Automatic uploads require/);
-    const upload = button("Letzte geprüfte Sicherung hochladen")!;
+    const upload = button(state === "needs-review" ? "Jetzt versuchen" : "Letzte geprüfte Sicherung hochladen")!;
     expect(upload.disabled).toBe(true);
     await act(async () => consent.click());
     expect(upload.disabled).toBe(false);
@@ -762,4 +814,172 @@ it("V52 a failed integrity check opens Diagnostics without restarting", async ()
   await press("Open diagnostics", card());
   expect(host.querySelector("output")?.textContent).toBe("diagnostics-heading");
   expect(restart).not.toHaveBeenCalled();
+});
+
+it.each([["a room", "r-now", {}], ["an earlier room conversation", "r-old", {}], ["a direct chat", "m-now", { queueIds: [] }]])("End that run reaches %s", async (_where, threadId, extra) => {
+  const calls: [string, unknown][] = [];
+  vi.stubGlobal("EventSource", class { close() {} addEventListener() {} });
+  vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+    const path = String(input);
+    if (path.includes("/interrupt")) calls.push([path, JSON.parse(String(init?.body))]);
+    if (path.endsWith("/api/config")) return Response.json({ surface: "desktop", composio: {} });
+    if (path.endsWith("/api/instances")) return Response.json({ instances: [] });
+    if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
+    if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
+    return Response.json(path.includes("/api/bots?view=sidebar") ? {
+      bots: [{ id: "m", name: "Moss", threadId: "m-now", messages: [], tasks: [] }],
+      groups: [{ id: "g", name: "Garden", threadId: "r-now", memberIds: ["m"], messages: [], tasks: [{ id: "t", threadId: "r-old", title: "Earlier" }] }],
+    } : {});
+  }));
+  await show({ ...base, heldBy: { occasion: "manual", since: 1, bots: [{ botId: "m", name: "Moss", threadId }] } });
+  await vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)); }); expect(host.querySelector("output")!.dataset.bots).toBe("1"); }, { timeout: 5000 });
+  await press("End that run"); await press("End the run");
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  expect(calls).toEqual([[expect.stringMatching(/\/api\/bots\/m\/interrupt$/), { threadId, ...extra }]]);
+});
+
+it("End that run names the run it was asked about, and asks again when the next run waits in that chat", async () => {
+  const calls: unknown[] = [];
+  vi.stubGlobal("EventSource", class { close() {} addEventListener() {} });
+  vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+    const path = String(input);
+    if (path.includes("/interrupt")) calls.push(JSON.parse(String(init?.body)));
+    if (path.endsWith("/api/config")) return Response.json({ surface: "desktop", composio: {} });
+    if (path.endsWith("/api/instances")) return Response.json({ instances: [] });
+    if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
+    if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
+    return Response.json(path.includes("/api/bots?view=sidebar") ? { bots: [{ id: "m", name: "Moss", threadId: "m-now", messages: [], tasks: [] }], groups: [] } : {});
+  }));
+  const waits = (turnStartedAt: number) => ({ occasion: "manual", since: 1, bots: [{ botId: "m", name: "Moss", threadId: "m-now", turnStartedAt }] });
+  const pause = () => act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  const state = { ...base, heldBy: waits(11) };
+  await show(state);
+  await vi.waitFor(async () => { await pause(); expect(host.querySelector("output")!.dataset.bots).toBe("1"); }, { timeout: 5000 });
+  await press("End that run"); await press("End the run"); await pause();
+  await press("End that run");
+  expect(button("End the run")).toBeDefined();
+  state.heldBy = waits(22); // the page asks every two seconds
+  await vi.waitFor(async () => { await pause(); expect(button("End the run")).toBeUndefined(); }, { timeout: 5000 });
+  await press("End that run"); await press("End the run"); await pause();
+  expect(calls).toEqual([11, 22].map((turnStartedAt) => ({ threadId: "m-now", queueIds: [], turnStartedAt })));
+}, 15_000);
+
+async function showBackupsPage(state: Record<string, unknown> = base, request?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response | undefined>) {
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const response = await request?.(input, init);
+    if (response) return response;
+    const body = String(input).endsWith("/api/storage")
+      ? { freeBytes: 10e9, floorBytes: 2e9, attachments: { bytes: 0, inProgressBytes: 0 }, files: { bytes: 0 } }
+      : {};
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  });
+  await show(state);
+  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(BackupsPage, { page: "backups", desktop: true, cloud: false, mode: "simple", anchor: null }))); });
+}
+
+it("puts the existing restore review under Restore on the Backups page", async () => {
+  await showBackupsPage();
+  const restore = [...host.querySelectorAll("section")].find((section) => section.querySelector("h2")?.textContent === "Restore");
+  expect(restore).toBeDefined();
+  await press("Restore", restore!);
+  expect(host.querySelector("#backup-panel h2")?.textContent).toBe("Restore a whole backup");
+  expect(restart).not.toHaveBeenCalled();
+  const storage = host.querySelector("#storage-heading")!;
+  const details = storage.querySelector<HTMLDivElement>("#backup-storage-details")!;
+  expect(details.hidden).toBe(true);
+  await press("Show", storage);
+  expect(details.hidden).toBe(false);
+  expect(details.textContent).toContain("9.3 GB free");
+});
+
+it("shows the recorded backup destination as its own row", async () => {
+  await showBackupsPage();
+  const destination = host.querySelector("#backup-location");
+  expect(destination?.textContent).toEqual(expect.stringContaining(refs.destinationLabel));
+  expect(destination?.querySelector("button")).toBeNull();
+});
+
+it("offers the existing Data folder action under Storage when a linked folder changed", async () => {
+  const confirm = vi.fn(async (_init?: RequestInit) => Response.json({ state: "current" }));
+  await showBackupsPage(base, async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/data-dir/roots")) return Response.json(confirm.mock.calls.length ? [] : [
+      { name: "workspaces", state: "changed", candidate: "/fixture/relocated-workspaces" },
+    ]);
+    if (url.endsWith("/api/data-dir/confirm-root")) return confirm(init);
+  });
+  const storage = host.querySelector("#storage-heading")?.closest("section")!;
+  const row = storage.querySelector('[data-testid="data-folder-settings"]');
+  expect(row?.textContent).toContain("/fixture/relocated-workspaces");
+  await press("Use this folder", row!);
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "POST", body: JSON.stringify({ name: "workspaces" }) }));
+  expect(storage.querySelector('[data-testid="data-folder-settings"]')).toBeNull();
+});
+
+it("offers one Back up now button and keeps the existing confirmation", async () => {
+  await showBackupsPage();
+  const schedule = window.muragebox!.backupSchedule!;
+  const run = vi.spyOn(schedule, "runNow");
+  const starts = [...host.querySelectorAll("button")].filter(button => button.textContent === "Back up now");
+  expect(starts).toHaveLength(1);
+  await press("Back up now");
+  expect(run).not.toHaveBeenCalled();
+  expect(button("Continue")).toBeDefined();
+  await press("Continue");
+  expect(run).toHaveBeenCalledExactlyOnceWith(base.revision);
+});
+
+it("picks a backup time as a draft and saves it only with the existing action", async () => {
+  await showBackupsPage({ ...base, enabled: false, schedule: { ...schedule, enabled: false } });
+  const configure = vi.spyOn(window.muragebox!.backupSchedule!, "configure");
+  const times = host.querySelector<HTMLSelectElement>('select[aria-label="Every day at"]');
+  expect(times?.value).toBe("");
+  await act(async () => {
+    times!.value = "05:00";
+    times!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(host.querySelector<HTMLInputElement>('input[type="time"]')?.value).toBe("05:00");
+  expect(configure).not.toHaveBeenCalled();
+  await press("Turn on daily backups");
+  expect(configure).toHaveBeenCalledExactlyOnceWith(base.revision, expect.objectContaining({ enabled: true, time: "05:00", allowIdleRestart: true }));
+});
+
+it("keeps a 05:00 choice made before the first backup setup", async () => {
+  const initial = { supported: true, pending: false, enabled: false, revision: 0, phase: "idle", preUpgradeSupported: true, schedule: { enabled: false, preUpgrade: false } };
+  await showBackupsPage(initial);
+  const bridge = window.muragebox!.backupSchedule!;
+  setUp.mockResolvedValue({ ...initial, refs });
+  const configure = vi.spyOn(bridge, "configure");
+  const times = host.querySelector<HTMLSelectElement>('select[aria-label="Every day at"]')!;
+  await act(async () => {
+    times.value = "05:00";
+    times.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(configure).not.toHaveBeenCalled();
+  await press("Turn on backups", host.querySelector("#backup-panel")!.parentElement!);
+  expect(setUp).toHaveBeenCalledExactlyOnceWith(undefined);
+  expect(configure).toHaveBeenCalledExactlyOnceWith(0, expect.objectContaining({ enabled: true, time: "05:00", preUpgrade: true }));
+});
+
+it("keeps a saved backup time until the existing turn-off action is pressed", async () => {
+  await showBackupsPage();
+  const configure = vi.spyOn(window.muragebox!.backupSchedule!, "configure");
+  const times = host.querySelector<HTMLSelectElement>('select[aria-label="Every day at"]');
+  expect(times?.value).toBe(schedule.time);
+  await act(async () => {
+    times!.value = "";
+    times!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(host.querySelector("#backup-panel")).not.toBeNull();
+  expect(configure).not.toHaveBeenCalled();
+  await press("Turn off");
+  expect(configure).toHaveBeenCalledExactlyOnceWith(base.revision, { ...schedule, enabled: false });
+});
+
+it("shows the day and minute for an older checked backup in the computer's format", async () => {
+  const checkedAt = new Date(at(20, 3, 12));
+  await showBackupsPage({ ...base, lastVerified: { ...receipt, verifiedAt: checkedAt.getTime() } });
+  const day = checkedAt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const time = checkedAt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  expect(host.querySelector("#backup-open-schedule")?.closest("section")?.textContent).toContain(`Last checked ${day}, ${time}.`);
 });

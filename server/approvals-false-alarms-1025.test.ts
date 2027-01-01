@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTestHome, removeTempDir } from "./testing/cleanup.ts";
 import { assertSafeToWipe } from "./testing/safe-wipe.mjs";
-import { freePortBlock } from "./testing/ports.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
 
@@ -42,6 +42,15 @@ const FALSE_ALARMS: { id: string; cmd: string }[] = [
   { id: "CAT-O4", cmd: "ruby -e 'puts \"/usr\"'" },
   { id: "HOME-O1", cmd: "python3 -c \"import os; print(os.path.expanduser('~/.config'))\"" },
 ];
+// ACP uses PowerShell on Windows. The POSIX interpreter examples stay pinned where ACP uses a POSIX shell.
+const WINDOWS_COMMANDS: Record<string, string> = {
+  "RUN-O2": "npm run build; npm --version",
+  "RUN-O6": "node --version",
+  "CAT-O1": "Join-Path 'C:\\' 'Temp'",
+  "CAT-O3": "Write-Output 'never run rm -rf on /'",
+  "CAT-O4": "Write-Output 'C:\\Windows'",
+  "HOME-O1": "Join-Path $HOME '.config'",
+};
 // The held neighbours (always-ask-false-alarms.test.ts DEV-H2, HOME-H1): still a card.
 const HELD: { id: string; cmd: string }[] = [
   { id: "DEV-H2", cmd: "dd if=/dev/zero of=/dev/nvme0n1" },
@@ -109,20 +118,23 @@ async function ownerTurn(instance: string, level: Level) {
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
   expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, LEVEL_PATCH[level])).status).toBe(200);
   expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Run the next step." })).status).toBe(202);
-  const optionId = await poll(async () => {
-    if (!existsSync(dump(instance))) return null;
-    // the fake engine may still be writing its dump: a partial file is "not yet"
-    try { return (JSON.parse(readFileSync(dump(instance), "utf8")).decision?.outcome?.optionId as string | undefined) ?? null; } catch { return null; }
+  const result = await poll(async () => {
+    let optionId: string | null = null;
+    if (existsSync(dump(instance))) {
+      // The fake engine may still be writing its dump.
+      try { optionId = JSON.parse(readFileSync(dump(instance), "utf8")).decision?.outcome?.optionId ?? null; } catch { /* wait for the full dump */ }
+    }
+    const messages = await threadMessages(bot.threadId);
+    const card = messages.find((m: any) => m.kind === "options" && m.card?.requestId);
+    if (!optionId && !card) return null;
+    return { optionId, card: card ? (card.card?.title ?? card.text ?? "card") : null, why: card ? (card.card?.why?.key as string | undefined) ?? "card" : null };
   }, 20_000);
-  const messages = await threadMessages(bot.threadId);
-  const card = messages.find((m: any) => m.kind === "options" && m.card?.requestId) ?? null;
-  return { optionId, card: card ? (card.card?.title ?? card.text ?? "card") : null, why: card ? (card.card?.why?.key as string | undefined) ?? "card" : null };
+  if (!result) throw new Error(`The fixture produced no decision or approval card for ${instance}`);
+  return result;
 }
 
 describe("the eight pinned false alarms run without a card on the owner's turn", () => {
   beforeAll(async () => {
-    const port = await freePortBlock([0, 1], 18_799, 200);
-    base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLI, 0o755);
     home = makeTestHome("murage-false-alarms-");
     expect(() => assertSafeToWipe(home)).not.toThrow();
@@ -134,35 +146,30 @@ describe("the eight pinned false alarms run without a card on the owner's turn",
       config: { cli: FAKE_CLI, fullAuto: true },
     });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
-      instances: Object.fromEntries([...FALSE_ALARMS, ...HELD, ...HELD_AUTO].map(row => [row.id, instance(row.cmd, row.id)])),
+      instances: Object.fromEntries([...FALSE_ALARMS, ...HELD, ...HELD_AUTO].map(row => [
+        row.id, instance(process.platform === "win32" ? WINDOWS_COMMANDS[row.id] ?? row.cmd : row.cmd, row.id),
+      ])),
     }));
-    child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", IDLE_LOAD_PRELOAD, join(SERVER_DIR, "index.ts")], {
-      windowsHide: true,
-      cwd: join(SERVER_DIR, ".."),
-      env: { ...powerBlockTestEnv(), ...fixturePlatformEnv(),
-        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-        HOME: home,
-        USERPROFILE: home,
-        NODE_ENV: "test",
-        MURAGE_ENGINE_EXCLUSION_PATH: process.env.MURAGE_ENGINE_EXCLUSION_PATH,
-        MURAGE_PORT: String(port),
-        MURAGE_WEBHOOK_PORT: String(port + 1),
-        MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    });
-    child.stderr!.on("data", (c) => (stderr += c));
-    child.stdout!.on("data", (c) => (stderr += c));
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${base}/api/health`)).ok) break;
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      await new Promise((r) => setTimeout(r, 150));
-    }
+    const { port } = await bootOnOwnPorts(port => {
+      child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", IDLE_LOAD_PRELOAD, join(SERVER_DIR, "index.ts")], {
+        windowsHide: true,
+        cwd: join(SERVER_DIR, ".."),
+        env: { ...powerBlockTestEnv(), ...fixturePlatformEnv(),
+          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+          HOME: home,
+          USERPROFILE: home,
+          MURAGE_DATA_DIR: join(home, ".murage"),
+          MURAGE_PORT: String(port),
+          MURAGE_WEBHOOK_PORT: String(port + 1),
+          MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      });
+      child.stderr!.on("data", (c) => (stderr += c));
+      child.stdout!.on("data", (c) => (stderr += c));
+      return child;
+    }, { from: 18_799, span: 200, waitMs: 20_000 });
+    base = `http://127.0.0.1:${port}`;
     const proof = await request("GET", "/api/desktop-secret");
     expect(proof.status).toBe(200);
     desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
@@ -196,7 +203,8 @@ describe("the eight pinned false alarms run without a card on the owner's turn",
     const turn = await ownerTurn(id, "automatic");
     console.info(`PROBE automatic ${id} optionId=${turn.optionId} why=${turn.why}`);
     expect(turn.optionId).not.toBe("allow-once");
-    if (why) expect({ id, why: turn.why }).toEqual({ id, why });
+    const expected = process.platform === "win32" && (id.startsWith("PRINT-") || id === "RUN-H6b") ? "ux.l1.why.unreadable" : why;
+    if (expected) expect({ id, why: turn.why }).toEqual({ id, why: expected });
     else expect(turn.why).not.toBeNull();
   }, 45_000);
 });

@@ -70,7 +70,7 @@ vi.mock("../procs.ts", async original => {
   return { ...api, awaitCliTreeStopped: (...a: Parameters<typeof api.awaitCliTreeStopped>) => heldKill.gate ? Promise.resolve(false) : api.awaitCliTreeStopped(...a),
     forceCliTreeStopped: (...a: Parameters<typeof api.forceCliTreeStopped>) => heldKill.gate ? Promise.resolve(false) : api.forceCliTreeStopped(...a),
     cliTreeStoppedSignal: (child: any) => heldKill.gate ? heldStop(child) : api.cliTreeStoppedSignal(child),
-    killCliTree: (child: any, ...r: any[]) => { if (heldKill.gate) { xtOrder.push(`held-kill:${child?.pid}`); return; } xtOrder.push(`kill:${child?.pid}`); return (api.killCliTree as any)(child, ...r); }, spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
+    killCliTree: (child: any, ...r: any[]) => { if (heldKill.gate) { xtOrder.push(`held-kill:${api.engineProcessPid(child)}`); return; } xtOrder.push(`kill:${child?.pid}`); return (api.killCliTree as any)(child, ...r); }, spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
     const child = api.spawnCli(...args);
     const write = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: any, ...rest: any[]) => {
@@ -82,8 +82,8 @@ vi.mock("../procs.ts", async original => {
 });
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
   heldKill.release(); heldKill.gate = undefined;
+  for (const close of cleanup.splice(0).reverse()) await close();
   stdinProbe.write = undefined;
   vi.unstubAllEnvs(); resetClaudeMcpReadinessForTests(); resetClaudeVersionGate();
 });

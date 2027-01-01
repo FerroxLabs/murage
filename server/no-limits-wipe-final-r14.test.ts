@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MAIN RULINGS H1/H2: inert SQL and isolated files; no database is executed.
-import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync} from 'node:fs';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
+import {mkdirSync,writeFileSync,symlinkSync} from 'node:fs';
+import {fixturePath as join,scratch} from './testing/no-limits-paths.ts';
 import {expect,it} from 'vitest';
 import {rawDynamicExecution} from '../shared/no-limits-raw-wipe.ts';
 import {noLimitsWipe} from './no-limits-wipe.ts';
@@ -10,7 +9,7 @@ import {currentDatabaseInputs,shellDatabaseWipe} from './no-limits-database-inpu
 import {forEachOwnerSegment} from './no-limits-shell.ts';
 import {removeTempDir} from './testing/cleanup.ts';
 async function files(check:(cwd:string,tracked:Set<string>)=>void){
- const root=mkdtempSync(join(tmpdir(),'wipe-r14-')),cwd=join(root,'w');
+ const root=scratch('wipe-r14-'),cwd=join(root,'w');
  try{
   for(const dir of ['w/safe','w/sub','other/deep'])mkdirSync(join(root,dir),{recursive:true});
   symlinkSync(join(root,'other/deep'),join(cwd,'link'));

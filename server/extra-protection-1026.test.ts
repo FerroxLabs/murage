@@ -83,8 +83,9 @@ async function bootDesktopServer(nodeArgs: string[], use: (get: (path: string) =
   }
 }
 
-it.skipIf(process.platform !== "linux")("W1 a booted desktop server answers Diagnostics' protection line with the real state of this computer", async () => {
-  await bootDesktopServer([], async (get, port, surfacePin, home) => {
+it.skipIf(process.platform !== "linux")("W1 a booted desktop reports unavailable protection when no helper is installed", async () => {
+  const preload = `import { hostPowerDeps } from ${JSON.stringify(pathToFileURL(join(root, "server/host-power.ts")).href)}; hostPowerDeps.helperDir = () => null;`;
+  await bootDesktopServer(["--import", "data:text/javascript," + encodeURIComponent(preload)], async (get, port, surfacePin, home) => {
     const answer = await get("/api/diagnostics/protection");
     expect(answer.text).not.toMatch(/sandbox/i);
     expect.soft({ status: answer.status, body: answer.status === 200 ? JSON.parse(answer.text) : answer.text }).toEqual({ status: 200, body: { extraProtection: "not-available" } });

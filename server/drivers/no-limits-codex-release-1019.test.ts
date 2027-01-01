@@ -28,6 +28,8 @@ afterEach(async () => {
 async function run(changed: boolean, level: 'full' | 'unlimited' = 'unlimited', native = false, shell = false, legacyAuto = false, cache = false, detail: { multiInode?: boolean; nativeMethod?: 'applyPatchApproval'; verifyCacheReplay?:boolean; wipe?:boolean } = {}) {
   scratch = realpathSync(mkdtempSync(join(tmpdir(), 'nlsym-codex-')));
   const cwd = join(scratch, 'project'), home = join(scratch, 'home'), dump = join(scratch, 'dump.json');
+  const system = process.platform === 'win32' ? process.env.SystemRoot! : '/etc';
+  const redirect = () => symlinkSync(system, join(cwd,'out'), process.platform === 'win32' ? 'junction' : 'dir');
   mkdirSync(cwd); mkdirSync(home); mkdirSync(join(cwd,'out'));
   writeFileSync(join(home,'config.toml'), 'model = "gpt-fake-default"\n');
   chmodSync(fake, 0o755); resetIsolationCache();
@@ -78,7 +80,7 @@ async function run(changed: boolean, level: 'full' | 'unlimited' = 'unlimited', 
     crossed=true;
     if(changed&&!cache) {
       if(detail.multiInode){unlinkSync(named);linkSync(inodeTarget,named);}
-      else {await removeTempDir(join(cwd,'out'));symlinkSync('/etc',join(cwd,'out'));}
+      else {await removeTempDir(join(cwd,'out'));redirect();}
     }
     automatic.push(answer.behavior);
     // withRequestDelivery installs the explicit receipt overload at runtime.
@@ -94,7 +96,7 @@ async function run(changed: boolean, level: 'full' | 'unlimited' = 'unlimited', 
     // A confirmed successful hook answer is required before mutation; this is
     // not a fabricated cache entry or a direct Full access shortcut witness.
     if(event.type==='request.resolved'&&event.behavior==='allow'&&!rebound){
-      rebound=true;rmdirSync(join(cwd,'out'));symlinkSync('/etc',join(cwd,'out'));
+      rebound=true;rmdirSync(join(cwd,'out'));redirect();
     }
   }));
   const deliveries: Promise<void>[]=[],outcomes:ReturnType<typeof d.decide>[]=[];
@@ -142,7 +144,7 @@ async function run(changed: boolean, level: 'full' | 'unlimited' = 'unlimited', 
   expect(d.openApprovals('t')).toEqual([]);
   if(changed){
     if(detail.multiInode)expect(statSync(named).ino).toBe(statSync(inodeTarget).ino);
-    else expect(realpathSync(join(cwd,'out'))).toBe(realpathSync('/etc'));
+    else expect(realpathSync(join(cwd,'out'))).toBe(realpathSync(system));
     if(cache)expect(rebound).toBe(true);
   }
   await recorder.until(e=>e.type==='turn.completed'&&e.turnId===sent.turnId);

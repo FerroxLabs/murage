@@ -2,19 +2,21 @@
 // OVERREACH #6 (MAIN 2026-11-26, Sean: never over-strict on the owner's own turns; strict only for wipes, keys, other people's threads).
 // Entry: autoVerdict (server/auto-approve.ts), the one verdict every approval card goes through.
 import { describe, expect, it } from "vitest";
+import { resolve } from "node:path";
 import { autoVerdict } from "./auto-approve.ts";
 
 const FULL = { autoApprove: true, fullAccess: true };
 const NO_LIMITS = { autoApprove: true, fullAccess: true, noLimits: true };
 const OWNER = { fullAccessOrigin: "owner", ownerStarted: true, stopLine: null, outsideRead: null } as const;
-const turn = (command: string, extra: object = {}) => ({ commandText: command, commandCwd: "/tmp/proj", ...OWNER, ...extra });
+const cwd = resolve("/tmp/proj");
+const turn = (command: string, extra: object = {}) => ({ commandText: command, commandCwd: cwd, ...OWNER, ...extra });
 const verdict = (bot: object, command: string, extra: object = {}) => autoVerdict(bot, "Bash", command, turn(command, extra));
 
 const RUNS = [
   ["unreadable", 'echo "unterminated'],
   ["unreadable", 'eval "$X"'],
   ["unreadable", "bash ./build.sh"],
-  ["unknown-target", 'rm -rf "$UNKNOWN_DIR/x"'],
+  ["unknown-target", 'rm -rf "$UNKNOWN_DIR/fixture-entry"'],
   ["protected-path", "chmod 777 /etc/hosts"],
   ["protected-path", "mv a /etc/foo"],
 ] as const;
@@ -39,7 +41,7 @@ describe("OVERREACH #6 the owner's own Full access turn runs what No limits runs
     // an unreadable hit on those origins is run by MAIN-RULING NOLIMITS-1022 H1 (dev/1024), not by #6; unknown-target and protected-path are #6 only
     if (rule !== "unreadable") expect(verdict(FULL, command, { unattended: true, automated: true }).approve, "unattended").toBeNull();
     if (rule !== "unreadable") expect(verdict(FULL, command, { automated: true, channelOwner: true }).approve, "channel").toBeNull();
-    expect(autoVerdict(FULL, "Bash", command, { commandText: command, commandCwd: "/tmp/proj", fullAccessOrigin: "other", stopLine: null, outsideRead: null }).approve, "guest").toBeNull();
+    expect(autoVerdict(FULL, "Bash", command, { commandText: command, commandCwd: cwd, fullAccessOrigin: "other", stopLine: null, outsideRead: null }).approve, "guest").toBeNull();
   });
   it("O6-cut a call that was cut before it could be read keeps its card", () => {
     expect(verdict(FULL, 'echo "unterminated', { inputTruncated: true }).approve).toBeNull();

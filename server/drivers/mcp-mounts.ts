@@ -53,7 +53,7 @@ export function buildMcpServers(turn: SendTurnInput, options: { askBeforeCustom?
   // host computer, so every call asks, as Claude's Allow/Deny card does. An
   // instance that runs without asks (Full access) mounts them ungated, which
   // is what Claude's bypass mode does for the same servers.
-  for (const mount of customMountEntries(turn.integrations?.custom, (name) => name in servers)) {
+  for (const mount of customMountEntries(turn.integrations?.custom, (name) => Object.hasOwn(servers, name))) {
     // Rule 11: a name holding `__` cannot be told apart from its tools.
     if (mount.name.includes("__")) continue;
     servers[mount.name] = {

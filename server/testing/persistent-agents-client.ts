@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { waitForExit } from "./cleanup.ts";
 
-type Result = { isError?: boolean; content?: Array<{ type: string; text?: string }>; tools?: Array<{ name: string }> };
+type Result = { structuredContent?: Record<string, unknown>; isError?: boolean; content?: Array<{ type: string; text?: string }>; tools?: Array<{ name: string }> };
 
 /** Test-only persistent stdio client. Never logs config, credentials or payloads. */
 export async function persistentAgentsClient(env: Record<string, string>) {

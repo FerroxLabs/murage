@@ -6,12 +6,12 @@
 // every catalog string is a marker, so any English still written into
 // SettingsPanel.tsx shows up as a leftover. The child cards are stubbed: each
 // owns its own copy and is checked on its own; this file checks the panel's.
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { en, localeLoaders } from "@/locales";
-import { setLocale } from "@/lib/i18n";
+import { localeCode, setLocale } from "@/lib/i18n";
 import { effortLabel } from "@/lib/effort-label";
 import { botRoleTitle } from "@/lib/bot-role";
 import { PEER_CONTACT_LABEL, peerContactHint } from "@/lib/permission-mode";
@@ -22,6 +22,16 @@ import { SettingsPanel } from "./SettingsPanel";
 import "@/lib/settings-copy";
 
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
+
+vi.mock("./settings/bot-settings-words", async (orig) => {
+  const words = await orig<typeof import("./settings/bot-settings-words")>();
+  const { languageCode } = await import("@/lib/i18n");
+  return {
+    ...words,
+    botSettingsWord: (...args: Parameters<typeof words.botSettingsWord>) =>
+      languageCode() === "zz" ? `⟦settings-bots.${args[0]}⟧` : words.botSettingsWord(...args),
+  };
+});
 
 vi.mock("@/state/store", async (orig) => ({
   ...(await orig<typeof import("@/state/store")>()),
@@ -60,7 +70,7 @@ vi.mock("./ModelPicker", async (orig) => ({ ...(await orig<object>()), ModelPick
 const { none } = vi.hoisted(() => ({ none: () => null }));
 vi.mock("./CloudBackendPicker", async (orig) => ({ ...(await orig<object>()), CloudBackendPicker: none }));
 vi.mock("./BotModelRows", async (orig) => ({ ...(await orig<object>()), BotFollowModelRow: none, LimitBackupRow: none }));
-vi.mock("./BotProfileAvatarCard", async (orig) => ({ ...(await orig<object>()), BotProfileAvatarCard: none }));
+vi.mock("./BotProfileAvatarCard", async (orig) => ({ ...(await orig<object>()), BotProfileAvatarCard: ({ children }: { children?: ReactNode }) => children }));
 vi.mock("./BotRoleControl", async (orig) => ({ ...(await orig<object>()), BotRoleControl: none }));
 vi.mock("./CanTalkToControl", async (orig) => ({ ...(await orig<object>()), CanTalkToControl: none }));
 vi.mock("./BotIntakeCard", async (orig) => ({ ...(await orig<object>()), BotSetupAction: none }));
@@ -140,7 +150,8 @@ function leftovers(markup: string, allowed: string[]): string[] {
 /** Copy that other modules own (each is its own lane), and the fixture's own data. */
 const allowedFor = (bot: Record<string, unknown>) => [
   "Vega", "Plan the launch", "Growth", "/srv/elsewhere", "memory/",
-  new Date(CREATED).toLocaleString(),
+  new Date(CREATED).toLocaleDateString(localeCode(), { dateStyle: "long" }),
+  new Date(CREATED).toLocaleTimeString(localeCode(), { timeStyle: "short" }),
   PEER_CONTACT_LABEL, peerContactHint(bot as never), botRoleTitle(bot as never), settingsRoleLabel("leader"),
   effortLabel(undefined), effortLabel("low"), effortLabel("high"),
   usageDetail(USAGE as never),
@@ -175,7 +186,7 @@ describe("bot settings in another language", () => {
     expect(leftovers(markup, allowedFor(bot))).toEqual([]);
     for (const key of ["usageCard.title", "usageCard.allBots", "usageCard.colTurns", "usageCard.colTokens", "usageCard.colCost", "usageCard.costLine",
       "settings.bot.header.title", "settings.bot.header.close", "settings.bot.folder.title", "settings.bot.folder.private", "settings.bot.folder.choose",
-      "settings.bot.notebook.title", "settings.bot.review.title", "settings.bot.review.notSupported", "settings.bot.computer.vpsTitle",
+      "settings-bots.memoryNotebookTitle", "settings.bot.review.title", "settings.bot.review.notSupported", "settings.bot.computer.vpsTitle",
       "settings.bot.identity.personalityPlaceholder", "settings.bot.overview.importedRole", "settings.bot.history.loadFailed"]) {
       expect(markup, key).toContain(`⟦${key}⟧`);
     }

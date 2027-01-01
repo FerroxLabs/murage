@@ -8,6 +8,7 @@ import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceEntry, WorkspaceScopeRef } from "../../../shared/workspace-files";
 import { installDOMHarness, mount, settle } from "@/testing/dom-harness";
+import { setLocale } from "@/lib/i18n";
 import { fileChips } from "@/lib/files-to-chat";
 import { initialWorkspacePaneState, workspacePaneReducer } from "@/lib/workspace-pane";
 import { stopWorkspaceUploads, workspaceAdds } from "@/lib/workspace-adds";
@@ -437,6 +438,24 @@ it("lost Keep both receipt says Look in Files first and offers no retry", async 
 
 const directory = (name: string, createReader = vi.fn()) => ({ kind: "file", webkitGetAsEntry: () => ({ name, isDirectory: true, createReader }), getAsFile: () => file(name, 0) });
 
+it.each(["folder-changed", "unverified"])("localizes skipped folders and the %s notice with their names", async warning => {
+  await setLocale("de");
+  try {
+    const view = await show();
+    answer = path => ({ status: 201, body: { relativePath: path, bytes: 4, warning } });
+    await drag(view, "drop", [], ["Files"], [directory("Fotos"), directory("A & B")]);
+    await drag(view, "drop", [file("plan.txt")]);
+    await wait();
+    const notices = [...view.container.querySelectorAll('[role="alert"]')].map(row => row.textContent);
+    expect(notices).toEqual([
+      "Ordner lassen sich noch nicht hinzufügen. Diese Ordner wurden ausgelassen (Fotos, A & B).",
+      warning === "folder-changed"
+        ? "„plan.txt“ wurde hinzugefügt. Der Ordner wurde verschoben oder ersetzt."
+        : "„plan.txt“ wurde hinzugefügt. Murage kann nicht bestätigen, dass die Datei noch da ist.",
+    ]);
+  } finally { await setLocale("en"); }
+});
+
 it("preserves the named notice when a drop starts during search", async () => {
   const view = await show();
   await search(view);
@@ -556,4 +575,51 @@ it("keeps an unverified outcome if the file changed while Files was closed", asy
   const text = reopened.container.textContent!;
   expect([text.includes("Added “one.txt”"), text.includes("Murage can’t confirm the file is still there."),
     text.includes("Just added"), text.includes("Ask Sable")]).toEqual([true, true, false, false]);
+});
+
+it.each([false, true])("lost upload answers keep the attempted name out of Not added (keep both %s)", async keep => {
+  const view = await show(), target = keep ? "plan (2).md" : "notes.md";
+  answer = path => path === target ? null : { status: 409, body: { code: "already-exists" } };
+  await drag(view, "drop", [file(keep ? "plan.md" : target)]);
+  await wait();
+  if (keep) {
+    await act(async () => button(view, "Keep both").click());
+    await wait();
+  }
+  disk.set(target, 4);
+  await act(async () => lastRequest.onerror?.());
+  await wait();
+  const warning = view.container.querySelector('[role="alert"]');
+  expect([view.container.textContent?.includes("Not added"), warning?.textContent?.includes(target), !!button(view, "Try again: " + target)]).toEqual([false, true, !keep]);
+});
+
+it("removes a deleted upload from Just added during search", async () => {
+  const view = await show({ probeMs: 20 });
+  await drag(view, "drop", [file("one.txt"), file("two.txt")]);
+  await wait();
+  await search(view);
+  const recent = () => [...view.container.querySelectorAll('[aria-label="Just added"] [data-workspace-path]')].map(row => row.getAttribute("data-workspace-path"));
+  expect(recent()).toEqual(["one.txt", "two.txt"]);
+  disk.delete("one.txt");
+  uploads = uploads.filter(([, path]) => path !== "one.txt");
+  await wait(80);
+  expect(recent()).toEqual(["two.txt"]);
+});
+
+it("Ask names the number added when one file failed", async () => {
+  const view = await show({ onAskAbout: () => {} }), usual = answer;
+  answer = path => path === "photo.txt" ? { status: 403, body: { code: "private-file" } } : usual(path);
+  await drag(view, "drop", [file("one.txt"), file("two.txt"), file("photo.txt")]);
+  await wait();
+  expect(view.container.textContent).toContain("photo.txt");
+  expect(view.container.textContent).toContain("Ask Sable about 2 files");
+});
+
+it("the remaining uploads can be opened from Just added", async () => {
+  const view = await show();
+  await drag(view, "drop", Array.from({ length: 14 }, (_, i) => file("read-" + i + ".txt")));
+  await wait(200);
+  expect(button(view, "2 more")).toBeTruthy();
+  await act(async () => button(view, "2 more").click());
+  expect(view.container.textContent).toContain("read-13.txt");
 });

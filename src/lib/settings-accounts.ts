@@ -6,7 +6,7 @@
 // the app already knows: the engine list and routeState, the saved connections, the Flux connection and the local servers.
 // A fact nobody reported is left out. Pure, so the whole table is a test.
 import type { FluxConnectionStatus } from "../../shared/flux-connection.ts";
-import { usableChatModel } from "./provider-model-picker";
+import { usableChatModel, accountOf } from "./provider-model-picker";
 import { isFluxRouterRow } from "./provider-model-picker-dialog";
 import { localPickerModel, normalizeLocalServerAddress, type LocalServerView } from "../../shared/local-models.ts";
 import type { PublicProviderConnection, SignInPreset } from "../../shared/provider-connections.ts";
@@ -53,15 +53,18 @@ export interface SettingsAccount {
 
 /** An engine that is somewhere on this computer: EnginesSettings lists the others under "More engines". */
 const isHere = (instance: InstanceInfo): boolean =>
-  instance.snapshot.state === "available" || instance.snapshot.setupAction === "repair" || Boolean(instance.cli) || Boolean(instance.snapshot.version);
+  instance.snapshot.state === "available" || instance.snapshot.authUnverified === true || instance.snapshot.setupAction === "repair" || Boolean(instance.cli) || Boolean(instance.snapshot.version);
 const PLAN_NAME: Record<SignInPreset, string> = { chatgpt: "ChatGPT", supergrok: "Grok" };
 const isPlan = (preset: string): preset is SignInPreset => preset === "chatgpt" || preset === "supergrok";
 const connectionRow = ({ preset, id }: PublicProviderConnection) =>
   preset === "flux" ? "flux" : `${isPlan(preset) ? "plan" : "key"}:${id}`;
 
 /** The row a bot's usual model is on, or null when what is saved does not say who pays. */
-export function accountOfBot(selection: ModelSelection, instances: readonly InstanceInfo[], connections: readonly PublicProviderConnection[]): string | null {
+export function accountOfBot(saved: ModelSelection, instances: readonly InstanceInfo[], connections: readonly PublicProviderConnection[]): string | null {
+  // A bot can have an engine and no model saved yet.
+  const selection = { ...saved, model: saved.model ?? "" };
   if (selection.connectionId) {
+    if (accountOf(selection, undefined, connections) === "flux") return "flux";
     const connection = connections.find((each) => each.id === selection.connectionId);
     return connection ? connectionRow(connection) : null;
   }
@@ -102,6 +105,7 @@ function fluxRow(facts: AccountFacts, bots: string[]): SettingsAccount {
 
 function connectionStanding(connection: PublicProviderConnection, name: string, used: boolean, now: number): Standing {
   const plan = connection.signIn;
+  if (connection.keyRejected) return { ready: false, line: sw("settings.ai.refused"), fix: openFix(name), used };
   if (plan?.state === "needs-sign-in") return { ready: false, line: sw("settings.route.signIn", { engine: name }), fix: signInFix(name), used };
   if (!connection.enabled) return { ready: false, line: sw("settings.route.off", { engine: name }), fix: openFix(name), used };
   // A plan at its limit comes back by itself: said, and nothing asked of the owner.
@@ -152,7 +156,7 @@ export function settingsAccounts(facts: AccountFacts): SettingsAccount[] {
   const { servers } = facts;
   const running = servers?.filter((server) => server.status === "running") ?? [];
   const selected = facts.bots.flatMap(({ modelSelection }) => {
-    const local = !modelSelection.connectionId && localPickerModel(modelSelection.model);
+    const local = !modelSelection.connectionId && localPickerModel(modelSelection.model ?? "");
     return local ? [{ host: local.host, id: modelSelection.model }] : [];
   });
   const serverOrigins = new Map<string, string>();

@@ -1,7 +1,7 @@
 // ACP-EFFORT-PER-MODEL-1023 X9 (r9 I5): every place that hands a durable resume cursor to a driver also hands it the touch record.
 // The one non-durable cursor source (a group-room member turn, an in-memory room session) is named here, not skipped silently.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { posix } from "node:path";
 import { expect, it } from "vitest";
 
 const ALLOWED_NON_DURABLE = [
@@ -11,7 +11,7 @@ const ALLOWED_NON_DURABLE = [
 function sources(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     if (entry === "node_modules" || entry === "testing" || entry === "drivers") continue;
-    const path = join(dir, entry);
+    const path = posix.join(dir, entry);
     if (statSync(path).isDirectory()) sources(path, out);
     else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts") && !entry.endsWith(".d.ts")) out.push(path);
   }

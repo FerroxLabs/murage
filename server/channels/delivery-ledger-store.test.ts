@@ -651,6 +651,7 @@ it("W-SWEEP-REVISION: a redaction during an older sweep gets its own privacy fol
 });
 
 it("W-CLOSE-REOPEN: the last release joins a pin cancelled by a competing lease", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const f = setup(), first = new LedgerStore(f.options.file);
   let second!: LedgerStore, later: Promise<void> | undefined, observed = false;
   workerProbe.observe = worker => worker.on("message", message => {
@@ -661,12 +662,14 @@ it("W-CLOSE-REOPEN: the last release joins a pin cancelled by a competing lease"
   });
   const closing = first.release(); second = new LedgerStore(f.options.file);
   try {
+    // Let maintenance try to fold while the competing lease is cancelling this close.
+    vi.advanceTimersByTime(250);
     await closing;
     await later;
     expect(observed).toBe(true);
     expect(existsSync(join(f.root, "delivery-ledger.db-wal"))).toBe(false);
     expect(() => (second as unknown as { db: DatabaseSync }).db.prepare("SELECT 1")).toThrow();
-  } finally { workerProbe.observe = undefined; await second.release(); }
+  } finally { workerProbe.observe = undefined; await second.release(); vi.useRealTimers(); }
 });
 
 

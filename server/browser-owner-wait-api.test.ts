@@ -528,19 +528,25 @@ const waitingFor = async (bot: any, id: string) => (await api("GET", "/api/bots?
 
 it("Chrome stays bound before a queued chat reaches its engine, even without screen tools", async () => {
   const { bot, second } = await create("extension");
-  const made = await api("POST", "/api/routines", { name: "Morning pages", prompt: "__fixture_hold_authority__ morning", botId: bot.id, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 }, enabled: false });
+  const prompt = `__fixture_hold_authority__ morning-${bot.id}`;
+  const made = await api("POST", "/api/routines", { name: "Morning pages", prompt, botId: bot.id, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 }, enabled: false });
   expect(made.status).toBe(201);
   const run = await api("POST", `/api/routines/${made.body.routine.id}/run`);
   expect(run.status).toBe(201);
   const bindings = async () => (await api("GET", `/api/bots/${bot.id}/browser-extension`)).body.bindings;
   try {
-    await expect.poll(async () => (await bindings()).length, { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => {
+      try { return JSON.stringify(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).prompt).includes(prompt); }
+      catch { return false; }
+    }, { timeout: 20_000 }).toBe(true);
+    expect(await bindings()).toHaveLength(1);
     let started = false;
     const chat = hold(bot.id, second, "chrome-chat").then(dump => { started = true; return dump; });
     await expect.poll(async () => await waitingFor(bot, second) || started, { timeout: 20_000 }).toBeTruthy();
     expect(await waitingFor(bot, second)).toBe("browser");
     expect((await bindings()).some((b: any) => b.threadId === second)).toBe(false);
-    expect((await api("POST", `/api/routine-runs/${run.body.run.id}/cancel`)).status).toBe(200);
+    const cancelled = await api("POST", `/api/routine-runs/${run.body.run.id}/cancel`);
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
     const mounted = mount(await chat);
     expect((await bindings()).some((b: any) => b.threadId === second)).toBe(true);
     expect((await rpc(mounted, "agent_browser_open", { url: "https://fixture.test/" })).status).toBe(200);

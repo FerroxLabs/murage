@@ -133,7 +133,7 @@ test("badge input preserves local and open-Cloud unread totals and uses summary.
   scope.unreadCount = 998;
   apply();
   assert.equal(calls[1][0].unread, 999);
-  assert.match(main, /onChange:state=>\{applyUnreadBadge\(\);/);
+  assert.match(main, /onChange:\(state,win=mainWindow\)=>\{applyUnreadBadge\(\);/);
 });
 
 test("preference set and reset refresh only after the store accepts the change", async () => {
@@ -209,7 +209,7 @@ test("r196: a pause shows Automations paused in the Dock menu and its Resume lin
   await tick(); await tick();
   assert.deepEqual(f.calls, [["paused", false]], "Resume asks the admission setter to resume");
   assert.equal(f.lifecycle.status().automationsPaused, false);
-  assert.match(main, /onChange:state=>\{applyUnreadBadge\(\);badgeSurfaces\?\.refreshMenu\(badgeMenuState\(\)\);/,
+  assert.match(main, /onChange:\(state,win=mainWindow\)=>\{applyUnreadBadge\(\);badgeSurfaces\?\.refreshMenu\(badgeMenuState\(\)\);/,
     "the menu follows each tray change");
   f.lifecycle.dispose();
 });

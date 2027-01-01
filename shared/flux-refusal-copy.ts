@@ -1,5 +1,6 @@
 // Cause-specific Flux copy from refusal-contract-A2 §2.4.
 import en from '../src/locales/en.json' with { type: 'json' };
+import type { FluxCheckReason } from "./flux-refusal.ts";
 import type { ProviderErrorInfo } from './provider-error.ts';
 import type { Decision, Reason } from './flux-busyloop.ts';
 /** H145 (MAIN ruling 2026-12-13): Flux refused a model the plan does not include (402 premium_locked, or Fuigo's set_model -32602).
@@ -52,7 +53,7 @@ export const CLOUD_REFUSED_LINE = "The AI service refused this request and didn'
 /** H116 (MAIN-RULING :24383): the store apps name no way to buy, upgrade or raise a limit and send no one to Flux.
  *  Each store line says what happened and what still works, built only from sentences the app already shows. */
 const KEPT = "Your message is kept.";
-const OTHER_AI = "You can also pick another AI in Models & engines.";
+const OTHER_AI = "You can also pick another AI in Settings.";
 const SOON = "Send it again in a minute.";
 const STORE_REFUSAL_LINES: Partial<Record<Reason, string>> = {
   "accountDisputed": en["gatewayBusy.accountDisputed.store"],
@@ -111,4 +112,16 @@ export function fluxTurnRefusal(event: { message: string; gatewayCode?: string; 
     ? { provider: info.provider, kind: info.kind, httpStatus: info.httpStatus, fluxBudget: info.fluxBudget, fluxDecision: event.fluxDecision }
     : undefined;
   return { line, planLocked, providerError };
+}
+
+export function fluxCheckLine(reason: FluxCheckReason): string {
+  return fluxRefusalLine(reason, false)!.replace(` ${KEPT}`, "");
+}
+
+export class FluxCreditCheck extends Error {
+  readonly reason: FluxCheckReason;
+  constructor(reason: FluxCheckReason) {
+    super(fluxCheckLine(reason));
+    this.reason = reason;
+  }
 }

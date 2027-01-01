@@ -542,21 +542,21 @@ describe("scoped CI confirmation", () => {
     expect(scoped.if).toBe("inputs.vitest_file != ''");
     expect(scoped.env.VITEST_FILE).toBe("${{ inputs.vitest_file }}");
     expect(scoped.env.MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE).toBe("${{ matrix.os == 'windows-latest' && '1' || '0' }}");
-    // The scoped step leaves the real Windows round trip to the standard-user step (never an elevated shard) and
-    // still runs every other named file; a selection of only that file exits 0 here and runs there.
+    // Platform-specific native qualifications run as a standard Windows user; other selections stay in the scoped step.
     expect(scoped.run.trim().split("\n").slice(1)).toEqual([
-      "# The real Windows backup round trip runs only in the standard-user step below (vite.config.ts does not collect",
-      "# it here either); a scoped dispatch that names it still runs it there.",
+      "# Scoped dispatches send native Windows qualifications through the standard-user step below.",
       "test_paths=(); while IFS= read -r test_path; do",
       "  test_path=\"${test_path%$'\\r'}\"",
       "  case \"$test_path\" in server/installation-windows-backup-roundtrip.test.ts|./server/installation-windows-backup-roundtrip.test.ts) continue ;; esac",
+      "  case \"$test_path\" in server/hook-canon-windows.test.ts|./server/hook-canon-windows.test.ts) if [[ \"$RUNNER_OS\" == Windows ]]; then continue; fi ;; esac",
       "  test_paths+=(\"$test_path\")",
       "done <<< \"$VITEST_FILE\"",
       "if [ \"${#test_paths[@]}\" -eq 0 ]; then echo \"scoped selection runs only in the standard-user step\"; exit 0; fi",
       "pnpm exec vitest run \"${test_paths[@]}\"",
     ]);
-    // The blocking Windows shards leave out the same one file, which the standard-user step runs.
+    // Both native qualifications are routed to the blocking standard-user step.
     expect(full.run).toContain("--skip server/installation-windows-backup-roundtrip.test.ts");
+    expect(full.run).toContain("--skip server/hook-canon-windows.test.ts");
     expect(full.run).toContain('> "$RUNNER_TEMP/vitest-args.txt"');
     // Every downstream gate still runs in the quality job. The two after the first Electron tests also run when an earlier step was red,
     // so one red step never hides the later ones; only a cancelled job stops them.

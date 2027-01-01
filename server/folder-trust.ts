@@ -274,7 +274,7 @@ function warnWorktreesDb(file: string, error: string): void {
 
 /** The directories the upstream loaders walk: `folder` up to and including
  * its git root (just `folder` outside a repository). */
-function chainDirs(folder: string): string[] {
+export function chainDirs(folder: string): string[] {
   const start = canonicalFolder(folder);
   const root = gitRootOf(start);
   const dirs = [start];

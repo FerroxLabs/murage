@@ -5,6 +5,7 @@ import { en, loadLocalePack, localeChoices, localeCodes, localeLoaders } from "@
 import { allLocalePacks } from "@/locales/testing";
 import settingsWords from "@/locales/en-settings/settings.json";
 import pickerWords from "@/locales/en-settings/picker.json";
+import startWords from "@/locales/en-start/ember-start.json";
 import { allowedSentence } from "../../server/voice/voice-host";
 
 afterEach(() => setLocale("en"));
@@ -61,8 +62,8 @@ describe("t", () => {
   it("every registered pack carries only known keys with non-empty values", async () => {
     for (const pack of Object.values(await allLocalePacks())) {
       for (const [key, value] of Object.entries(pack)) {
-        // English is en.json plus the lazy Settings and picker packs (src/lib/settings-copy.ts).
-        expect(Object.hasOwn(en, key) || Object.hasOwn(settingsWords, key) || Object.hasOwn(pickerWords, key), key).toBe(true);
+        // English is en.json plus the lazy Settings, picker and start packs.
+        expect(Object.hasOwn(en, key) || Object.hasOwn(settingsWords, key) || Object.hasOwn(pickerWords, key) || Object.hasOwn(startWords, key), key).toBe(true);
         expect((value ?? "").trim().length).toBeGreaterThan(0);
       }
     }

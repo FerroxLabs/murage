@@ -13,6 +13,7 @@ import { setMemoryMode } from './repository.ts';
 import { buildMemoryBundle } from './bundle.ts';
 import { prepareMemoryDisclosure, bindMemoryDisclosureSession, deliverMemoryDisclosure } from './disclosures.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
+import { sessionKeyOf } from './session-incarnation.ts';
 import { stampFreshSession, WritetimeFixture } from './testing/writetime-fixture.ts';
 import { retainedSessionInvalid } from './dispatch.ts';
 
@@ -38,7 +39,7 @@ export function setupProofFixture(threadId = 'room-thread', notOwnerAudience=fal
   const registry = new InternalCapabilities(); registry.begin('reader',threadId,'generation');
   const token=registry.mint({botId:'reader',threadId,generation:'generation',depth:0,kind:'memory',skillAuthoring:false,...(notOwnerAudience?{notOwnerAudience:true}:{})});
   const issue=()=>{return policy.memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);};
-  const access=issue(), key={threadId,driverInstance:'engine',nativeSession:'session'};
+  const access=issue(), key: { threadId: string; driverInstance: string; nativeSession: string }=sessionKeyOf(threadId,'engine','session');
   stampFreshSession(database(),threadId,'engine','session');
   return {roster,registry,issue,access,key};
 }

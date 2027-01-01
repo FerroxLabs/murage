@@ -24,12 +24,12 @@ vi.mock('../state/store', async (original) => ({
       if (action.type !== 'decideRequest') return;
       void decideWithFreshAuth(async () => {
         fixture.posts += 1;
-        throw Object.assign(new Error(String(fixture.body.error)), { status: 503, body: fixture.body });
+        throw Object.assign(new Error(String(fixture.body.error)), { status: fixture.body.code === 'script_changed' ? 409 : 503, body: fixture.body });
       }, { threadId: action.threadId, requestId: action.requestId }, { onError: action.onError, onSuccess: action.onSuccess, showError: () => {} });
     },
   }),
 }));
-const { PendingApprovalActions, pendingOf } = await import('./PendingApproval');
+const { PendingApprovalActions, PendingApprovalPanel, pendingOf } = await import('./PendingApproval');
 const { loadPlainApproval } = await import('../lib/plain-approval');
 
 let restore: () => void;
@@ -72,4 +72,44 @@ describe('1021: an undelivered answer on the card', () => {
     await press(/Allow|Run/);
     expect(fixture.posts).toBe(2);
   });
+});
+
+function scriptMessage(requestId: string): Message {
+  const key = 'routine-script-mail-v1:' + JSON.stringify(['local', '/project', 'python3 intake/desk.py pending', '1:2', 'a'.repeat(64)]);
+  return { ...message, card: { ...message.card!, requestId, routineId: 'daily', routineAllowKey: key,
+    cardClass: { reason: 'no-grant', unattended: false, automated: true, routine: { routineId: 'daily' }, keys: ['routineAllowKey'] } } };
+}
+
+it('a web read while the script card is open leaves Run once usable after a refused save', async () => {
+  const script = scriptMessage('refused');
+  fixture.body = { code: 'script_changed', reason: 'scriptOutside' };
+  const at = { pending: pendingOf(script), threadId: 't1', bot: BOT };
+  const open = () => mount(h('div', null, h(PendingApprovalPanel, at), h(PendingApprovalActions, { ...at, onCancelTurn: () => undefined })));
+  const view = open();
+  await flush();
+  const panel = () => document.querySelector('[data-approval-panel]')?.textContent;
+  expect(panel()).toContain('without asking in later runs');
+  await press(/Run without asking/);
+  expect(panel()).toContain('python3 intake/desk.py pending');
+  expect(panel()).not.toContain('without asking in later runs');
+  expect(panel()).not.toContain('Applies only to this exact command');
+  expect(buttonTexts()).toContain('Run once');
+  expect(buttonTexts()).not.toContain('Run without asking from now on');
+  view.unmount();
+  open();
+  await flush();
+  expect(panel()).not.toContain('without asking in later runs');
+  expect(buttonTexts()).not.toContain('Run without asking from now on');
+  await press(/Run once/);
+  expect(fixture.posts).toBe(2);
+});
+
+it('explains the saved scope and deletion risk without promising a prompt on every edit', async () => {
+  const script = scriptMessage('scope');
+  mount(h(PendingApprovalPanel, { pending: pendingOf(script), threadId: 't1', bot: BOT }));
+  await flush();
+  const details = document.querySelector('[data-approval-panel] details p')?.textContent;
+  expect(details).toContain('this version of the script');
+  expect(details).toContain('A script can change or delete files.');
+  expect(details).not.toContain('Murage asks again');
 });

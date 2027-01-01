@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { en } from "@/locales";
+import { en, localeChoices } from "@/locales";
+import { setLocale, t } from "@/lib/i18n";
 import { settingsSearchResults } from "./SettingsModal";
 import { effortLabel } from "@/lib/effort-label";
 import { SHORTCUT_GROUPS } from "@/lib/keyboard-shortcuts";
@@ -167,10 +168,19 @@ describe("connected apps", () => {
     expect(Object.values(en).filter((value) => /FluxRouter/.test(value))).toEqual([]);
   });
 
+  it.each(localeChoices)("names the current Connected apps route in both Access hints for $code", async ({ code }) => {
+    try {
+      expect(await setLocale(code)).toBe(code);
+      const route = [t("settings.title"), t("settings.section.connections")].join(" → ");
+      expect(t("settings.bot.apps.connectFirst")).toContain(route);
+      expect(t("settings.bot.apps.connectFirstTitle")).toContain(route);
+    } finally { await setLocale("en"); }
+  });
+
   it("points a bot's Access at the panel that actually holds apps", () => {
     const settings = settingsPanelSource();
     expect(settings).toContain('t("settings.bot.apps.connectFirst")');
-    expect(en["settings.bot.apps.connectFirst"]).toBe("Connect apps first (Apps, in the sidebar), then give this bot access.");
+    expect(en["settings.bot.apps.connectFirst"]).toBe("Connect apps first in Settings → Connected apps, then give this bot access.");
     expect(settings).not.toContain("Connect apps in App Settings");
     expect(Object.values(en).filter((value) => value.includes("Connect apps in App Settings"))).toEqual([]);
   });

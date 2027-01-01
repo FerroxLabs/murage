@@ -69,13 +69,28 @@ export function screenClass(name: string): ScreenClass {
   return "never";
 }
 
+export function screenInput(name: string): boolean {
+  const kind = screenClass(name);
+  return kind === "app" || kind === "pid" || (kind === "window" && name !== "get_window_state" && name !== "zoom")
+    || name === "move_cursor" || name.startsWith("set_agent_cursor_");
+}
+
+export function screenTool(tool: { name?: unknown; inputSchema?: { properties?: object } }) {
+  if (!screenInput(String(tool.name))) return tool;
+  const screen_view = { type: "string", description: "For the first input after taking control, copy screen_view from a fresh get_window_state result or the window returned with a refused input. Decide again in a separate reply." };
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema?.properties, screen_view } } };
+}
+
 export const SCREEN_UNKNOWN_TEXT = "That window could not be identified, so nothing was done on the screen. Read one app window, then act on that window.";
+
+/** Windows only: the driver marked a row, tab or drop-down entry itself, and some programs do not notice that. */
+export const SCREEN_MARKED_TEXT = "Chosen on screen, but the program may still show the previous record. Look at the form again before you type or save. If it still shows the old data, stop and tell the owner.";
 
 export type WindowKind = "app" | "browser" | "murage" | "unknown";
 export type ScreenVerdict = "small" | "send" | "browser" | "owner-stopped" | "murage" | "unknown";
 /** The turn's browser as the server knows it. "working" (also one the owner holds or is asked about) and "owner-stopped" keep browser windows closed. */
 export type TurnBrowserState = "none" | "not-connected" | "stopped" | "failed" | "working" | "owner-stopped";
-export type ScreenTurn = { noLimits: boolean; browser: TurnBrowserState };
+export type ScreenTurn = { noLimits: boolean; browser: TurnBrowserState; route?: "own" | "own-with-chrome" | "my-chrome" | "waiting" };
 
 /** SCREENWEB-1027, the one decision (owner, 26 Dec: computer use is the fallback when nothing else worked). A browser window is open at No
  * limits, and to any turn without a working browser. The owner's Stop of the chat's browser work closes it at every level until they write again
@@ -233,6 +248,37 @@ function rowKind(row: WindowRow, rows: WindowRow[]): WindowKind {
   return row.identity ? shownKind(row.identity, row.title) : foremost(rows.filter(item => item.pid === row.pid).map(item => shownKind(item.identity, item.title)));
 }
 
+/** The one answer to whether an input names a window or a process. undefined: it names none, so a fresh look is all it needs. */
+function namedTarget(args: Record<string, unknown>): { windowId?: unknown; pid?: unknown } | undefined {
+  const target = args.target as { window_id?: unknown; pid?: unknown } | undefined;
+  // A target of its own must agree with the fields beside it: otherwise neither is the window that was looked at.
+  const one = (a: unknown, b: unknown) => a === undefined || b === undefined || a === b ? a ?? b : null;
+  const windowId = one(args.window_id, target?.window_id), pid = one(args.pid, target?.pid);
+  return windowId === undefined && pid === undefined ? undefined : { windowId, pid };
+}
+
+/** The single window an input acts in, from the server's own read. Opening or closing an app by pid acts in none. */
+export function inputWindow(name: string, args: Record<string, unknown>, rows: WindowRow[] | null): WindowRow | "several" | undefined {
+  const named = namedTarget(args);
+  if (!named || !rows || screenClass(name) === "app") return;
+  if (named.windowId !== undefined) return rows.find(row => row.windowId === named.windowId);
+  const owned = rows.filter(row => row.pid === named.pid);
+  return owned.length > 1 ? "several" : owned[0];
+}
+
+export const sameWindow = (a: WindowRow, b: WindowRow) => a.windowId === b.windowId && a.pid === b.pid && a.identity === b.identity;
+
+/** Every comparison of an input with the window of the look it answers (undefined: there was none to look at). Without rows only its own arguments are compared. */
+export function differsFromLook(name: string, args: Record<string, unknown>, seen: WindowRow | undefined, rows: WindowRow[] | null): "other" | "several" | "changed" | undefined {
+  const named = namedTarget(args);
+  if (!named) return;
+  if (!seen || (named.windowId !== undefined && named.windowId !== seen.windowId) || (named.pid !== undefined && named.pid !== seen.pid)) return "other";
+  if (!rows || screenClass(name) === "app") return;
+  const target = inputWindow(name, args, rows);
+  if (target === "several") return target;
+  return target && sameWindow(target, seen) && target.title === seen.title ? undefined : "changed";
+}
+
 const onRow = (target: unknown, row: WindowRow) => windowTarget(target) && target.window_id === row.windowId && (target.pid === undefined || target.pid === row.pid);
 
 /** Judged on the server's own read only: never on the bot's words or an earlier reply. */
@@ -267,12 +313,35 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
   if (!reply || typeof reply !== "object") return null;
   // A list error's text may carry a window or tab title, so it is refused like an unreadable reply.
   if (reply.isError === true) return null;
+  const hidden = new Set<unknown>();
+  const notice = () => {
+    if (!hidden.size) return [];
+    const count = hidden.size + (hidden.size === 1 ? " browser window" : " browser windows");
+    const route = turn.route === "my-chrome" ? "My Chrome" : "your own browser";
+    const stopped = turn.browser === "owner-stopped";
+    const why = stopped ? "the owner stopped browser work in this chat"
+      : turn.route === "waiting" ? "browser work is waiting for the owner" : `${route} is working`;
+    const next = stopped ? "Wait for the owner to restart it."
+      : turn.route === "waiting" ? "Ask the owner for help."
+      : turn.route === "own-with-chrome" ? "Use your own browser for web pages or ask the owner to switch to My Chrome or help you."
+      : `Use ${route} for web pages or ask the owner for help.`;
+    return [{ type: "text", text: `${count} left out because ${why}. You can't work in the omitted windows with screen tools. ${next}` }];
+  };
   // A window row is named by the same two fields as in windowRows; an app row by its name too.
   const keep = (list: string, rows: Record<string, unknown>[]) => {
     const kinds = rows.map(row => identityOf(row?.bundle_id, row?.app_name, list === "windows" ? undefined : row?.name) ? shownKind(identityOf(row.bundle_id, row.app_name, row.name), list === "windows" ? row.title : undefined) : "unknown");
     // A nameless window counts as in rowKind: as the browser or Murage whose process it belongs to.
-    return (row: Record<string, unknown>, at: number) => screenVerdict(turn, kinds[at] === "unknown" && list === "windows" && Number.isInteger(row?.pid)
-      ? foremost(kinds.filter((_, other) => rows[other]?.pid === row.pid)) : kinds[at]!) === "send";
+    return (row: Record<string, unknown>, at: number) => {
+      const kind = kinds[at] === "unknown" && list === "windows" && Number.isInteger(row?.pid)
+        ? foremost(kinds.filter((_, other) => rows[other]?.pid === row.pid)) : kinds[at]!;
+      const verdict = screenVerdict(turn, kind);
+      if (verdict === "browser" || verdict === "owner-stopped") {
+        // Count windows once across both lists. An app by itself says nothing about open windows.
+        if (list === "windows") hidden.add(Number.isInteger(row.window_id) ? row.window_id : row);
+        else if (Array.isArray(row.windows)) row.windows.forEach(keep("windows", row.windows));
+      }
+      return verdict === "send";
+    };
   };
   // The real list_apps row carries that app's own windows (0.84.1), so a browser window under a plainly named process is dropped there too.
   const plainRows = (list: string, rows: Record<string, unknown>[]): Record<string, unknown>[] => {
@@ -283,7 +352,7 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
     .map(([key, value]) => [key, key === "windows" ? plainRows(key, value as Record<string, unknown>[]) : value])));
   };
   const filterList = (value: unknown) => {
-    if (Array.isArray(value)) return plainRows("apps", value);
+    if (Array.isArray(value)) return plainRows(value.every(row => Number.isInteger(row?.window_id) && Number.isInteger(row?.pid)) ? "windows" : "apps", value);
     if (value && typeof value === "object") {
       // Only the filtered windows/apps lists reach the bot; any other key may carry a browser row or
       // title, and an object with neither list is a shape the filter cannot read (refused).
@@ -297,7 +366,7 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
   if (reply.structuredContent !== undefined && structured === null) return null;
   // The real driver (0.84.1) answers its list in structuredContent and one plain sentence naming every window title as text.
   // Then the filtered list is the whole answer, as text too: the driver's own words are never read and never handed on.
-  if (structured !== undefined && !Array.isArray(structured)) return { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured };
+  if (structured !== undefined && !Array.isArray(structured)) return { content: [{ type: "text", text: JSON.stringify(structured) }, ...notice()], structuredContent: structured };
   const content: unknown[] = [];
   for (const part of Array.isArray(reply.content) ? reply.content : []) {
     const item = part as { type?: unknown; text?: unknown };
@@ -309,5 +378,5 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
     content.push({ type: "text", text: JSON.stringify(filtered) });
   }
   // Only the filtered parts are answered: any other key on the reply never reaches the bot.
-  return { content, ...(structured === undefined ? {} : { structuredContent: structured }) };
+  return { content: [...content, ...notice()], ...(structured === undefined ? {} : { structuredContent: structured }) };
 }

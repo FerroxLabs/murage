@@ -22,6 +22,9 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { botRole } from "./bot-role";
+import { sidebarRowTone } from "./sidebar-row-tone";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Files that may read the raw field, and why each one is not a leak. */
@@ -90,12 +93,15 @@ describe("the org chart has one reader", () => {
     // cannot come back by someone re-reading the raw flag for convenience.
     const sidebar = readFileSync(join(root, "components/Sidebar.tsx"), "utf8").replace(/\r\n/g, "\n");
 
-    // A row wears its role as an icon and never as a tint (1.0.28): the icon
-    // and its words come from botRole(), never the raw flag.
+    // The icon and the rim both follow the role, including on a legacy unsectioned leader.
     expect(sidebar).toContain("const role = botRole(bot);");
     expect(sidebar).toContain('{role !== "member" && <span title={BOT_ROLE_BADGE[role]}');
-    const rowTone = readFileSync(join(root, "lib/sidebar-row-tone.ts"), "utf8");
-    expect(rowTone).not.toMatch(/chief|leader/);
+    for (const selected of [false, true]) {
+      const lead = sidebarRowTone(selected, botRole({ chiefOfStaff: true }));
+      const chief = sidebarRowTone(selected, botRole({ chiefOfStaff: true, chiefScope: "workspace" }));
+      expect(lead).not.toBe(chief);
+      expect(lead).not.toBe(sidebarRowTone(selected));
+    }
   });
 
   it("puts the teams a person arranged above the chats bots opened themselves", () => {

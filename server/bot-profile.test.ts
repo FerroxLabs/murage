@@ -94,7 +94,7 @@ describe("parseBotProfilePatch (both modes)", () => {
   });
 });
 
-// The cap IS the design. `description` takes 4000 characters and reaches the
+// The cap IS the design. `description` takes the full brief and reaches the
 // model verbatim; the whole point of a second field is that it cannot become
 // a second brief. 280 is small enough to force a voice note.
 describe("persona — the micro field", () => {

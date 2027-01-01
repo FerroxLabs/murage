@@ -1124,3 +1124,119 @@ it("Reconnect here takes back a previous sign-in after the desktop reopens", asy
     f.credentials().fluxComposioTokenError, f.hits.filter(hit => hit.path === "/v1/tokens").length])
     .toEqual([true, true, true, undefined, 1]);
 });
+
+it("Reconnect retries outstanding cleanup without using another slot", async () => {
+  const f = fixture({ refuse: "/v1/tokens/current", dependencies: { backgroundCleanup: true } });
+  const manual = createDesktopComposioProducers(() => f.authority).reconnect;
+  expect((await manual()).outcome).toBe("held");
+  const saved = f.credentials().fluxComposioBrokerToken;
+  expect(saved !== initial.fluxComposioBrokerToken).toBe(true);
+  for (const recover of [false, true]) {
+    f.setTime(f.authority.inspect().retryAt + 1);
+    if (recover) f.setRefuse(null);
+    await manual();
+  }
+  expect(f.hits.map(hit => hit.path)).toEqual(["/v1/tokens", ...Array(3).fill("/v1/tokens/current")]);
+  expect(f.credentials().fluxComposioBrokerToken === saved).toBe(true);
+});
+
+it("manual cleanup reports completion without a mint or a failure backoff", async () => {
+  const f = fixture({ refuse: "/v1/tokens/current", dependencies: { backgroundCleanup: true } });
+  const desktop = createDesktopComposioProducers(() => f.authority);
+  const handler = createTokenRejectionHandler({ getCredentials: f.credentials, now: f.now, markTakenOver: vi.fn(),
+    remint: fingerprint => fingerprint ? desktop.rejected(fingerprint) : desktop.reconnect() });
+  expect((await handler.reconnect()).outcome).toBe("held");
+  const saved = f.credentials().fluxComposioBrokerToken;
+  f.setTime(f.authority.inspect().retryAt + 1);
+  f.setRefuse(null);
+  const result = await handler.reconnect();
+  expect(f.credentials().fluxComposioBrokerToken === saved).toBe(true);
+  expect(f.hits.map(hit => hit.path)).toEqual(["/v1/tokens", "/v1/tokens/current", "/v1/tokens/current"]);
+  f.setRefuse("/v1/tokens");
+  const rejection = await handler.onRejected({ tokenFingerprint: brokerTokenFingerprint(saved) });
+  expect([result.outcome, result.reason, result.reconnected, rejection]).toEqual(["completed", "cleanup_completed", false, "held"]);
+});
+
+it.each([
+  ["successive rejection", 401],
+  ["takeover then owner Reconnect", 401],
+  ["restart after exhaustion", 401],
+  ["restart after exhaustion", 503],
+  ["owner retry after a held rejection", 429],
+])("renews only the rejected generation through %s with DELETE %i", async (path, status) => {
+  const dir = mkdtempSync(join(tmpdir(), "reconnect-")); dirs.push(dir);
+  const file = join(dir, "credentials.json");
+  writeFileSync(file, JSON.stringify(initial));
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  const owed = () => readComposioCustody(read().composioPendingRevocations);
+  const minted = [], deleted = [];
+  function open() {
+    const state = createSecureCredentialState(read(), async doc => writeFileSync(file, JSON.stringify(doc)));
+    const f = fixture({ dependencies: {
+      requireDurableCustody: true, getCredentials: state.read, readDurableCredentials: read,
+      pendingRevocationsVersion: () => state.read().composioPendingRevocations,
+      getPendingRevocations: owed,
+      savePendingRevocations: async (entries, delta) => {
+        await state.update(current => ({ ...current, composioPendingRevocations: JSON.stringify(
+          applyComposioCustodyDelta(current.composioPendingRevocations, entries, delta)) }));
+        return owed();
+      },
+      saveCredentials: async (next, snapshot) => {
+        let result;
+        await state.update(current => (result = applyComposioCredentialResult(current, snapshot, next)).credentials);
+        return result.applied;
+      },
+      onAutomaticReplacement: event => handler.noteReplacement(event.tokenFingerprint, event.at),
+    }, transport: async (url, init) => {
+      if (init.method === "DELETE") {
+        deleted.push(init.headers.authorization.slice(7));
+        return Response.json(status === 401 ? { code: "broker_token_revoked" } : {}, { status });
+      }
+      if (!url.endsWith("/v1/tokens")) throw new Error("unexpected request");
+      const token = (minted.length + 1).toString(16).padStart(64, "0");
+      minted.push(token);
+      return Response.json({ token, expiresAt: initial.fluxComposioBrokerTokenExpiresAt });
+    } });
+    const desktop = createDesktopComposioProducers(() => f.authority);
+    const handler = createTokenRejectionHandler({ getCredentials: state.read, now: f.now,
+      markTakenOver: () => state.update(current => ({ ...current, fluxComposioTokenError: "token_taken_over" })),
+      remint: fingerprint => fingerprint ? desktop.rejected(fingerprint) : desktop.reconnect() });
+    const reject = () => handler.onRejected({ tokenFingerprint: brokerTokenFingerprint(read().fluxComposioBrokerToken), code: "broker_token_revoked" });
+    return { ...f, desktop, handler, reject };
+  }
+  let app = open();
+  const due = () => app.setTime(app.authority.inspect().retryAt + 1);
+  await app.reject();
+  const first = read().fluxComposioBrokerToken;
+  expect(first).toBe(minted[0]);
+  if (path === "restart after exhaustion") {
+    for (let n = 0; n < 2; n++) { due(); await app.desktop.scheduled(); }
+    app.authority.dispose();
+    app = open();
+    app.setTime(start + 3_600_000);
+    await app.desktop.startup();
+    expect(owed()).toMatchObject([{ token: initial.fluxComposioBrokerToken, exhausted: true, attempts: 3 }]);
+    expect(deleted).toEqual(Array(3).fill(initial.fluxComposioBrokerToken));
+  } else if (path === "takeover then owner Reconnect") {
+    expect(await app.reject()).toBe("taken-over");
+    due();
+  } else {
+    app.setTime(start + 601_000);
+  }
+  if (status === 429) {
+    await app.reject();
+    expect([minted.length, deleted.length]).toEqual([1, 1]);
+    due();
+  }
+  const manual = path.includes("owner");
+  const result = manual ? (await app.handler.reconnect()).outcome : await app.reject();
+  const second = read().fluxComposioBrokerToken;
+  expect([result, minted.length, second === minted[1], read().fluxComposioTokenError, owed().map(row => row.token).sort()])
+    .toEqual(["held", 2, true, undefined, [initial.fluxComposioBrokerToken, first].sort()]);
+  due();
+  await app.desktop.rejected(brokerTokenFingerprint(first));
+  due();
+  const retry = await app.handler.reconnect();
+  expect([retry.outcome, retry.reconnected, minted.length, read().fluxComposioBrokerToken, deleted.includes(second)])
+    .toEqual(["held", false, 2, second, false]);
+});

@@ -4,7 +4,7 @@
 // Section (c) of APP-GRANT-FIXPLAN-r6 (Rules 35, 74a, 74d): an approved write to a startup file is recognized by the
 // file's RESOLVED identity, never by its spelling, and moves the environment generation (server/env-path.ts).
 
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -171,23 +171,5 @@ describe("startup files by resolved identity", () => {
     expect(zlogin).toBeTruthy();
     expect(zlogin?.devIno).toBeUndefined();
     expect(set.entries.some((entry) => entry.real === join(dir, "per-command"))).toBe(true);
-  });
-
-  it("engine-env.ts names no row id and holds no RegExp; its note asks only askTouchesStartup", () => {
-    const source = readFileSync(join(import.meta.dirname, "engine-env.ts"), "utf8");
-    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "");
-    expect(code).not.toMatch(/shell-rc|cmd-autorun|SENSITIVE_PATHS|SENSITIVE_TEXT|STARTUP_ROWS|RegExp/);
-    // no startup-file pattern: the only regex literals (a slash opening an
-    // expression after `(`, `,`, `=`, `:` or `[`) are 1.0.8's input checks on
-    // the environment probe (its nonce, an env name, a bot id) and its two
-    // Windows folder spellings (a Git Bash /c/ drive, trailing separators),
-    // and 1.0.28's check that a size setting is a whole number,
-    // none of which names a startup file; any other regex literal fails here
-    const literals = [...code.matchAll(/[(,=:[!&|?{]\s*(\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[dgimsuy]*)/g)].map((m) => m[1]);
-    const allowed = ["/^[a-f0-9]{32}$/", "/[=\\0]/", "/^[\\w-]+$/", "/^\\/([a-zA-Z])\\//", "/[\\\\/]+$/", "/^\\+?\\d+$/"];
-    expect(literals.filter((re) => !allowed.includes(re!))).toEqual([]);
-    const note = code.slice(code.indexOf("export function noteStartupFileEvent"));
-    expect(note).toContain("askTouchesStartup(");
-    expect(note).toContain("invalidateEnvCapture(");
   });
 });

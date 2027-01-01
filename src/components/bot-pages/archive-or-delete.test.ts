@@ -23,7 +23,7 @@ describe("Archive or delete block (B2-page)", () => {
     expect(html.indexOf("Archive Ava")).toBeGreaterThan(-1);
     expect(html.indexOf("Archive Ava")).toBeLessThan(html.indexOf("Delete Ava"));
     expect(html).toContain("Its saved app choices are not kept");
-    expect(html).toContain("A backup is the only way back");
+    expect(html).toContain("Ava, its chats, files, memory, routines and skills go for good.");
   });
   it("is the identity page's bot.identity.archive row", () => {
     expect(html).toContain('data-setting="bot.identity.archive"');

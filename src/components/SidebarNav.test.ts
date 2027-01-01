@@ -121,8 +121,9 @@ describe("the grandma test: plain words on every icon", () => {
   it("gives the header's icon buttons a plain tooltip, and every Settings page and group a one-line note", async () => {
     expect(sidebar).toContain('title={density === "icons" ? t("nav.tip.expand") : t("nav.tip.collapse")}');
     expect(sidebar).toContain('title={t("nav.tip.new")}');
+    await import("@/lib/settings-copy");
     const { en } = await import("@/locales");
-    const { SETTINGS_SECTIONS, SETTINGS_GROUPS, settingsSectionNote } = await import("@/lib/settings-sections");
+    const { SETTINGS_SECTIONS, SETTINGS_GROUPS, settingsGroupNote, settingsSectionNote } = await import("@/lib/settings-sections");
     // the note as the page shows it: the pages Settings v10 added keep theirs in settings-sections.ts, the rest are locale keys.
     // A missing key reads back as the key itself, so that is refused too.
     for (const entry of SETTINGS_SECTIONS) {
@@ -130,7 +131,11 @@ describe("the grandma test: plain words on every icon", () => {
       expect(note, entry.id).toBeTruthy(); expect(note, entry.id).not.toMatch(/^settings\./);
       expect(note, entry.id).not.toMatch(/—|\bsafe|\bunsafe|composio|\$\d/i);
     }
-    for (const group of SETTINGS_GROUPS) expect(en[`settings.menuNote.${group}` as keyof typeof en], group).toBeTruthy();
+    for (const group of SETTINGS_GROUPS) {
+      const note = settingsGroupNote(group);
+      expect(note, group).toBeTruthy(); expect(note, group).not.toMatch(/^settings\./);
+      expect(note, group).not.toMatch(/—|\bsafe|\bunsafe|composio|\$\d/i);
+    }
     for (const [key, value] of Object.entries(en)) if (/^(nav\.tip|settings\.(pageNote|groupNote|menuNote))\./.test(key)) expect(value, key).not.toMatch(/—|\bsafe|\bunsafe|composio|\$\d/i);
   });
 });

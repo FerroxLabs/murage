@@ -1,6 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { existsSync } from "node:fs";
+import { loginFileThere } from "../../engine-account-env.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -18,12 +18,15 @@ const MODEL_LIMIT = 4096;
 const API_KEY = "WINDSURF_API_KEY";
 const LOGIN_NOTE = "Sign in to Devin in a terminal with devin auth login, or set WINDSURF_API_KEY.";
 
-export function devinSignedIn(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): boolean {
+const loginFiles = (env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform) => {
   const home = env.HOME || env.USERPROFILE || homedir();
   const roots = platform === "win32"
     ? [env.APPDATA?.trim() || join(home, "AppData", "Roaming")]
     : [env.XDG_DATA_HOME?.trim() || join(home, ".local", "share"), env.XDG_CONFIG_HOME?.trim() || join(home, ".config")];
-  return Boolean(env[API_KEY]?.trim()) || roots.some(root => existsSync(join(root, "devin", "credentials.toml")));
+  return roots.map(root => join(root, "devin", "credentials.toml"));
+};
+export function devinSignedIn(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): boolean {
+  return Boolean(env[API_KEY]?.trim()) || loginFiles(env, platform).some(loginFileThere);
 }
 
 function classifyDevinError(error: unknown): ProviderErrorCode | undefined {
@@ -59,6 +62,7 @@ const support: AcpSupport = {
   pickAuthMethod: () => null,
   authFailure: "continue",
   isAuthenticated: env => devinSignedIn(env),
+  loginFiles: env => loginFiles(env),
   classifyError: classifyDevinError,
   allowOnceOnly: true,
   permissionToolCall(toolCall) {

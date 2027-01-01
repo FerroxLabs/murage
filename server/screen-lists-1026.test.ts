@@ -14,13 +14,14 @@ const LISTED = (reply: unknown) => listedRows(reply, WORKING);
 const WORD = { pid: 4242, window_id: 7, app_name: "Microsoft Word", title: "Letter" };
 const CHROME = { pid: 5151, window_id: 21, app_name: "Google Chrome", title: "Inbox - Google Chrome" };
 const SENTENCE = { type: "text", text: 'Found 2 windows:\n  window_id=21 pid=5151 "Inbox - Google Chrome" app=Google Chrome' };
-const answered = (list: unknown) => ({ content: [{ type: "text", text: JSON.stringify(list) }], structuredContent: list });
+const omitted = (count: number) => ({ type: "text", text: `${count} browser window${count === 1 ? "" : "s"} left out because your own browser is working. You can't work in the omitted windows with screen tools. Use your own browser for web pages or ask the owner for help.` });
+const answered = (list: unknown, hidden = 0) => ({ content: [{ type: "text", text: JSON.stringify(list) }, ...(hidden ? [omitted(hidden)] : [])], structuredContent: list });
 
 describe("the real driver's lists (0.84.1)", () => {
   it("gives the bot its app windows, as the list and as text", () => {
     const reply = listedRows(recorded.list_windows, WORKING) as Reply | null;
     expect(reply?.structuredContent.windows.map(row => row.title)).toEqual(["Plain no pid", "xclock", "Shopping list"]);
-    expect(reply).toEqual(answered(reply?.structuredContent));
+    expect(reply).toEqual(answered(reply?.structuredContent, 1));
   });
 
   it("gives the bot its apps and no other list the driver adds", () => {
@@ -28,7 +29,7 @@ describe("the real driver's lists (0.84.1)", () => {
     expect(Object.keys(recorded.list_apps.structuredContent)).toEqual(["apps", "processes"]);
     expect(Object.keys(reply?.structuredContent ?? {})).toEqual(["apps"]);
     expect(reply?.structuredContent.apps.map(row => row.name)).toContain("xclock");
-    expect(reply).toEqual(answered(reply?.structuredContent));
+    expect(reply).toEqual(answered(reply?.structuredContent, 1));
   });
 
   it("keeps a browser's title out, in the sentence and in the list", () => {
@@ -43,7 +44,7 @@ describe("the real driver's lists (0.84.1)", () => {
     const owner = recorded.list_apps.structuredContent.apps.find(row => JSON.stringify(row.windows).includes("Inbox - Google Chrome"));
     expect(owner?.name).toBe("python3");
     const reply = LISTED({ content: [SENTENCE], structuredContent: { apps: [{ name: "helper", pid: 5151, windows: [CHROME, WORD] }] } });
-    expect(reply).toEqual(answered({ apps: [{ name: "helper", pid: 5151, windows: [WORD] }] }));
+    expect(reply).toEqual(answered({ apps: [{ name: "helper", pid: 5151, windows: [WORD] }] }, 1));
   });
 
   it("keeps a browser title out of any other field of a kept row, at any depth", () => {
@@ -55,13 +56,19 @@ describe("the real driver's lists (0.84.1)", () => {
     expect(reply).toEqual(answered({
       windows: [{ ...WORD, space_ids: [1, 2] }],
       apps: [{ name: "Notes", pid: 4242, windows: [{ ...WORD, windows: [WORD] }] }, { name: "Mail", pid: 1 }],
-    }));
+    }, 1));
   });
 
   it.each([["Arc", "Arc"], ["Arc.exe", "Arc"], ["Arc", "Tabs"], ["web-app", "Web"]])("leaves out a browser whose name must stand alone beside another name (%s, %s)", (bundle_id, app_name) => {
     const browser = { pid: 5151, window_id: 21, bundle_id, app_name, title: "Inbox" };
-    expect(LISTED({ content: [SENTENCE], structuredContent: { windows: [WORD, browser] } })).toEqual(answered({ windows: [WORD] }));
+    expect(LISTED({ content: [SENTENCE], structuredContent: { windows: [WORD, browser] } })).toEqual(answered({ windows: [WORD] }, 1));
     expect(judgeWithRead("click", { window_id: 21 }, windowRows({ structuredContent: { windows: [WORD, browser] } }), WORKING)).toBe("browser");
+  });
+
+  it("counts bare windows but never infers windows from bare apps", () => {
+    const bare = (rows: object[]) => LISTED({ content: [{ type: "text", text: JSON.stringify(rows) }] });
+    expect(bare([WORD, CHROME])).toEqual({ content: [{ type: "text", text: JSON.stringify([WORD]) }, omitted(1)] });
+    expect(bare([{ pid: CHROME.pid, name: CHROME.app_name }])).toEqual({ content: [{ type: "text", text: "[]" }] });
   });
 
   it("keeps every field the real driver answers", () => {
@@ -73,7 +80,7 @@ describe("the real driver's lists (0.84.1)", () => {
   it("leaves out a row without an app name and keeps the others", () => {
     expect(recorded.list_windows.structuredContent.windows.filter(row => row.app_name === "")).toHaveLength(2);
     const reply = LISTED({ content: [SENTENCE], structuredContent: { windows: [WORD, { pid: 9, window_id: 9, title: "No name" }, { pid: 9, window_id: 10, app_name: "", name: "Notes", title: "No app name" }, null, CHROME] } });
-    expect(reply).toEqual(answered({ windows: [WORD] }));
+    expect(reply).toEqual(answered({ windows: [WORD] }, 1));
   });
 });
 
@@ -88,7 +95,7 @@ describe("what stays refused or filtered as before", () => {
 
   it("a JSON text without structured content is filtered", () => {
     expect(LISTED({ content: [{ type: "text", text: JSON.stringify({ windows: [WORD, CHROME], frontmost: CHROME }) }] }))
-      .toEqual({ content: [{ type: "text", text: JSON.stringify({ windows: [WORD] }) }] });
+      .toEqual({ content: [{ type: "text", text: JSON.stringify({ windows: [WORD] }) }, omitted(1)] });
   });
 });
 
@@ -169,10 +176,14 @@ describe("when the screen may be used on a window", () => {
   const MURAGE = { pid: 6161, window_id: 31, app_name: "Murage", title: "Private" };
   const DIALOG = { pid: 5151, window_id: 22, app_name: "", title: "Open" };
   const NAMELESS = { pid: 9, window_id: 9, app_name: "", title: "?" };
+  it("never sends a focus click to Murage itself", () => {
+    const rows = windowRows({ structuredContent: { windows: [MURAGE] } });
+    expect(judgeWithRead("bring_to_front", { window_id: MURAGE.window_id }, rows, OPEN)).toBe("murage");
+  });
   it("lists browser windows and their file dialogs when open, never Murage or a nameless window", () => {
     const reply = { content: [SENTENCE], structuredContent: { windows: [WORD, CHROME, DIALOG, MURAGE, NAMELESS] } };
     expect(listedRows(reply, OPEN)).toEqual(answered({ windows: [WORD, CHROME, DIALOG] }));
-    expect(listedRows(reply, WORKING)).toEqual(answered({ windows: [WORD] }));
+    expect(listedRows(reply, WORKING)).toEqual(answered({ windows: [WORD] }, 2));
     const apps = { content: [SENTENCE], structuredContent: { apps: [{ name: "Google Chrome", pid: 5151, windows: [CHROME, DIALOG] }, { name: "Murage", pid: 6161, windows: [MURAGE] }] } };
     expect(listedRows(apps, OPEN)).toEqual(answered({ apps: [{ name: "Google Chrome", pid: 5151, windows: [CHROME, DIALOG] }] }));
   });
@@ -201,4 +212,18 @@ describe("when the screen may be used on a window", () => {
     [{ name: "Google Chrome", additional_arguments: ["--fixture"] }, "unknown"], [{ name: "Google Chrome", pid: 6161 }, "read"]])("launch %j at No limits: %s", (args, verdict) => {
     expect(judgeWithoutRead("launch_app", args, OPEN)).toBe(verdict);
   });
+});
+
+it.each([
+  [{ ...WORKING, route: "my-chrome" }, "My Chrome is working. You can't work in the omitted windows with screen tools. Use My Chrome for web pages or ask the owner for help."],
+  [{ ...WORKING, route: "waiting" }, "browser work is waiting for the owner. You can't work in the omitted windows with screen tools. Ask the owner for help."],
+  [{ noLimits: true, browser: "owner-stopped" }, "the owner stopped browser work in this chat. You can't work in the omitted windows with screen tools. Wait for the owner to restart it."],
+] as const)("counts a window once across app and window lists for %j", (turn, reason) => {
+  const app = { name: CHROME.app_name, windows: [CHROME, { ...CHROME, window_id: 27 }] };
+  const structuredContent = { apps: [app], windows: [CHROME, WORD] };
+  const reply = listedRows({ structuredContent, content: [SENTENCE] }, turn);
+  const kept = { windows: [WORD], apps: [] };
+  expect(reply).toEqual({ structuredContent: kept, content: [
+    { type: "text", text: JSON.stringify(kept) }, { type: "text", text: "2 browser windows left out because " + reason },
+  ] });
 });

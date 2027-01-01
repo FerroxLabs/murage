@@ -21,9 +21,11 @@
 // server/index.ts loads. It needs `fs`, `path` and `dataDir` (the realpath of
 // the fixture's throwaway data dir) in scope, and top-level await. Everything
 // it writes stays under that data dir.
-export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = false }: {
+export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = false, previousWindows = false, packagedWindows = false }: {
   /** Exercise the Windows descriptor and broker with a script on a POSIX host. */
   windows?: boolean;
+  previousWindows?: boolean;
+  packagedWindows?: boolean;
   /** ESM source of the fake MCP driver; it reads its settings from process.env. */
   driverSource: string;
   /** Settings the driver reads. Values may be JS expressions over `dataDir`/`path`. */
@@ -70,34 +72,41 @@ export function fakeHostDescriptorSource({ driverSource, driverEnv, windows = fa
     const { registerHooks } = await import('node:module');
     const { pathToFileURL } = await import('node:url');
     const resources = path.join(dataDir, 'fake-cua-resources');
-    const driver = path.join(resources, 'cua-win32-x64', 'cua-driver.exe');
+    const driver = path.join(resources, '${previousWindows ? "cua-previous-win32-x64" : "cua-win32-x64"}', 'cua-driver.exe');
     fs.mkdirSync(path.dirname(driver), { recursive: true });
     const script = path.join(resources, 'fake-host-driver.mjs');
     fs.writeFileSync(script, 'Object.assign(process.env, ' + JSON.stringify(driverEnv) + ');' + String.fromCharCode(10) + driverSource);
     const bytes = '#!' + process.execPath + String.fromCharCode(10) + 'import(' + JSON.stringify(pathToFileURL(script).href) + ');' + String.fromCharCode(10);
     fs.writeFileSync(driver, bytes, { mode: 0o755 });
     const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (${packagedWindows}) {
+      fs.mkdirSync(path.join(resources, 'app.asar'));
+      fs.writeFileSync(path.join(resources, 'app.asar', 'package.json'), JSON.stringify({ murageCuaDriverSha256: sha256 }));
+    }
     registerHooks({ load(url, context, nextLoad) {
       const name = url.split('?')[0];
-      const edits = name.endsWith('/shared/cua-driver-windows-pins.mjs') ? [/(WINDOWS_DRIVER_SHA256 = |driver: )"[0-9a-f]{64}"/g, '$1' + JSON.stringify(sha256)]
+      const edits = name.endsWith('/shared/cua-driver-windows-pins.mjs') ? [${packagedWindows} ? /(driver: )[^;,]+/ : /(WINDOWS_DRIVER_SHA256 = |driver: )[^;,]+/g, '$1' + JSON.stringify(sha256)]
         : name.endsWith('/server/local-computer.ts') ? ['resourcesPath = process.env.MURAGE_RESOURCES_PATH,', 'resourcesPath = ' + JSON.stringify(resources) + ',']
         : undefined;
       if (!edits) return nextLoad(url, context);
       const source = fs.readFileSync(new URL(name), 'utf8');
       let patched = source.replace(edits[0], edits[1]);
+      if (${packagedWindows} && name.endsWith('/shared/cua-driver-windows-pins.mjs')) {
+        patched = patched.replaceAll('process.resourcesPath', JSON.stringify(resources));
+      }
       if (${windows} && name.endsWith('/server/local-computer.ts')) {
         patched = patched.replace('platform = process.platform,', "platform = 'win32',").replaceAll('winPath.join(', 'join(');
       }
       if (patched === source) throw new Error('Fake screen driver anchor changed: ' + name);
       return { format: name.endsWith('.ts') ? 'module-typescript' : 'module', shortCircuit: true, source: patched };
     } });
-    const { WINDOWS_DRIVER_VERSION, WINDOWS_DRIVER_CONTRACT_VERSION } = await import(pathToFileURL(path.join(process.cwd(), 'shared', 'cua-driver-windows-pins.mjs')).href);
+    const { WINDOWS_DRIVER_VERSION, WINDOWS_DRIVER_CONTRACT_VERSION, WINDOWS_PREVIOUS } = await import(pathToFileURL(path.join(process.cwd(), 'shared', 'cua-driver-windows-pins.mjs')).href);
     const stat = fs.statSync(driver, { bigint: true });
     const pipe = ${JSON.stringify("\\\\.\\pipe\\murage-cua-")} + process.pid + '-' + randomUUID().replace(/-/g, '').slice(0, 12);
     fs.writeFileSync(path.join(dataDir, 'cua-connection.json'), JSON.stringify({
       schemaVersion: 1, mode: 'windows-supervised', platform: 'win32', status: 'ready', generation: randomUUID().replace(/-/g, '').slice(0, 12),
-      driver: { path: driver, version: WINDOWS_DRIVER_VERSION, source: 'bundled', sha256, fileIdentity: Object.fromEntries(['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].map(key => [key, String(stat[key])])) },
-      daemon: { pipe, pid: process.pid, contractVersion: WINDOWS_DRIVER_CONTRACT_VERSION, toolsListSchemaVersion: '1', capabilityVersion: '1', mcpProtocolVersion: '2025-06-18' },
+      driver: { path: driver, version: ${previousWindows} ? WINDOWS_PREVIOUS.version : WINDOWS_DRIVER_VERSION, source: 'bundled', sha256, fileIdentity: Object.fromEntries(['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].map(key => [key, String(stat[key])])) },
+      daemon: { pipe, pid: process.pid, contractVersion: ${previousWindows} ? WINDOWS_PREVIOUS.contractVersion : WINDOWS_DRIVER_CONTRACT_VERSION, toolsListSchemaVersion: '1', capabilityVersion: '1', mcpProtocolVersion: '2025-06-18' },
       mcp: { command: driver, args: ['mcp', '--embedded', '--socket', pipe], env: { CUA_DRIVER_EMBEDDED: '1', CUA_DRIVER_HOST_BUNDLE_ID: 'com.murage.app', CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false', CUA_DRIVER_RS_UPDATE_CHECK: 'false', DO_NOT_TRACK: '1' } },
     }));
   } else {

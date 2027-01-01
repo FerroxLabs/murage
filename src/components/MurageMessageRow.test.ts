@@ -95,7 +95,7 @@ it.each([false, true])("R3-phone omits folder claims without desktop facts (answ
   vi.mocked(useDesktopSurface).mockReturnValue(false);
   try {
     const phone = notice(mark, { settings });
-    expect(phone).toContain("Your old board is under Threads.");
+    expect(phone).toContain("If your project still has a board, open Project settings → Advanced → Board on your computer.");
     expect(phone).not.toMatch(/ask|trust/i);
     const known = notice(mark, { settings, folderTrusted: false, folderWorks: false });
     expect(known).toContain("Bots still ask before each change here.");

@@ -30,6 +30,8 @@ import { validateInstallationArchiveManifest, writeInstallationArchive } from ".
 import { restoreInstallation } from "./installation-restore.ts";
 import { backupFixture, testAgeKeys, optionalBackupAgeUnavailable } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { exclOps } from "./engine-fs.ts";
+import { builtAddonPath, useRealExclusion } from "./testing/engine-exclusion-fake.ts";
 
 const selection = { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const;
 const has = (tool: string, args: string[] = ["--version"]) => spawnSync(tool, args, { windowsHide: true, stdio: "ignore" }).status === 0;
@@ -204,14 +206,25 @@ it.skipIf(process.getuid?.() === 0)("an unreadable file in a bot's folder is lef
   const f = backupFixture();
   const desk = deskOf(f.data);
   mkdirSync(desk, { recursive: true });
-  writeFileSync(join(desk, "locked.txt"), "secret"); const restoreRead = denyFixtureRead(join(desk, "locked.txt"));
+  const file = join(desk, "locked.txt");
+  writeFileSync(file, "private fixture");
+  let releaseRead = () => {}, restoreAddon = () => {};
   try {
+    if (process.platform === "win32") {
+      const addon = builtAddonPath() ?? process.env.MURAGE_TEST_NATIVE_ADDON;
+      expect(addon, "native Windows exclusion fixture").toBeTruthy();
+      restoreAddon = useRealExclusion(addon!);
+      const held = exclOps.openFile(file, "exclusive");
+      expect(held, "fixture file is held with share-none").not.toBeNull();
+      releaseRead = () => held!.close();
+    } else releaseRead = denyFixtureRead(file);
+    expect(() => readFileSync(file)).toThrow();
     const manifest = await stageAndInventory(f.data, f.parent);
     expect(manifest.skipped).toContainEqual({ path: "workspaces/bot/threads/thread/locked.txt", reason: "unreadable" });
-  } finally { restoreRead(); f.db.close(); removeTempDirSync(f.parent); }
+  } finally { releaseRead(); restoreAddon(); f.db.close(); removeTempDirSync(f.parent); }
 });
 
-// NTFS forbids control characters in filenames; the ordinary-name ACL row above covers Windows unreadability.
+// NTFS forbids control characters in filenames; the ordinary-name row above covers Windows unreadability.
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable file whose name holds a line break is listed printably", async () => {
   const f = backupFixture();
   const desk = deskOf(f.data);
@@ -318,6 +331,33 @@ it("the stage copies no owner file, and refuses one that changed after it was ha
       } finally { removeTempDirSync(stage.directory); }
     });
   } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
+it.each([false, true])("keeps notes in venv beside 51 caches and is complete only when nothing of the owner's is left out, outside shortcut=%s", async outside => {
+  const { backupLeftOut, incompleteBackup } = await import("../shared/backup-skipped.mjs");
+  const { skippedSummary } = await import("./backup-skipped-summary.ts");
+  const f = backupFixture(), project = join(f.data, "workspaces", "bot", "project");
+  try {
+    for (let i = 0; i < 51; i++) {
+      const cache = join(project, "part" + i, "__pycache__");
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(join(cache, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+    }
+    mkdirSync(join(project, "venv"));
+    writeFileSync(join(project, "venv", "notes.md"), "my own notes");
+    if (outside) symlinkSync(f.parent, join(project, "z-outside"));
+    f.db.close();
+    const saved = await writeInstallationArchive(f.data, join(f.parent, "archive.zip"));
+    const { skipped } = skippedSummary(saved.manifest);
+    const target = join(f.parent, "restored");
+    await restoreInstallation(target, saved.path, saved.sha256, { requireNew: true });
+    const notes = join(target, "workspaces", "bot", "project", "venv", "notes.md");
+    expect(existsSync(notes) && readFileSync(notes, "utf8")).toBe("my own notes");
+    expect(skipped.count).toBe(outside ? 52 : 51);
+    expect(backupLeftOut(skipped)?.calm).toBe(!outside);
+    if (outside) expect(incompleteBackup(skipped)).toMatch(/not complete.*1 item.*z-outside/);
+    else expect(incompleteBackup(skipped)).toBeNull();
+  } finally { removeTempDirSync(f.parent); }
 });
 
 it("restores original work under every conventional tool folder name", async () => {

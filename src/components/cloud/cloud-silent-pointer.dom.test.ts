@@ -150,7 +150,7 @@ describe("DW6r T14-T16 a Cloud link main could not open (home silent)", () => {
 
 const connectView = (code: string) => createElement(ConnectHomeView, {
   phase: "idle", secondsLeft: 0, paired: [], lastResult: { code, message: "main's own words", at: 0 }, retrySeconds: 0, busy: false, error: "", notice: "",
-  onConnect() {}, onCancel() {}, onPaste() {}, onOpen() {}, onDisconnect() {},
+  joinWaitlist: async () => "error" as const, onConnect() {}, onCancel() {}, onPaste() {}, onOpen() {}, onDisconnect() {},
 });
 
 describe("DW7 T17/T18 the Connect panel's results", () => {

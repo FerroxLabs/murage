@@ -8,6 +8,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
+import "@/lib/settings-copy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InstanceInfo } from "@/state/store";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
@@ -115,8 +116,8 @@ describe("a model connection's status line", () => {
     const line = connectionStatusLine(connection("catalog-ready"), 0);
     expect(line).not.toMatch(/\b0 chat models/);
     expect(line).toMatch(/no chat models/i);
-    expect(connectionStatusLine(connection("catalog-ready"), 12)).toBe("12 chat models listed");
-    expect(connectionStatusLine(connection("catalog-ready"), 1)).toBe("1 chat model listed");
+    expect(connectionStatusLine(connection("catalog-ready"), 12)).toBe("Model list fetched");
+    expect(connectionStatusLine(connection("catalog-ready"), 1)).toBe("Model list fetched");
   });
 
   it("says what needs doing on a connection that needs attention, without sending the owner to this same page", () => {

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync,realpathSync,readFileSync} from "node:fs";
+import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync,realpathSync,readFileSync,readdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { updateRecoveryWords } from "./update-recovery-copy.mjs";
 import ts from "typescript";
 import {safeWipeSync} from "../server/testing/safe-wipe.mjs";
 import {remoteWorkDirectory} from "./backup-remote-runtime.mjs";
@@ -57,4 +58,44 @@ test("actual automatic polling owns work, skips busy/recovery/shutdown and stops
  vm.runInContext("stopAutomaticRemoteBackups();startAutomaticRemoteBackups()",context);assert.equal(created,1);assert.equal(cleared,1);
  context.desktopShutdownStarted=false;context.desktopRecoveryMode=true;vm.runInContext("startAutomaticRemoteBackups();pollAutomaticRemoteBackup()",context);assert.equal(created,1);assert.equal(operations.size,0);
  assert.ok(source.indexOf('stopAutomaticRemoteBackups();',source.indexOf('function cleanupDesktopForExit('))<source.indexOf('Promise.allSettled([...backupRemoteOperations])'));
+});
+test("automatic poll tells the owner once per failed off-site episode",async()=>{
+ const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+ const notices=[];
+ const context={updateRecoveryWords,app:{getLocale:()=>"en"},backupRemoteHost:{isPending:()=>false,status:async()=>({automaticUpload:{enabled:true}})},desktopShutdownStarted:false,desktopRecoveryMode:false,backupMode:{isPreparing:()=>false},backupScheduleHost:{isPreparing:()=>false},
+  Notification:class{static isSupported(){return true;}constructor(value){this.value=value;}show(){notices.push(this.value);}}};
+ vm.createContext(context);
+ vm.runInContext(source.slice(source.indexOf("const backupRemoteOperations="),source.indexOf("function stopAutomaticRemoteBackups("))+";globalThis.operations=backupRemoteOperations;",context);
+ for(const state of ["needs-review","needs-review","verified","error"]){
+  context.backupRemoteHost.runAutomaticUpload=async()=>{if(state==="error")throw Error("private detail");return{state};};
+  context.pollAutomaticRemoteBackup();await Promise.allSettled([...context.operations]);await new Promise(resolve=>setImmediate(resolve));
+ }
+ assert.equal(notices.length,2);
+ for(const notice of notices){assert.match(notice.title,/off-site/i);assert.match(notice.body,/try again/i);assert.doesNotMatch(JSON.stringify(notice),/private detail/);}
+});
+test("restart for an update interrupts the off-site transfer before checking backup activity",async()=>{
+ const source=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
+ const controller=new AbortController(),operations=new Set();
+ const done=new Promise(resolve=>controller.signal.addEventListener("abort",resolve));
+ operations.add(done);done.then(()=>operations.delete(done));
+ const context={process:{platform:"linux"},AbortController,AbortSignal,remoteBackupAttestation:controller,backupRemoteOperations:operations,awaitOwnedWork:async p=>p,
+  backupMode:{isPreparing:()=>false},requireDesktopBackupTool:async()=>{},prepareDesktopBackup:async()=>"ready",
+  desktopShutdownStarted:false,speechActive:()=>false,recorderActive:()=>false,serverReady:true,desktopSurfaceSecret:"fixture",credentialWrites:new Set(),companionStarts:new Set(),
+  SERVER_PORT:1,fetch:async()=>({ok:true,json:()=>[]})};
+ const start=source.indexOf("prepare:async",source.indexOf("coordinator,installation:()=>installation"));
+ const prepare=vm.runInNewContext(source.slice(source.indexOf("function checkSkillRecording("),source.indexOf("async function prepareDesktopBackup("))+";({"+source.slice(start,source.indexOf("\n",start))+"}).prepare",context);
+ const result=await prepare("manual",{upgrade:true}).catch(error=>error.message);
+ assert.deepEqual([controller.signal.aborted,result],[true,"ready"]);
+});
+test("a new destination revision retires only its earlier transfer scratch",t=>{
+ const root=realpathSync.native(mkdtempSync(path.join(tmpdir(),"remote-work-")));t.after(()=>safeWipeSync(root));
+ const control=path.join(root,"control","installation");
+ const prior=remoteWorkDirectory(control,"storage",1),other=remoteWorkDirectory(control,"other",1);
+ for(const dir of [prior,other]){
+  mkdirSync(path.join(dir,"capture-Abc123"));mkdirSync(path.join(dir,"restore-Abc123"));
+  writeFileSync(path.join(dir,"record.json"),"{}");
+ }
+ remoteWorkDirectory(control,"storage",2);
+ assert.deepEqual(readdirSync(prior),["record.json"]);
+ assert.deepEqual(readdirSync(other).sort(),["capture-Abc123","record.json","restore-Abc123"]);
 });

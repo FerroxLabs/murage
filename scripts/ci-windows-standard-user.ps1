@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # WIN-BACKUP-RT-1018, CI only (ci.yml, "Round trip as a standard Windows user"). Runs as the local standard user that
-# step creates, started with Start-Process -Credential, and runs ONE test file: the real Windows backup round trip,
-# whose helper refuses an elevated token. Its exit code is the test's exit code. It holds no secret: the settings file
+# step creates, started with Start-Process -Credential. Runs the real Windows backup round trip and, when selected,
+# the native hook-canon qualification. Its exit code is the test's exit code. The settings file
 # names only folders, the node.exe to use and the test switches.
 param([Parameter(Mandatory = $true)][string]$Settings)
 $ErrorActionPreference = 'Stop'
@@ -21,5 +21,9 @@ Write-Output ('Standard-user round trip as ' + [Security.Principal.WindowsIdenti
 # It allows collection only: the test's first assertion is still that this token is not elevated.
 $env:MURAGE_TEST_STANDARD_USER_RT = '1'
 # The JSON report is read by ci.yml "List GATE files whose tests all skipped".
-& $values.NODE 'node_modules/vitest/vitest.mjs' run --reporter=default --reporter=github-actions --reporter=json "--outputFile.json=$($values.REPORT)" 'server/installation-windows-backup-roundtrip.test.ts'
+$files = @('server/installation-windows-backup-roundtrip.test.ts')
+$hookCanon = 'server/hook-canon-windows.test.ts'
+$scoped = $values.VITEST_FILE -split '\r?\n'
+if (-not $values.VITEST_FILE -or $scoped -contains $hookCanon -or $scoped -contains "./$hookCanon") { $files += $hookCanon }
+& $values.NODE 'node_modules/vitest/vitest.mjs' run --reporter=default --reporter=github-actions --reporter=json "--outputFile.json=$($values.REPORT)" @files
 exit $LASTEXITCODE

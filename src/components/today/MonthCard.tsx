@@ -19,7 +19,8 @@ import type { MonthCardProps, NeedsSummaryRow, TodayTag } from "@/components/she
 /** While a meter is open it asks again this often (and on window focus), so a window that missed a key change re-learns it. */
 const SPEND_REVALIDATE_MS = 60_000;
 
-interface MonthReading { noticeMonth?: string; show: boolean; total: SpendTotal; state: SpendState; pause: SpendPauseStatus | null; refresh(): void }
+export interface NoticeMonth { month: string; resetsAt: number }
+interface MonthReading { noticeMonth?: NoticeMonth; show: boolean; total: SpendTotal; state: SpendState; pause: SpendPauseStatus | null; /** There is something to read: a key or a Flux connection. */ asked: boolean; /** A read is on its way: no figure yet is not a failed read. */ asking: boolean; refresh(): void }
 
 /** Whether the meter shows at all: config only, no figure. Only the owner's desktop has `spend` (scopedConfig drops it). */
 export function useMonthShow(): boolean {
@@ -125,11 +126,13 @@ export function useMonthReading(refresh?: unknown): MonthReading {
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
   const [answer, setAnswer] = useState<HeldAnswer | null>(null);
+  const [asking, setAsking] = useState(false);
   const [reread] = useState(() => () => {
+    setAsking(true);
     void api("/api/config").then((config: ConfigStatus) => {
       noteConfigResponse(config?.spend?.pauseFingerprint ?? config?.spend?.keyFingerprint);
       dispatchRef.current({ type: "configStatus", config });
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => setAsking(false));
   });
   const [gate] = useState(() => createMeterGate({ fingerprint: () => fingerprintRef.current, responseFingerprint: body => body && typeof body === "object" ? ((body as { pauseFingerprint?: unknown }).pauseFingerprint ?? (body as { fingerprint?: unknown }).fingerprint) : undefined, show: setAnswer, reread }));
   useEffect(() => joinRetirement(gate), [gate]);
@@ -140,7 +143,11 @@ export function useMonthReading(refresh?: unknown): MonthReading {
     // With a fingerprint: ask for the figure. Without one while Flux is connected (a settings save cleared it and the
     // config re-read or the frame was missed): ask for the config again, so the meter never stops for good.
     const ask = fingerprint
-      ? () => { const t = gate.issue(); api("/api/spend").then((body: unknown) => gate.settle(t, body), () => gate.settle(t)); }
+      ? () => {
+        const t = gate.issue();
+        setAsking(true);
+        api("/api/spend").then((body: unknown) => gate.settle(t, body), () => gate.settle(t)).finally(() => setAsking(false));
+      }
       : reread;
     ask();
     const timer = setInterval(ask, SPEND_REVALIDATE_MS);
@@ -159,8 +166,9 @@ export function useMonthReading(refresh?: unknown): MonthReading {
     ? { fingerprint, total: (current as { total?: unknown }).total } : current,
   pause?.capability === "on" ? fingerprint : keyFingerprint);
   const noticeMonth = spend?.monthlyNoticeUsd && spend.monthlyLimitUsd === null && total.state === "ok" && total.spentUsd > spend.monthlyNoticeUsd
-    ? new Date(total.asOf).toISOString().slice(0, 7) : undefined;
-  return { show, total, noticeMonth, state: spendState(total, spend), pause, refresh: () => window.dispatchEvent(new Event("murage-spend-refresh")) };
+    && Date.parse(total.asOf) <= Date.now() && Date.now() < Date.parse(total.resetsAt)
+    ? { month: new Date(total.asOf).toISOString().slice(0, 7), resetsAt: Date.parse(total.resetsAt) } : undefined;
+  return { show, total, noticeMonth, state: spendState(total, spend), pause, asked: Boolean(fingerprint) || configured, asking, refresh: () => window.dispatchEvent(new Event("murage-spend-refresh")) };
 }
 
 export function headsUpLine(state: SpendState, limit: number): string {

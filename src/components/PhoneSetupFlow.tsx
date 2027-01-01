@@ -98,6 +98,7 @@ export interface CompanionState {
   removal?: CompanionRemovalStatus;
   enabled: boolean;
   keepAwake: boolean;
+  keepAwakeOnMains?: boolean;
   port: number;
   devices: PhoneDevice[];
   /** The companion's device cap. Optional: an older sidecar does not say. */
@@ -196,7 +197,7 @@ export type CompanionBridge = {
   state: () => Promise<CompanionState>;
   start: () => Promise<CompanionState>;
   stop: () => Promise<CompanionState>;
-  keepAwake: (enabled: boolean) => Promise<CompanionState>;
+  keepAwake: (enabled: boolean | "mains") => Promise<CompanionState>;
   /** Pair over the local network (not encrypted), or stop. */
   lanPairing: (enabled: boolean) => Promise<CompanionState>;
   pairing: (open: boolean, expectedToken?: string) => Promise<CompanionState>;

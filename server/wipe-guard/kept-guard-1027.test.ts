@@ -62,6 +62,30 @@ it("a turn without a guard takes the file away, and a later turn puts its own th
   expect(f.token()).toBe(f.second.written.token);
 });
 
+it("two processes of one turn: the guard stays while the turn runs and while either process does", async () => {
+  const f = await fixture(), old = f.second.keep(), folder = dirname(f.second.file);
+  old.drop(); // before the next process of the turn starts
+  expect(readdirSync(folder)).toContain("guard.json");
+  const gone = f.second.keep(), late = f.second.keep(), stays = f.second.keep();
+  gone.drop(); gone.drop();
+  await f.second.end();
+  late.drop();
+  expect(readdirSync(folder)).toEqual(["guard.json"]);
+  const next = await f.start();
+  stays.arm(next.written);
+  expect((JSON.parse(readFileSync(f.second.file, "utf8")) as { token: string }).token).toBe(next.written.token);
+  stays.drop();
+  expect(existsSync(folder)).toBe(false);
+});
+
+it("every process of a turn ended before the turn: its guard goes with the turn", async () => {
+  const f = await fixture();
+  f.second.keep().drop();
+  expect(existsSync(f.second.file)).toBe(true);
+  await f.second.end();
+  expect(existsSync(dirname(f.second.file))).toBe(false);
+});
+
 const somebodyElse: Array<[string, (f: Awaited<ReturnType<typeof fixture>>) => void]> = [
   ["the folder has another owner", f => { pretend.foreign = f.folder; }],
   ["the file has another owner", f => { pretend.foreign = f.file; }],

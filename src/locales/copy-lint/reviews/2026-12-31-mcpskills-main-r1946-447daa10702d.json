@@ -1,0 +1,1311 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "MAIN",
+    "account": "MurageMain"
+  },
+  "author": "cl-1029-mcpskills",
+  "date": "2026-12-31",
+  "base": "6bfe26999ffce3937b43656b979d21dc3d8799ba",
+  "scope": "MCP servers and Skills pages, read by rv-1027-copysk-astra",
+  "strings": {
+    "en:settings.l1.mcp.title": {
+      "text": "Command, values and key header",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.l1.card.connections.mcp": {
+      "text": "MCP servers",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.manualNote": {
+      "text": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.appsNote": {
+      "text": "Email, calendars and other connected apps don't need an MCP server.",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.add": {
+      "text": "Add a server",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.check": {
+      "text": "Check again",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.enabledCount": {
+      "text": "{enabled} of {total} servers on",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.find": {
+      "text": "Find a server",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.noMatches": {
+      "text": "No servers match.",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.more": {
+      "text": "Show {count} more",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.botsWith": {
+      "text": "Bots with {name}",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.give": {
+      "text": "Give to bots",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.usage": {
+      "text": "Your bots use {used} of {total} skills.",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.find": {
+      "text": "Find a skill by name or by what it does",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.add": {
+      "text": "Add a skill",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.inUse": {
+      "text": "In use",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.taught": {
+      "text": "Taught by you",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.all": {
+      "text": "All",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.noTaught": {
+      "text": "No taught skills match.",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.import": {
+      "text": "Import a file",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.copyClaude": {
+      "text": "Copy from Claude Code",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.lookAll": {
+      "text": "Look in all skills",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.copyNote": {
+      "text": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.reviewOne": {
+      "text": "{count} of your skills needs review.",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.reviewMany": {
+      "text": "{count} of your skills need review.",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.skills.review": {
+      "text": "Review",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "en:settings.mcp.healthCount": {
+      "text": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.l1.mcp.title": {
+      "text": "Befehl, Werte und Schlüssel-Header",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.l1.card.connections.mcp": {
+      "text": "MCP-Server",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.manualNote": {
+      "text": "Um Befehl, Argumente oder Umgebungswerte eines lokalen Servers zu ändern, öffne sein Menü und wähle Bearbeiten. Wenn du einen Server per Link hinzufügst, wähle Schlüssel verwenden, um den Header festzulegen.",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.appsNote": {
+      "text": "E-Mail, Kalender und andere verbundene Apps brauchen keinen MCP-Server.",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.add": {
+      "text": "Server hinzufügen",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.check": {
+      "text": "Erneut prüfen",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.enabledCount": {
+      "text": "{enabled} von {total} Servern eingeschaltet",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.find": {
+      "text": "Server suchen",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.noMatches": {
+      "text": "Keine passenden Server.",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.more": {
+      "text": "{count} weitere anzeigen",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.botsWith": {
+      "text": "Bots mit {name}",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.give": {
+      "text": "Bots zuweisen",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.usage": {
+      "text": "Deine Bots verwenden {used} von {total} Skills.",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.find": {
+      "text": "Skill nach Namen oder Aufgabe suchen",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.add": {
+      "text": "Skill hinzufügen",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.inUse": {
+      "text": "In Gebrauch",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.taught": {
+      "text": "Von dir beigebracht",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.all": {
+      "text": "Alle",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.noTaught": {
+      "text": "Keine passenden beigebrachten Skills.",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.import": {
+      "text": "Datei importieren",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.copyClaude": {
+      "text": "Aus Claude Code kopieren",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.lookAll": {
+      "text": "In allen Skills suchen",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.copyNote": {
+      "text": "Dies sind Kopien. Wenn du einen Skill später in Claude Code änderst, wird er hier weder geändert noch ausgeschaltet. Beim erneuten Kopieren kommen nur Skills mit neuen Namen hinzu. Vorhandene Kopien bleiben, wie sie sind.",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.reviewOne": {
+      "text": "{count} deiner Skills muss geprüft werden.",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.reviewMany": {
+      "text": "{count} deiner Skills müssen geprüft werden.",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.skills.review": {
+      "text": "Prüfen",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "de:settings.mcp.healthCount": {
+      "text": "{working} funktionieren · {attention} brauchen deine Hilfe · {off} aus · {unchecked} ungeprüft",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.l1.mcp.title": {
+      "text": "Comando, valores y encabezado de la clave",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.l1.card.connections.mcp": {
+      "text": "Servidores MCP",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.manualNote": {
+      "text": "Para cambiar el comando, los argumentos o las variables de entorno de un servidor local, abre su menú y elige Editar. Si añades un servidor por enlace, elige Usar una clave para configurar su encabezado.",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.appsNote": {
+      "text": "El correo, los calendarios y otras aplicaciones conectadas no necesitan un servidor MCP.",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.add": {
+      "text": "Añadir un servidor",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.check": {
+      "text": "Volver a comprobar",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.enabledCount": {
+      "text": "{enabled} de {total} servidores activados",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.find": {
+      "text": "Buscar un servidor",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.noMatches": {
+      "text": "No hay servidores que coincidan.",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.more": {
+      "text": "Mostrar {count} más",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.botsWith": {
+      "text": "Bots con {name}",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.give": {
+      "text": "Dar a bots",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.usage": {
+      "text": "Tus bots usan {used} de {total} habilidades.",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.find": {
+      "text": "Buscar por nombre o por lo que hace",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.add": {
+      "text": "Añadir una habilidad",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.inUse": {
+      "text": "En uso",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.taught": {
+      "text": "Enseñadas por ti",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.all": {
+      "text": "Todas",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.noTaught": {
+      "text": "No hay habilidades enseñadas que coincidan.",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.import": {
+      "text": "Importar un archivo",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.copyClaude": {
+      "text": "Copiar desde Claude Code",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.lookAll": {
+      "text": "Buscar en todas las habilidades",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.copyNote": {
+      "text": "Son copias. Si más adelante cambias una habilidad en Claude Code, aquí no se modifica ni se desactiva. Al volver a copiar, solo se añaden habilidades con nombres nuevos. Las copias existentes se conservan.",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.reviewOne": {
+      "text": "{count} de tus habilidades está pendiente de revisión.",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.reviewMany": {
+      "text": "{count} de tus habilidades están pendientes de revisión.",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.skills.review": {
+      "text": "Revisar",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "es:settings.mcp.healthCount": {
+      "text": "{working} en funcionamiento · {attention} requieren atención · {off} desactivados · {unchecked} sin comprobar",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.l1.mcp.title": {
+      "text": "Commande, valeurs et en-tête de clé",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.l1.card.connections.mcp": {
+      "text": "Serveurs MCP",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.manualNote": {
+      "text": "Pour modifier la commande, les arguments ou les variables d’environnement d’un serveur local, ouvre son menu et choisis Modifier. Si tu ajoutes un serveur par lien, choisis Utiliser une clé pour définir son en-tête.",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.appsNote": {
+      "text": "Les e-mails, les agendas et les autres applications connectées n’ont pas besoin de serveur MCP.",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.add": {
+      "text": "Ajouter un serveur",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.check": {
+      "text": "Vérifier à nouveau",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.enabledCount": {
+      "text": "{enabled} serveurs sur {total} activés",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.find": {
+      "text": "Rechercher un serveur",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.noMatches": {
+      "text": "Aucun serveur ne correspond.",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.more": {
+      "text": "En afficher {count} de plus",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.botsWith": {
+      "text": "Bots avec {name}",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.give": {
+      "text": "Donner aux bots",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.usage": {
+      "text": "Tes bots utilisent {used} compétences sur {total}.",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.find": {
+      "text": "Rechercher par nom ou par fonction",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.add": {
+      "text": "Ajouter une compétence",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.inUse": {
+      "text": "Utilisées",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.taught": {
+      "text": "Enseignées par toi",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.all": {
+      "text": "Toutes",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.noTaught": {
+      "text": "Aucune compétence enseignée ne correspond.",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.import": {
+      "text": "Importer un fichier",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.copyClaude": {
+      "text": "Copier depuis Claude Code",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.lookAll": {
+      "text": "Chercher dans toutes les compétences",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.copyNote": {
+      "text": "Ce sont des copies. Modifier une compétence plus tard dans Claude Code ne la change pas ici et ne la désactive pas. Copier de nouveau ajoute seulement les compétences qui ont un nouveau nom. Tes copies existantes restent telles quelles.",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.reviewOne": {
+      "text": "{count} de tes compétences est à vérifier.",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.reviewMany": {
+      "text": "{count} de tes compétences sont à vérifier.",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.skills.review": {
+      "text": "Vérifier",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "fr:settings.mcp.healthCount": {
+      "text": "{working} fonctionnent · {attention} à vérifier · {off} désactivés · {unchecked} non testés",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.l1.mcp.title": {
+      "text": "कमांड, वैल्यू और कुंजी का हेडर",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.l1.card.connections.mcp": {
+      "text": "MCP सर्वर",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.manualNote": {
+      "text": "स्थानीय सर्वर का कमांड, आर्ग्युमेंट या एनवायरनमेंट वैल्यू बदलने के लिए उसका मेनू खोलें और बदलाव का विकल्प चुनें। लिंक से सर्वर जोड़ते समय, हेडर सेट करने के लिए कुंजी इस्तेमाल करने का विकल्प चुनें।",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.appsNote": {
+      "text": "ईमेल, कैलेंडर और दूसरे कनेक्ट किए गए ऐप्स को MCP सर्वर की ज़रूरत नहीं होती।",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.add": {
+      "text": "सर्वर जोड़ें",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.check": {
+      "text": "फिर जाँचें",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.enabledCount": {
+      "text": "{total} में से {enabled} सर्वर चालू हैं",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.find": {
+      "text": "सर्वर खोजें",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.noMatches": {
+      "text": "कोई मेल खाता सर्वर नहीं मिला।",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.more": {
+      "text": "{count} और दिखाएँ",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.botsWith": {
+      "text": "{name} वाले बॉट",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.give": {
+      "text": "बॉट को दें",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.usage": {
+      "text": "आपके बॉट {total} में से {used} स्किल इस्तेमाल करते हैं।",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.find": {
+      "text": "नाम या काम से स्किल खोजें",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.add": {
+      "text": "स्किल जोड़ें",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.inUse": {
+      "text": "इस्तेमाल में",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.taught": {
+      "text": "आपकी सिखाई हुई",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.all": {
+      "text": "सभी",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.noTaught": {
+      "text": "सिखाई हुई कोई मेल खाती स्किल नहीं मिली।",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.import": {
+      "text": "फ़ाइल इंपोर्ट करें",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.copyClaude": {
+      "text": "Claude Code से कॉपी करें",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.lookAll": {
+      "text": "सभी स्किल में खोजें",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.copyNote": {
+      "text": "ये कॉपियाँ हैं। बाद में Claude Code में किसी स्किल को बदलने से यहाँ वह न बदलेगी, न बंद होगी। फिर से कॉपी करने पर केवल नए नाम वाली स्किल जुड़ती हैं। मौजूदा कॉपी वैसी ही रहती है।",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.reviewOne": {
+      "text": "आपकी {count} स्किल की समीक्षा बाकी है।",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.reviewMany": {
+      "text": "आपकी {count} स्किलों की समीक्षा बाकी है।",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.skills.review": {
+      "text": "समीक्षा करें",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "hi:settings.mcp.healthCount": {
+      "text": "{working} काम कर रहे हैं · {attention} पर ध्यान दें · {off} बंद · {unchecked} की जाँच नहीं हुई",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.l1.mcp.title": {
+      "text": "コマンド、値、キーのヘッダー",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.l1.card.connections.mcp": {
+      "text": "MCP サーバー",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.manualNote": {
+      "text": "ローカルサーバーのコマンド、引数、環境変数の値を変更するには、メニューから編集を選びます。リンクでサーバーを追加する場合は、キーの使用を選んでヘッダーを設定します。",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.appsNote": {
+      "text": "メールやカレンダーなどの接続済みアプリに MCP サーバーは不要です。",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.add": {
+      "text": "サーバーを追加",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.check": {
+      "text": "再確認",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.enabledCount": {
+      "text": "{total} 台中 {enabled} 台がオン",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.find": {
+      "text": "サーバーを探す",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.noMatches": {
+      "text": "一致するサーバーはありません。",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.more": {
+      "text": "さらに {count} 件表示",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.botsWith": {
+      "text": "{name} を持つボット",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.give": {
+      "text": "ボットに割り当てる",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.usage": {
+      "text": "ボットは {total} 件中 {used} 件のスキルを使用しています。",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.find": {
+      "text": "名前や用途でスキルを探す",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.add": {
+      "text": "スキルを追加",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.inUse": {
+      "text": "使用中",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.taught": {
+      "text": "あなたが教えたもの",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.all": {
+      "text": "すべて",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.noTaught": {
+      "text": "一致するスキルはありません。",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.import": {
+      "text": "ファイルをインポート",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.copyClaude": {
+      "text": "Claude Code からコピー",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.lookAll": {
+      "text": "すべてのスキルから探す",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.copyNote": {
+      "text": "これはコピーです。あとで Claude Code でスキルを変更しても、ここで変更されたりオフになったりすることはありません。もう一度コピーすると、新しい名前のスキルだけが追加されます。すでにあるコピーはそのまま残ります。",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.reviewOne": {
+      "text": "あなたのスキル {count} 件が確認待ちです。",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.reviewMany": {
+      "text": "あなたのスキル {count} 件が確認待ちです。",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.skills.review": {
+      "text": "確認する",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "ja:settings.mcp.healthCount": {
+      "text": "動作確認済み {working} 件 · 要対応 {attention} 件 · オフ {off} 件 · 未確認 {unchecked} 件",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.l1.mcp.title": {
+      "text": "Comando, valores e cabeçalho da chave",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.l1.card.connections.mcp": {
+      "text": "Servidores MCP",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.manualNote": {
+      "text": "Para mudar o comando, os argumentos ou as variáveis de ambiente de um servidor local, abra o menu dele e escolha Editar. Ao adicionar um servidor por link, escolha Usar uma chave para definir o cabeçalho.",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.appsNote": {
+      "text": "E-mail, calendários e outros apps conectados não precisam de um servidor MCP.",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.add": {
+      "text": "Adicionar um servidor",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.check": {
+      "text": "Verificar novamente",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.enabledCount": {
+      "text": "{enabled} de {total} servidores ativados",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.find": {
+      "text": "Buscar um servidor",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.noMatches": {
+      "text": "Nenhum servidor encontrado.",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.more": {
+      "text": "Mostrar mais {count}",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.botsWith": {
+      "text": "Bots com {name}",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.give": {
+      "text": "Dar aos bots",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.usage": {
+      "text": "Seus bots usam {used} de {total} habilidades.",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.find": {
+      "text": "Buscar por nome ou pelo que a habilidade faz",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.add": {
+      "text": "Adicionar uma habilidade",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.inUse": {
+      "text": "Em uso",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.taught": {
+      "text": "Ensinadas por você",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.all": {
+      "text": "Todas",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.noTaught": {
+      "text": "Nenhuma habilidade ensinada corresponde à busca.",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.import": {
+      "text": "Importar um arquivo",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.copyClaude": {
+      "text": "Copiar do Claude Code",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.lookAll": {
+      "text": "Buscar em todas as habilidades",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.copyNote": {
+      "text": "São cópias. Mudar uma habilidade no Claude Code depois não a altera nem a desativa aqui. Copiar de novo só adiciona habilidades com novos nomes. As cópias existentes ficam como estão.",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.reviewOne": {
+      "text": "{count} das suas habilidades precisa de revisão.",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.reviewMany": {
+      "text": "{count} das suas habilidades precisam de revisão.",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.skills.review": {
+      "text": "Revisar",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "pt-br:settings.mcp.healthCount": {
+      "text": "{working} funcionando · {attention} precisam de atenção · {off} desativados · {unchecked} não testados",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.l1.mcp.title": {
+      "text": "命令、值和密钥标头",
+      "en": "Command, values and key header",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.l1.card.connections.mcp": {
+      "text": "MCP 服务器",
+      "en": "MCP servers",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.manualNote": {
+      "text": "如需更改本地服务器的命令、参数或环境变量值，请打开其菜单并选择“编辑”。通过链接添加服务器时，选择“使用密钥”即可设置标头。",
+      "en": "To change a local server's command, arguments or environment values, open its menu and choose Edit. When adding a server by link, choose Use a key to set its header.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.appsNote": {
+      "text": "电子邮件、日历和其他已连接应用无需 MCP 服务器。",
+      "en": "Email, calendars and other connected apps don't need an MCP server.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.add": {
+      "text": "添加服务器",
+      "en": "Add a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.check": {
+      "text": "重新检查",
+      "en": "Check again",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.enabledCount": {
+      "text": "已开启 {enabled} 台服务器，共 {total} 台",
+      "en": "{enabled} of {total} servers on",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.find": {
+      "text": "查找服务器",
+      "en": "Find a server",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.noMatches": {
+      "text": "没有匹配的服务器。",
+      "en": "No servers match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.more": {
+      "text": "再显示 {count} 台",
+      "en": "Show {count} more",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.botsWith": {
+      "text": "拥有 {name} 的机器人",
+      "en": "Bots with {name}",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.give": {
+      "text": "分配给机器人",
+      "en": "Give to bots",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.usage": {
+      "text": "您的机器人使用了 {used} 项技能，共 {total} 项。",
+      "en": "Your bots use {used} of {total} skills.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.find": {
+      "text": "按名称或用途查找技能",
+      "en": "Find a skill by name or by what it does",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.add": {
+      "text": "添加技能",
+      "en": "Add a skill",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.inUse": {
+      "text": "使用中",
+      "en": "In use",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.taught": {
+      "text": "您教的",
+      "en": "Taught by you",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.all": {
+      "text": "全部",
+      "en": "All",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.noTaught": {
+      "text": "没有匹配的已教技能。",
+      "en": "No taught skills match.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.import": {
+      "text": "导入文件",
+      "en": "Import a file",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.copyClaude": {
+      "text": "从 Claude Code 复制",
+      "en": "Copy from Claude Code",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.lookAll": {
+      "text": "在所有技能中查找",
+      "en": "Look in all skills",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.copyNote": {
+      "text": "这些是副本。日后在 Claude Code 中更改技能，不会更改或关闭这里的技能。再次复制时，只会添加名称不同的技能。已有副本保持原样。",
+      "en": "These are copies: changing a skill in Claude Code later does not change it here, and does not turn it off. Copying again adds only skills with new names. A copy you already have stays as it is.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.reviewOne": {
+      "text": "你的技能中有 {count} 个等待审核。",
+      "en": "{count} of your skills needs review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.reviewMany": {
+      "text": "你的技能中有 {count} 个等待审核。",
+      "en": "{count} of your skills need review.",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.skills.review": {
+      "text": "审核",
+      "en": "Review",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    },
+    "zh:settings.mcp.healthCount": {
+      "text": "{working} 个正常运行 · {attention} 个需要处理 · {off} 个已关闭 · {unchecked} 个未检查",
+      "en": "{working} working · {attention} needs attention · {off} off · {unchecked} not checked",
+      "verdict": "pass",
+      "note": "Read by rv-1027-copysk-astra on a0aed8500bc6, accepted by MAIN r1946"
+    }
+  },
+  "files": {}
+}

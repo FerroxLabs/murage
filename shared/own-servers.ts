@@ -94,7 +94,7 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
   {
     mount: "own:agents",
     tools: [
-      "ask_bot", "delegate_bot", "project_assign", "project_accept", "project_card_manage", "project_review_assign",
+      "ask_bot", "delegate_bot", "project_accept", "project_card_manage",
       "project_criteria", "project_blocked", "project_brief_update", "project_card_update", "project_review_result",
       "project_suggest", "project_summary_update", "project_bring_in",
     ],
@@ -324,7 +324,7 @@ export const OWN_COMPUTER_READS: readonly string[] = [
   "get_screen_size", "get_cursor_position", "screenshot", "zoom",
 ];
 
-/** Whether a call on the own computer mount only looks at the screen. */
-export function isOwnComputerRead(mountId: string, tool: string): boolean {
-  return mountId === "own:computer" && OWN_COMPUTER_READS.includes(tool);
+/** Whether this screen read can run without a card on Murage's computer mount. */
+export function isOwnComputerRead(mountId: string, tool: string, unattendedHost = false): boolean {
+  return !unattendedHost && mountId === "own:computer" && OWN_COMPUTER_READS.includes(tool);
 }

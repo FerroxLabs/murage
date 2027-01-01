@@ -21,6 +21,7 @@ function desktopStop(host:ReturnType<typeof createBackupScheduleHost>,action:str
  const noop=()=>{}, disposable={dispose:noop,invalidate:noop};
  // announceQuit (meetgreet quit notice, 1.0.20) is declared above the before-quit slice; its line is not what these tests check.
  const scope={announceQuit:noop,backupScheduleHost:host,bannerNative:null,attentionMain:null,attentionSurfaces:null,internalBackupQuit:false,quitRequested:false,backgroundLifecycle:null,cuaCleanedUp:false,
+  ownedServerChildren:new Set(),desktopStartup:Promise.resolve(),setTimeout,clearTimeout,SERVER_CHILD_STOP_TIMEOUT_MS:20_000,
   desktopCleanup:pending,desktopShutdownStarted:false,beginCuaShutdown:noop,serverStopReason:{logOnce:noop},stopDeskPresence:noop,sentinelHost:null,
   stopAutomaticRemoteBackups:noop,localEngineLogin:{shutdown:async()=>{}},modelSignIn:disposable,mcpServers:disposable,
   notificationAuthorization:disposable,showApprovalNotification:disposable,
@@ -215,10 +216,23 @@ it('T-concurrent: a manual preflight revalidates the exact job before replacemen
  await new Promise(resolve=>setImmediate(resolve));release();await expect(pending).rejects.toThrow('BUSY');expect(readFileSync(f.main,'utf8')).toBe(saved);expect(f.c().status().job!.id).toBe(replacement.job!.id);
 });
 
-it.each(['quit','return'])('T-stop-admission: %s after transfer but before a successful worker reply reviews the active owner',async action=>{
+it.each(['quit','quit past deadline','return'])('T-stop-admission: %s after transfer but before a successful worker reply settles the active owner',async action=>{
  const f=await rig();await f.host.runNow(f.c().status().revision);let release!:()=>void,entered!:()=>void;const ready=new Promise<void>(resolve=>{entered=resolve;});
  const next=f.make({capture:async(request:{output:string})=>{entered();await new Promise<void>(resolve=>{release=resolve;});return f.base.capture(request);}});
- const pending=next.resumeOffline();await ready;const finishStop=desktopStop(next,action);release();await expect(pending).rejects.toThrow('REVIEW_REQUIRED');await finishStop();expect(f.c().status().phase).toBe('needs-review');expect(f.c().status().lastVerified).toBeUndefined();expect(f.c().status().waiting).toBeUndefined();f.verifyArtifacts();
+ const pending=next.resumeOffline();await ready;
+ const finishStop=desktopStop(next,action==='return'?'return':'quit');
+ if(action==='quit past deadline')next.abandonOffline();
+ release();
+ if(action==='quit'){
+  await expect(pending).resolves.toEqual({verified:true});
+  expect(f.c().status().phase).toBe('return-pending');
+  expect(f.c().status().lastVerified?.sha256).toBe(createHash('sha256').update(readFileSync(f.filenames[0]!)).digest('hex'));
+  expect(f.calls).not.toContain('normal');
+ }else{
+  await expect(pending).rejects.toThrow('REVIEW_REQUIRED');
+  expect(f.c().status().phase).toBe('needs-review');expect(f.c().status().lastVerified).toBeUndefined();
+ }
+ await finishStop();expect(f.c().status().waiting).toBeUndefined();f.verifyArtifacts();
 });
 it('T-citations T-nothing-deletes: physical path facts and the raw/effective boundary stay explicit',()=>{
  const capture=readFileSync(new URL('./installation-encrypted-backup.ts',import.meta.url),'utf8'),work=readFileSync(new URL('./backup-local-work.ts',import.meta.url),'utf8');

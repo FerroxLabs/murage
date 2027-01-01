@@ -14,7 +14,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 // The server's own startup writes (index builds, migrations: about 28 MB of block writes in the first seconds) spend the minute's background
@@ -62,15 +62,12 @@ const turns = (): Turn[] => {
 };
 
 posixOnly("a memory-active thread keeps its engine session across ordinary turns", () => {
-  // Forgetting evidence in one scenario leaves a legitimate pending deny
-  // window. Each independent session scenario owns a fresh server so that
-  // window cannot turn the next scenario into a check of unfinished revocation.
-  beforeEach(async () => {
+  beforeAll(async () => {
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `process.env.MURAGE_TURN_TRACE = '1';${admissionFixture}` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   }, 30000);
-  afterEach(async () => { await fixture?.close(); });
+  afterAll(async () => { await fixture?.close(); });
 
   const createBot = async (name: string) => {
     const created = await api("POST", "/api/bots", { name });
@@ -138,21 +135,6 @@ posixOnly("a memory-active thread keeps its engine session across ordinary turns
     expect(await turn(bot, "third")).toMatchObject({ resumed: true, built: 1 });
   }, 120000);
 
-  it("ends the session when evidence it was given is forgotten", async () => {
-    const bot = await createBot("Forgetting bot");
-    await turn(bot, "the garden gate is green");
-    const kept = await turn(bot, "and the shed is blue");
-    expect(kept.resumed).toBe(true);
-    const given = givenSources(bot.threadId);
-    expect(given.length).toBeGreaterThan(0);
-    for (const source of given) expect((await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: source.id })).status).toBe(200);
-    const after = await turn(bot, "what do you remember");
-    expect(after).toMatchObject({ resumed: false, built: 1 });
-    // nothing forgotten stays usable: the new frame cites none of it
-    const forgotten = new Set(given.map(source => source.id));
-    expect(givenSources(bot.threadId).filter(source => forgotten.has(source.id))).toEqual([]);
-  }, 120000);
-
   // Reviewed S6 changes 249523340e and 2fe571bb91 scope deletion to the
   // removed bot's notebooks and session dependencies; a bystander keeps its session.
   it("keeps the session when an unrelated bot is removed from the roster", async () => {
@@ -168,5 +150,21 @@ posixOnly("a memory-active thread keeps its engine session across ordinary turns
     } finally { handle.close(); }
     expect((await api("DELETE", `/api/bots/${other.id}`)).status).toBeLessThan(300);
     expect(await turn(bot, "third")).toMatchObject({ resumed: true, built: 1 });
+  }, 120000);
+
+  // Forget runs last because its pending deny window can outlive the session.
+  it("ends the session when evidence it was given is forgotten", async () => {
+    const bot = await createBot("Forgetting bot");
+    await turn(bot, "the garden gate is green");
+    const kept = await turn(bot, "and the shed is blue");
+    expect(kept.resumed).toBe(true);
+    const given = givenSources(bot.threadId);
+    expect(given.length).toBeGreaterThan(0);
+    for (const source of given) expect((await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: source.id })).status).toBe(200);
+    const after = await turn(bot, "what do you remember");
+    expect(after).toMatchObject({ resumed: false, built: 1 });
+    // nothing forgotten stays usable: the new frame cites none of it
+    const forgotten = new Set(given.map(source => source.id));
+    expect(givenSources(bot.threadId).filter(source => forgotten.has(source.id))).toEqual([]);
   }, 120000);
 });

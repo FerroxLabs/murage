@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { senderFields } from "./sender-subject-store.ts";
 import { randomUUID } from "node:crypto";
 import { coordinationTraceSchema, type CoordinationTrace } from "./coordination-budget.ts";
 import { readLevel } from "./automation-ancestry.ts";
@@ -32,6 +33,7 @@ import type { CardLevel } from "./store.ts";
 
 /** What the asker was when it asked: everything the wake must not widen. */
 export interface AskerWakeIntent {
+  senderSubject?: string;
   botId: string;
   threadId: string;
   /** the asker's comms depth, so a woken specialist is no deeper or shallower */
@@ -85,6 +87,7 @@ export interface AskerWakeRecord {
   /** attempts spent: starts given back, held replays begun, claims lost to a crash. MAX_ASKER_WAKE_ATTEMPTS ends the wake. */
   attempts: number;
   claimedAt?: number;
+  collectUntil?: number;
   /** a clean close found this record claimed: a restart resolves it without charging the lost claim (AskerWakes.closing) */
   closedClaim?: true;
 }
@@ -93,7 +96,7 @@ const sameAuthority = (a: AskerWakeIntent, b: AskerWakeIntent): boolean =>
   a.botId === b.botId && Boolean(a.routineRun) === Boolean(b.routineRun) && Boolean(a.ownRoutine) === Boolean(b.ownRoutine) && a.depth === b.depth && a.notOwnerAudience === b.notOwnerAudience && a.unattended === b.unattended
   && a.eventId === b.eventId && a.coordination?.rootId === b.coordination?.rootId
   && a.routineAuthority?.permissionMode === b.routineAuthority?.permissionMode && a.routineAuthority?.triggerSource === b.routineAuthority?.triggerSource
-  && a.askingMode === b.askingMode && a.ownWork === b.ownWork && JSON.stringify(a.sourceLevel) === JSON.stringify(b.sourceLevel)
+  && a.senderSubject === b.senderSubject && a.askingMode === b.askingMode && a.ownWork === b.ownWork && JSON.stringify(a.sourceLevel) === JSON.stringify(b.sourceLevel)
   && JSON.stringify(a.coordination?.path) === JSON.stringify(b.coordination?.path);
 
 export const MAX_ASKER_INTENTS = 256;
@@ -125,6 +128,11 @@ function restoredIntent(value: unknown, threadId: string): AskerWakeIntent | und
   const intent: AskerWakeIntent = { botId: v.botId, threadId, depth: v.depth as number, notOwnerAudience: v.notOwnerAudience, unattended: v.unattended };
   if (v.routineRun !== undefined) { if (v.routineRun !== true) return undefined; intent.routineRun = true; }
   if (v.ownRoutine !== undefined) { if (v.ownRoutine !== true || !intent.routineRun) return undefined; intent.ownRoutine = true; }
+  if (v.senderRecorded !== true) return undefined;
+  if (v.senderSubject !== undefined) {
+    if (typeof v.senderSubject !== "string" || v.senderSubject.length > MAX_RESTORED_TEXT) return undefined;
+    intent.senderSubject = v.senderSubject;
+  }
   if (v.eventId !== undefined) { if (!text(v.eventId)) return undefined; intent.eventId = v.eventId; }
   if (v.coordination !== undefined) {
     const trace = coordinationTraceSchema.safeParse(v.coordination);
@@ -167,7 +175,7 @@ function restoredRecord(value: unknown, threadId: string): AskerWakeRecord | und
   if (!Number.isInteger(v.attempts) || (v.attempts as number) < 0 || (v.attempts as number) > MAX_ASKER_WAKE_ATTEMPTS) return undefined;
   if (v.claimedAt !== undefined && typeof v.claimedAt !== "number") return undefined;
   if (v.closedClaim !== undefined && v.closedClaim !== true) return undefined;
-  return { id: v.id, state: v.state, ...(v.held === true ? { held: true as const } : {}), intent, results, attempts: v.attempts as number, ...(typeof v.claimedAt === "number" ? { claimedAt: v.claimedAt } : {}), ...(v.closedClaim === true ? { closedClaim: true as const } : {}) };
+  return { id: v.id, state: v.state, ...(v.held === true ? { held: true as const } : {}), intent, results, attempts: v.attempts as number, ...(typeof v.collectUntil === "number" ? { collectUntil: v.collectUntil } : {}), ...(typeof v.claimedAt === "number" ? { claimedAt: v.claimedAt } : {}), ...(v.closedClaim === true ? { closedClaim: true as const } : {}) };
 }
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -206,10 +214,12 @@ export class AskerWakes {
 
   /** The whole durable state of one asker thread, or undefined when it owes nothing. Claimed and started records are kept too. */
   snapshot(threadId: string): AskerWakeSnapshot | undefined {
-    const intents = [...this.intents].filter(([, intent]) => intent.threadId === threadId).map(([taskId, intent]) => ({ taskId, intent }));
-    const wakes = this.records(threadId);
+    // Only a marked record can distinguish the desktop (absent sender) from an older wake of unknown origin.
+    const kept = (intent: AskerWakeIntent) => ({ ...intent, senderRecorded: true });
+    const intents = [...this.intents].filter(([, intent]) => intent.threadId === threadId).map(([taskId, intent]) => ({ taskId, intent: kept(intent) }));
+    const wakes = this.records(threadId).map(record => ({ ...record, intent: kept(record.intent) }));
     if (!intents.length && !wakes.length) return undefined;
-    return { intents, wakes: copy(wakes) };
+    return copy({ intents, wakes });
   }
 
   /** Write one thread's state out. The bot is the one that asked; a thread with nothing left is cleared. False when the write failed:
@@ -284,6 +294,11 @@ export class AskerWakes {
   /** An ask handed over to a delegation, by task id. Bounded; the oldest goes first. */
   /** Whether this task still owes its asker a wake it has not delivered (its intent is registered). */
   intends(taskId: string): boolean { return this.intents.has(taskId); }
+  eventFor(taskId: string): string | undefined {
+    const intent = this.intents.get(taskId);
+    return intent?.routineRun && intent.depth === 0 ? intent.eventId : undefined;
+  }
+  routineWaitIds(): string[] { return [...this.intents.keys()].filter(id => this.eventFor(id)); }
 
   /** Whether a thread's kept state is on disk (its last write landed, or it has nothing to write). */
   durable(threadId: string): boolean { return !this.unwritten.has(threadId); }
@@ -307,7 +322,7 @@ export class AskerWakes {
   /** The teammate's turn ended. True when this task owes its asker a wake. The reply joins the thread's newest owed record asked
    * under the same authority while that one has room; otherwise it opens a record of its own. A claimed or started record never
    * gains a reply: what is in flight stays what it was. */
-  deliver(taskId: string, result: Omit<AskerWakeResult, "taskId">): boolean {
+  deliver(taskId: string, result: Omit<AskerWakeResult, "taskId">, collectUntil?: number): boolean {
     const intent = this.intents.get(taskId);
     if (!intent) return false;
     const records = this.records(intent.threadId);
@@ -320,7 +335,7 @@ export class AskerWakes {
       // overflow: a thread holds at most MAX_ASKER_WAKES records. Nothing kept is dropped for a newcomer; the newcomer wakes nobody
       // by itself (its reply is in the thread and still owed to the asker's next turn as external context).
       if (records.length >= MAX_ASKER_WAKES) { console.warn(`asker wakes: thread ${intent.threadId} already holds ${MAX_ASKER_WAKES} wakes; the reply to ${taskId} waits for the next turn`); return false; }
-      records.push({ id: randomUUID(), state: "owed", intent, results: [{ ...result, taskId }], attempts: 0 });
+      records.push({ id: randomUUID(), state: "owed", intent, results: [{ ...result, taskId }], attempts: 0, ...(collectUntil ? { collectUntil } : {}) });
       this.wakes.set(intent.threadId, records);
     }
     this.flush(intent.threadId, intent.botId);
@@ -358,14 +373,24 @@ export class AskerWakes {
 
   /** Take the oldest owed wake to start it: it is claimed, by this caller alone, and kept that way on disk before anything
    * awaits. A copy comes back; the record itself is reached by id from here on. */
-  claim(threadId: string): AskerWakeRecord | undefined {
-    const record = this.records(threadId).find((r) => r.state === "owed");
+  claim(threadId: string, wait?: (ms: number) => void): (AskerWakeRecord & { pending?: string[] }) | undefined {
+    let pending: string[] | undefined;
+    const record = this.records(threadId).find(r => {
+      if (r.state !== "owed") return false;
+      if (!r.intent.routineRun || !r.intent.eventId || r.intent.depth !== 0) return true;
+      const peers = [...this.intents].filter(([, i]) => i.threadId === threadId && sameAuthority(i, r.intent));
+      if (!peers.length) return true;
+      const remaining = (r.collectUntil ?? 0) - Date.now();
+      if (remaining > 0) { wait?.(remaining); return false; }
+      pending = peers.map(([id]) => id);
+      return true;
+    });
     if (!record) return undefined;
     record.state = "claimed";
     record.claimedAt = Date.now();
     // the claim counts only once it is on disk: a failed write undoes it, and the sweep tries again later
     if (!this.flush(threadId, record.intent.botId)) { record.state = "owed"; delete record.claimedAt; return undefined; }
-    return copy(record);
+    return { ...copy(record), ...(pending ? { pending } : {}) };
   }
 
   /** Whether a wake may still be started: it exists and is claimed or started (not done, not cancelled). */
@@ -518,12 +543,13 @@ export function askerWakeHeldIds(items: readonly HeldContinuation[] | undefined)
  * NOT (owner audience, attended) has to be said here or the turn would read
  * as the owner's. */
 export function askerWakeTurnOptions(intent: AskerWakeIntent): {
-  askerWake: true; commsDepth?: number; coordination?: CoordinationTrace; notOwnerAudience?: true; chainNotOwner?: true; unattended?: true; eventId?: string;
+  senderSubject?: string; askerWake: true; commsDepth?: number; coordination?: CoordinationTrace; notOwnerAudience?: true; chainNotOwner?: true; unattended?: true; eventId?: string;
   routineAuthority?: RoutinePeerSource; askerWakeCeiling?: RoutinePermissionMode; routineWake?: true; ownWork?: boolean; sourceLevel?: CardLevel;
 } {
   return {
     // marks the turn as a wake: it never reads the thread's live routine record, and Stop finds it if it is held
     askerWake: true,
+    ...senderFields(intent.senderSubject),
     ...(intent.askingMode ? { askerWakeCeiling: intent.askingMode } : {}),
     ...(intent.ownWork === undefined ? {} : { ownWork: intent.ownWork }),
     ...(intent.sourceLevel ? { sourceLevel: intent.sourceLevel } : {}),
@@ -551,13 +577,14 @@ export function routineWakeOf(intent: Pick<AskerWakeIntent, "routineRun" | "ownR
 /** The one control-plane line that resumes the asker. It names the task and the
  * teammate and points at the message already in the conversation; it never
  * repeats the reply, so a reply the reader may not see stays withheld. */
-export function askerWakePrompt(results: readonly AskerWakeResult[]): string {
+export function askerWakePrompt(results: readonly AskerWakeResult[], pending: readonly string[] = []): string {
   const lines = results.map((r) => r.ok
     ? `- @${r.toBotName} replied to the task you handed off (task id ${r.taskId}).`
     : `- @${r.toBotName} did not finish the task you handed off (task id ${r.taskId}).`);
   return [
     "[Murage: while you were away, the teammate you asked finished.",
     ...lines,
+    ...pending.map(name => `- @${name} is still waiting. Continue without this answer for now.`),
     "Their reply is the latest message in this conversation. Carry on with the work you were doing, using it. Do not ask the same teammate again for what they just answered.]",
   ].join("\n");
 }

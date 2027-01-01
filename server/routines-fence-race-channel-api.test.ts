@@ -86,6 +86,7 @@ async function launch(flags: Record<string, string>) {
       "--import", pathToFileURL(instr).href, join(SERVER_DIR, "index.ts")], { windowsHide: true, cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"], env: {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", FAKE_TELEGRAM_DIR: telegramDir } });
+    child.stdout!.resume(); // unread, a full pipe stops the server on Windows
     child.stderr!.on("data", (c) => (stderr += c));
     const deadline = Date.now() + 60_000;
     for (;;) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up */ } if (Date.now() > deadline) throw new Error(`server never came up:\n${stderr.slice(-2000)}`); await sleep(150); }
@@ -171,15 +172,13 @@ async function launch(flags: Record<string, string>) {
   const dumpSends = (threadId: string) => lines("late-dump").map((l) => JSON.parse(l)).filter((r) => r.threadId === threadId && !r.prompt).length;
   const runStatus = async (botId: string, id: string) => (await channelRuns(botId)).find((r) => r.id === id)?.status as string | undefined;
   /** Let each further (rebuilt) write through until the run is no longer live. */
-  const finish = async (botId: string, runId: string) => {
-    for (let i = 0; i < 4; i += 1) {
-      if (!["queued", "running", "waiting"].includes((await runStatus(botId, runId)) ?? "")) break;
-      if (waiting() !== "" && !seen.has(waiting())) await pass(botId);
-      await sleep(400);
-    }
-    return poll(async () => { const s = await runStatus(botId, runId); return s && !["queued", "running", "waiting"].includes(s) ? s : null; }, 60_000);
-  };
   const waitingNow = () => { const id = waiting(); return id !== "" && !seen.has(id) ? id : null; };
+  const finish = (botId: string, runId: string) => poll(async () => {
+    const status = await runStatus(botId, runId);
+    if (status && !["queued", "running", "waiting"].includes(status)) return status;
+    if (status && waitingNow()) await pass(botId);
+    return null;
+  }, 60_000);
   const releaseRebuild = async () => {
     writeFileSync(file("release-rebuild"), "");
     expect(await poll(() => existsSync(file("rebuild-released")), 5_000)).toBe(true);

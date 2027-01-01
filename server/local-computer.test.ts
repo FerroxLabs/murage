@@ -557,7 +557,7 @@ describe("win32 descriptor", () => {
   it("readCuaConnection(win32) mounts a valid pinned descriptor through the production reader", () => {
     const userData = privateUserData("win32-reader");
     writeFileSync(join(userData, "cua-connection.json"), JSON.stringify(valid()));
-    expect(readCuaConnection({ platform: "win32", userData, resourcesPath, windowsPin: pin })).toMatchObject({ platform: "win32", command: driverPath, generation: "0123456789ab" });
+    expect(readCuaConnection({ platform: "win32", userData, resourcesPath, windowsPin: pin })).toMatchObject({ platform: "win32", command: driverPath, generation: "0123456789ab", daemonPid: 4242 });
   });
   it("accepts only matching bundled paths, contracts and hashes through the Windows reader", () => {
     const userData = privateUserData("win32-versions");
@@ -621,6 +621,18 @@ describe("win32 descriptor", () => {
     const value = valid(); value.driver.sha256 = "b".repeat(64);
     expect(decodeWindowsDescriptor(value, { resourcesPath, pin })).toBeNull();
   });
+});
+
+it.each([["0.87.0", "0.12.0"], ["0.73.7", "0.9.0"]])("mounts bundled X11 %s only with its own contract", (version, contract) => {
+  const descriptor = linuxDescriptor(privateUserData("x11"));
+  Object.assign(descriptor.driver, { version, source: "bundled" });
+  descriptor.daemon.contractVersion = contract;
+  expect(decodeLinuxDescriptor(descriptor)?.driverVersion).toBe(version);
+  descriptor.daemon.contractVersion = contract === "0.12.0" ? "0.9.0" : "0.12.0";
+  expect(decodeLinuxDescriptor(descriptor)).toBeNull();
+  descriptor.daemon.contractVersion = contract;
+  descriptor.driver.source = "environment";
+  expect(decodeLinuxDescriptor(descriptor)).toBeNull();
 });
 
 it.each(["win32", "darwin", "linux"] as const)("selects the drag bundle on %s", platform => {

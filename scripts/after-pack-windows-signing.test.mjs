@@ -88,7 +88,11 @@ const CONTROL_PLANE = fs.readFileSync(path.join(import.meta.dirname, "..", "elec
 
 /** resources/app.asar holding electron/cloud-control-plane.mjs, in the asar format (size pickle, header pickle, file data). The prod-pin gate has its own suite (packaged-prod-pin.test.mjs); here the package carries the real module so that gate passes for real. */
 function writeAppAsar(resources, member = CONTROL_PLANE, gepaHash = GEPA_RECEIPT) {
-  const metadata = Buffer.from(JSON.stringify({ murageGepaManifests: { "win32-x64": gepaHash } }));
+  const signed = appendPeFixtureCertificate(unsignedPeFixture());
+  const driver = path.join(resources, "cua-win32-x64/cua-driver.exe");
+  fs.mkdirSync(path.dirname(driver), { recursive: true });
+  fs.writeFileSync(driver, signed);
+  const metadata = Buffer.from(JSON.stringify({ murageCuaDriverSha256: createHash("sha256").update(signed).digest("hex"), murageGepaManifests: { "win32-x64": gepaHash } }));
   const json = Buffer.from(JSON.stringify({ files: { "package.json": { size: metadata.length, offset: String(member.length) }, electron: { files: { "cloud-control-plane.mjs": { size: member.length, offset: "0" } } } } }), "utf8");
   const padded = Buffer.alloc(Math.ceil(json.length / 4) * 4);
   json.copy(padded);
@@ -117,6 +121,7 @@ function fixture() {
   for (const name of ["fuigo", "fuigo-probe", "cloudflared", "licenses"]) fs.mkdirSync(path.join(resources, name), { recursive: true });
   const gepa = windowsGepaFixture(path.join(resources, "gepa-worker"), path.join(appOutDir, "gepa-metadata.json"), { signed: true });
   writeAppAsar(resources, CONTROL_PLANE, gepa.hash);
+  fs.cpSync(new URL("../third_party/cua-driver-modified", import.meta.url), path.join(resources, "licenses/cua-driver"), { recursive: true });
   const executable = path.join(resources, "fuigo", "fuigo.exe");
   fs.writeFileSync(executable, peBytes("pinned fixture"));
   const recovery = path.join(resources, "murage-recovery.exe");
@@ -241,7 +246,7 @@ it("verifies pinned inventory before signing engines, updater helper and addons"
     expect(fs.readFileSync(file)).toEqual(appendPeFixtureCertificate(peBytes(text)));
   }
   // Every file signed here is then checked through the packaged addon's own WinVerifyTrust.
-  expect(verifyWindowsBrowserSignatures).toHaveBeenCalledWith(expected, process.env.SystemRoot, expect.objectContaining({ resources: path.join(context.appOutDir, "resources") }));
+  expect(verifyWindowsBrowserSignatures).toHaveBeenCalledWith([...expected, path.join(context.appOutDir, "resources/cua-win32-x64/cua-driver.exe")], process.env.SystemRoot, expect.objectContaining({ resources: path.join(context.appOutDir, "resources") }));
   verifyWindowsBackupTools(backupDirectory);
   expect(JSON.parse(fs.readFileSync(helperManifest, "utf8")).binarySha256).toBe(createHash("sha256").update(fs.readFileSync(helper)).digest("hex"));
 });
@@ -579,7 +584,7 @@ it("signs and signature-checks every addon declared by Windows packaging", async
 
 // Re-pointed from the SAC inventory (Option A (Sean 2026-11-18T06:42Z): 1.0.19 signs as 1.0.18 shipped; controller-admitted signing + SAC qualification are the first post-release item): the refusal now comes from the real
 // WinVerifyTrust-backed verifier afterPack runs over everything it signed; only the native answer is a fixture.
-it.each(["engine-exclusion.node", "anchored-read.node", "presence-guard.node", "murage-recovery.exe", "fuigo.exe"])("rejects signIf success without a valid signature: %s", async name => {
+it.each(["engine-exclusion.node", "anchored-read.node", "presence-guard.node", "murage-recovery.exe", "fuigo.exe", "cua-driver.exe"])("rejects signIf success without a valid signature: %s", async name => {
   const { context } = fixture();
   const actual = await vi.importActual("../server/browser-windows-identity.ts");
   verifyWindowsBrowserSignatures.mockImplementation(actual.verifyWindowsBrowserSignatures);
@@ -638,3 +643,80 @@ it("removes foreign-platform onnxruntime addons from the Windows package before 
 // RETIRED "SAC rejects a frozen GEPA image without the Murage publisher signature" (4 cases). Option A (Sean 2026-11-18T06:42Z): 1.0.19 signs as 1.0.18 shipped; controller-admitted signing + SAC qualification are the first post-release item.
 // Its mechanism (the afterSign SAC inventory) no longer runs. The GEPA images' signatures are refused before packaging by
 // native/gepa/verify-windows.ps1 (Valid, timestamped, our publisher, every PE) and their bytes by verifyGepaBundle above.
+
+import beforePack from "./signal-packaging.mjs";
+vi.mock("../shared/cua-driver-windows-pins.mjs", async original => {
+  const { unsignedPeFixture } = await import("./fixtures/windows-pe-signing.mjs");
+  const { unsignedWindowsPePin } = await import("../shared/windows-signed-pe.mjs");
+  return { ...await original(), WINDOWS_DRIVER_UNSIGNED: unsignedWindowsPePin(unsignedPeFixture()) };
+});
+
+function driverBuild(bytes = unsignedPeFixture()) {
+  const { context } = fixture();
+  const file = path.join(context.packager.projectDir, "dist-native/cua-win32-x64/cua-driver.exe");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, bytes);
+  context.packager.signIf = vi.fn(async target => {
+    fs.writeFileSync(target, appendPeFixtureCertificate(fs.readFileSync(target)));
+    return true;
+  });
+  return { context, file };
+}
+
+it("refuses a changed unsigned driver before Azure sees it", async () => {
+  const { context } = driverBuild(peBytes("changed"));
+  await expect(Promise.resolve().then(() => beforePack(context))).rejects.toThrow(/driver.*sha256/i);
+  expect(context.packager.signIf).not.toHaveBeenCalled();
+});
+
+it("freezes the final Windows driver bytes in the actual packaged manifest", async () => {
+  const { context, file } = driverBuild();
+  await beforePack(context);
+  const builder = createRequire(createRequire(import.meta.url).resolve("electron-builder/package.json"));
+  const { createTransformer } = builder("app-builder-lib/out/fileTransformer.js");
+  const app = context.packager.projectDir;
+  const transform = createTransformer(app, {}, context.packager.config.extraMetadata);
+  const metadata = JSON.parse(await transform(path.join(app, "package.json")));
+  const signed = appendPeFixtureCertificate(unsignedPeFixture());
+  expect(metadata.murageCuaDriverSha256).toBe(createHash("sha256").update(signed).digest("hex"));
+  expect(context.packager.signIf.mock.calls).toEqual([[file]]);
+  expect(fs.readFileSync(file)).toEqual(signed);
+});
+
+it("rejects a successful signer that changed the driver payload", async () => {
+  const { context } = driverBuild();
+  context.packager.signIf.mockImplementation(async file => {
+    const changed = unsignedPeFixture();
+    changed[600] ^= 1;
+    fs.writeFileSync(file, appendPeFixtureCertificate(changed));
+    return true;
+  });
+  await expect(Promise.resolve().then(() => beforePack(context))).rejects.toThrow(/CHANGED_PAYLOAD/);
+});
+
+it("rejects a changed certificate after freezing the Windows driver", async () => {
+  const { context } = fixture();
+  const dir = path.join(context.appOutDir, "resources/cua-win32-x64");
+  fs.mkdirSync(dir, { recursive: true });
+  const changed = appendPeFixtureCertificate(unsignedPeFixture());
+  changed[changed.length - 1] ^= 1;
+  fs.writeFileSync(path.join(dir, "cua-driver.exe"), changed);
+  await expect(afterPack(context)).rejects.toThrow(/driver.*sha256/i);
+});
+
+it("a valid signature from another publisher cannot admit the modified driver", async () => {
+  const { context } = fixture();
+  const actual = await vi.importActual("../server/browser-windows-identity.ts");
+  verifyWindowsBrowserSignatures.mockImplementation(actual.verifyWindowsBrowserSignatures);
+  nativeAuthenticodeIn.mockReturnValue({ authenticode: async file => ({
+    status: "Valid", publisher: file.endsWith("cua-driver.exe") ? "Different Publisher" : "Ferrox Labs, LLC",
+  }) });
+  await expect(afterPack(context)).rejects.toThrow("valid Ferrox Labs signature");
+});
+
+it("a successful no-op signer cannot freeze an unsigned driver", async () => {
+  const { context } = driverBuild();
+  context.packager.signIf.mockResolvedValue(true);
+  await expect(beforePack(context)).rejects.toThrow(/CHANGED_PAYLOAD/);
+  expect(context.packager.config.extraMetadata.murageCuaDriverSha256).toBeUndefined();
+});

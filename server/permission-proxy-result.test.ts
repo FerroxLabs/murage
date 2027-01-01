@@ -47,6 +47,11 @@ async function roundTrip(input: unknown, source: "user" | "auto", options: { upd
   }
 }
 
+it("refuses an approval without the input to approve", async () => {
+  const reply = await roundTrip(undefined, "user", { deny: true });
+  expect(reply).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/input/) }] });
+});
+
 for (const kb of [40, 400]) for (const source of ["user", "auto"] as const) {
   it(`preserves a ${kb} KB Write allow from ${source} through Claude's output limit and schema`, async () => {
     const input = { file_path: "/fixture/build.py", content: "x".repeat(kb * 1024 - 5) + "é✓" };

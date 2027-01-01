@@ -7,6 +7,8 @@
 // for a covered team. Every route but `work-threads` is desktop only
 // (route-policy.ts); `work-threads` also answers the paired phone.
 import { createHash } from "node:crypto";
+import { botAccessPolicy } from "./bot-access-role.ts";
+import { levelsOf } from "./bot-access-levels.ts";
 import { database } from "./database.ts";
 import { loadConfig } from "./config.ts";
 import { inertBot, type BotRecord, type Store, isIndividualAssistant, isWorkspaceChief, sectionKey } from "./store.ts";
@@ -146,7 +148,7 @@ function putGeneralNotes(deps: SharingRouteDeps, bot: BotRecord, body: unknown):
 /** A new bot for one team: the copy per client (SPEC-X 13.1). It takes the
  * bot's profile, engine, look, notifications and the skills the owner put
  * there or approved for every team; never notebooks, notes, memory,
- * folders, sharing, routines, tasks, computer, cloud, browser or apps. */
+ * folders, sharing, routines, tasks, computer, cloud or browser. App limits follow the copy. */
 function copyForTeam(store: Store, bot: BotRecord, body: unknown): SharingReply {
   if (bot.hidden === true || inertBot(bot)) return fail(409, "Review this bot before copying it to a team.");
   const input = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
@@ -159,7 +161,12 @@ function copyForTeam(store: Store, bot: BotRecord, body: unknown): SharingReply 
     name: `${bot.name} for ${team.name}`.slice(0, BOT_PROFILE_LIMITS.name), title: bot.title, description: bot.description, color: bot.color,
     ...(bot.mascotExpression ? { mascotExpression: bot.mascotExpression } : {}), ...(bot.mascotBody ? { mascotBody: bot.mascotBody } : {}), ...(bot.mascotProp ? { mascotProp: bot.mascotProp } : {}),
     modelSelection: structuredClone(bot.modelSelection), section: team.name,
-  }, { seedMessages: false });
+  }, {
+    seedMessages: false,
+    ...(bot.draftOnly ? { draftOnly: true } : {}),
+    ...(bot.composio === false ? { appsOff: {} } : {}),
+    ...(bot.connectedAppAccess !== undefined ? { appLimits: { policy: botAccessPolicy(bot), levels: levelsOf(bot) } } : {}),
+  });
   store.patchBot(copy.id, {
     notifications: bot.notifications,
     ...(bot.persona ? { persona: bot.persona } : {}), ...(bot.avatarUrl ? { avatarUrl: bot.avatarUrl } : {}), ...(bot.avatarCrop ? { avatarCrop: structuredClone(bot.avatarCrop) } : {}),

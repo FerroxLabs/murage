@@ -38,6 +38,7 @@ if (process.argv[2] === 'models') {
     chosen ? '  - flux-auto' : '  * flux-auto (default)', '  - flux-live-row', ...(chosen ? ['  * ${model} (default)'] : [])].join('\\n'));
   process.exit(0);
 }
+process.env.FAKE_ACP_MCP_LIST = "all:ready";
 process.env.FAKE_ACP_SESSION_MODELS = ['flux-auto', 'flux-live-row', ...(plan ? ['${model}'] : []), ...(config.includes('[model.murage_selected]') ? ['murage_selected'] : [])].join(',');
 if (process.argv.at(-1) === 'stdio') appendFileSync(${JSON.stringify(join(home, `${name}.homes.jsonl`))}, JSON.stringify({ pid: process.pid, own: own === join(process.env.HOME, '.fuigo') }) + '\\n');
 process.env.FAKE_ACP_RPC_FULL_LOG = ${JSON.stringify(join(home, `${name}.rpc.jsonl`))};
@@ -64,6 +65,7 @@ let world: World | undefined, before: Record<string, string>;
 interface Setup { fluxKey?: boolean; codex?: "signed-in" | "signed-out" | "own-key" | "unread"; connection?: boolean;
   /** Codex's config names another provider, so its default model is billed there whatever its own sign-in says. */
   codexProvider?: boolean;
+  catalog?: boolean;
   /** Codex meets its limit and Claude is the other engine, signed in this way (`authMethod`; "omit": it does not say). */
   claude?: "claude.ai" | "api_key" | "omit" | "oauth_token";
   /** A second Codex account, on a plan too. The first one's app-server cannot start once `codex.broken` is there. */
@@ -87,9 +89,17 @@ await import(pathToFileURL(process.argv[1]).href);
 }
 /** The Codex sign-in, changed while Murage runs. */
 const codexSignIn = (home: string, state: keyof typeof CODEX_MODE) => writeFileSync(join(home, "codex.mode"), CODEX_MODE[state]);
+const modelList = `data:text/javascript,${encodeURIComponent(`
+  import { readFileSync } from "node:fs";
+  const original = globalThis.fetch;
+  globalThis.fetch = (input, init) => String(input).startsWith("https://openrouter.ai/api/v1/models")
+    ? Promise.resolve(new Response(readFileSync(process.env.HOME + "/list.json")))
+    : original(input, init);
+`)}`;
 async function start(state: Home, refuses: { fuigo?: Refusal; second?: boolean } = {}, second = false, setup: Setup = {}): Promise<World> {
   const model = state === "keyed" ? KEYED : PLAN;
-  world = await boot(setup.fluxKey !== false, null, { configure: (config, home) => {
+  world = await boot(setup.fluxKey !== false, null, { env: setup.catalog ? { NODE_OPTIONS: "--import=" + modelList } : {}, configure: (config, home) => {
+    if (setup.catalog) writeFileSync(join(home, "list.json"), JSON.stringify({ data: [{ id: OWN_KEY_MODEL, active: true, output_modalities: ["text"], supported_parameters: ["tools"] }] }));
     const fuigo = join(home, ".fuigo");
     writeFileSync(join(fuigo, "config.toml"), `[models]\ndefault = "${model}"\n${state === "keyed" ? `\n[model."${KEYED}"]\nmodel = "${KEYED}"\n` : ""}`);
     if (state === "signed-in") { mkdirSync(join(fuigo, "subscriptions")); writeFileSync(join(fuigo, "subscriptions", "chatgpt.json"), "{}"); }
@@ -129,7 +139,7 @@ afterEach(async () => {
   await gone; clearTimeout(late);
 });
 const rowOf = async (w: World) => (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "fuigo");
-async function bot(w: World, selection: { instanceId: string; model: string }, noLimits: boolean) {
+async function bot(w: World, selection: { instanceId: string; model: string; connectionId?: string }, noLimits: boolean) {
   const made = await call(w, "POST", "/api/bots", { name: "Switches", modelSelection: selection });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   const { id, threadId } = made.body.bot as { id: string; threadId: string };
@@ -365,7 +375,7 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
   }, 120_000);
 
   it("no Flux key, but a key for another AI service: Fuigo runs that service's model once the owner picks it", async () => {
-    const w = await start("unlisted", {}, false, { fluxKey: false, codex: "signed-out", connection: true });
+    const w = await start("unlisted", {}, false, { fluxKey: false, codex: "signed-out", connection: true, catalog: true });
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words ten");
     await pickPaid(w, chat, "switch words ten");
@@ -385,6 +395,28 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     expect(offers(all)[0].card.subtitle).toContain("Your message is kept");
     expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: "claude", model: CLAUDE });
     expect(prompts(w, "switch words eleven")).toEqual([]);
+  }, 120_000);
+
+  it.each(["disabled", "ended", "unlisted"])("shows the owner the card when a saved backup becomes %s", async state => {
+    const w = await start("unlisted", {}, false, { connection: true, catalog: true });
+    const primary = { instanceId: "claude", model: CLAUDE };
+    const chat = await bot(w, primary, false);
+    const selection = { instanceId: "fuigo", connectionId: "own-key", model: state === "ended" ? "openai/gpt-5" : OWN_KEY_MODEL };
+    const refresh = async (active?: boolean) => {
+      writeFileSync(join(w.home, "list.json"), JSON.stringify({ data: active === undefined ? [] : [{ id: selection.model, active, output_modalities: ["text"] }] }));
+      const result = await call(w, "POST", "/api/provider-connections/own-key/refresh", {});
+      expect(result.body.error).toBeUndefined();
+      expect(result.body.models.map((row: any) => row.enabled)).toEqual(active === undefined ? [] : [active]);
+    };
+    await refresh(true);
+    const saved = await call(w, "PUT", `/api/bots/${chat.id}/limit-backup`, { selection, routines: false });
+    expect(saved.status).toBe(200);
+    await refresh(state === "disabled" ? false : undefined);
+    await send(w, chat, "keep this message");
+    const all = await settled(w, chat, rows => offers(rows).length > 0 || rows.some(m => m.tool?.ok === true), "backup decision");
+    expect([await onNow(w, chat.id, chat.threadId), offers(all).length, prompts(w, "keep this message").length])
+      .toEqual([expect.objectContaining(primary), 1, 0]);
+    expect(offers(all)[0].card.limitOffer.choices.map((row: any) => row.selection)).not.toContainEqual(selection);
   }, 120_000);
 
   it("a saved Fuigo backup whose Flux key is gone is not switched to: the next engine that is set up answers", async () => {
@@ -467,6 +499,182 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     await raiseOpen(w, lower);
     await new Promise(resolve => setTimeout(resolve, 5000));
     await waits(w, lower, "codex");
+  }, 120_000);
+
+  async function reported(w: World, chat: { id: string }) {
+    const made = await call(w, "POST", "/api/routines", { botId: chat.id, name: "Report", prompt: "Prepare report", enabled: false,
+      schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() } });
+    expect(made.status).toBe(201);
+    const id = made.body.routine.id;
+    expect((await call(w, "POST", `/api/routines/${id}/run`)).status).toBe(201);
+    const receipt = async () => (await call(w, "GET", "/api/routines")).body.runs.find((r: any) => r.routineId === id);
+    const done = async () => {
+      await until(async () => ["completed", "failed"].includes((await receipt())?.status), "routine result", 35000);
+      return receipt();
+    };
+    return { receipt, done };
+  }
+  const runReport = async (w: World, chat: { id: string }) => (await reported(w, chat)).done();
+
+  it.each(["BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "GATEWAY", "MANTLE", "third_party"])(
+    "routine payment leaves Claude provider %s unknown", async provider => {
+      const w = world = await boot(false, "claude", { configure(config) {
+        config.instances.claude.environment = provider === "third_party" ? { FAKE_CLAUDE_AUTH_METHOD: provider }
+          : { FAKE_CLAUDE_AUTH_METHOD: "api_key", ["CLAUDE_CODE_USE_" + provider]: "1" };
+      } });
+      const run = await runReport(w, await bot(w, { instanceId: "claude", model: CLAUDE }, false));
+      expect(run.status).toBe("completed");
+      expect(run.payer).toEqual({ kind: "unknown" });
+    }, 120_000);
+
+  it("routine payment leaves a run unknown when the sign-in is not read again at its launch", async () => {
+    const w = world = await boot(false, "claude", { configure(config, home) {
+      const gate = join(home, "auth-ready");
+      writeFileSync(gate, "");
+      config.instances.claude.environment = { FAKE_CLAUDE_AUTH_GATE: gate };
+    } });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+    await call(w, "GET", "/api/instances");
+    rmSync(join(w.home, "auth-ready"));
+    const run = await runReport(w, chat);
+    expect(run.status).toBe("completed");
+    expect(run.payer).toEqual({ kind: "unknown" });
+  }, 120_000);
+
+  it.each([["own-key"], ["signed-in"]] as const)("routine payment stays unknown when a Codex run waited for a folder (%s by its launch)", async later => {
+    const w = await start("unlisted", {}, false, { codex: "signed-in", holder: true });
+    const folder = join(w.home, "shared");
+    mkdirSync(folder);
+    const codex = (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex");
+    const chat = await bot(w, { instanceId: "codex", model: codex.models.default }, false), other = await bot(w, { instanceId: "holder", model: CLAUDE }, false);
+    for (const row of [chat, other]) expect((await call(w, "PATCH", `/api/bots/${row.id}`, { cwd: folder })).status).toBe(200);
+    expect((await call(w, "PATCH", `/api/bots/${other.id}/tasks/${other.threadId}`, { cwd: folder })).status).toBe(200);
+    await send(w, other, "hold the folder");
+    await until(() => busy(w, other.id), "the holder works");
+    await call(w, "GET", "/api/instances"); // the plan was read a moment before the run
+    const { receipt, done } = await reported(w, chat);
+    await until(async () => (await receipt())?.seatWait?.kind !== undefined, "the run waits for the folder", 45_000);
+    codexSignIn(w.home, later);
+    writeFileSync(join(w.home, "holder.gate"), "");
+    const run = await done();
+    expect(run.status).toBe("completed");
+    expect(run.seatGrantedAt).toBeGreaterThan(0);
+    expect(run.payer).toEqual({ kind: "unknown" });
+  }, 120_000);
+
+  it.each([["claude.ai", { kind: "subscription", name: "Claude" }], ["api_key", { kind: "unknown" }]] as const)(
+    "routine payment compares the sign-in at the launch with the one before it (%s by then)", async (later, payer) => {
+      const w = world = await boot(false, "claude", { configure(config, home) {
+        const cli = join(home, "claude-one.mjs");
+        writeFileSync(join(home, "claude.mode"), "claude.ai");
+        writeFileSync(cli, `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+if (process.argv.includes('auth')) while (existsSync(${JSON.stringify(join(home, "claude.hold"))})) { writeFileSync(${JSON.stringify(join(home, "claude.held"))}, ''); await new Promise(resolve => setTimeout(resolve, 20)); }
+process.env.FAKE_CLAUDE_AUTH_METHOD = readFileSync(${JSON.stringify(join(home, "claude.mode"))}, 'utf8');
+process.argv[1] = ${JSON.stringify(join(SERVER_DIR, "testing", "fake-claude-cli.ts"))};
+await import(pathToFileURL(process.argv[1]).href);
+`);
+        chmodSync(cli, 0o755);
+        config.instances.claude.config.cli = cli;
+        config.instances.claude.environment = { FAKE_CLAUDE_SCRIPT: JSON.stringify([[["gate", join(home, "finish")], ["text", "Report ready"]]]) };
+      } });
+      const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+      await call(w, "GET", "/api/instances");
+      writeFileSync(join(w.home, "claude.hold"), "");
+      const { done } = await reported(w, chat);
+      await until(() => existsSync(join(w.home, "claude.held")), "the sign-in is read at the launch", 30_000);
+      writeFileSync(join(w.home, "claude.mode"), later);
+      rmSync(join(w.home, "claude.hold"));
+      await new Promise(resolve => setTimeout(resolve, 5_000));
+      writeFileSync(join(w.home, "finish"), "");
+      const run = await done();
+      expect(run.status).toBe("completed");
+      expect(run.payer).toEqual(payer);
+    }, 120_000);
+
+  it("routine payment reads the sign-in when a run starts and no window asked for it", async () => {
+    let gate = "", finish = "";
+    const w = world = await boot(false, "claude", { configure(config, home) {
+      gate = join(home, "auth-ready"); finish = join(home, "finish");
+      config.instances.claude.environment = { FAKE_CLAUDE_AUTH_GATE: gate, FAKE_CLAUDE_SCRIPT: JSON.stringify([[["gate", finish], ["text", "Report ready"]]]) };
+    } });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+    // every check made so far has given up unanswered (8 s in the driver), so nothing known can name the plan
+    await new Promise(resolve => setTimeout(resolve, 20_000));
+    setTimeout(() => writeFileSync(gate, ""), 1_500);
+    setTimeout(() => writeFileSync(finish, ""), 8_000);
+    const run = await runReport(w, chat);
+    expect(run).toMatchObject({ status: "completed", output: expect.stringContaining("Report ready") });
+    expect(run.payer).toEqual({ kind: "subscription", name: "Claude" });
+  }, 120_000);
+
+  it("routine payment leaves a run unknown, and on time, when its sign-in check never answers", async () => {
+    const w = world = await boot(false, "claude", { configure(config, home) {
+      config.instances.claude.environment = { FAKE_CLAUDE_AUTH_GATE: join(home, "never") };
+    } });
+    const run = await runReport(w, await bot(w, { instanceId: "claude", model: CLAUDE }, false));
+    expect(run.status).toBe("completed");
+    expect(run.payer).toEqual({ kind: "unknown" });
+  }, 120_000);
+
+  it.each([
+    ["nothing over it", undefined, { kind: "own-key", name: "Anthropic" }],
+    ["the owner's own address", { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9/other" } }, { kind: "unknown" }],
+    ["the owner's own key", { env: { ANTHROPIC_API_KEY: "fixture-other" } }, { kind: "unknown" }],
+    ["another provider", { env: { CLAUDE_CODE_USE_VERTEX: "1" } }, { kind: "unknown" }],
+    ["a key helper", { apiKeyHelper: "echo fixture" }, { kind: "unknown" }],
+  ] as const)("routine payment names a picked Anthropic key only when Claude ran on it (%s)", async (_, settings, payer) => {
+    const w = world = await boot(false, "claude", { configure(config, home) {
+      config.modelProviders = { bank: JSON.stringify([{ id: "own-key", preset: "anthropic", label: "My key", enabled: true, key: ["sk", "ant", "api03", "fixture0000000000"].join("-"), revision: "r1" }]) };
+      mkdirSync(join(home, ".murage", "provider-catalogs"), { recursive: true });
+      writeFileSync(join(home, ".murage", "provider-catalogs", "own-key.json"), JSON.stringify({ revision: "r1", catalog: { connectionId: "own-key", fetchedAt: Date.now(), stale: false, assurance: "catalog-only",
+        models: [{ connectionId: "own-key", preset: "anthropic", id: CLAUDE, label: "Saved key model", enabled: true, chatEligible: true, capabilities: { chat: true, tools: true }, outputModalities: ["text"] }] } }));
+      if (settings) { mkdirSync(join(home, ".claude"), { recursive: true }); writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify(settings)); }
+    } });
+    const run = await runReport(w, await bot(w, { instanceId: "claude", model: CLAUDE, connectionId: "own-key" }, false));
+    expect(run.status).toBe("completed");
+    expect(run.payer).toEqual(payer);
+  }, 120_000);
+
+  it.each([[false, { kind: "subscription", name: "ChatGPT" }], [true, { kind: "unknown" }]] as const)("routine payment names the ChatGPT plan only at its own address (moved %s)", async (moved, payer) => {
+    const w = await start("unlisted", {}, false, { codex: "signed-in" });
+    if (moved) { mkdirSync(join(w.home, ".codex"), { recursive: true }); writeFileSync(join(w.home, ".codex", "config.toml"), 'openai_base_url = "http://127.0.0.1:9/v1"\n'); }
+    const codex = (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex");
+    const run = await runReport(w, await bot(w, { instanceId: "codex", model: codex.models.default }, false));
+    expect(run.status).toBe("completed");
+    expect(run.payer).toEqual(payer);
+  }, 120_000);
+
+  it.each([false, true])("routine payer uses the provider charge only on a proven Flux route (override %s)", async override => {
+    const w = world = await boot(true, null, { configure(config, home) {
+      config.instances.fuigo = { driver: "fuigoAgent", displayName: "Work", config: { cli: standIn(home, "fuigo", PLAN), fullAuto: false },
+        environment: { FAKE_ACP_USAGE_ROOT: "fuigo" } };
+      if (override) writeFileSync(join(home, ".fuigo", "config.toml"), '[model."flux-auto"]\nmodel = "another"\n');
+    } });
+    const run = await runReport(w, await bot(w, { instanceId: "fuigo", model: "flux-auto" }, false));
+    expect(run.status).toBe("completed");
+    expect(run.payer).toEqual(override ? { kind: "unknown" } : { kind: "flux", name: "Flux", charge: 0.25 });
+  }, 120_000);
+
+  it.each([
+    ["claude.ai", "unknown", true], ["api_key", "own-key", false], ["omit", "unknown", false],
+  ] as const)("routine payer follows the working account (%s, %s, backup %s)", async (claude, kind, backup) => {
+    const w = await start("unlisted", {}, false, { claude });
+    const target = { instanceId: "claude", model: CLAUDE };
+    const primary = (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex");
+    const chat = await bot(w, backup ? { instanceId: "codex", model: primary.models.default } : target, false);
+    if (backup) expect((await call(w, "PUT", `/api/bots/${chat.id}/limit-backup`, { selection: target, routines: true })).status).toBe(200);
+    const run = await runReport(w, chat);
+    expect(run).toMatchObject({ status: "completed", output: expect.stringContaining(CLAUDE_SAYS) });
+    if (backup) expect(run.limitWait?.n).toBe(1);
+    expect(run.payer).toEqual(kind === "unknown" ? { kind } : { kind, name: "Anthropic" });
+    if (!backup) return;
+    // The next run finds the main engine at its limit and starts on the backup at once.
+    const next = await runReport(w, chat);
+    expect(next).toMatchObject({ status: "completed", output: expect.stringContaining(CLAUDE_SAYS) });
+    expect(next.limitWait).toBeUndefined();
+    expect(next.payer).toEqual({ kind: "unknown" });
   }, 120_000);
 
   it("a Claude signed in to a plan takes over by itself", async () => {

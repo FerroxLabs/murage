@@ -6,7 +6,9 @@ import { wipeEnvironment } from './context.ts';
 import { RootRegistry } from './registry.ts';
 import { parseSh } from './sh.ts';
 import { MountInventory } from './mounts.ts';
-const ctx={cwd:'/work/project',project:'/work/project',home:'/home/u',dataDir:'/home/u/.murage',env:{HOME:'/home/u',UNSET:undefined},mountInventory:new MountInventory(()=>[])};
+import { systemPathPort } from './roots.ts';
+import { oneDisk } from '../testing/one-disk.ts';
+const ctx={cwd:'/work/project',project:'/work/project',home:'/home/u',dataDir:'/home/u/.murage',env:{HOME:'/home/u',UNSET:undefined},mountInventory:new MountInventory(()=>[]),pathPort:oneDisk(systemPathPort)};
 // MAIN RULING WIPE-V3 A2/A16: a resolved root loop cards; dotfile-only project cleanup runs.
 it.each([
  ['(cd /tmp); rm -rf .',true],['(cd / && rm -rf .)',true],// MAIN RULING v2 DELTA4 S10 and review High 4: a failed cd retains caller cwd.

@@ -9,16 +9,16 @@ import { resolveKiroModels } from "./kiro.ts";
 const scratch: string[] = [];
 afterEach(async () => { await Promise.all(scratch.splice(0).map((path) => removeTempDir(path))); });
 
-async function fake(mode = "normal") {
+async function fake(mode = "normal", ids = ["deep", "flash", "silent", "rejected"]) {
   const cwd = await mkdtemp(join(tmpdir(), "murage-catalog-test-"));
   scratch.push(cwd);
   const cli = join(cwd, "fake.mjs");
   const dump = join(cwd, "requests.jsonl");
   await writeFile(cli, `import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-let current='deep';
 const mode=process.env.CATALOG_MODE;
-const modelOptions=[{value:'deep',name:'Deep'},{value:'flash',name:'Flash'},{value:'silent',name:'Silent'},{value:'rejected',name:'Rejected'}];
+const modelOptions=${JSON.stringify(ids)}.map(value=>({value,name:value[0].toUpperCase()+value.slice(1)}));
+let current=modelOptions[0].value;
 function result(){return {sessionId:'fake-session',configOptions:[{id:'model',type:'select',category:'model',currentValue:current,options:modelOptions},...(current==='silent'?[]:[{id:current==='flash'?'thought_level':'reasoning_effort',type:'select',category:'thought_level',currentValue:current==='flash'?'low':'max',options:[{value:current==='flash'?'low':'max',name:current==='flash'?'Low':'Max'}]}])]};}
 function emit(value){process.stdout.write(JSON.stringify(value)+'\\n');}
 function legacyResult(){const r=result();return {...r,models:{currentModelId:current,availableModels:modelOptions.map(x=>({modelId:x.value,name:x.name}))},configOptions:r.configOptions.filter(x=>x.id!=='model')}}
@@ -77,6 +77,35 @@ for await(const line of createInterface({input:process.stdin})){
 }
 
 describe("custom ACP catalog discovery (isolated fake CLI)", () => {
+  it.each(["normal", "legacy"])("never probes retired models for variants and keeps custom IDs (%s)", async mode => {
+    const custom = "custom:claude-sonnet-4-5";
+    const replacement = "claude-sonnet-5-5";
+    const fixture = await fake(mode, ["claude-sonnet-4-5", "anthropic/claude-opus-4.1", custom, replacement]);
+    const catalog = await discoverAcpModels(fixture.env, fixture.config.cli, []);
+    const switches = (await fixture.requests()).filter(r => r.method === "session/set_model" || r.method === "session/set_config_option");
+    expect(switches.map(r => r.params.modelId ?? r.params.value)).toEqual([custom, replacement]);
+    expect(catalog.default).toBe(replacement);
+    expect(catalog.options.map(row => row.id)).toEqual([custom, replacement]);
+    expect(catalog.options[1].variants).toEqual([{ id: "max", label: "Max" }]);
+  });
+
+  it("reports an empty catalog when every advertised model has retired", async () => {
+    const fixture = await fake("normal", ["claude-sonnet-4-5", "claude-opus-4-1"]);
+    await expect(discoverAcpModels(fixture.env, fixture.config.cli, [])).rejects.toThrow("did not advertise any models");
+    expect((await fixture.requests()).filter(r => r.method).map(r => r.method)).toEqual(["initialize", "session/new"]);
+  });
+
+  it("reports the exact session inventory to availability checks but probes only live models", async () => {
+    const retired = "anthropic/claude-sonnet-4-5";
+    const current = "anthropic/claude-sonnet-5-5";
+    const ids = ["flux-auto", retired, current];
+    const { env, config, requests } = await fake("legacy", ids);
+    const inventory = await discoverAcpModels(env, config.cli, [], { variants: false });
+    expect(inventory.options.map(row => row.id)).toEqual(ids);
+    await discoverAcpModels(env, config.cli, []);
+    expect((await requests()).filter(r => r.method === "session/set_model").map(r => r.params.modelId)).toEqual([current]);
+  });
+
   it("discovers model-specific variants without prompts, tools, MCP or shared config edits", async () => {
     const fixture = await fake();
     const catalog = await resolveCustomAcpModels(fixture.env, fixture.config);

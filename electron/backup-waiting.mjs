@@ -11,7 +11,7 @@ export function waitingOnYouFrom(value) {
   for (const entry of value.slice(0, 20)) {
     if (!entry || typeof entry !== "object") continue;
     const botId = text(entry.botId, 200), name = text(entry.name, 120), threadId = text(entry.threadId, 200), messageId = text(entry.messageId, 200);
-    if (botId && name && threadId) bots.push({ botId, name, threadId, ...(messageId ? { messageId } : {}) });
+    if (botId && name && threadId) bots.push({ botId, name, threadId, ...(messageId ? { messageId } : {}), ...(Number.isSafeInteger(entry.turnStartedAt) ? { turnStartedAt: entry.turnStartedAt } : {}) });
   }
   return bots;
 }

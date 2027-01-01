@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -679,52 +679,12 @@ it.each(["single", "burst", "reset", "restart", "reconnect", "quiet-1", "quiet-1
     while (!ready() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
     return ready();
   };
-  // The bots there before this leg made its own, and the notebook walk marker then (see the quiet settle below).
-  const earlier: string[] = leg.startsWith("quiet") ? (await request("/api/bots?messages=0")).body.bots.map((b: any) => b.id) : [];
-  const marker = () => {
-    using db = new DatabaseSync(file("messages.db"), { readOnly: true });
-    const intent = db.prepare("SELECT intent FROM memory_scope_bindings WHERE id='notebook-migration-done'").get()?.intent;
-    return intent ? String(JSON.parse(String(intent)).signature) : undefined;
-  };
-  const walkedFrom = leg.startsWith("quiet") ? marker() : undefined;
   try {
     for (let i = 0; i < size; i++) {
       const bot = await makeBot();
       const answer = await connect(bot);
       expect(answer.status).toBe(200);
       accounts.set(bot, answer.body.mailbox.inboxId);
-    }
-    // Writers that are not the mailbox commit late, so the quiet minute starts after them: the startup lineage worker, the memory roster
-    // binding that lists the bots just made (memory/policy.ts:369/:428, seen 9 s into the quiet-10 minute) and the idle notebook walk marker
-    // whose signature names those bots (memory/import.ts:494-495, seen 3 s into the quiet-1 minute). The walk runs once per server life,
-    // one bot per idle pass, from the restart leg on, and ends with that marker: the settle also waits (at most 10 s) until the marker moved
-    // during this leg or carries the signature (import.ts:427-439) of the bots before this leg or of every bot now. Timing only: a walk
-    // that still writes inside the quiet minute fails before === still below.
-    let rostered = true;
-    if (leg.startsWith("quiet")) {
-      const stat = (at: string) => { try { const info = lstatSync(at); return info.isFile() ? `${info.mtimeMs}:${info.size}` : info.isSymbolicLink() ? "link" : "other"; } catch { return "-"; } };
-      const signature = (bots: string[]) => {
-        const parts: string[] = [];
-        for (const id of bots.filter(id => /^[\w-]+$/.test(id)).sort()) {
-          const base = file(join("workspaces", id));
-          parts.push(id, stat(join(base, "MEMORY.md")));
-          try {
-            const topics = join(base, "memory");
-            if (lstatSync(topics).isSymbolicLink()) parts.push("topics-link");
-            else for (const topic of readdirSync(topics).sort()) if (/^[\w][\w .-]{0,199}\.md$/.test(topic)) parts.push(topic, stat(join(topics, topic)));
-          } catch { parts.push("no-topics"); }
-        }
-        return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-      };
-      using db = new DatabaseSync(file("messages.db"), { readOnly: true });
-      const roster = () => {
-        const intent = db.prepare("SELECT intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='roster' AND state='granted'").get()?.intent;
-        const ids = new Set<string>((intent ? JSON.parse(String(intent)).snapshot?.bots ?? [] : []).map((b: { id: string }) => b.id));
-        return [...accounts.keys()].every(bot => ids.has(bot));
-      };
-      await new Promise(resolve => setTimeout(resolve, 35000));
-      rostered = await wait(roster, 10000);
-      await wait(() => { const now = marker(); return now !== walkedFrom || now !== undefined && [signature(earlier), signature([...earlier, ...accounts.keys()])].includes(now); }, 10000);
     }
     const bot = [...accounts.keys()][0]!;
     const owner = async () => (await request("/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot);
@@ -734,18 +694,25 @@ it.each(["single", "burst", "reset", "restart", "reconnect", "quiet-1", "quiet-1
     const ready = await wait(() => incoming.idleCount() === size);
     const prior = await notices();
     if (leg.startsWith("quiet")) {
-      using db = new DatabaseSync(file("messages.db"), { readOnly: true });
-      const version = () => db.prepare("PRAGMA data_version").get()?.data_version;
-      const before = version();
-      const renewed = wire.renewals;
-      incoming.renew();
-      if (ready) await new Promise(resolve => setTimeout(resolve, 60_000));
-      const still = version();
-      incoming.deliver(1);
-      const changed = await wait(() => version() !== still && incoming.idleCount() === size &&
-        db.prepare("SELECT count(*) AS n FROM mail_accounts WHERE uid_next=?").get(wire.messages + 1)?.n === size);
-      expect([rostered, ready, prior.length, wire.renewals >= renewed + size, before === still, changed, incoming.idleCount()], leg)
-        .toEqual([true, true, 0, true, true, true, size]);
+      expect([ready, prior.length]).toEqual([true, 0]);
+      using db = new DatabaseSync(file("messages.db"));
+      db.exec(`PRAGMA busy_timeout=5000;
+        CREATE TABLE fixture_mail_updates (inbox_id TEXT);
+        CREATE TRIGGER fixture_mail_update AFTER UPDATE ON mail_accounts
+          BEGIN INSERT INTO fixture_mail_updates VALUES (NEW.inbox_id); END;`);
+      const updates = () => db.prepare("SELECT inbox_id FROM fixture_mail_updates").all().map(row => row.inbox_id);
+      try {
+        const renewed = wire.renewals;
+        incoming.renew();
+        await new Promise(resolve => setTimeout(resolve, 60_000));
+        expect(wire.renewals).toBeGreaterThanOrEqual(renewed + size);
+        expect(updates(), leg).toEqual([]);
+        expect(await notices()).toEqual([]);
+        incoming.deliver(1);
+        expect(await wait(() => incoming.idleCount() === size &&
+          db.prepare("SELECT count(*) AS n FROM mail_accounts WHERE uid_next=?").get(wire.messages + 1)?.n === size)).toBe(true);
+        expect(new Set(updates())).toEqual(new Set(accounts.values()));
+      } finally { db.exec("DROP TRIGGER fixture_mail_update; DROP TABLE fixture_mail_updates"); }
       return;
     }
     const n = leg === "single" ? 1 : 500;

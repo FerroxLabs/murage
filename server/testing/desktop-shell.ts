@@ -199,6 +199,7 @@ export async function startDesktopShell(options: DesktopShellOptions): Promise<D
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
+    child.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     child.on("message", onMessage);
     for (const message of options.parentMessages ?? []) child.send(message as Parameters<ChildProcess["send"]>[0]);

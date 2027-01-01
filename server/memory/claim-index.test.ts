@@ -386,8 +386,8 @@ describe("claim index stall budget (1.0.3 preflight)", () => {
     } finally { spy.mockRestore(); }
     expect(memoryClaimIndex.stats.examined - swept).toBeLessThanOrEqual(2 * open);
     console.log(`[claim-index stall] open=${open} history=300000 buildExamined=${built} sweepExamined=${memoryClaimIndex.stats.examined - swept} maxStepMs=${Math.max(...steps).toFixed(1)} maxClaimMs=${Math.max(...claims).toFixed(1)}`);
-    expect(Math.max(...steps)).toBeLessThan(100);
-    expect(Math.max(...claims)).toBeLessThan(100);
+    enforceBudget(`claim-index stall step max ${Math.max(...steps).toFixed(1)} ms (budget 100)`, () => expect(Math.max(...steps)).toBeLessThan(100));
+    enforceBudget(`claim-index stall claim max ${Math.max(...claims).toFixed(1)} ms (budget 100)`, () => expect(Math.max(...claims)).toBeLessThan(100));
   }, 300_000);
 
   it("a job reopened deep in the finished history (no hint) is found by the sweep over the open statuses", async () => {
@@ -568,7 +568,7 @@ describe("claim index stall budget (1.0.3 preflight)", () => {
     expect(large.maxMoves).toBeLessThanOrEqual(1024 * RID_BLOCK + 8 * (RID_BLOCK + 100_000 / (RID_BLOCK / 2)));
     // and it does not grow with the backlog (the old merge's per-page copy grew 4x from 25k to 100k)
     expect(large.maxMoves).toBeLessThanOrEqual(small.maxMoves * 1.5 + 1024);
-    expect(large.maxMs).toBeLessThan(100);
+    enforceBudget(`claim-index page max ${large.maxMs.toFixed(1)} ms (budget 100)`, () => expect(large.maxMs).toBeLessThan(100));
   }, 300_000);
 
   it("RidList keeps rowids ascending without duplicates under out-of-order inserts and front drops", () => {

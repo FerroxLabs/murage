@@ -116,6 +116,7 @@ it("a figure past the limit reads as the limit and says there are more; below it
   expect(small.backlog).toMatchObject({ pending: 12, leased: 6, deferred: 6, failed: 6, more: {} });
   expect(small.backlog.oldestQueuedAt).toBeNull(); // the jobs here have no source version to date them
   expect(small.deletion).toEqual({ pending: 30, more: false });
+  expect(small.forget.pending).toContain("derived");
   fresh(); fill(20_000);
   const big = memoryOwnerStatus(ticket, roster);
   expect(big.records.active).toBe(MEMORY_COUNT_CAP);

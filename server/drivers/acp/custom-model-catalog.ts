@@ -1,4 +1,5 @@
 import { NotModelRequest } from "../../../shared/engine-transport.ts";
+import { withoutRetiredModels } from "../../../shared/retired-anthropic-models.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -14,6 +15,7 @@ const DISCOVERY_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_MODELS = 128;
+const NO_MODELS = "The ACP agent did not advertise any models. The previous catalog was kept.";
 /** The `clientInfo.name` every discovery session is opened with. */
 export const DISCOVERY_CLIENT_NAME = "murage-model-discovery";
 
@@ -212,7 +214,7 @@ export async function discoverAcpModels(
       if (failure) throw failure;
       modelOption = fullList ?? modelOption;
     }
-    if (!modelOption?.options.length) throw new Error("The ACP agent did not advertise any models. The previous catalog was kept.");
+    if (!modelOption?.options.length) throw new Error(NO_MODELS);
     if (modelOption.options.length > maxModels) throw new Error("The ACP model catalog exceeded the discovery limit.");
     // A thinking-only update belongs to the newly bound session's current model.
     // Snapshot it before probing other models, whose updates replace latestUpdate.
@@ -222,13 +224,17 @@ export async function discoverAcpModels(
     const mark = discovery.custom ? { custom: true } : {};
     const { passthrough } = discovery;
     const options: ModelCatalog["options"] = passthrough ? [{ ...passthrough, ...mark }] : [];
-    for (const model of modelOption.options) {
+    const advertised = { default: modelOption.currentValue ?? modelOption.options[0].id, options: modelOption.options };
+    const probeVariants = discovery.variants !== false && modelOption.options.length <= MAX_MODELS;
+    // Fuigo checks the exact session inventory before the picker replaces a retired default.
+    const available = probeVariants ? withoutRetiredModels(advertised) : advertised;
+    for (const model of available.options) {
       if (model.id === passthrough?.id) continue;
       if (failure) throw failure;
       let confirmed: unknown;
       if (model.id === modelOption.currentValue) {
         confirmed = initialConfirmed;
-      } else if (discovery.variants !== false && modelOption.options.length <= MAX_MODELS) {
+      } else if (probeVariants) {
         const previousUpdate = updateSequence;
         try {
           const response = modelOption.configId
@@ -245,11 +251,12 @@ export async function discoverAcpModels(
       options.push({ ...model, label, ...mark, ...(variants?.length ? { variants } : {}) });
     }
     if (failure) throw failure;
+    if (!options.length) throw new Error(NO_MODELS);
     const preferred = discovery.default && options.some((option) => option.id === discovery.default) ? discovery.default : undefined;
     const cut = modelOption.total !== undefined && modelOption.total > modelOption.options.length;
     if (cut) console.warn(`ACP model discovery: showing ${modelOption.options.length} of ${modelOption.total} advertised models.`);
     catalog = {
-      default: passthrough?.id ?? preferred ?? modelOption.currentValue ?? options[0].id,
+      default: passthrough?.id ?? preferred ?? available.default,
       options,
       ...(cut ? { note: `Showing ${modelOption.options.length} of ${modelOption.total} models.` } : {}),
     };

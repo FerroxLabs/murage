@@ -56,7 +56,7 @@ it("sendProjectUsageTurn registers its launch only at the adapter calls, after s
 
 it("the Chief proposal turn registers its launch through the same adapter-call dispatch", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  expect(source).toContain("const sending = shellSessions.dispatch(proposalShellGeneration, { thread: threadId, provider: instance.instanceId }, () => sendBuiltTurn(instance.adapter, {");
+  expect(source).toMatch(/shellSessions\.dispatch\(proposalShellGeneration, \{ thread: threadId, provider: instance\.instanceId \},\s*\(\) => sendBuiltTurn\(instance\.adapter,/);
   // the only launch registration left is inside the registry's dispatch
   expect(source).not.toContain("shellSessions.launch(");
 });

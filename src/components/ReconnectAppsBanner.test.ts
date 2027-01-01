@@ -92,7 +92,7 @@ it("requires a confirmed label to reconnect an expired account and leaves the ac
       ] } }, apps: { gmail: app },
     };
     if (path === "/api/connectors/catalog/cached") return { held: false };
-    if (path === "/api/connectors/catalog") return { configured: true, mode: "managed", source: "api", cards: [app], total: 1, allApps: true };
+    if (path === "/api/connectors/catalog") return { configured: true, mode: "managed", broker: "flux", fluxConfigured: true, fluxBrokerEnabled: true, source: "api", cards: [app], total: 1, allApps: true };
     throw Error("No external sign-in during this test");
   });
   const authorizations = () => api.mock.calls.filter(([path]) => path.endsWith("/authorize")).map(([path, init]) => [path, JSON.parse(init.body)]);
@@ -100,7 +100,7 @@ it("requires a confirmed label to reconnect an expired account and leaves the ac
     mount(createElement<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
     await settle();
     const reconnect = document.querySelector<HTMLButtonElement>('[aria-label="Reconnect work for Gmail"]');
-    expect(reconnect).toBeTruthy();
+    expect(reconnect?.disabled).toBe(false);
     act(() => reconnect!.click());
     await settle();
     expect(document.querySelector('[aria-label="Reconnect home for Gmail"]')).toBeNull();

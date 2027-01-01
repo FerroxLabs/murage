@@ -69,11 +69,14 @@ function startServer(port: number, term: boolean, kill?: string, tree = process.
   mkdirSync(join(home, ".murage"), { recursive: true });
   mkdirSync(join(home, ".fuigo"), { recursive: true });
   writeFileSync(join(home, ".fuigo", "auth.json"), "{}");
-  writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: { [INSTANCE]: {
+  // Keep the same owner across restarts, including when a new release reopens this home.
+  const config = join(home, ".murage", "config.json");
+  const profile = existsSync(config) ? JSON.parse(readFileSync(config, "utf8")).profile : undefined;
+  writeFileSync(config, JSON.stringify({ profile, engineDiscovery: "explicit", instances: { [INSTANCE]: {
     driver: "fuigoAgent",
     environment: {
-      FAKE_ACP_RPC_LOG: join(home, "rpc.log"), FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_PROMPT_DUMP: join(home, "prompt.txt"), FAKE_ACP_MCP_READY: "1",
-      ...(kill === "after-steer-requeue" ? { FAKE_ACP_INTERJECT: "fallback" } : {}),
+      FAKE_ACP_RPC_LOG: join(home, "rpc.log"), FAKE_ACP_RPC_FULL_LOG: join(home, "rpc-full.log"), FAKE_ACP_PROMPT_DUMP: join(home, "prompt.txt"), FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_LIST: "all:ready",
+      ...(kill === "after-steer-hold" ? { FAKE_ACP_INTERJECT: "fallback" } : {}),
       // the Stop's close is held until the test gives it: Murage restarts while the stopped turn is still closing
       ...(term ? { FAKE_ACP_TERM: "gate", FAKE_ACP_TERM_MARK: join(home, "term"), FAKE_ACP_EXIT_GATE: join(home, "gate") } : {}),
     },
@@ -164,10 +167,15 @@ async function heldAfterStopAndRestart(lines: string[], kill?: string, tree?: st
     const typed = await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: sendIds[text], ...(queueOnly.includes(text) ? { noSteer: true } : {}) });
     expect(typed.status, JSON.stringify(typed.body)).toBeLessThan(300);
   }
+  // Stop now closes queued receipts before exit. Fail those writes to exercise recovery of open receipts.
+  if (between) homeSql(`CREATE TRIGGER held_open BEFORE UPDATE OF phase ON send_attempts
+    WHEN NEW.phase='terminal' AND OLD.delivery='not_submitted' AND OLD.send_id IN ('${Object.values(sendIds).join("','")}')
+    BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END`);
   void request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Stop!" }).catch(() => undefined);
   await expect.poll(() => existsSync(join(home, "term")), { timeout: 15_000 }).toBe(true);
   await waitForExit(server.child, { signal: "SIGTERM" });
   writeFileSync(join(home, "gate"), "");
+  if (between) homeSql("DROP TRIGGER held_open");
   between?.(sendIds);
   server = await boot(port, false, kill, tree);
   await noSend(1, 8_000, "a line held by the Stop ran by itself after the restart");
@@ -324,8 +332,8 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
     expect(promptTexts()[1]).not.toContain("Leave this line waiting");
   }, 60_000);
 
-  it("D1-3 restarting after the stopped turn requeues its unanswered steer holds the steer", async () => {
-    const { bot, path, port } = await runningDirectTurn(false, "after-steer-requeue");
+  it("D1-3 a stopped unanswered steer stays held after a crash at its hold commit", async () => {
+    const { bot, path, port } = await runningDirectTurn(false, "after-steer-hold");
     const stopped = server!;
     onTestFailed(() => console.log(`stopped server:\n${stopped.log.text}\nrestarted server:\n${server?.log.text}`));
     const steer = await request("POST", `${path}/messages`, { threadId: bot.threadId, text: LINE, sendId: crypto.randomUUID() });
@@ -334,7 +342,7 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
     await request("POST", `${path}/interrupt`, { threadId: bot.threadId, queueIds: [] }).catch(() => undefined);
     await waitForExit(stopped.child);
     expect(stopped.child.signalCode).toBe("SIGKILL");
-    expect(stopped.log.text).toContain("HELDSEND-KILL-POINT after-steer-requeue prompts=1");
+    expect(stopped.log.text).toContain("HELDSEND-KILL-POINT after-steer-hold prompts=1");
     server = await boot(port, false);
 
     const state = await appState();
@@ -344,7 +352,7 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
       replayed: promptTexts().slice(1),
       held: held.map((row) => row.text),
       sendAgain: ui.button("Send again").length,
-      dismiss: ui.button("Dismiss").length,
+      dismiss: ui.button("Leave it").length,
     }, "the unanswered steer stays held after restart with both owner actions").toEqual({ replayed: [], held: [LINE], sendAgain: 1, dismiss: 1 });
     await noSend(1, 8_000, "the stopped steer ran by itself after restart");
   }, 60_000);
@@ -370,7 +378,7 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
   }, 60_000);
 
   it("the chip shows Send again from the server's own config; one press, its repeat and a second press send the line once", async () => {
-    const { bot, state } = await heldAfterStopAndRestart([LINE]);
+    const { bot, state } = await heldAfterStopAndRestart([LINE], undefined, undefined, undefined, [LINE]);
     const held = state.pendingQueued[bot.threadId] ?? [];
     expect(held.map((item) => [item.text, item.refused?.notice])).toEqual([[LINE, "notConfirmed"]]);
     const ui = composer(state, bot.id);
@@ -382,8 +390,9 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
     await expect.poll(prompts, { timeout: 20_000 }).toBe(2);
     await promptHas(LINE);
     // the same press again (a lost answer, a reload: the outbox posts the same bytes), and at once a second press from another
-    // window or the phone (a new action id), on the chip the app still lists: neither sends the line again
-    const second = composer(await appState(), bot.id).sendAgain(LINE);
+    // window that still shows the old chip (a new action id): neither sends the line again.
+    expect((await appState()).pendingQueued[bot.threadId]?.some(row => row.text === LINE) ?? false).toBe(false);
+    const second = composer(state, bot.id).sendAgain(LINE);
     expect(JSON.parse(second.body).actionId).not.toBe(JSON.parse(press.body).actionId);
     const replies = await Promise.all([request("POST", press.path, undefined, press.body), request("POST", second.path, undefined, second.body), request("POST", second.path, undefined, second.body)]);
     for (const reply of replies) expect(reply.status, JSON.stringify(reply.body)).toBeLessThan(300);
@@ -439,7 +448,7 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
       homeSql(`UPDATE send_attempts SET delivery='uncertain' WHERE send_id='${ids[LINE]}'`);
       revision = (JSON.parse(homeSql(`SELECT phase, revision FROM send_attempts WHERE send_id='${ids[LINE]}'`, true)) as Array<{ phase: string; revision: number }>)
         .map((row) => { expect(row.phase, "setup: the restore kept the receipt open").not.toBe("terminal"); return row.revision; })[0]!;
-    });
+    }, [LINE]);
     const receipt = async () => (await request("GET", `/api/bots/${bot.id}/turn-state?threadId=${bot.threadId}&sendId=${sendIds[LINE]}`)).body;
     expect(revision, "setup: the receipt was read").toBeGreaterThan(0);
     expect((await receipt()).receiptRevision, "the start ended a receipt the engine may have").toBe(revision);
@@ -461,7 +470,7 @@ posixOnly("a line held by Stop and a restart: Send again in the real composer se
   it("one receipt the start cannot settle: the start finishes, the other held line is sent by one press, the next start settles the faulty one", async () => {
     const { bot, port, state, sendIds } = await heldAfterStopAndRestart([OTHER, LINE], undefined, undefined, (ids) => {
       homeSql(`CREATE TRIGGER heldsend_fault BEFORE UPDATE ON send_attempts WHEN OLD.send_id='${ids[OTHER]}' BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`);
-    });
+    }, [OTHER, LINE]);
     expect(sendIds[OTHER]).toBeTruthy();
     expect((state.pendingQueued[bot.threadId] ?? []).map((item) => item.text).sort(), "both held chips after the start").toEqual([OTHER, LINE].sort());
     const press = composer(state, bot.id).sendAgain(LINE);

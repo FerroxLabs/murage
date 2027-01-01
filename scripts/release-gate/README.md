@@ -367,6 +367,7 @@ mutations.mjs
   "'orchestration.node-test.mjs'",
   "'return true;'",
   "'scripts/release-gate'",
+  "'server/safe-wipe.mjs'",
   "'server/testing/safe-wipe.mjs'",
   "`${finding}-${phase}.log`",
   "`${finding}: ${killed ? 'KILLED; restored GREEN' : 'INVALID PROOF'}`",

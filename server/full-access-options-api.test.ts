@@ -40,7 +40,7 @@ const TELEGRAM_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "telegram-fet
 /** Auto stops at this (destructive guard); Full access, inside the bot's own
  * folder, does not. A shell profile read would stop both: the key guard
  * holds under Full access too. */
-const PROTECTED_READ = "rm -rf build";
+const PROTECTED_READ = process.platform === "win32" ? "Remove-Item -Recurse -Force build" : "rm -rf build";
 const TELEGRAM_OWNER = 777;
 const REFUSED = "Routines and webhooks can only be set up in the owner's own conversation with this bot, not from a routine or webhook run, a channel message, a room or a conversation for someone else.";
 const TELEGRAM_TOKEN = "123:abcdefghijklmnopqrstuvwxyz123456";
@@ -239,6 +239,7 @@ describe("Full access default and its options", () => {
         },
         stdio: ["ignore", "pipe", "pipe", "ipc"],
       });
+      child.stdout!.resume(); // unread, a full pipe stops the server on Windows
       child.stderr!.on("data", (c) => (stderr += c));
       return child;
     }, { from: 18_799, span: 200, waitMs: 30_000 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;

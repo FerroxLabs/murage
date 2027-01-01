@@ -10,7 +10,7 @@ import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const driver = path.join(root, "dist-native", "cua-linux-x64", "cua-driver");
+const driver = path.join(root, "dist-native", "cua-x11-x64", "cua-driver");
 if (process.platform !== "linux") throw new Error("the X11 input smoke is Linux-only");
 if (!process.env.DISPLAY) throw new Error("the X11 input smoke needs an active DISPLAY");
 if (!existsSync(driver)) throw new Error(`missing staged Cua Driver: ${driver}`);
@@ -176,7 +176,7 @@ try {
     },
     "the overlay-free driver handshake",
   );
-  if (metadata.driver_version !== "0.84.1" || metadata.embedded !== true) {
+  if (metadata.driver_version !== "0.87.0" || metadata.contract_version !== "0.12.0" || metadata.embedded !== true) {
     throw new Error(`unexpected driver metadata: ${JSON.stringify(metadata)}`);
   }
 

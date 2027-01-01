@@ -15,7 +15,8 @@
 //   uncertain  no answer, a reset, a timeout, a 5xx without a body, 409 idempotency_in_progress, 409 idempotency_mismatch, an unreadable 2xx
 // An uncertain outcome is never replayed by the caller: nothing proves that nothing went out (3.4, Astra R3).
 
-import { fluxUsageHeaders } from "../flux-usage-tags.ts";
+import { fluxPageHeaders, fluxPageFor } from "../flux-memory-headers.ts";
+import { isFluxHost, fluxUsageHeaders } from "../flux-usage-tags.ts";
 import { authorizeFluxDispatch, reportFlux402 } from "../flux-start-gate.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -208,7 +209,7 @@ export class FluxEmailClient {
     const url = new URL(base + path);
     for (const [name, value] of Object.entries(init.query ?? {})) if (value !== undefined) url.searchParams.set(name, String(value));
     // usage tags: bot email work, for the bot the call is made for when the call names one (flux-usage-tags.ts)
-    const headers: Record<string, string> = { authorization: `Bearer ${credential.token}`, accept: "application/json", ...fluxUsageHeaders({ feature: "email", botId: init.botId }) };
+    const headers: Record<string, string> = { authorization: `Bearer ${credential.token}`, accept: "application/json", ...fluxUsageHeaders({ feature: "email", botId: init.botId }), ...(isFluxHost(url) ? fluxPageHeaders(fluxPageFor()) : {}) };
     if (init.body !== undefined) headers["content-type"] = "application/json";
     if (init.idempotencyKey) headers["idempotency-key"] = init.idempotencyKey;
     const controller = new AbortController();

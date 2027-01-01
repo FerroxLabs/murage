@@ -9,7 +9,9 @@ import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
 // Observe successful commits on the serving connection without changing when they run.
 const instrumentationSource = `
 import { DatabaseSync } from "node:sqlite";
+import { systemLoad } from ${JSON.stringify(new URL("./system-load.ts", import.meta.url).href)};
 process.env.MURAGE_TURN_TRACE = "1";
+systemLoad.overloaded = () => false;
 const cleanup = new WeakMap();
 const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function(sql) {
@@ -47,6 +49,7 @@ it.skipIf(process.platform === "win32")("invalidates old search before listen an
     expect(existsSync(search)).toBe(false);
     // The client can receive the health response before the server logs its finish event.
     const erased = "[search-startup-test] index-commit";
+    await expect.poll(log, { timeout: 20_000 }).toContain("phase=startup.health.answered ");
     await expect.poll(log, { timeout: 20_000 }).toContain(erased);
     const opening = log();
     const invalidated = opening.indexOf("[search-startup-test] state-commit");

@@ -225,3 +225,45 @@ it("a copy keeps a skill the owner confirmed switched on, and names any it had t
   expect(listSkills((made.body as any).bot.id).find(item => item.name === "freer-answers")).toMatchObject({ enabled: true });
   expect((made.body as any).skillsLeftOff).toBeUndefined();
 });
+
+it("a team copy keeps the original app limits across restart", async () => {
+  const { reviewBotAccess, accessOwnerView } = await import("./bot-access.ts");
+  const { store, iris, carl, call } = fixture();
+  const account = { toolkit: "gmail", accountId: "ca_fixture_owned" };
+  const grants = [{ ...account, tools: ["GMAIL_FETCH_EMAILS"] }];
+  reviewBotAccess(store, iris.id, { action: "configure", revision: 0, mode: "restricted", allowWrites: false, grants }, [account]);
+  const { applyLevelsAction, levelsOf } = await import("./bot-access-levels.ts");
+  const inventory = { gmail: { connected: true, pending: false, status: "ACTIVE", accounts: [{ id: account.accountId, status: "ACTIVE" }] } };
+  await applyLevelsAction(store, carl.id, { action: "set-account", revision: 0,
+    base: { entry: null, newAccounts: "all", allowWrites: true }, ...account, level: "none" },
+    { remembered: inventory, rememberedComplete: true, readSettled: async () => ({ services: inventory, complete: true, settled: true }) });
+  const result = await call("POST", `/api/bots/${carl.id}/sharing/copy`, { teamId: teamIdFor("Sales") });
+  expect(result.status).toBe(201);
+  expect(levelsOf(store.bot((result.body as any).bot.id)!)).toMatchObject({ accounts: [{ ...account, level: "none" }] });
+  for (const enabled of [true, false]) {
+    if (!enabled) store.patchBot(iris.id, { composio: false });
+    const source = accessOwnerView(store, store.bot(iris.id)!);
+    const made = await call("POST", `/api/bots/${iris.id}/sharing/copy`, { teamId: teamIdFor(enabled ? "Sales" : "Support") });
+    expect(made.status).toBe(201);
+    const reopened = new Store(() => iris.modelSelection);
+    const copy = reopened.bot((made.body as any).bot.id)!;
+    expect(accessOwnerView(reopened, copy)).toMatchObject({ enabled, policy: {
+      mode: "restricted", allowWrites: false, grants: source.policy.grants, requests: [],
+    } });
+  }
+});
+
+it("a draft-only team copy can read but cannot send after restart", async () => {
+  const { assertRelayBot } = await import("./connector-relay.ts");
+  const { DRAFT_ONLY_REFUSAL } = await import("./bot-access.ts");
+  const { store, iris, call } = fixture();
+  store.patchBot(iris.id, { draftOnly: true, composio: true });
+  const result = await call("POST", `/api/bots/${iris.id}/sharing/copy`, { teamId: teamIdFor("Sales") });
+  expect(result.status).toBe(201);
+  const copy = new Store(() => iris.modelSelection).bot((result.body as any).bot.id);
+  const request = (tool_slug: string) => ({ method: "tools/call", params: {
+    name: "COMPOSIO_MULTI_EXECUTE_TOOL", arguments: { tools: [{ tool_slug, account: "ca_fixture_owned", arguments: {} }] },
+  } });
+  expect(() => assertRelayBot(copy, request("GMAIL_FETCH_EMAILS"), false)).not.toThrow();
+  expect(() => assertRelayBot(copy, request("GMAIL_SEND_EMAIL"), false)).toThrow(DRAFT_ONLY_REFUSAL);
+});

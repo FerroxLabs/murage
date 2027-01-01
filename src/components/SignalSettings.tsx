@@ -1,11 +1,13 @@
 import { leaveSettingsPage } from "@/lib/settings-leave";
 import { signalKeptCopy } from "../../shared/signal-kept-copy.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { api, useStoreIfAny } from "@/state/store";
 import { signalSettingsEnabled } from "@/lib/settings-card-registry";
+import { sw } from "@/lib/settings-words";
 import type { ChannelState, ServiceResendResult, SignalProblem } from "../../server/channels/signal/types";
+import { InAdvanced } from "./SettingsPrimitives";
 
 type Mutation = "keep-both-and-link" | "link" | "connect-again" | "disconnect" | "resend" | "leave-it" | "dismiss" | "finish-revocation" | "fix-permissions" | "retry-notes";
 type OpenAction = "open-in-murage" | "show-folder" | "check-for-updates" | "open-storage";
@@ -34,7 +36,9 @@ const secondary = "min-h-11 rounded-lg border border-hairline/40 px-3 py-2 text-
 const primary = "min-h-11 rounded-lg bg-accent px-3 py-2 text-[13px] text-accent-ink disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent-border";
 
 /** Same card and defaults in Simple and Advanced; tests inject a port-free client. */
-export function SignalSettings({ client: injected, enabled = signalSettingsEnabled }: { client?: SignalClient; enabled?: boolean }) {
+export function SignalSettings({ client: injected, enabled = signalSettingsEnabled, onReading }: {
+  client?: SignalClient; enabled?: boolean; onReading?: (reading: import("./settings/pages/ChannelsPage").ChannelReading) => void;
+}) {
   const store = useStoreIfAny();
   const client = useMemo<SignalClient>(() => injected ?? {
     status: () => api("/api/signal/status"),
@@ -61,6 +65,7 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
     },
   }, [injected, store?.dispatch]);
   const [status, setStatus] = useState<ChannelState | null>(null);
+  const [refreshError, setRefreshError] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false), epoch = useRef(0), live = useRef(false);
@@ -68,29 +73,41 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
   const [reviewing, setReviewing] = useState(false), [position, setPosition] = useState(0);
   const [now, setNow] = useState(Date.now());
   const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const reviews = status && "reviews" in status ? status.reviews ?? [] : [];
+  const review = reviews[Math.min(position, Math.max(0, reviews.length - 1))];
+  const reviewCount = status && "reviewCount" in status ? status.reviewCount ?? reviews.length : 0;
+  const beginReview = useCallback(() => { setReviewing(true); setPosition(0); setError(""); }, []);
+  const reviewAction = reviewCount > 0 && !confirm && !busy && !reviewing ? beginReview : undefined;
+  useEffect(() => {
+    const attention = reviewCount > 0;
+    if (refreshError) onReading?.({ connected: null, manage: Boolean(status && status.state !== "not-linked"), attention, review: reviewAction });
+    else if (status) onReading?.({ connected: status.state === "linked", manage: status.state !== "not-linked", attention, review: reviewAction,
+      detail: status.state === "linked" ? status.maskedNumber : sw(status.state === "not-linked" ? "settings.models.notConnected" : "settings.channels.signalCheck") });
+  }, [status, refreshError, reviewCount, reviewAction, onReading]);
+  const refresh = async () => {
+    if (lock.current) return;
+    const version = epoch.current;
+    try {
+      const next = await client.status();
+      if (live.current && version === epoch.current) { setStatus(next); setRefreshError(false); }
+    } catch {
+      if (live.current && version === epoch.current) setRefreshError(true);
+    }
+  };
   useEffect(() => {
     if (!enabled) return;
     live.current = true;
-    const refresh = async () => {
-      if (lock.current) return;
-      const version = epoch.current;
-      try { const next = await client.status(); if (live.current && version === epoch.current && !lock.current) { setStatus(next); setError(previous => previous === "Signal settings could not be loaded. Try again." ? "" : previous); } }
-      catch { if (live.current && version === epoch.current) setError("Signal settings could not be loaded. Try again."); }
-    };
     void refresh(); const poll = setInterval(() => void refresh(), 2000), clock = setInterval(() => setNow(Date.now()), 1000);
     return () => { live.current = false; epoch.current++; clearInterval(poll); clearInterval(clock); };
   }, [client, enabled]);
   useEffect(() => { if (reviewing) reviewHeading.current?.focus(); }, [reviewing]);
   if (!enabled) return null;
-  const reviews = status && "reviews" in status ? status.reviews ?? [] : [];
-  const review = reviews[Math.min(position, Math.max(0, reviews.length - 1))];
-  const reviewCount = status && "reviewCount" in status ? status.reviewCount ?? reviews.length : 0;
   const blocked = status?.state === "blocked" ? status : null;
   const dataFolder = blocked?.scope === "data-dir";
   const problem = blocked ? blocked.preservation ? { line: signalKeptCopy(blocked.preservation),
     ...(blocked.preservation.canKeepBoth ? { label:"Keep both and link again",action:"keep-both-and-link" as const } : {}) } : dataFolder ? {
-    line: blocked.reason === "storage-owner" ? "Murage's data folder is owned by another account. Move Murage's data folder in Settings, Storage."
-      : "Murage's data folder is open to other accounts. Move Murage's data folder in Settings, Storage.",
+    line: blocked.reason === "storage-owner" ? "Murage's data folder is owned by another account. Move Murage's data folder in Settings, Backups and storage."
+      : "Murage's data folder is open to other accounts. Move Murage's data folder in Settings, Backups and storage.",
     label: "Open Storage", action: "open-storage" as const,
   } : problemCopy[blocked.reason] : null;
   const run = async (action: Mutation | OpenAction, payload: Record<string, unknown> = {}) => {
@@ -101,7 +118,7 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
       else {
         const answer = await client.action(action as Mutation, payload);
         if (!live.current) return;
-        setStatus(answer.status); setConfirm(null);
+        setStatus(answer.status); setRefreshError(false); setConfirm(null);
         if (answer.result === "full") setError("Signal is catching up. Try again in a minute.");
         if (answer.result === "too-early") setError("Signal is busy. Wait for the countdown, then try again.");
         if (answer.result === "not-resendable") setError("This reply cannot be sent again. Review it in Murage.");
@@ -110,16 +127,18 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
     finally { lock.current = false; if (live.current) setBusy(false); }
   };
   const choose = (action: Mutation | OpenAction | "review") => {
-    if (action === "review") { setReviewing(true); setPosition(0); setError(""); }
+    if (action === "review") beginReview();
     else if (action === "disconnect") setConfirm("disconnect");
     else if (action === "connect-again" && blocked?.reason === "storage-owner") setConfirm("owner");
     else void run(action);
   };
   const control = (label: string, action: () => void, main = false, disabled = busy) => <button type="button" className={main ? primary : secondary} data-primary={main ? "true" : undefined} disabled={disabled} onClick={action}>{label}</button>;
   const cooldown = review?.state === "uncertain" && review.reason === "rate-limit" ? Math.max(0, review.resendAfter - now) : 0;
+  const reviewWarning = reviewCount >= 150 ? `${reviewCount} replies are waiting for your review in Signal settings.` : `${reviewCount} ${reviewCount === 1 ? "reply needs" : "replies need"} your review.`;
   return <section aria-labelledby="signal-settings-title" className="rounded-xl border border-hairline/40 bg-card p-4 space-y-3 text-[13px] text-ink">
     <h3 id="signal-settings-title" className="font-medium">Signal</h3>
-    {!status && <><p role="status">Checking Signal…</p>{control("Try again", () => { void client.status().then(next => { setStatus(next); setError(previous => previous === "Signal settings could not be loaded. Try again." ? "" : previous); }).catch(() => setError("Signal settings could not be loaded. Try again.")); })}</>}
+    {onReading && reviewCount > 0 && <InAdvanced slot="signal-warnings"><p role="alert" className="mt-2 text-warning">{reviewWarning}</p></InAdvanced>}
+    {!status && <><p role="status">Checking Signal…</p>{control("Try again", () => void refresh())}</>}
     {confirm ? <div role="group" aria-label={confirm === "owner" ? "Remove the old device" : "Disconnect Signal"} className="space-y-3">
       <p>{confirm === "owner" ? "In Signal on your phone, open Settings, Linked devices and remove Murage. Then connect again." : "Murage stops reading and answering in Signal and forgets this link."}</p>
       <div className="flex flex-wrap gap-2">{control(confirm === "owner" ? "I removed it" : "Disconnect Signal", () => void run(confirm === "owner" ? "connect-again" : "disconnect", confirm === "owner" ? { removedDeviceOnPhone: true } : {}), true)}
@@ -146,7 +165,7 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
       {status?.state === "linked" && <><p>Connected as {status.maskedNumber}</p><p className="text-ink-secondary">Send yourself a text note in Signal and your Chief answers there. Pictures and voice notes come later.</p>
         {status.repairedStorageOwner && <p>If two Murage devices show on your phone, remove the older one.</p>}{control("Disconnect", () => choose("disconnect"))}</>}
       {problem && <><p>{blocked?.reason === "notes-stuck" && blocked.noteCount ? `Murage could not save ${blocked.noteCount} Signal ${blocked.noteCount === 1 ? "note" : "notes"}.` : problem.line}</p>
-        {problem.label && problem.action && control(problem.label, () => choose(problem.action!), true)}
+        {problem.label && problem.action && !(onReading && reviewCount > 0 && problem.action === "review") && control(problem.label, () => choose(problem.action!), true)}
         {blocked?.path && !blocked.preservation && <p className="break-all text-ink-secondary">{blocked.reason === "storage-owner" && !dataFolder ? "Remove this folder, then try again: " : "Folder: "}{blocked.path}</p>}
         {blocked?.path && problem.action !== "show-folder" && !dataFolder && control("Show folder", () => choose("show-folder"))}</>}
       {status?.kept && <div className="space-y-2"><p>{status.state === "linked" && status.kept.kind === "earlier"
@@ -156,11 +175,11 @@ export function SignalSettings({ client: injected, enabled = signalSettingsEnabl
         : status.state === "not-linked" && status.kept.kind === "earlier"
         ? signalKeptCopy({progress:"ready",canLink:true,canKeepBoth:false})
         : "Murage also kept earlier Signal files in your data folder."}</p>{control("Show folder", () => choose("show-folder"))}</div>}
-      {reviewCount > 0 && <div className="space-y-2"><p>{reviewCount >= 150 ? `${reviewCount} replies are waiting for your review in Signal settings.` : `${reviewCount} ${reviewCount === 1 ? "reply needs" : "replies need"} your review.`}</p>
+      {!onReading && reviewCount > 0 && <div className="space-y-2"><p>{reviewWarning}</p>
         {problem?.action !== "review" && control("Review", () => choose("review"), !problem)}</div>}
     </>}
     {reviewing && !review && <p role="status">No replies are waiting for review.</p>}
-    {error && <p role="alert">{error}</p>}
+    {error ? <p role="alert">{error}</p> : refreshError && <p role="alert">Signal settings could not be loaded. Try again.</p>}
     <details className="text-ink-secondary"><summary className="cursor-pointer min-h-11 py-3">Signal limits</summary>
       <div className="space-y-2"><p>Only text in your own Note to Self gets an answer.</p>
         <p>If a note gets no answer after Murage restarts, send it again.</p>

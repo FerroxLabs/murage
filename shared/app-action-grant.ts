@@ -80,6 +80,20 @@ export { WRAP_DEPTH };
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+/** Fuigo files these two reads as ACP "other". The typed stamp and every input field must agree. */
+export function codexReadPath(name: string, kind: unknown, input: unknown): string | undefined {
+  const args = object(input);
+  const positive = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+  if (!args || !positive(args.offset) || !positive(args.limit)) return;
+  const exact = (...keys: string[]) => Object.keys(args).length === keys.length && keys.every(key => Object.hasOwn(args, key));
+  if (name === "list_dir" && kind === "list_dir" && args.variant === "CodexListDir"
+    && exact("variant", "dir_path", "offset", "limit", "depth")
+    && positive(args.depth) && typeof args.dir_path === "string" && args.dir_path) return args.dir_path;
+  if (name === "read_file" && kind === "read" && args.variant === "CodexReadFile"
+    && exact("variant", "file_path", "files", "offset", "limit", "mode", "indentation")
+    && args.mode === "slice" && args.files === null && args.indentation === null && typeof args.file_path === "string" && args.file_path) return args.file_path;
+}
+
 /** Rule 8: the namespaces a stamp may carry. Anything else is unproven until
  * a driver change adds it with its own reader. */
 export const STAMP_NAMESPACES: readonly string[] = ["mcp", "fuigo_build"];
@@ -115,7 +129,7 @@ export type ResolvedCall =
   /** an MCP tool on exactly one of this turn's F4 records */
   | { kind: "mcp"; server: string; tool: string; own: boolean; mountId: string; provenance: McpMountRecord["provenance"]; name: string; input: unknown }
   /** one of the engine's own tools: stamped, named inside a wrapper, or (ACP without a stamp) by its protocol kind */
-  | { kind: "engine"; name: string; input: unknown; wrapped: boolean; byKind?: boolean };
+  | { kind: "engine"; name: string; input: unknown; wrapped: boolean; byKind?: boolean; codexRead?: string };
 
 /**
  * Rules 11 and 30: the server part of `<server>__<tool>` is the text before
@@ -200,6 +214,10 @@ export function resolveCall(call: GrantCall | undefined): ResolvedCall {
     const namespace = typeof identity.namespace === "string" ? identity.namespace : "";
     if (!namespace.trim() || !name.trim()) return { kind: "unproven", why: "a stamp this cannot read" };
     if (HIDDEN_STAMP_SPELLING.test(namespace) || HIDDEN_STAMP_SPELLING.test(name)) return { kind: "unproven", why: STAMP_SPELLING_WHY };
+    if (namespace === "codex" && call?.engine === "acp" && call.toolKind === "other" && call.toolCall?.name === "other") {
+      const codexRead = codexReadPath(name, identity.kind, call.toolCall.input);
+      if (codexRead) return { kind: "engine", name, input: call.toolCall.input, wrapped: false, codexRead };
+    }
     const tools = STAMPED_TOOLS.get(namespace);
     if (tools) {
       const filed = tools.get(name);

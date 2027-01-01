@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
+import { botColorHex } from "../../shared/ember-colors";
 import { api, useStore, type Bot } from "@/state/store";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { cn } from "@/lib/cn";
@@ -19,7 +20,7 @@ function DirectionToggle({ shown, disabled, reason, label, onChange }: { shown: 
       aria-label={label}
       title={reason}
       onClick={() => onChange(next)}
-      className={cn("shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-50", shown === "one-way" ? "border-hairline/40 text-ink-secondary" : "border-accent/50 bg-accent/10 text-ink")}
+      className={cn("shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-50", shown === "one-way" ? "border-hairline/40 text-ink-secondary" : "bot-talk-direction-picked text-ink")}
     >
       {t(SHOWN_KEY[shown])}
     </button>
@@ -65,7 +66,7 @@ export function CanTalkToControl({ bot }: { bot: Bot }) {
   const everyone = everyoneState(bot, others);
 
   return (
-    <div className="rounded-xl bg-card p-4">
+    <div className="bot-look-card p-4" style={{ "--bot-wash": botColorHex(bot.color) } as CSSProperties}>
       <div className="text-[15px] font-medium text-ink">{t("canTalk.label")}</div>
       <div className="mt-0.5 text-[13px] text-ink-secondary">{t("canTalk.hint", { name: bot.name })}</div>
       <div role="radiogroup" aria-label={t("canTalk.label")} className="mt-3 flex gap-1.5">
@@ -77,7 +78,7 @@ export function CanTalkToControl({ bot }: { bot: Bot }) {
             aria-checked={mode === m}
             disabled={!desktop && m !== "team"}
             onClick={() => choose(m)}
-            className={cn("flex-1 rounded-lg border px-3 py-1.5 text-[13px] disabled:cursor-not-allowed disabled:opacity-60", mode === m ? "border-accent/50 bg-accent/10 text-ink" : "border-hairline/40 text-ink-secondary hover:bg-raised/50")}
+            className={cn("flex-1 rounded-lg border px-3 py-1.5 text-[13px] disabled:cursor-not-allowed disabled:opacity-60", mode === m ? "text-ink" : "border-hairline/40 text-ink-secondary hover:bg-raised/50")}
           >
             {t(MODE_LABEL[m])}
           </button>

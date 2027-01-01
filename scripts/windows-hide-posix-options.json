@@ -123,7 +123,7 @@
     {
       "file": "electron/engine-login-terminal.mjs",
       "callee": "start",
-      "ordinal": 3,
+      "ordinal": 2,
       "index": 2,
       "options": "{ stdio: \"ignore\" }"
     },

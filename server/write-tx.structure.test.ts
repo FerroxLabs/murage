@@ -48,6 +48,7 @@ const ALLOWED: Record<string, { count: number; why: string; guarded?: true }> = 
   "bot-calls-schema.ts": { count: 2, why: "SAVEPOINT only when nested, BEGIN IMMEDIATE otherwise", guarded: true },
   // MAIN RULING INT-CONFLICT-DEFAULT c1c5424cbd / 0f613739fb: reply-state uses the shared transaction writer, so its removed raw opener keeps no exemption.
   "memory/index-reader.ts": { count: 1, why: "read-only snapshot of the memory index scan (never writes, so never 517; must not wait for writers)" },
+  "index.ts": { count: 1, why: "directTurnStateDeps.withReadSnapshot reads turn state and checks replay eligibility without taking the writer lock" },
   "setup-thread-facts.ts": { count: 1, why: "read-only snapshot of the setup facts (never writes; only when no transaction is open)" },
   "memory/upgrade-counts.ts": { count: 1, why: "worker source: one read-only snapshot for the upgrade counts" },
   "memory/provenance-stamp.ts": { count: 1, why: "worker source: one read-only snapshot for the provenance recompute" },

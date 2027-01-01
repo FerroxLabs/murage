@@ -5,9 +5,10 @@ import { statSync } from 'node:fs';
 import { readShmHeader } from '../io-written.ts';
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { copyFieldsChanged } from '../message-copy-fields.ts';
-import type { SessionKey } from './lineage-types.ts';
+import { SESSION_LOG_KEEP, type SessionKey } from './lineage-types.ts';
+import { sessionKeyOf } from './session-incarnation.ts';
 
-export const SESSION_LOG_KEEP = 262144;
+export { SESSION_LOG_KEEP };
 export const SESSION_PROOF_SCHEMA = `
 CREATE TABLE IF NOT EXISTS memory_session_checks (
  thread_id TEXT NOT NULL,driver_instance TEXT NOT NULL,native_session TEXT NOT NULL,reader_key TEXT NOT NULL,
@@ -286,7 +287,8 @@ export function deleteSessionChecks(db: DatabaseSync,key: SessionKey): void {
  db.prepare('DELETE FROM memory_session_checks WHERE thread_id=? AND driver_instance=? AND native_session=?').run(key.threadId,key.driverInstance,key.nativeSession);
 }
 function sessionKeyArgs(row:{thread_id?:unknown;driver_instance?:unknown;native_session?:unknown}): SessionKey {
- return {threadId:String(row.thread_id),driverInstance:String(row.driver_instance),nativeSession:String(row.native_session)};
+ // a stored key, already in its incarnation-keyed form: with no incarnation the helper returns it unchanged
+ return sessionKeyOf(String(row.thread_id),String(row.driver_instance),String(row.native_session));
 }
 const DEPENDENTS=[['memory_session_check_cites','kind,ref_id,ref_version'],['memory_session_check_messages','source_thread,message_id']] as const;
 /** S1: cites and messages of a session that no longer has a check, one bounded page of each. The liveness test is part of each DELETE, so a

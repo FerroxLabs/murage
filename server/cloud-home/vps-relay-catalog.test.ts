@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { spawnBoundProxy, boundProxyState } from "../testing/bound-proxy-fixture.ts";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -136,11 +136,16 @@ it.each(["remote", "vpsRelay"] as const)("renderer compatibility: Claude rendere
     writeFileSync(rig.manifest, JSON.stringify(manifest));
     const env = { MURAGE_MCP_LISTED_FILE: "/not-mounted/generation.proxy", MURAGE_MCP_LISTED_URL: publication.endpoint,
       ...(kind === "remote" ? { MURAGE_HARNESS_URL: origin, MURAGE_MCP_TOKEN: publication.token } : { MURAGE_CONTROL_URL: origin, MURAGE_CONTROL_TOKEN: publication.token }) };
-    const mcp = cloudRenderMcp({ fixture: { command: process.execPath, args: kind === "remote" ? [SPAWNED_PROXIES.remoteMcp, "--server", "fixture"] : [SPAWNED_PROXIES.vpsRelayMcp], env } });
-    const plan = rig.plan(rig.request("claudeAgent", { render: { mcp } }), { set: { NODE: process.execPath } });
+    // The test runner's Node may live under a group-writable tool cache.
+    const node = join(rig.root, "bin", "node");
+    copyFileSync(process.execPath, node);
+    chmodSync(node, 0o755);
+    const mcp = cloudRenderMcp({ fixture: { command: node, args: kind === "remote" ? [SPAWNED_PROXIES.remoteMcp, "--server", "fixture"] : [SPAWNED_PROXIES.vpsRelayMcp], env } });
+    const plan = rig.plan(rig.request("claudeAgent", { render: { mcp } }), { set: { NODE: node } });
     expect(plan.error).toBeUndefined();
     const config = Object.values(plan.ok!.files).map(text => { try { return JSON.parse(text); } catch { return null; } }).find(value => value?.mcpServers?.fixture);
     const descriptor = config.mcpServers.fixture;
+    expect(descriptor.command).toBe(node);
     expect(descriptor.env.MURAGE_MCP_LISTED_URL).toBe(publication.endpoint);
     expect(descriptor.args[0]).toBe(bundled);
     const release = join(rig.root, "release"), held = join(rig.root, "held"), preload = join(rig.root, "hold.mjs");

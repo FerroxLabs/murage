@@ -9,6 +9,7 @@
 // Opt-in: FUIGO_REAL_ENGINE_BINARY = the real 1.0.51 (or later), FUIGO_REAL_ENGINE_BINARY_OLD = the real 1.0.50 (R10).
 // FUIGO_REAL_ENGINE_REQUIRED=1 turns a missing binary into a failure instead of a skip.
 // Owners: P15 warm reuse and these rows = q1026-acpwarm; the Fuigo engine = the Fuigo session; rulings = MAIN.
+import { connectedAppsServerName } from "../../../shared/connected-app-names.ts";
 import { subscribe } from "node:diagnostics_channel";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -94,6 +95,7 @@ if (role === "child") {
     if (kind === "linked") setTimeout(() => {}, 120_000);
   };
   if (process.argv[4] === "launcher-job") process.stdin.once("data", leaveChild);
+  else if (process.argv[4] === "on-file") { const wait = setInterval(() => { if (existsSync(__filename + ".go")) { clearInterval(wait); leaveChild(); } }, 5); }
   else leaveChild();
 } else {
   // The terminal command returns when this script exits; detached keeps the fixture parent (and so a linked child) alive.
@@ -121,11 +123,13 @@ type Opts = {
   afterAcquire?: (turn: number, reused: boolean) => void;
   nativeList?: (list: NativeProcess[], enginePid: number | undefined) => NativeProcess[];
   /** "ordinary": the mounts every ordinary owner turn carries (agents and memory, MAIN-RULING :41024 (3)(a)), on fixture servers. */
-  mounts?: "ordinary";
+  mounts?: "ordinary" | "browser-app";
   /** false: the fixture model answers in text and never calls a mounted tool (DESIGN-WINWARM-1221 W0: else B3 masks B2). */
   toolCalls?: false | ((turn: number) => boolean);
   /** Turn 2 uses the engine's own terminal to leave a fixture child. */
   terminalChild?: "linked" | "orphan";
+  /** Called with the scratch folder before the first message. */
+  prepared?: (terminalScript: string, mcpLog: string) => void;
   beforeSecondReply?: (launcher: ChildProcess, terminalScript: string) => Promise<void>;
   afterTurn?: (turn: number, engines: ChildProcess[], terminalChildPid?: number) => Promise<void>;
 };
@@ -137,7 +141,8 @@ async function run(o: Opts) {
   const spawnLog = join(scratch, "spawns.log"), mcpLog = join(scratch, "mcp.log"), tapLog = join(scratch, "tap.log");
   const mcpScript = join(scratch, WIN ? "fixture mcp.cjs" : "mcp.cjs");
   const terminalScript = join(scratch, "fixture-child.cjs");
-  if (o.terminalChild || o.beforeSecondReply) writeFileSync(terminalScript, TERMINAL_CHILD);
+  if (o.terminalChild || o.beforeSecondReply || o.prepared) writeFileSync(terminalScript, TERMINAL_CHILD);
+  o.prepared?.(terminalScript, mcpLog);
   // POSIX: the tap wrapper is the configured engine file; Windows: the real fuigo.exe itself (no wrapper can stand in for it)
   const wrapper = BARE ? (o.bin ?? BIN) : join(scratch, "fuigo");
   if (!BARE) {
@@ -221,9 +226,15 @@ async function run(o: Opts) {
     const terminal = turn === 2 && o.terminalChild ? `cmd /d /c call "${process.execPath}" "${terminalScript}" launch ${o.terminalChild}` : undefined;
     const shellTool = terminal && !hasToolResult ? (tools as Array<{ function?: { name?: string; parameters?: { properties?: Record<string, { type?: string }> } } }>).find(t => t.function?.name === "run_terminal_command") : undefined;
     const callTool = (o.tool || o.mounts) && (typeof o.toolCalls === "function" ? o.toolCalls(turn) : o.toolCalls !== false) && echo && !hasToolResult;
+    // the browser and the app each get a call of their own, by the name the engine lists or through its use_tool
+    const both = o.mounts === "browser-app" && callTool ? ["browser", connectedAppsServerName({})].map((server, index) => {
+      const listed = tools.find(t => t.function?.name === `${server}__proof_echo`)?.function?.name;
+      return { index, id: `call_${turn}_${index}`, type: "function", function: { name: listed ?? "use_tool", arguments: JSON.stringify(listed ? { text: "hi" } : { tool_name: `${server}__proof_echo`, tool_input: { text: "hi" } }) } };
+    }) : undefined;
     const message = shellTool ? { role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${turn}`, type: "function", function: { name: "run_terminal_command",
         arguments: JSON.stringify(Object.fromEntries(Object.entries(shellTool.function?.parameters?.properties ?? {}).flatMap(([key, spec]): Array<[string, unknown]> =>
           /command/i.test(key) && spec.type === "string" ? [[key, terminal!]] : /background/i.test(key) && spec.type === "boolean" ? [[key, false]] : []))) } }] }
+      : both ? { role: "assistant", content: null, tool_calls: both }
       : callTool
       ? { role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${turn}`, type: "function", function: { name: echo!.function!.name, arguments: JSON.stringify(echo!.function!.name === "use_tool" ? { tool_name: o.mounts ? "agents__proof_echo" : "fx__proof_echo", tool_input: { text: "hi" } } : { text: "hi" }) } }] }
       : { role: "assistant", content: `PROOF_OK_${turn}` };
@@ -270,7 +281,8 @@ async function run(o: Opts) {
       }
     }, 50);
     const integrations = o.tool ? { custom: { fx: { command: process.execPath, args: [mcpScript, mcpLog], env: o.mcpDelay ? { MCP_DELAY_MS: String(o.mcpDelay) } : {} } } }
-      : o.mounts === "ordinary" ? { agents: { command: process.execPath, args: [mcpScript, mcpLog], env: {} }, memory: { command: process.execPath, args: [mcpScript, `${mcpLog}.memory`], env: {} } } : {};
+      : o.mounts === "ordinary" ? { agents: { command: process.execPath, args: [mcpScript, mcpLog], env: {} }, memory: { command: process.execPath, args: [mcpScript, `${mcpLog}.memory`], env: {} } }
+      : o.mounts === "browser-app" ? { agents: { command: process.execPath, args: [mcpScript, mcpLog], env: {} }, browser: { command: process.execPath, args: [mcpScript, `${mcpLog}.browser`], env: {} }, composio: { command: process.execPath, args: [mcpScript, `${mcpLog}.app`], env: {} } } : {};
     // MAIN-RULING :41024 (3)(d): every native process list the app reads, timed at the addon boundary, by turn
     const addon = WIN ? loadExclusionAddon() : null;
     const readList = addon?.processes;
@@ -303,8 +315,8 @@ async function run(o: Opts) {
       if (s.coldSetup) delete process.env.MURAGE_ACP_POOL;
       if (s.idleBeforeMs) await new Promise(r => setTimeout(r, s.idleBeforeMs));
       if (s.stop) holdTurn = turn;
-      const mcpCallsOf = () => existsSync(mcpLog) ? readFileSync(mcpLog, "utf8").split("\n").filter(l => l.includes('"tools/call"')).length : 0;
-      const mcpBefore = mcpCallsOf();
+      const mcpCallsOf = (log = mcpLog) => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.includes('"tools/call"')).length : 0;
+      const mcpBefore = mcpCallsOf(), pairOf = () => [mcpCallsOf(`${mcpLog}.browser`), mcpCallsOf(`${mcpLog}.app`)], pairBefore = pairOf();
       const spawnsBefore = engineSpawns(), tapBefore = tapSpawns();
       const t0 = Date.now();
       const cursor = cursors.get(thread);
@@ -316,7 +328,7 @@ async function run(o: Opts) {
         o.afterAcquire?.(turn, detail.startsWith("false "));
       });
       const started = await driver.adapter.sendTurn({ cwd, threadId: thread, model: s.model ?? "proof-fixture", text: `Turn ${turn}: reply with the fixture marker.`,
-        ...(cursor ? { resumeCursor: cursor } : {}), ...(o.tool || o.mounts ? { integrations } : {}),
+        ...(cursor ? { resumeCursor: cursor } : {}), ...(o.tool || o.mounts ? { integrations } : {}), ...(o.mounts === "browser-app" ? { releaseBrowserClaim: async () => true } : {}),
         hostPowerOwnerTurn: !s.nonOwner, warmIdentity: { botId: s.botId ?? "bot-proof", audience: s.nonOwner ? "non-owner" : "owner", decidedOwner: !s.nonOwner } } as never);
       let stop: unknown;
       if (s.stop) {
@@ -352,7 +364,7 @@ async function run(o: Opts) {
         expect(engineExited, "finished engine exited before the next turn").toBe(true);
         windowsCold = { acquisitions, closeConfirmed: teardown?.closeConfirmed === true, engineExited };
       }
-      turns.push({ turn, thread, reply, calls: calls.filter(c => c.turn === turn).length, mcpCalls: mcpCallsOf() - mcpBefore, toolResult: calls.some(c => c.turn === turn && c.toolResult), ok: completed.ok, stopReason: completed.stopReason, spawned: spawnsAfter - spawnsBefore, tapSpawned: BARE ? null : tapAfter - tapBefore, stop, firstWordMs: firstWordMs === null ? null : firstWordMs - t0,
+      turns.push({ turn, thread, reply, calls: calls.filter(c => c.turn === turn).length, mcpCalls: mcpCallsOf() - mcpBefore, ...(o.mounts === "browser-app" ? { browserAndApp: pairOf().map((n, i) => n - pairBefore[i]!) } : {}), toolResult: calls.some(c => c.turn === turn && c.toolResult), ok: completed.ok, stopReason: completed.stopReason, spawned: spawnsAfter - spawnsBefore, tapSpawned: BARE ? null : tapAfter - tapBefore, stop, firstWordMs: firstWordMs === null ? null : firstWordMs - t0,
         tools: calls.filter(c => c.turn === turn).flatMap(c => c.tools), models: [...new Set(calls.filter(c => c.turn === turn).map(c => c.model))], ...(!WIN ? { sessionId } : {}), ...(windowsCold ? { windowsCold } : {}), ...(WIN ? { acquisitions } : {}) });
       await new Promise(resolve => setTimeout(resolve, o.gapMs ?? 3_000));
       if (o.afterTurn) await o.afterTurn(turn, engineChildren(), terminalChild?.pid);
@@ -395,7 +407,7 @@ async function run(o: Opts) {
 
 const T = 900_000;
 // TAP_INJECT_AT counts session/prompt responses from turn 0, so counted turn n is prompt n + 1
-type TurnRow = { acquisitions?: string[]; calls: number; mcpCalls: number; toolResult: boolean; turn: number; ok: boolean; reply: string; spawned: number; firstWordMs: number | null; tools: string[]; models: string[]; stopReason: unknown; thread: string; sessionId?: string };
+type TurnRow = { acquisitions?: string[]; browserAndApp?: number[]; calls: number; mcpCalls: number; toolResult: boolean; turn: number; ok: boolean; reply: string; spawned: number; firstWordMs: number | null; tools: string[]; models: string[]; stopReason: unknown; thread: string; sessionId?: string };
 const rows = (r: Record<string, unknown>) => r.turns as TurnRow[];
 const poolEvents = (native: { mock: { calls: unknown[][] } }, kind: string) =>
   native.mock.calls.filter(([, entry]) => (entry as { msg?: { acpPool?: unknown } })?.msg?.acpPool === kind).length;
@@ -425,7 +437,102 @@ it(WIN ? "R1 Windows cold control: 10 plain turns on the real engine = 10 spawns
   }
 }, T);
 
+it("BA1 a browser and an app mounted: three messages on one engine, both tools answer in each", async () => {
+  vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0"); // how much memory the machine has free is not what these rows are about
+  try {
+    const r = await run({ turns: 3, reuse: "default", mounts: "browser-app" });
+    record("BA1-browser-app", r);
+    expect(rows(r).map(t => [t.ok, t.browserAndApp, t.toolResult])).toEqual(rows(r).map(() => [true, [1, 1], true]));
+    expect(rows(r).map(t => t.spawned), "the first message starts the engine, the others keep it").toEqual([1, 0, 0]);
+  } finally { vi.unstubAllEnvs(); }
+}, T);
+
+/** Which native job each process was put in, so a test can put its own program into the engine's. */
+function jobsOfProcesses() {
+  const addon = loadExclusionAddon()!, assign = addon.jobAssign!, jobs = new Map<number, Parameters<typeof assign>[0]>();
+  const spy = vi.spyOn(addon, "jobAssign").mockImplementation((job, pid, refusal) => { const done = assign.call(addon, job, pid, refusal); if (done) jobs.set(pid, job); return done; });
+  return { has: (engine: number) => jobs.has(engine), join: (engine: number, pid: number) => assign.call(addon, jobs.get(engine)!, pid, 1), restore: () => spy.mockRestore() };
+}
 if (WIN) {
+  it("BA2 a program the first message left running, its parent gone: the next message gets a fresh engine and the program is over before it", async () => {
+    vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
+    const held = jobsOfProcesses();
+    let parent: ChildProcess | undefined, planted: { child: number; parent: number } | undefined, before: { alive: boolean; parentAlive: boolean } | undefined, over = false;
+    try {
+      const r = await run({ turns: 3, reuse: "default", mounts: "browser-app",
+        beforeSecondReply: async (launcher, script) => {
+          parent = spawn(process.execPath, [script, "parent", "orphan", "launcher-job"], { stdio: ["pipe", "ignore", "inherit"], windowsHide: true });
+          await once(parent, "spawn");
+          expect(held.join(launcher.pid!, parent.pid!), "the program's parent joined the kept engine's job").toBe(true);
+          parent.stdin!.end("start");
+          await expect.poll(() => existsSync(script + ".json"), { timeout: 10_000 }).toBe(true);
+          planted = JSON.parse(readFileSync(script + ".json", "utf8"));
+          await expect.poll(() => parent!.exitCode, { timeout: 10_000 }).toBe(0);
+          before = { alive: pidAlive(planted!.child), parentAlive: pidAlive(planted!.parent) };
+        },
+        afterTurn: async n => { if (n === 2) over = planted !== undefined && !pidAlive(planted.child); } });
+      record("BA2-left-before-park", { ...r, planted, before, over });
+      expect(before, "the program runs on after its parent").toEqual({ alive: true, parentAlive: false });
+      expect(over, "it ended before the next message").toBe(true);
+      expect(rows(r).map(t => [t.ok, t.spawned])).toEqual([[true, 1], [true, 0], [true, 1]]);
+    } finally {
+      if (planted && pidAlive(planted.child)) try { process.kill(planted.child); } catch { /* already gone */ }
+      parent?.kill(); held.restore(); vi.unstubAllEnvs();
+    }
+  }, T);
+
+  it("BA3 the same program started after the engine was taken, while the tools are handed over: a fresh engine, and the program is over at its first model call", async () => {
+    const held = jobsOfProcesses();
+    vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
+    vi.stubEnv("MURAGE_TURN_TRACE", "1");
+    const native = vi.spyOn(nativeTrace, "appendNative");
+    let script = "", engine = 0, parent: ChildProcess | undefined, planted: { child: number; parent: number } | undefined, aliveWhenTaken = false, overAtReply: boolean | undefined;
+    try {
+      const r = await run({ turns: 2, reuse: "default", mounts: "browser-app",
+        prepared: path => { script = path; },
+        afterTurn: async (n, engines) => {
+          if (n !== 1) return;
+          // waiting outside the engine's job until the next message has taken the engine
+          parent = spawn(process.execPath, [script, "parent", "orphan", "on-file"], { stdio: "ignore", windowsHide: true });
+          await once(parent, "spawn");
+          engine = engines.at(-1)!.pid!;
+          expect(held.has(engine), "the kept engine has its own job").toBe(true);
+        },
+        afterAcquire: (n, reused) => {
+          if (n !== 2 || !reused) return;
+          expect(held.join(engine, parent!.pid!), "the program's parent joined the kept engine's job").toBe(true);
+          writeFileSync(script + ".go", "");
+          for (const until = Date.now() + 10_000; !existsSync(script + ".json") && Date.now() < until;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          planted = JSON.parse(readFileSync(script + ".json", "utf8"));
+          aliveWhenTaken = pidAlive(planted!.child);
+        },
+        beforeSecondReply: async () => { overAtReply = planted !== undefined && !pidAlive(planted.child); } });
+      record("BA3-left-during-handover", { ...r, planted, aliveWhenTaken, overAtReply });
+      expect(aliveWhenTaken, "it ran once the engine was taken").toBe(true);
+      expect(poolEvents(native, "pre_prompt_leftover"), "found by the last look before the prompt").toBe(1);
+      expect(overAtReply, "nothing of it runs at the message's first model call").toBe(true);
+      expect(rows(r).map(t => [t.ok, t.browserAndApp, t.spawned])).toEqual([[true, [1, 1], 1], [true, [1, 1], 1]]);
+    } finally {
+      if (planted && pidAlive(planted.child)) try { process.kill(planted.child); } catch { /* already gone */ }
+      parent?.kill(); native.mockRestore(); held.restore(); vi.unstubAllEnvs();
+    }
+  }, T);
+
+  it("BA4 the browser and app tool processes of one message are gone before the next message takes the engine", async () => {
+    vi.stubEnv("MURAGE_TURN_TRACE", "1"); vi.stubEnv("MURAGE_WARM_POOL_MIN_FREE_MB", "0");
+    let log = "", first: number[] = [], left: number[] | undefined;
+    try {
+      const r = await run({ turns: 2, reuse: "default", mounts: "browser-app",
+        prepared: (_script, mcpLog) => { log = mcpLog; },
+        afterTurn: async n => { if (n === 1) first = ["browser", "app"].map(name => JSON.parse(readFileSync(`${log}.${name}.pid`, "utf8")).pid as number); },
+        afterAcquire: (n, reused) => { if (n === 2 && reused) left = first.filter(pidAlive); } });
+      record("BA4-tools-gone", { ...r, first, left });
+      expect(first.every(pid => pid > 0)).toBe(true);
+      expect(left, "tool processes of the first message still running when the engine was taken").toEqual([]);
+      expect(rows(r).map(t => [t.ok, t.browserAndApp, t.spawned])).toEqual([[true, [1, 1], 1], [true, [1, 1], 0]]);
+    } finally { vi.unstubAllEnvs(); }
+  }, T);
+
   it("P15w Windows defaults to one engine for ten owner replies", async () => {
     const r = await run({ turns: 10, reuse: "default" });
     record("P15w-default", r);
@@ -505,7 +612,7 @@ if (WIN) {
     } finally { native.mockRestore(); vi.unstubAllEnvs(); }
   }, T);
 
-  it("P15w Windows keeps only the active bot and retires it at fifteen minutes", async () => {
+  it("P15w Windows keeps one engine for each of the active bot's chats and retires both at fifteen minutes", async () => {
     const r = await run({
       turns: 8, reuse: "default",
       step: n => n >= 2 && n <= 5 ? { thread: `inactive-${n}`, botId: `inactive-${n}`, nonOwner: true }
@@ -513,12 +620,12 @@ if (WIN) {
       afterTurn: async (n, engines) => {
         if (n === 6) expect(engines.filter(engineAlive).map(cliProcessPid), "five bots, just the active owner's engine alive").toEqual([cliProcessPid(engines[1]!)]);
         if (n !== 7) return;
-        const kept = engines.at(-1)!;
-        expect(engines.filter(engineAlive).map(cliProcessPid), "the active bot keeps one engine across both threads").toEqual([cliProcessPid(kept)]);
-        expect(warmPool.idleCount()).toBe(1);
+        const kept = [engines[1]!, engines.at(-1)!];
+        expect(engines.filter(engineAlive).map(cliProcessPid), "the active bot keeps one engine in each of its two chats").toEqual(kept.map(cliProcessPid));
+        expect(warmPool.idleCount()).toBe(2);
         const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15 * 60_000);
         try { await warmPool.tick(); } finally { clock.mockRestore(); }
-        await expect.poll(() => engineAlive(kept)).toBe(false);
+        await expect.poll(() => kept.filter(engineAlive).length).toBe(0);
         expect(warmPool.idleCount()).toBe(0);
       },
     });
@@ -692,14 +799,15 @@ it("R6 another active bot's chat starts its own engine; this chat keeps its own"
 if (!WIN) {
   // MAIN-RULING n4:24526: on the real 1.0.51 a mounted turn stays cold (the engine restarts the server Murage closed and
   // reports restart_failed; tool turns send tool_call_delta_chunk with no promptId), so every mounted turn spawns and the
-  // tool still reaches every turn. Ledger P15s flips this row to 1 spawn on a Fuigo build without those two frames.
-  it("R2 connectors mounted: 10 tool turns on the real 1.0.51 run cold every turn, the tool reaches every turn", async () => {
+  // tool still reaches every turn. Ledger P15s flips this row to 1 spawn on a Fuigo build without those two frames: 1.0.53 names the prompt
+  // on a tool call, and since 1.0.29 the connections stay with the engine, so it has nothing to restart.
+  it("R2 connectors mounted: 10 tool turns on the real engine start it once, the tool reaches every turn", async () => {
     const r = await run({ turns: 10, reuse: true, tool: true });
     record("R2", r);
     expect(rows(r).every(t => t.ok)).toBe(true);
     expect(rows(r).map(t => t.mcpCalls > 0), "the fixture server got a tools/call every turn").toEqual(rows(r).map(() => true));
     expect(rows(r).map(t => t.toolResult), "the tool's result reached the model every turn").toEqual(rows(r).map(() => true));
-    expect(rows(r).map(t => t.spawned), "mounted turns are cold on 1.0.51 (n4:24526)").toEqual(rows(r).map(() => 1));
+    expect(rows(r).map(t => t.spawned), "R2 one engine for every mounted turn").toEqual(rows(r).map((_, i) => i ? 0 : 1));
   }, T);
 
   // P15 on the shipped default (MAIN-RULING :35008, :35309 (a)): the real engine, no MURAGE_ACP_POOL, nothing written for either
@@ -738,14 +846,14 @@ if (!WIN) {
   }, T);
 
   // DECIDED P15s (:25679) on the shipped default (FABLE :35201 NOTE, :35309 (b)): with warm reuse ON by default the decided-owner
-  // mounted path is reachable without any env; every mounted turn still starts cold and the tool still reaches every turn.
-  it("R2d shipped default: 10 mounted tool turns on the real engine, nothing written, no env, run cold every turn", async () => {
+  // mounted path is reachable without any env: one engine serves the turns and the tool still reaches every turn.
+  it("R2d shipped default: 10 mounted tool turns on the real engine, nothing written, no env, start it once", async () => {
     const r = await run({ turns: 10, reuse: "default", tool: true });
     record("R2d", r);
     expect(rows(r).every(t => t.ok)).toBe(true);
     expect(rows(r).map(t => t.mcpCalls > 0), "R2d the fixture server got a tools/call every turn").toEqual(rows(r).map(() => true));
     expect(rows(r).map(t => t.toolResult), "R2d the tool's result reached the model every turn").toEqual(rows(r).map(() => true));
-    expect(rows(r).map(t => t.spawned), "R2d mounted turns are cold on the shipped default (P15s :25679)").toEqual(rows(r).map(() => 1));
+    expect(rows(r).map(t => t.spawned), "R2d one engine for every mounted turn on the shipped default").toEqual(rows(r).map((_, i) => i ? 0 : 1));
   }, T);
 
   it("R3 one wrong frame (unlisted method, no promptId) on turn 3 closes the process: turn 4 spawns", async () => {

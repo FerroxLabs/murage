@@ -9,10 +9,13 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { appendMessage } from "../message-db.ts";
+import type { Message } from "../store.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { DELETED_CHAT_REPLY, deletedChatRepliesKeptFrom, deletedChatReplyAuthorSql } from "./deleted-chat-reply.ts";
-import { denyLookup } from "./deny-read.ts";
+import { denyLookup, memoryLookup } from "./deny-read.ts";
+import { ensureBotScope } from "./lessons.ts";
 import { resetLineageBackfillForTest } from "./lineage-backfill.ts";
+import { memoryRefKey } from "./lineage-types.ts";
 import { closeTurnLineage, openTurnLineage } from "./lineage-write.ts";
 import { memoryRevocationIdle, stopMemoryRevocation, wakeMemoryRevocation } from "./memory-revocation.ts";
 import { writeLine, writeRange } from "./revoke-marker.ts";
@@ -146,6 +149,66 @@ for (const made of ["moved by the repair", "written by this build"] as const) fo
   downgradeMemorySchema(db(), 15);
   expect([full("r"), full("d"), full("p")], "BACK A SECOND TIME").toEqual([kept, held, []]);
   expect(Number(db().prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE root LIKE '%step-back%'").get()!.n), "ONE REVOKE for both").toBe(1);
+});
+
+/** One more line, in a turn of its own when a bot wrote it. */
+const extra = (t: string, id: string, role: "user" | "bot", more: Partial<Message> = {}) => {
+  const turn = role === "bot" ? openTurnLineage(db(), { threadId: t, turnId: id }) : undefined;
+  try { appendMessage(t, { id, at: 50, role, kind: "text", text: id, ...more } as never); } finally { if (turn) closeTurnLineage(turn); }
+};
+const lsnOf = (id: string) => Number(db().prepare("SELECT lsn FROM memory_line_lineage WHERE message_id=?").get(id)!.lsn);
+const owner = (t: string, id: string) => denyLookup(db(), { threadId: t, lines: [{ messageId: id, author: "generated" }] }, CONTENT).get(id)!.state;
+/** A memory taken from one line. */
+function capture(t: string, id: string) {
+  const scope = ensureBotScope(db(), "garden");
+  db().prepare("INSERT INTO memory_sources VALUES(?,?,?,?,NULL,1,?,'text','bot','recorded',NULL,'active')").run(id, scope, t, id, id);
+  db().prepare("INSERT INTO memory_source_versions VALUES(?,1,?,?,1)").run(id, id, JSON.stringify({ text: "words" }));
+  db().prepare("INSERT INTO memory_records VALUES(?,1,?,'fact','words','owner-statement','active',0,1,NULL,NULL,1)").run(id, scope);
+  db().prepare("INSERT INTO memory_evidence VALUES(?,1,?,1,0,5)").run(id, id);
+  return { kind: "record", id, version: 1 } as const;
+}
+const memory = (ref: ReturnType<typeof capture>) => memoryLookup(db(), [ref], CONTENT).get(memoryRefKey(ref))!.state;
+
+it("a step back and a second update give the owner back a copy of a kept reply, one on a version not shown, and memories taken from kept replies", async () => {
+  chat("r", true); chat("c", false);
+  extra("c", "copy", "bot", { parentId: "c9", copyOf: { threadId: "r", messageIds: ["r5"] } } as never);
+  extra("r", "r8b", "bot", { parentId: "r7", from: { botId: "writer" } } as never); // r8 and r9 are now a version not shown; the switch keeps r9 back on its own
+  const taken = [capture("r", "r4"), capture("r", "r5")], forgotten = capture("r", "r1");
+  db().exec("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(200)");
+  transaction(() => { for (const n of [4, 8]) writeLine(db(), 200, "r", at("r", n), DELETED_CHAT_REPLY); writeRange(db(), -2, "r", at("r", 4), at("r", 6), DELETED_CHAT_REPLY); writeLine(db(), 200, "c", lsnOf("copy"), DELETED_CHAT_REPLY); writeLine(db(), 300, "r", at("r", 1), "forget"); });
+  const seen = () => ({ kept: full("r"), copy: owner("c", "copy"), memories: taken.map(memory), forgotten: [owner("r", "r1"), memory(forgotten)] });
+  const before = seen();
+  expect(before, "SETUP before the step back").toEqual({ kept: ["r1", "r9"], copy: "shown", memories: ["shown", "shown"], forgotten: ["withheld", "withheld"] });
+  const bots = () => [keptFrom("r"), [...deletedChatRepliesKeptFrom(db(), null, "c", ["copy"])]], held = bots();
+  expect(held, "SETUP what bots are not handed").toEqual([["r4", "r5", "r6", "r8"], ["copy"]]);
+  downgradeMemorySchema(db(), 15);
+  expect(seen(), "ON THE OLDER BUILD").toEqual({ kept: ["r1", "r4", "r5", "r6", "r8", "r9"], copy: "withheld", memories: ["withheld", "withheld"], forgotten: ["withheld", "withheld"] });
+  expect(db().prepare("SELECT count(*) AS n FROM memory_deny_point WHERE reason=? OR revoke_id=-2").get(DELETED_CHAT_REPLY)!.n, "no mark of the newer form is left beside the full one").toBe(0);
+  await reopen();
+  expect(seen(), "UPDATED AGAIN").toEqual(before);
+  expect(bots(), "UPDATED AGAIN: the bots").toEqual(held);
+});
+
+it("a mark the older build added under the step back's revoke goes back to the owner too, and a memory taken there stays withheld", async () => {
+  chat("r", true); const later = capture("r", "r9");
+  db().exec("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(200)");
+  transaction(() => writeLine(db(), 200, "r", at("r", 4), DELETED_CHAT_REPLY));
+  downgradeMemorySchema(db(), 15);
+  const own = Number(db().prepare("SELECT max(revoke_id) AS r FROM memory_revoke_jobs").get()!.r);
+  transaction(() => writeLine(db(), own, "r", at("r", 9), "deleted-chat-step-back"));
+  await reopen();
+  expect([full("r"), keptFrom("r"), memory(later)]).toEqual([[], ["r4", "r9"], "withheld"]);
+});
+
+for (const [made, reply] of [["a point", "r8"], ["a range", "r5"]] as const) it(`a new copy of a kept reply, made after the update, is kept from bots as well (${made})`, async () => {
+  chat("r", true); chat("d", false); deletedBefore("r");
+  await update();
+  const copy = (id: string, of: string) => { extra("d", id, "bot", { copyOf: { threadId: "r", messageIds: [of] } } as never); return [...deletedChatRepliesKeptFrom(db(), null, "d", [id])]; };
+  expect(keptFrom("r"), "SETUP the reply is kept").toContain(reply);
+  expect(copy("marked", reply), "THE NEW COPY").toEqual(["marked"]);
+  expect([copy("clean", "r9"), copy("owners", "r3")], "copies of a clean reply and of the owner's own line").toEqual([[], []]);
+  extra("d", "next", "bot");
+  expect([...deletedChatRepliesKeptFrom(db(), null, "d", ["next"])], "an answer of a later turn").toEqual([]);
 });
 
 it("the reads of the kept replies seek the chat's own marks, never the whole table", () => {

@@ -120,7 +120,7 @@ export function resolveMemoryExtractor(
   if(!instance?.extractMemory)return null;
   const extract:TextOnlyExtractor=instance.extractMemory.bind(instance);
   if(instance.groundMemory)extract.ground=(input,maximum,signal,fence)=>instance.groundMemory!(input,Math.min(64,maximum),signal,fence);
-  extract.learningConnection=selected;extract.learningModel=()=>instance.models?.default;extract.healthEngine=healthEngineKind(instance.driverKind);
+  extract.learningConnection=selected;extract.learningPauseConnection=instance.learningPauseConnection;extract.localEngine=isCliLearningInstance(instance);extract.learningModel=()=>instance.models?.default;extract.healthEngine=healthEngineKind(instance.driverKind);
   return extract;
 }
 
@@ -186,6 +186,7 @@ export function resolveLearningConnection(input:{selected:string|null;instances:
   });
   extractor.learningModel=()=>current()?.models?.default;
   extractor.healthEngine=healthEngineKind(initial.driverKind);
+  extractor.learningPauseConnection=initial.learningPauseConnection;extractor.localEngine=isCliLearningInstance(initial);
   if(initial.groundMemory)extractor.ground=(value,maximum,signal,fence)=>call(instance=>{if(!instance.groundMemory)throw Error("MEMORY_EXTRACTOR_UNAVAILABLE");const cwd=folderFor(instance),limit=Math.min(64,maximum);return cwd===undefined?instance.groundMemory(value,limit,signal,fence):instance.groundMemory(value,limit,signal,fence,cwd);});
  }
  if(!extractor)return none(`${item.label}: This connection is unavailable.`);

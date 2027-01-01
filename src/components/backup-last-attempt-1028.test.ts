@@ -208,9 +208,9 @@ function backupMode(c: Computer, over: Record<string, unknown> = {}) {
   runInNewContext(`${show}\nshowDesktopRecovery("BACKUP_REQUESTED");`, {
     openInstallationRecoveryWindow, BrowserWindow: Window, __dirname: baseDir,
     electronIpcMain: { handle: (_channel: string, given: typeof handler) => { handler = given; }, removeHandler() {} },
-    app: { on() {} }, deferredStartup: { presented() {} }, closeStartupSplash() {}, readPersistedSkin: () => "light", updateRecoveryWords: () => ({}),
+    app: { getPath: () => path.join(c.root, "user"), on() {} }, deferredStartup: { presented() {} }, closeStartupSplash() {}, readPersistedSkin: () => "light", updateRecoveryWords: () => ({}),
     recoveryWindow: null, recoveryActivateRegistered: false, backupScheduleHost: null, retainedSeparateDirectory: null,
-    desktopDataDir: directory, desktopDataOwner: true, desktopShutdownStarted: false,
+    desktopRequestedDataDir: directory, desktopDataDir: directory, desktopDataOwner: true, desktopShutdownStarted: false,
     load: async () => ({ BackupCoordinator }), closedControlDirectory(from: string) { expect(from).toBe(directory); return c.control; }, slog() {},
     canRestoreSeparateInstallation: () => false, canSetAsideForeignLease: () => false, canCaptureSeparateInstallation: () => false,
     runSnapshotDesktopRecovery() {}, runSeparateDesktopRecovery() {}, runEncryptedSeparateDesktopRecovery() {},

@@ -1,6 +1,7 @@
 // Receiver shown on the phone consent sheet (A9, App Store 5.1.2(i)).
 import { localPickerModel } from "./local-models.ts";
 
+export const FLUX_PHONE_NAME = "Flux Router, then the AI company behind the model. One yes covers all such companies and bots on Flux, now and later.";
 type Company = { id: string; name: string };
 const co = (id: string, name: string): Company => ({ id, name });
 
@@ -81,10 +82,13 @@ export function phoneLocalPick(kind: string, model: string | undefined, models: 
 /** Drivers can report a bare model or alias after dispatch. Only the current turn knows it was a local pick. */
 export function aiProviderName(
   driverKind: string,
-  opts?: { model?: string; endpointHost?: string; localPick?: boolean },
+  opts?: { model?: string; endpointHost?: string; localPick?: boolean; nativeProvider?: "flux" | "unknown" },
 ): Company {
   if (opts?.localPick || opts?.endpointHost?.trim() || localModelId(driverKind, opts?.model?.trim() ?? "")) {
     return co("unknown", "a local or added model");
+  }
+  if (driverKind === "fuigoAgent" && opts?.nativeProvider) {
+    return opts.nativeProvider === "flux" ? co("flux", FLUX_PHONE_NAME) : co("unknown", "another AI service");
   }
   if (Object.hasOwn(FIXED, driverKind)) return { ...FIXED[driverKind] };
   return makerOfModel(opts?.model) ?? co("unknown", "another AI service");

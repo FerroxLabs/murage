@@ -111,7 +111,7 @@ function readBoot(): string {
 
 // One reading of the line for the whole window: the band polls, Needs you and
 // the rail door read the same apps and the same wait.
-let line: { apps: ReconnectApp[]; away: ReconnectAway; boot: string; read?: true } = { apps: [], away: NOTHING_AWAY, boot: "" };
+let line: { apps: ReconnectApp[]; away: ReconnectAway; boot: string; read?: boolean } = { apps: [], away: NOTHING_AWAY, boot: "" };
 let loaded = false;
 const listeners = new Set<() => void>();
 function setLine(next: typeof line) { line = next; for (const listener of listeners) listener(); }
@@ -150,10 +150,12 @@ export function putReconnectLineAway(now = Date.now()) {
   setLine({ ...line, away: next });
 }
 
-/** The apps that need signing in again, whether the band is put away, and whether the server has said yet. */
-export function useReconnectLine(): { apps: ReconnectApp[]; away: boolean; read: boolean } {
+export const RECONNECT_CHECK_EVENT = "murage:reconnect-check";
+
+/** The apps that need signing in again, whether the band is put away, and the last check: true answered, false failed, undefined none yet. */
+export function useReconnectLine(): { apps: ReconnectApp[]; away: boolean; read: boolean | undefined } {
   const state = useSyncExternalStore(subscribe, current, current);
-  return { apps: state.apps, read: state.read === true, away: state.apps.length > 0 && reconnectLineAway(state.away, state.apps, state.boot, Date.now()) };
+  return { apps: state.apps, read: state.read, away: state.apps.length > 0 && reconnectLineAway(state.away, state.apps, state.boot, Date.now()) };
 }
 
 type ReconnectDispatch = Dispatch<{ type: "openConnectorReconnect"; incidentId?: string } | { type: "togglePlugins"; open?: boolean; surface?: "apps" | "mcp"; reconnect?: { slug: string; accountId?: string; alias?: string } }>;
@@ -232,11 +234,12 @@ export function ReconnectAppsBanner({ enabled }: { enabled: boolean }) {
     try {
       const answer = await api(desktop === true ? "/api/connectors/needs-reconnect" : "/api/connector-incidents");
       publishReconnectApps(Array.isArray(answer?.apps) ? answer.apps : []);
+      if (!Array.isArray(answer?.apps)) setLine({ ...line, read: false });
       if (desktop === true) for (const frame of (answer.notifications ?? []) as Notification[]) {
         routeNotification({ ...frame }, shown => showNotification(shown as unknown as Notification,
           target => openNotificationTarget(dispatch, target, latest.current)));
       }
-    } catch { /* a missed check shows nothing; the next one asks again */ }
+    } catch { setLine({ ...current(), read: false }); /* the apps already named stay; the next check asks again */ }
   }, [desktop, dispatch]);
 
   useEffect(() => {
@@ -245,7 +248,8 @@ export function ReconnectAppsBanner({ enabled }: { enabled: boolean }) {
     const timer = setInterval(() => { void load(); }, 20_000);
     const onFocus = () => { void load(); };
     window.addEventListener("focus", onFocus);
-    return () => { clearInterval(timer); window.removeEventListener("focus", onFocus); };
+    window.addEventListener(RECONNECT_CHECK_EVENT, onFocus);
+    return () => { clearInterval(timer); window.removeEventListener("focus", onFocus); window.removeEventListener(RECONNECT_CHECK_EVENT, onFocus); };
   }, [enabled, load]);
 
   if (!enabled || away) return null;

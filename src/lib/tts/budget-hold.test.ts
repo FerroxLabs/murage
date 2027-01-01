@@ -102,6 +102,16 @@ function budgetSpent() {
   return speech;
 }
 
+it("Flux credit speech shows the check and lets the owner try again", async () => {
+  const fetcher = vi.fn(async () => json({ code: "unresolved", error: "provider text" }, 402));
+  vi.stubGlobal("fetch", fetcher);
+  const speaker = new Speaker(() => 1000, () => {});
+  for (let i = 1; i <= 2; i++) {
+    await expect(speaker.fetchClip("Hi.", {})).rejects.toThrow("Flux couldn't check your credit just now.");
+    expect(fetcher).toHaveBeenCalledTimes(i);
+  }
+});
+
 describe("the budget hold", () => {
   it("40 messages after a budget 402 send 1 speech request, not about 120", async () => {
     const speech = budgetSpent();
