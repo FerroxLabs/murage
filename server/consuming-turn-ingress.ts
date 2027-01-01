@@ -138,9 +138,10 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     },
     /** The sole application-level bypass: seal first, then name only a request
      * this exact instance already owns. No reason, input, approval or success. */
-    cancel(id: ProtocolId, write: (frame: string) => void): void {
+    cancel(id: ProtocolId, write: (frame: string) => void, cause?: "aborted" | "timeout"): void {
       if (!validProtocolId(id) || !requests.has(key(id))) reject();
-      seal();
+      // An engine withdrawing its own request on Stop or Quit has lost no context.
+      seal(cause !== "aborted");
       write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }));
     },
     /** Observe the actual engine request before forwarding it to the child. */

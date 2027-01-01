@@ -3,18 +3,16 @@
 //
 // Cloud Door v2: connect this computer to your Cloud home from the browser. The app makes its own key, opens murage.ai,
 // and the site hands a one-time link back through murage://. "Use copied link" is the same hand-over by hand: main reads
-// the clipboard itself, so this window never holds the link. BUYCONNECT: a computer that is not connected gets Connect my Cloud
-// (bought on the site) and Get Murage Cloud (buy now); both wait for the purchase, up to two hours (G4). G8: Use copied link is off
-// the main path, behind "Having trouble?". Runs in the MAIN (local) window only. Nothing secret is ever
+// the clipboard itself, so this window never holds the link. Existing setup Connects keep their two-hour window.
+// G8: Use copied link is behind "Having trouble?". Runs in the MAIN (local) window only. Nothing secret is ever
 // held here: no key, no ticket, no token. What happened last (a refusal, a lost answer, a Connect that took too long) stays
 // on the panel whether or not a Connect is still pending.
 import { ErrorCard } from "../ui/ErrorCard";
 import { CloudOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Moon, Power, ShieldCheck, Smartphone, type LucideIcon } from "lucide-react";
+import { CloudWelcome } from "./CloudWelcome";
 
 import { cloudCopy } from "@/lib/cloud-copy";
-import { isStoreBuild } from "@/lib/star-prompt";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cloudHomeBridge, type CloudHomeBridge, type PairedHome } from "@/lib/cloud-workspace";
@@ -83,8 +81,7 @@ export interface ConnectHomeViewProps {
   notice: string;
   /** Set while the pending Connect waits for a purchase (Get Murage Cloud or Connect my Cloud). */
   via?: ConnectVia;
-  /** A Mac App Store or Windows Store build: no Get Murage Cloud (no purchase link in store builds). */
-  storeBuild?: boolean;
+  joinWaitlist: CloudHomeBridge["joinWaitlist"];
   /** Plain Connect again keeps how the pending Connect started; the idle panel names one of the two ways in. */
   onConnect(via?: ConnectVia): void;
   onCancel(): void;
@@ -96,28 +93,6 @@ export interface ConnectHomeViewProps {
 }
 
 const button = "lk-btn max-w-full h-auto min-h-[var(--lk-h)] whitespace-normal";
-
-/** What Cloud does, one icon per line (the site's own claims). */
-const EMPTY_LINES: { icon: LucideIcon; key: LocaleKey }[] = [
-  { icon: Power, key: "cloudConnect.empty.alwaysOn" },
-  { icon: Moon, key: "cloudConnect.empty.whileOff" },
-  { icon: Smartphone, key: "cloudConnect.empty.phone" },
-  { icon: ShieldCheck, key: "cloudConnect.empty.private" },
-];
-
-/** A cloud outline over a sleeping laptop (a moon on its screen), drawn in the theme's muted line colour like the phone panel's laptop (no image
- *  asset). Purely decorative: the headline says the same thing in words. */
-function CloudIllustration() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 168 120" width={168} height={120} fill="none" className="shrink-0 text-ink-secondary/70">
-      <path d="M52 62 a22 22 0 0 1 4-43.6 a30 30 0 0 1 56.4 6.2 a19 19 0 0 1 3.6 37.4 Z" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
-      <rect x="50" y="74" width="68" height="34" rx="4" stroke="currentColor" strokeWidth="2.5" />
-      <path d="M40 114 L128 114" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-      <g transform="translate(75.6 82.6) scale(0.7)" className="text-accent-text"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" /></g>
-      <path d="M84 62 v10" stroke="currentColor" strokeWidth="2" strokeDasharray="2 3" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 export function ConnectHomeView(props: ConnectHomeViewProps) {
   const { phase, busy, error, notice, lastResult, retrySeconds, via } = props;
@@ -133,7 +108,7 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
     </div>
   ) : null;
   return (
-    <div data-connect-home="" className="mx-auto flex w-full max-w-[440px] flex-col gap-3 py-4 text-[13.5px] text-ink">
+    <div data-connect-home="" className={phase === "idle" ? "flex w-full flex-col gap-3 text-[13px] text-ink" : "mx-auto flex w-full max-w-[440px] flex-col gap-3 py-4 text-[13.5px] text-ink"}>
       {notice && phase !== "paired" ? <p role="status" className="text-ink-secondary">{notice}</p> : null}
       {phase === "paired" ? (
         <ul className="flex flex-col gap-2">
@@ -151,28 +126,9 @@ export function ConnectHomeView(props: ConnectHomeViewProps) {
       ) : phase === "closed" ? (
         <p role="status" className="text-ink-secondary">{cloudCopy.cloudNotOpen}</p>
       ) : phase === "idle" ? (
-        // r171 (Sean, 1.0.26): a picture, a headline, what Cloud does in the site's own words (no prices), then the two ways in
-        // (BUYCONNECT G2). Connect my Cloud is the one primary button. A store build shows no purchase link.
-        <div data-cloud-empty="" className="flex flex-col items-center gap-5 px-2 py-4 text-center">
-          <CloudIllustration />
-          <div>
-            <h1 className="text-[22px] leading-7 font-semibold text-ink">{t("cloudConnect.empty.title")}</h1>
-            <p className="mt-1.5 text-ink-secondary">{t("cloudConnect.notConnected")}</p>
-          </div>
-          <ul className="flex w-full flex-col gap-2.5 rounded-md bg-inset p-4 text-left">
-            {EMPTY_LINES.map(({ icon: Icon, key }) => (
-              <li key={key} className="flex items-start gap-3">
-                <Icon aria-hidden="true" className="mt-px size-4 shrink-0 text-accent-text" />
-                <span>{t(key)}</span>
-              </li>
-            ))}
-          </ul>
+        <CloudWelcome disabled={busy || waiting} onConnect={() => props.onConnect("cloud")} joinWaitlist={props.joinWaitlist}>
           {result}
-          <div className="flex w-full flex-col gap-2">
-            <button type="button" className={button} data-kind="primary" disabled={busy || waiting} onClick={() => props.onConnect("cloud")}>{cloudCopy.connectMyCloud}</button>
-            {props.storeBuild ? null : <button type="button" className={button} data-kind="quiet" disabled={busy || waiting} onClick={() => props.onConnect("buy")}>{cloudCopy.getMurageCloud}</button>}
-          </div>
-        </div>
+        </CloudWelcome>
       ) : (
         <div className="flex flex-col gap-3">
           {expiredNow ? (
@@ -263,7 +219,7 @@ export function ConnectHome({ bridge = cloudHomeBridge(), paired, onChanged, onC
   return (
     <ConnectHomeView
       phase={phase} secondsLeft={secondsLeft} paired={paired} lastResult={lastResult} retrySeconds={retrySecondsLeft(lastResult, now)}
-      busy={busy} error={error} notice={notice} via={via} storeBuild={isStoreBuild()}
+      busy={busy} error={error} notice={notice} via={via} joinWaitlist={bridge.joinWaitlist}
       onConnect={(how) => void run(async () => {
         const started = await bridge.connectStart(how);
         setNotice(""); setLastResult(null); setNow(Date.now()); setPendingSince(started.startedAt);

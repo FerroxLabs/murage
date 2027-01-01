@@ -105,12 +105,12 @@ class Events {
 }
 afterEach(() => { cleanup(); for (const one of Events.open.splice(0)) one.close(); linkDown = lost = false; resumed = undefined; vi.unstubAllGlobals(); localStorage.clear(); });
 
-const COMMAND = "ls harbour-notes", RESULT = "harbour-result.md";
+const PURPOSE = "Check the harbour drawings", COMMAND = "ls harbour-notes", RESULT = "harbour-result.md";
 /** One finished step with something kept behind it, and a memory of the owner's to Forget. */
-async function step() {
+async function step(command: string | string[] = COMMAND) {
   const at = { at: 0 }, call = { toolCallId: "call-0" };
   writeFileSync(scriptFile, JSON.stringify([
-    { ...at, update: { ...call, sessionUpdate: "tool_call", title: "Bash", kind: "execute", status: "pending", rawInput: { command: COMMAND }, _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "Bash" } } } },
+    { ...at, update: { ...call, sessionUpdate: "tool_call", title: "Bash", kind: "execute", status: "pending", rawInput: { command, description: PURPOSE }, _meta: { "fuigo/tool": { version: 1, namespace: "fuigo_build", name: "Bash" } } } },
     { ...at, update: { ...call, sessionUpdate: "tool_call_update", status: "completed", rawOutput: RESULT } },
     { ...at, result: { stopReason: "end_turn" } },
   ]));
@@ -125,8 +125,7 @@ const detail = () => document.querySelector<HTMLElement>('[data-testid="step-det
 const button = (text: string) => [...document.querySelectorAll("button")].find((one) => one.textContent === text);
 const press = (node: Element) => act(async () => { (node as HTMLElement).click(); });
 
-/** The page on that screen with the step's detail open, its Raw and Copy with it. */
-async function open(screen: Screen, row: any) {
+async function openDetail(screen: Screen, row: any, commandStart: string) {
   where = address(screen);
   vi.resetModules();
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
@@ -147,8 +146,13 @@ async function open(screen: Screen, row: any) {
   await owner("PATCH", `/api/bots/${bot.id}`, { name });
   await until("set-up: the stream moves the page", () => shown === name);
   await until("set-up: the steps line", () => document.querySelector("[data-run-toggle]"));
+  await expect.poll(() => document.querySelector("[data-run-toggle]")?.getAttribute("aria-label")).toContain(PURPOSE);
   await press(document.querySelector("[data-run-toggle]")!);
-  await until("set-up: the detail opens", () => detail()?.textContent?.includes(COMMAND));
+  await until("set-up: the detail opens", () => detail()?.textContent?.includes(commandStart));
+}
+/** The page on that screen with the step's detail open, its Raw and Copy with it. */
+async function open(screen: Screen, row: any) {
+  await openDetail(screen, row, COMMAND);
   await press(button("Raw")!);
   expect(document.querySelector('[data-testid="step-raw"]')?.textContent, "set-up: Raw").toContain(RESULT);
 }
@@ -156,9 +160,35 @@ async function gone() {
   const end = Date.now() + 10_000;
   // the words go at once, the sentence comes with the server's answer
   while ((document.body.textContent!.includes(COMMAND) || !detail()?.textContent?.includes("no longer kept")) && Date.now() < end) await act(async () => { await new Promise((resolve) => realTimeout(resolve, 50)); });
+  expect(document.body.innerHTML).not.toContain(PURPOSE);
   expect({ words: new RegExp(`${COMMAND}|${RESULT}`).test(document.body.textContent!), raw: Boolean(document.querySelector('[data-testid="step-raw"]')), copy: Boolean(button("Copy")), says: detail()?.textContent?.includes("no longer kept") })
     .toEqual({ words: false, raw: false, copy: false, says: true });
 }
+
+it("shows a joined argument list without command Copy", async () => {
+  const { row } = await step(["rm", "-r", "build assets"]);
+  await openDetail("app window", row, "rm -r build assets");
+  expect(button("Copy")).toBeUndefined();
+  await press(button("Raw")!);
+  expect(button("Copy")).toBeDefined();
+}, 120_000);
+
+it.each([8192, 8200])("only a complete heredoc offers Copy (%i bytes)", async bytes => {
+  const start = "cat > notes.md <<'END'", end = "\nEND\n";
+  const body = start + "\ncafé ";
+  const command = body + "".padEnd(bytes - Buffer.byteLength(body + end), "line ") + end;
+  const { row } = await step(command);
+  await openDetail("app window", row, start);
+  if (bytes > 8192) {
+    expect(detail()?.textContent).toContain(start + "\n(2 lines not kept)");
+    expect(button("Copy")).toBeUndefined();
+  } else {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await press(button("Copy")!);
+    expect(writeText).toHaveBeenCalledWith(command);
+  }
+}, 120_000);
 
 const SCREENS: Screen[] = ["app window", "paired browser"];
 it.each(SCREENS)("%s: a Forget in another window takes an open detail away", async (screen) => {
@@ -238,6 +268,9 @@ it("both of the companion's doors stream the stamp and nothing else of a Forget;
   await new Promise<void>((done) => deviceDoor.listen(0, "127.0.0.1", done));
   const deviceUrl = `http://127.0.0.1:${(deviceDoor.address() as AddressInfo).port}`, bearer = { authorization: "Bearer own" };
   expect((await transport(deviceUrl + path, { headers: bearer })).status).toBe(200);
+  const names = `/api/threads/${bot.threadId}/step-labels?ids=${row.id}`;
+  expect.soft(await (await transport(deviceUrl + names, { headers: bearer })).text()).toContain(PURPOSE);
+  expect((await transport(doorUrl + names, { headers: throughDoor("demo") })).status).toBe(404);
   const device = await openSse(`${deviceUrl}/api/events`, bearer);
   const own = await openSse(`${doorUrl}/api/events`, throughDoor("own")), demo = await openSse(`${doorUrl}/api/events`, throughDoor("demo"));
   try {

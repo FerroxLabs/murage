@@ -155,7 +155,7 @@ function Details({ group, onClose, triggerRef, initialSection = "about", overlay
   </div>;
   return <>
     {overlay ? <LayerSurface handle={layer}>
-      <div ref={place} className="overlay-inset fixed inset-0 bg-black/30"
+      <div ref={place} className="overlay-inset fixed inset-x-0 top-0 h-[var(--vvh,100dvh)] bg-black/30"
         onMouseDown={event => event.target === event.currentTarget && onClose()} />
     </LayerSurface> : <div ref={place} className="contents" />}
     {createPortal(content, target)}

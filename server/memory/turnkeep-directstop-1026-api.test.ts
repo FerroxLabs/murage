@@ -7,7 +7,7 @@
 //   B  the owner's second chat with the bot is answering (held) when
 //   A  the owner, in their first chat, has the bot forget words through its memory tool (POST /api/internal/memory/forget {words});
 // Both owner answers finish and are stored, with the forgotten words in neither.
-import { appendFileSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -58,7 +58,8 @@ beforeAll(async () => {
       if (plan.request.words) {
         await wait('stopping.entered');
         const early = await save('stopping', plan.text);
-        put('save-stopping', early);
+        const doubtful = await save('early-copy', plan.copy);
+        put('save-stopping', { ...early, doubtful: doubtful.status });
         await wait('can-delete');
       }
       await wait('pause.entered');
@@ -77,6 +78,7 @@ beforeAll(async () => {
       const forgot = await forgetting;
       put('notebook-proof', { cleanBefore, answering, wroteDuring, wroteAfter: native(plan.files[1]) });
       const after = await save('after', plan.text);
+      if (plan.request.words) row.doubtful = (await save('late-copy', plan.copy)).status;
       const clean = await save('clean', 'Keep the clean reply.');
       Object.assign(row, { tag: 'save', after, clean, forgot });
     } else if (said.trimEnd().endsWith('Hold for the owner save.')) {
@@ -121,7 +123,7 @@ beforeAll(async () => {
       const plan = JSON.parse(saveFs.readFileSync(file('save-plan'), 'utf8'));
       const forgot = await call('forget', plan.request);
       const {spawn} = await import('node:child_process');
-      const writer = 'const fs = require("node:fs"), [go, done, line, ...files] = process.argv.slice(1); const tick = setInterval(() => { if (!fs.existsSync(go)) return; clearInterval(tick); for (const target of files) fs.appendFileSync(target, line); fs.writeFileSync(done, ""); }, 50);';
+      const writer = 'const fs = require("node:fs"), [go, done, line, ...files] = process.argv.slice(1); const tick = setInterval(() => { if (!fs.existsSync(go)) return; clearInterval(tick); for (const target of files) fs.appendFileSync(target, line); fs.writeFileSync(done, JSON.stringify(files.map(target => fs.readFileSync(target, "utf8").includes(line)))); }, 50);';
       spawn(process.execPath, ['-e', writer, file('r4-write'), file('r4-wrote'), '\\n' + plan.native + '\\n', ...plan.files], { detached: true, stdio: 'ignore' }).unref();
       put('owner-ready', { forgot: forgot.status, answering: active.get(turn.threadId)?.interrupted === false });
       await wait('never');
@@ -165,8 +167,17 @@ beforeAll(async () => {
       }
       return Response.json({}, { status: 404 });
     };
-    const {registerHooks} = await import('node:module');
+    const {registerHooks, syncBuiltinESMExports} = await import('node:module');
+    const nextBoot = fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'tkd-next-boot'));
+    if (nextBoot && process.platform === 'win32') {
+      const os = (await import('node:os')).default;
+      os.uptime = () => 0;
+      syncBuiltinESMExports();
+    }
     registerHooks({load(url, context, next) {
+      if (nextBoot && process.platform !== 'win32' && url.endsWith('/channels/boot-id.ts')) {
+        return {format:'module', shortCircuit:true, source:'export function bootId() { return "next fixture boot"; }'};
+      }
       if (url.endsWith('/memory/forget-one.ts')) {
         const loaded = next(url, context);
         const source = String(loaded.source);
@@ -174,11 +185,11 @@ beforeAll(async () => {
         if (!source.includes(anchor)) throw Error('forget Stop gate fixture anchor changed');
         const park = "const dir=process.env.MURAGE_DATA_DIR; if (gateFs.existsSync(dir+'/tkd-stopping')) { gateFs.writeFileSync(dir+'/tkd-stopping.entered',''); while (!gateFs.existsSync(dir+'/tkd-can-delete')) await new Promise(resolve=>setTimeout(resolve,50)); }";
         // R8-11b: the step-2 transaction's last statement marks it, so the next commit end (its own COMMIT) throws once (tx-scope.ts below)
-        const step2 = 'return { already: Number(known.n) >= owed.length * bots.length && owed.length > 0, messages: chats.messages };';
+        const step2 = 'return { already: Number(known.n) >= owed.length * bots.length && owed.length > 0, messages: chats.messages, messagesLeft: chats.messagesLeft };';
         if (!source.includes(step2)) throw Error('forget step 2 fixture anchor changed');
         const mark = "if (gateFs.existsSync(process.env.MURAGE_DATA_DIR+'/tkd-commit-throw')) (globalThis as any).tkdStep2 = true;";
         // R8-10: the by-id forget's read after the door (which asked ids are gone) throws once while tkd-narrow-fail-once exists
-        const narrow = 'texts = before.filter(row => !db.prepare(';
+        const narrow = 'texts = removed();';
         if (!source.includes(narrow)) throw Error('forget narrowing fixture anchor changed');
         const narrowFail = "if (gateFs.existsSync(process.env.MURAGE_DATA_DIR+'/tkd-narrow-fail-once')) { gateFs.rmSync(process.env.MURAGE_DATA_DIR+'/tkd-narrow-fail-once'); throw Error('fixture: the narrowing read fails once'); } ";
         return {...loaded, source:"import * as gateFs from 'node:fs';\\n" + source.replace(anchor, park + anchor).replace(step2, mark + step2).replace(narrow, narrowFail + narrow)};
@@ -360,7 +371,7 @@ it.each([
   mkdirSync(join(notebook, 'memory'), { recursive: true });
   for (const target of notebookFiles) writeFileSync(target, `Unrelated fixture line.\n${noteText}\n`);
   rmSync(file('notebook-proof'), { force: true });
-  writeFileSync(file('save-plan'), JSON.stringify({ request, text: noteText, files: notebookFiles }));
+  writeFileSync(file('save-plan'), JSON.stringify({ request, text: noteText, copy: 'Copy\\n' + word, files: notebookFiles }));
   writeFileSync(file('pause'), '');
   if (kind === 'words') writeFileSync(file('stopping'), '');
   expect((await send('Try the writes.', threadId)).status).toBe(202);
@@ -378,6 +389,10 @@ it.each([
   await expect.poll(idle, { timeout: 30000 }).toBe(true);
   const during = JSON.parse(readFileSync(file('save-during'), 'utf8'));
   const { after, clean, forgot } = result('save', threadId)!;
+  if (kind === 'words') {
+    const early = JSON.parse(readFileSync(file('save-stopping'), 'utf8'));
+    expect([early.doubtful, result('save', threadId)?.doubtful], 'a kept turn cannot save an ambiguous copy before or after the delete').toEqual([409, 409]);
+  }
   expect({ forget: forgot.status, deleted: forgot.body?.notes, unrelated: clean.status, waiting: clean.body?.pendingReview }).toEqual({ forget: 200, deleted: 1, unrelated: 200, waiting: held });
   const proof = JSON.parse(readFileSync(file('notebook-proof'), 'utf8'));
   expect(proof, 'setup: the real Forget cleaned both files, then the running owner turn wrote the line back during it and after it returned')
@@ -455,6 +470,41 @@ it('a refused Forget in a kept owner turn leaves its notebook as it was when the
   expect({ forget: log().find(row => row.threadId === bot.threadId && row.tag === 'refused')!.forgot.status, kept: notebookFiles.map(target => readFileSync(target, 'utf8').includes(`Keep ${word}.`)) },
     'a refused Forget removes nothing from the notebook, now or when the kept turn ends').toEqual({ forget: 400, kept: [true, true] });
 }, 120000);
+
+it.each(['room', 'routine'])('saved note while a %s answers', async kind => {
+  expect((await api('POST', '/api/memory/action', { action: 'configure', mode: 'active' })).status).toBe(200);
+  const bot = (await api('POST', '/api/bots', { name: 'Garden ' + kind, modelSelection: { instanceId: 'tkd', model: 'late-1' } })).body.bot;
+  expect((await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true, computer: 'off', browser: false, composio: false, autoReview: 'off' })).status).toBe(200);
+  const text = 'Keep the garden ' + kind + ' tidy.';
+  writeFileSync(file('save-plan'), JSON.stringify({ text }));
+  expect((await api('POST', '/api/bots/' + bot.id + '/messages', { threadId: bot.threadId, text: 'Seed a note.' })).status).toBe(202);
+  const seed = () => log().find(row => row.threadId === bot.threadId && row.tag === 'seed')?.saved;
+  await expect.poll(() => seed()?.status, { timeout: 30000 }).toBe(200);
+  await expect.poll(() => botIdle(bot.id), { timeout: 30000 }).toBe(true);
+  const target = join(fixture.info.dataDir, 'workspaces', bot.id, 'MEMORY.md');
+  writeFileSync(target, 'Green gate.\n' + text + '\n');
+  const prompt = 'HOLD [' + kind + '] Describe the garden.';
+  if (kind === 'room') {
+    const room = await api('POST', '/api/groups', { name: 'Garden club', memberIds: [bot.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: bot.id } } });
+    expect((await api('POST', '/api/groups/' + room.body.group.id + '/messages', { text: prompt })).status).toBe(202);
+  } else {
+    const made = await api('POST', '/api/routines', { botId: bot.id, name: 'Garden notes', prompt, enabled: false, schedule: { type: 'interval', everyMinutes: 60, anchorAt: Date.now() } });
+    expect((await api('POST', '/api/routines/' + made.body.routine.id + '/run', {})).status).toBe(201);
+  }
+  try {
+    await expect.poll(() => existsSync(file('waiting-' + kind)), { timeout: 30000 }).toBe(true);
+    const result = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [seed()!.body.noteId] });
+    expect(result.status).toBe(200);
+    expect(result.body.finished).toBe(false);
+    expect((await api('GET', '/api/memory/status')).body.forget.pending).toContain('turn');
+    expect(keptRowCount(bot.id)).toBeGreaterThan(0);
+    expect(readFileSync(target, 'utf8')).not.toContain(text);
+    appendFileSync(target, text + '\n');
+  } finally { writeFileSync(file('go-' + kind), ''); }
+  await expect.poll(() => log().some(row => row.tag === kind), { timeout: 30000 }).toBe(true);
+  await expect.poll(() => keptRowCount(bot.id), { timeout: 15000 }).toBe(0);
+  expect(readFileSync(target, 'utf8')).toBe('Green gate.\n');
+}, 180000);
 
 it.each(['Settings', 'tool'] as const)('a %s Forget stops an answering room turn of a bot in reach', async door => {
   // Sean (1.0.25 revokekeep, 12-09): “a Forget never stops the owner's own direct turn; the forgotten words stay out of what is stored.”
@@ -906,17 +956,27 @@ it('R8-5: an owner line re-typed after a second Forget took it stays after a boo
 it('R8-10 (b): a by-id Forget in a kept owner turn whose read after the door fails once; the server dies before the turn ends and the native line is gone after the boot', async () => {
   // DESIGN-TURNKEEP-R8 R8-10 (b) [rev5, arbiter]: the failed narrowing read leaves every row of the Forget, so the start (T4) sweeps
   const word = 'NETTLEBOOT', gone = 'legacy:tkd-r810b-gone:1', goneText = `The fixture record keeps ${word} ribbons.`;
-  const { files } = await keptTurn('R8-10 boot fixture', word, goneText, 'Hold for the owner save.', async () => {
+  const elsewhere = 'The blue shelf holds three pottery cups.', note = 'The oak table seats four.';
+  const { files } = await keptTurn('R8-10 boot fixture', word, goneText, 'Hold for the owner save.', async made => {
     const core = new DatabaseSync(join(fixture.info.dataDir, 'memcore.db'));
-    try { core.exec('PRAGMA busy_timeout=30000'); core.prepare("INSERT INTO entries(id,version,scope_id,text,at) VALUES(?,1,'workspace',?,0)").run(gone, goneText); } finally { core.close(); }
+    try {
+      core.exec('PRAGMA busy_timeout=30000');
+      const add = core.prepare('INSERT INTO entries(id,version,scope_id,text,at) VALUES(?,1,?,?,0)');
+      add.run(gone, 'workspace', goneText);
+      add.run('other-shelf', 'other-place', elsewhere);
+      core.prepare("INSERT INTO notes(id,bot,place,text,at) VALUES('other-table',?,'other-place',?,0)").run(made.id, note);
+    } finally { core.close(); }
+    appendFileSync(join(fixture.info.dataDir, 'workspaces', made.id, 'MEMORY.md'), elsewhere + '\n' + note + '\n');
     const plan = JSON.parse(readFileSync(file('save-plan'), 'utf8'));
-    writeFileSync(file('save-plan'), JSON.stringify({ ...plan, request: { recordIds: [gone] } }));
+    writeFileSync(file('save-plan'), JSON.stringify({ ...plan, request: { recordIds: [gone, 'other-shelf'], noteIds: ['other-table'] } }));
     writeFileSync(file('narrow-fail-once'), '');
   }, null);
   expect(existsSync(file('narrow-fail-once')), 'setup: the narrowing read fault fired').toBe(false);
   expect(files.map(target => readFileSync(target, 'utf8').includes(goneText)), 'setup: the native write is in every file').toEqual([true, true, true]);
+  expect(readFileSync(files[0], 'utf8')).toContain(elsewhere + '\n' + note);
   await killAndStart();
   expect(files.map(target => readFileSync(target, 'utf8').includes(goneText)), '(b) the native write of the forgotten record is gone from every file after the boot').toEqual([false, false, false]);
+  expect(readFileSync(files[0], 'utf8'), 'the unrelated owner lines survive restart').toContain(elsewhere + '\n' + note);
 }, 300000);
 
 it('R8-7m (b): a by-id Forget that forgets one record and is refused another; the server dies before the turn ends and the owner\'s line equal to the refused record stays after the boot', async () => {
@@ -1145,13 +1205,13 @@ it('W17 Stop: an owner Stop the engine acknowledges before it ends releases a ke
     .toEqual([{ native: false, unrelated: true }, { native: false, unrelated: true }, { native: false, unrelated: true }]);
 }, 120000);
 
-it('R4: a writer of a kept owner turn that outlives a crash writes the forgotten words after the next start, past a later kept turn end; the start after that takes them out again', async () => {
+it('notebook writer 1', async () => {
   // Astra r13 High R4 (DESIGN-TURNKEEP-WRITEBOUNDARY R4, arbiter :35615 B2): the start retired the pass rows (forget-one.ts finishKeptPassesAtStart)
   // without ending the engine groups the dead server left (procs.ts:494-500), so their later write kept the forgotten words for good. The start
   // now sweeps and keeps those rows, and no later turn end of this run retires them.
   const word = 'HAZELTALLOW', native = `Native ${word} line.`, later = 'BRAMBLEWICK', laterNative = `Native ${later} line.`;
   for (const name of ['r4-write', 'r4-wrote']) rmSync(file(name), { force: true });
-  const { bot, files } = await keptTurn('R4 fixture', word, native, 'Hold for a detached writer.');
+  const { bot, notebook, files } = await keptTurn('R4 fixture', word, native + '\n' + laterNative, 'Hold for a detached writer.');
   try {
     await killAndStart();
     expect(files.map(target => readFileSync(target, 'utf8').includes(`Keep ${word}.`)), 'setup: the Forget took the line from every file').toEqual([false, false, false]);
@@ -1166,13 +1226,58 @@ it('R4: a writer of a kept owner turn that outlives a crash writes the forgotten
     await expect.poll(() => log().find(row => row.threadId === bot.threadId && row.tag === 'owner-save'), { timeout: 30000 }).toBeDefined();
     await expect.poll(() => botIdle(bot.id), { timeout: 30000 }).toBe(true);
     await expect.poll(() => files.map(target => readFileSync(target, 'utf8').includes(laterNative)), { timeout: 15000, message: 'setup: the later turn end took its own native write' }).toEqual([false, false, false]);
+    renameSync(join(notebook, 'memory'), file('old-shelf'));
+    mkdirSync(join(notebook, 'memory'));
+    writeFileSync(files[1], 'Unrelated fixture line.\n');
   } finally { writeFileSync(file('r4-write'), ''); }
-  await expect.poll(() => existsSync(file('r4-wrote')), { timeout: 30000 }).toBe(true);
-  expect(files.map(target => readFileSync(target, 'utf8').includes(native)), 'setup: the writer from before the crash wrote the words back after the start').toEqual([true, true, true]);
+  await expect.poll(() => readFileSyncIfReady(), { timeout: 30000 }).toEqual([true, true, true]);
+  function readFileSyncIfReady() {
+    try { return JSON.parse(readFileSync(file('r4-wrote'), 'utf8')); } catch { return undefined; }
+  }
+  const status = (await api('GET', '/api/memory/status')).body.forget;
+  expect.soft(status.pending).toContain('turn');
+  expect(keptPassRows(bot.id)).toBeGreaterThan(0);
+  const prompt = async () => JSON.stringify((await api('GET', `/api/bots/${bot.id}/shapes`)).body);
+  const shown = await prompt();
+  expect.soft(shown).toContain('Unrelated fixture line.');
+  expect.soft(shown).not.toContain(native);
+  expect.soft(shown).not.toContain(laterNative);
+  const topic = await api('GET', '/api/bots/' + bot.id + '/memory/topics/shelf.md');
+  expect.soft(topic.body.text).toContain('Unrelated fixture line.');
+  expect.soft(topic.body.text).not.toContain(native);
+  expect.soft(topic.body.text).not.toContain(laterNative);
+  expect.soft(status.finished).toBe(false);
+  await expect.poll(() => files.map(target => readFileSync(target, 'utf8').includes(native)), { timeout: 5000 }).toEqual([false, false, false]);
+  expect(files.map(target => readFileSync(target, 'utf8').includes(laterNative))).toEqual([false, false, false]);
+  const owner = `Owner keeps ${word} on purpose.`;
+  await ownerSaves(bot.id, owner);
+  for (const target of files) appendFileSync(target, native + '\n');
+  await expect.poll(() => files.map(target => readFileSync(target, 'utf8').includes(native)), { timeout: 5000 }).toEqual([false, false, false]);
+  expect(await prompt()).toContain(owner);
+  const garden = join(fixture.info.dataDir, 'workspaces', bot.id + '.teams', 'garden', 'memory');
+  mkdirSync(garden, { recursive: true });
+  const note = join(garden, 'field.md');
+  writeFileSync(note, [native, laterNative, 'Green leaves.'].join('\n'));
   await killAndStart();
+  expect(readFileSync(note, 'utf8').trim()).toBe('Green leaves.');
+  expect(keptPassRows(bot.id)).toBeGreaterThan(0);
+  appendFileSync(note, '\n' + laterNative);
+  const unknownUptime = () => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+    try { return db.prepare("SELECT cursor FROM transcript_index_state WHERE name='notebook_run:unknown'").get()?.cursor; }
+    finally { db.close(); }
+  };
+  if (process.platform === 'win32') expect(unknownUptime()).toBeGreaterThan(0);
+  await killAndStart(() => writeFileSync(file('next-boot'), ''));
+  if (process.platform === 'win32') expect(unknownUptime()).toBe(0);
+  expect(keptPassRows(bot.id)).toBe(0);
+  expect(readFileSync(note, 'utf8').trim()).toBe('Green leaves.');
+  expect(await prompt()).toContain(owner);
   expect(files.map(target => { const text = readFileSync(target, 'utf8'); return { native: text.includes(native), unrelated: text.includes('Unrelated fixture line.') }; }),
     'the next start takes the surviving writer\'s write of the forgotten words out of every file; the unrelated line stays')
     .toEqual([{ native: false, unrelated: true }, { native: false, unrelated: true }, { native: false, unrelated: true }]);
+  // Restore the real boot identity before any other fixture writes a pass.
+  await killAndStart(() => unlinkSync(file('next-boot')));
 }, 300000);
 
 it('R8-6 (b): an owner editor save while a Forget of the bot runs is refused 409 on both editors; the server dies while that Forget is still held, and after the boot nothing of the owner\'s is lost and a new save stays', async () => {
@@ -1264,6 +1369,7 @@ it('W17 refused lease: a kept owner turn whose ledger lease is refused with its 
     await expect.poll(() => existsSync(file('stop-ready')), { timeout: 30000 }).toBe(true);
     expect(JSON.parse(readFileSync(file('stop-ready'), 'utf8')), 'setup: the Forget went through and the owner turn still answers').toEqual({ forgot: 200, answering: true });
     expect(keptRowCount(bot.id), 'setup: the owner turn was kept (its pass rows K)').toBeGreaterThan(0);
+    expect((await api('GET', '/api/memory/status')).body.forget.pending).toContain('turn');
     writeFileSync(file('refuse'), bot.threadId);
     await expect.poll(() => existsSync(file('refuse.done')), { timeout: 15000, message: 'setup: the turn\'s ledger lease was refused' }).toBe(true);
     await expect.poll(() => botIdle(bot.id), { timeout: 30000, message: 'setup: the refusal released the turn' }).toBe(true);
@@ -1299,8 +1405,10 @@ it('W16 takeover: a rebuild that takes a kept owner turn over carries its waitin
     const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: word, idempotencyKey: `${Date.now()}-tkd-w16` });
     expect(forgot.status, 'setup: the Settings Forget went through while the owner turn waits at its send').toBe(200);
     expect(keptRowCount(bot.id), 'setup: the owner turn was kept (its pass rows K)').toBeGreaterThan(0);
+    expect((await api('GET', '/api/memory/status')).body.forget.pending).toContain('turn');
     writeFileSync(file('w16-1'), '');
     await expect.poll(() => existsSync(file('w16-2.waiting')), { timeout: 30000, message: 'setup: the rebuild took the turn over and its send waits' }).toBe(true);
+    expect((await api('GET', '/api/memory/status')).body.forget.pending).toContain('turn');
     // the rebuilt attempt's engine writes the words back before its turn ends
     for (const target of files) appendFileSync(target, `\n${native}\n`);
   } finally { writeFileSync(file('w16-1'), ''); writeFileSync(file('w16-2'), ''); }
@@ -1479,3 +1587,93 @@ it('RL-4 (W10): the 1.0.25 step back runs the open notebook pass and ends its ro
   expect({ owner: texts()[0].includes(owner), typed25: texts()[0].includes(typed25), native: texts().map(lines => lines.includes(native)) }, 'RL-4 (a): on the same folder the owner line stays and the native write is gone')
     .toEqual({ owner: true, typed25: true, native: [false, false, false] });
 }, 600000);
+
+// The phrase Forget reads the folder first, so there its write fails: a folder no process may write to, which Windows does not have.
+it.each(process.platform === 'win32' ? ['note id'] : ['note id', 'phrase'])('Try again after a failed notebook pass (Forget by %s) also takes what a turn admitted since writes back', async kind => {
+  const action = (body: object) => api('POST', '/api/memory/action', body);
+  expect((await action({ action: 'configure', mode: 'active' })).status).toBe(200);
+  const bot = (await api('POST', '/api/bots', { name: 'Garden retry ' + kind, modelSelection: { instanceId: 'tkd', model: 'late-1' } })).body.bot;
+  expect((await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true, computer: 'off', browser: false, composio: false, autoReview: 'off' })).status).toBe(200);
+  const send = (text: string) => api('POST', '/api/bots/' + bot.id + '/messages', { threadId: bot.threadId, text });
+  const text = 'Keep the retry ' + kind + ' tidy.', tag = 'retry' + kind.replace(' ', '');
+  writeFileSync(file('save-plan'), JSON.stringify({ text }));
+  expect((await send('Seed a note.')).status).toBe(202);
+  const seed = () => log().find(row => row.threadId === bot.threadId && row.tag === 'seed')?.saved;
+  await expect.poll(() => seed()?.status, { timeout: 30000 }).toBe(200);
+  await expect.poll(() => botIdle(bot.id), { timeout: 30000 }).toBe(true);
+  const root = join(fixture.info.dataDir, 'workspaces', bot.id), target = join(root, 'MEMORY.md'), topics = join(root, 'memory'), aside = file('retry-topics');
+  mkdirSync(topics, { recursive: true });
+  writeFileSync(target, 'Green gate.\n' + text + '\n');
+  if (kind === 'phrase') chmodSync(root, 0o555);
+  else { renameSync(topics, aside); writeFileSync(topics, 'not a folder'); }
+  const asked = await action({ action: 'notes-forget', ...kind === 'phrase' ? { phrase: text, idempotencyKey: Date.now() + '-garden-retry' } : { noteIds: [seed()!.body.noteId] } });
+  expect((await heldBots()).map(entry => entry.id), 'setup: the notebook is still owed ' + JSON.stringify(asked)).toContain(bot.id);
+  if (kind === 'phrase') chmodSync(root, 0o755);
+  else { rmSync(topics); renameSync(aside, topics); }
+  writeFileSync(target, 'Green gate.\n' + text + '\n');
+  expect((await send('HOLD [' + tag + '] Describe the garden.')).status).toBe(202);
+  try {
+    await expect.poll(() => existsSync(file('waiting-' + tag)), { timeout: 30000 }).toBe(true);
+    const retry = (await action({ action: 'forget-retry' })).body.forget;
+    expect.soft(retry, 'a turn may still write').toMatchObject({ finished: false, pending: expect.arrayContaining(['turn']) });
+    expect(readFileSync(target, 'utf8')).toBe('Green gate.\n');
+    appendFileSync(target, text + '\n');
+  } finally { writeFileSync(file('go-' + tag), ''); }
+  await expect.poll(() => log().some(row => row.tag === tag), { timeout: 30000 }).toBe(true);
+  await expect.poll(() => botIdle(bot.id), { timeout: 30000 }).toBe(true);
+  await expect.poll(() => readFileSync(target, 'utf8'), { timeout: 15000 }).toBe('Green gate.\n');
+}, 180000);
+
+it('a routine across two starts before an owner request', async () => {
+  const action = (body: object) => api('POST', '/api/memory/action', body);
+  expect((await action({ action: 'configure', mode: 'off' })).status).toBe(200);
+  const bot = (await api('POST', '/api/bots', { name: 'Garden loop', modelSelection: { instanceId: 'tkd', model: 'late-1' } })).body.bot;
+  const made = await api('POST', '/api/routines', { botId: bot.id, name: 'Garden rounds', prompt: 'HOLD [rounds] Describe the lake.', enabled: false, schedule: { type: 'interval', everyMinutes: 60, anchorAt: Date.now() } });
+  expect((await api('POST', '/api/routines/' + made.body.routine.id + '/run', {})).status).toBe(201);
+  await expect.poll(() => existsSync(file('waiting-rounds')), { timeout: 30000 }).toBe(true);
+  await killAndStart();
+  await killAndStart();
+  expect((await action({ action: 'configure', mode: 'active' })).status).toBe(200);
+  expect(keptRowCount(bot.id)).toBe(0);
+  expect((await action({ action: 'notes-forget', phrase: 'garden lily', idempotencyKey: Date.now() + '-garden-rounds' })).status).toBe(200);
+  expect(keptRowCount(bot.id)).toBeGreaterThan(0);
+  expect((await api('GET', '/api/memory/status')).body.forget.restartRequired).toBe(true);
+}, 180000);
+
+it.each([
+  { text: '{"text":"Garden\\nWillowbank"}', removed: true },
+  { text: 'Garden\\nWillowbank', removed: false },
+  { text: 'users\\nWillowbank', removed: false },
+  { text: 'notes\\rWillowbank.txt', removed: false }
+])('escaped break before a word in a saved note and a running writer’s notebook $text', async ({ text, removed }) => {
+  expect((await api('POST', '/api/memory/action', { action: 'configure', mode: 'active' })).status).toBe(200);
+  const bot = (await api('POST', '/api/bots', { name: 'Garden notes', modelSelection: { instanceId: 'tkd', model: 'late-1' } })).body.bot;
+  expect((await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true, computer: 'off', browser: false, composio: false, autoReview: 'off' })).status).toBe(200);
+  const send = (text: string) => api('POST', '/api/bots/' + bot.id + '/messages', { threadId: bot.threadId, text });
+  const idle = async () => (await api('GET', '/api/bots?messages=0')).body.bots.find((b: any) => b.id === bot.id)?.busy === false;
+  const word = 'Willowbank', other = 'Lake\\nWillowbanks\n';
+  writeFileSync(file('save-plan'), JSON.stringify({ text }));
+  expect((await send('Seed a note.')).status).toBe(202);
+  await expect.poll(() => log().find(row => row.threadId === bot.threadId && row.tag === 'seed')?.saved?.status, { timeout: 30000 }).toBe(200);
+  await expect.poll(idle, { timeout: 30000 }).toBe(true);
+  const main = join(fixture.info.dataDir, 'workspaces', bot.id, 'MEMORY.md');
+  const kept = removed ? other : other + text + '\n';
+  writeFileSync(main, other + text + '\n');
+  for (const name of ['owner-ready', 'owner-done']) rmSync(file(name), { force: true });
+  writeFileSync(file('save-plan'), JSON.stringify({ request: { words: [word] }, native: '{"text":"Copy\\nWillowbank"}', files: [main] }));
+  expect((await send('Hold for the owner save.')).status).toBe(202);
+  try {
+    await expect.poll(() => existsSync(file('owner-ready')), { timeout: 30000 }).toBe(true);
+    expect(JSON.parse(readFileSync(file('owner-ready'), 'utf8'))).toEqual({ forgot: 200, answering: true, wrote: [true] });
+    const answer = JSON.parse(readFileSync(file('forget-answer'), 'utf8')).body;
+    expect.soft(answer.notes).toBe(removed ? 1 : 0);
+    expect.soft(answer.finished).toBe(false);
+    expect.soft(answer.forgotten).toBeUndefined();
+    expect.soft(answer.note).toMatch(/^Not finished:/);
+    expect.soft(answer.left).toContain('turn');
+    if (!removed) expect.soft(answer.left).toEqual(expect.arrayContaining(['notes', 'notebook']));
+    expect.soft(readFileSync(main, 'utf8')).toBe(kept + '{"text":"Copy\\nWillowbank"}\n');
+  } finally { writeFileSync(file('owner-done'), ''); }
+  await expect.poll(idle, { timeout: 30000 }).toBe(true);
+  expect(readFileSync(main, 'utf8')).toBe(kept);
+}, 180000);

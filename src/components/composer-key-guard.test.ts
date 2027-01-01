@@ -77,7 +77,7 @@ describe("the composer's pasted-key guard", () => {
   });
 
   it("runs before anything else in send(), including the size check", () => {
-    const send = at("  const send = () => {");
+    const send = at("  const send = (");
     const guard = composer.indexOf("composerSendGate(", send);
     expect(guard, "the guard is not inside send()").toBeGreaterThan(send);
 

@@ -107,8 +107,11 @@ describe("settings search across the groups", () => {
     expect(normalizeSettingsSection("storage")).toBe("storage");
   });
 
-  it("leaves no 0.1.61 search word stranded", () => {
-    for (const word of OLD_KEYWORDS) expect(settingsSearchResults(word).length, word).toBeGreaterThan(0);
+  it("finds every 0.1.61 setting except the retired analytics switch", () => {
+    for (const word of OLD_KEYWORDS) {
+      if (word === "analytics") expect(settingsSearchResults(word)).toEqual([]);
+      else expect(settingsSearchResults(word).length, word).toBeGreaterThan(0);
+    }
   });
 });
 

@@ -16,3 +16,11 @@ it("passes ANTHROPIC_CUSTOM_HEADERS through to the reflection child with the Flu
   expect(env.ANTHROPIC_BASE_URL).toBe("https://api.fluxrouter.ai");
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(headers);
 });
+
+it("passes the background model on Flux through to the reflection child", () => {
+  const temp = { root: "/tmp/r", home: "/tmp/r/h" } as TempRoot;
+  const models = { ANTHROPIC_DEFAULT_HAIKU_MODEL: "flux-fast", ANTHROPIC_DEFAULT_SONNET_MODEL: "flux-auto",
+    ANTHROPIC_DEFAULT_OPUS_MODEL: "flux-auto", ANTHROPIC_DEFAULT_FABLE_MODEL: "flux-auto" };
+  expect(claudeAllowlistEnv({ ...models, ANTHROPIC_BASE_URL: "https://api.fluxrouter.ai/anthropic" }, temp, 1000)).toMatchObject(models);
+  expect(claudeAllowlistEnv(models, temp, 1000)).not.toHaveProperty("ANTHROPIC_DEFAULT_HAIKU_MODEL");
+});

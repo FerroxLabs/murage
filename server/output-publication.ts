@@ -21,7 +21,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { rootsFor, WorkspaceTreeError } from "./data-roots.ts";
-import { basename, extname, join } from "node:path";
+import { toolFilePaths } from "./own-workspace-approval.ts";
+import { acpStepCall } from "./step-detail-fields.ts";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { notRestoreHeldSql, sqlRowRestoreHeld } from "./restore-fence.ts";
 import {
@@ -76,6 +78,7 @@ export interface OutputPublisher {
    * direct-run lease release. Failures are recorded as receipts; the
    * returned promise does not reject. */
   publishTerminalOutputs(event: TerminalTurnEvent): Promise<void>;
+  fileTool(event: RuntimeEvent, runId: string, cwd?: string): void;
   /** Startup reconciliation of pending assistant images and already registered
    * successful shell outputs. Shell recovery only repairs their missing cards. */
   resumePending(options?: ResumePendingOptions): Promise<void>;
@@ -246,7 +249,10 @@ function privateOutputPath(relativePath: string) {
 // R3-T3: outputs/ snapshot and terminal sweep
 
 interface OutputListing { directory: { dev: number; ino: number }; entries: Map<string, Stats>; incomplete: boolean }
-interface OutputSnapshot { botId: string; threadId: string; runId: string; root: string; directory: { dev: number; ino: number }; entries: Map<string, string>; incomplete: boolean }
+interface OutputSnapshot {
+  writes: Map<string, { path: string; hash: string; done: boolean }>;
+  botId: string; threadId: string; runId: string; root: string; directory: { dev: number; ino: number }; entries: Map<string, string>; incomplete: boolean;
+}
 
 const entryKey = (stat: Stats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
 const MAX_SNAPSHOTS = 500;
@@ -302,7 +308,7 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
     }
     const listing = listOutputs(root);
     if (!listing || listing.incomplete) return undefined;
-    return { botId, threadId, runId, root, directory: listing.directory,
+    return { botId, threadId, runId, root, writes: new Map(), directory: listing.directory,
       entries: new Map([...listing.entries].map(([path, stat]) => [path, entryKey(stat)])), incomplete: listing.incomplete };
   };
 
@@ -312,7 +318,7 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
     if (!after || after.directory.dev !== snapshot.directory.dev || after.directory.ino !== snapshot.directory.ino) { log("output folder was replaced during the turn; nothing was published automatically"); return; }
     if (snapshot.incomplete) { log("output folder exceeded the sweep budget before the turn; nothing was published automatically"); return; }
     const changed = [...after.entries].filter(([path, stat]) => snapshot.entries.get(path) !== entryKey(stat)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    if (!changed.length) return;
+    if (!changed.length && !snapshot.writes.size) return;
     let notSaved = 0; const eligible: Array<[string, Stats]> = [];
     for (const [path, stat] of changed) {
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > OUTPUT_PUBLICATION_LIMITS.maxFileBytes || privateOutputPath(path)) notSaved++;
@@ -325,7 +331,7 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
     const scope = deps.artifactScopes().find(scope => scope.botId === snapshot.botId && scope.threadId === snapshot.threadId && scope.threadAvailable !== false && scope.managedOutput !== true);
     let scopeMatches = false;
     try { scopeMatches = Boolean(scope) && artifactWorkspaceIdentity(scope!.workspaceRoot) === snapshot.root; } catch { scopeMatches = false; }
-    const registered: Array<{ receipt: LocalOutputReceipt; artifact: Artifact }> = [];
+    const registered: Array<{ receipt?: LocalOutputReceipt; artifact: Artifact }> = [];
     for (const [path, stat] of selected) {
       await nextTick();
       let bytes: Buffer;
@@ -355,6 +361,17 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
       }
     }
     if (!succeeded) return;
+    // A named write outside outputs/ must match the bytes the tool supplied. Never sweep the rest of the desk.
+    if (scope && scopeMatches) for (const { path, hash, done } of snapshot.writes.values()) {
+      if (!done || registered.length >= OUTPUT_PUBLICATION_LIMITS.maxFilesPerTurn) continue;
+      try {
+        const source = verifiedArtifactSource(snapshot.root, path);
+        if (source.stat.size > OUTPUT_PUBLICATION_LIMITS.maxFileBytes) continue;
+        const artifact = registerArtifact(db, join(deps.dataDir, "artifact-files"), { botId: snapshot.botId, threadId: snapshot.threadId, relativePath: path },
+          { owner: true, scopes: [{ ...scope, runId: snapshot.runId }] }, { expectedSha256: hash });
+        registered.push({ artifact });
+      } catch { /* Missing, private or changed files are not the tool's verified output. */ }
+    }
     // One host-authored card per turn. An artifact the bot already registered
     // with register_artifact in this run already has its own card.
     let referenced: Set<string>;
@@ -365,9 +382,9 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
     try {
       const message = deps.store.appendMessage(snapshot.threadId, murageLine({ role: "bot", kind: "text", text: outputCardText(fresh.map(item => item.artifact.name), notSaved), turnId,
         ...(fresh.length ? { artifactIds: fresh.map(item => item.artifact.id) } : {}) }));
-      for (const item of fresh) { try { updateOutputReceipt(db, item.receipt.id, { messageId: message.id }); } catch {} }
+      for (const item of fresh) if (item.receipt) { try { updateOutputReceipt(db, item.receipt.id, { messageId: message.id }); } catch {} }
     } catch {
-      for (const item of fresh) { try { updateOutputReceipt(db, item.receipt.id, { errorCategory: "transcript" }); } catch {} }
+      for (const item of fresh) if (item.receipt) { try { updateOutputReceipt(db, item.receipt.id, { errorCategory: "transcript" }); } catch {} }
       log("saved outputs could not be announced in the conversation; they remain in Files");
     }
   };
@@ -394,6 +411,28 @@ export function createOutputPublisher(deps: OutputPublicationDeps): OutputPublis
       if (snapshots.size >= MAX_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value!);
       snapshots.set(context.threadId, [...records, { botId: context.botId, runId: context.runId, roots }]);
       return true;
+    },
+    fileTool(event, runId, cwd) {
+      if (!event.itemId || (event.type !== "item.started" && event.type !== "item.completed") || event.itemType !== "tool") return;
+      const own = snapshots.get(event.threadId)?.find(record => record.runId === runId)?.roots[0];
+      if (!own) return;
+      if (event.type === "item.completed") {
+        const write = own.writes.get(event.itemId);
+        if (write) write.done = event.ok;
+        return;
+      }
+      if (!cwd || event.origin !== "engine" || own.writes.size >= OUTPUT_PUBLICATION_LIMITS.maxFilesPerTurn) return;
+      const identity = event.toolIdentity;
+      const call = identity && (event.provider !== "piAgent" || identity.namespace !== undefined)
+        ? acpStepCall({ version: 1, ...identity }, event.input)
+        : { tool: identity ? identity.name : event.title, input: event.input };
+      if (!call?.tool || !/^(?:write|write_?file|create_?file|write_text_file)$/i.test(call.tool)) return;
+      const paths = toolFilePaths(call.input);
+      const content = (call.input as { content?: unknown } | undefined)?.content;
+      if (paths?.length !== 1 || typeof content !== "string" || Buffer.byteLength(content) > OUTPUT_PUBLICATION_LIMITS.maxFileBytes) return;
+      const path = relative(own.root, resolve(cwd, paths[0]!)).split(sep).join("/");
+      if (path.startsWith(OUTPUT_NAMESPACE + "/") || path.split("/").some(part => part.startsWith(".")) || privateOutputPath(path)) return;
+      own.writes.set(event.itemId, { path, hash: sha256(Buffer.from(content)), done: false });
     },
     async publishTerminalOutputs(event) {
       // Taken synchronously so a following dispatch starts a fresh snapshot.

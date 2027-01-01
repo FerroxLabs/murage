@@ -8,7 +8,7 @@ import { BUDGET_STOPPED } from "./project-card-executor.ts";
 export interface ServerStop { note: string; line: string }
 export const BUDGET_STOP: ServerStop = { note: BUDGET_STOPPED, line: "its project budget was reached" };
 
-export interface ProjectUsageRun { request: RoomRequest; generation: string; botId: string; engine: string; model?: string; providerTurnId?: string; settled?: boolean; asks?: Set<string>;
+export interface ProjectUsageRun { request: RoomRequest; generation: string; botId: string; engine: string; model?: string; providerTurnId?: string; abandonedAt?: number; settled?: boolean; asks?: Set<string>;
   /** Stops this run's own turn (never the next turn on the desk thread). */
   stop?: (reason?: ServerStop) => void; budgetStopped?: boolean }
 

@@ -72,7 +72,7 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { chiefHasSpoken } from "./first-run-chief";
+import { chiefHasSpoken, notNowBeside } from "./first-run-chief";
 import { expect, test } from "./fixtures";
 import { HARNESS_URL, REPO_ROOT, desktopHeaders } from "./rig";
 
@@ -189,10 +189,12 @@ async function phaseLabels(app: Page): Promise<string[]> {
   // (FirstRunPhases.tsx). That is a fact about the pill's status and not part
   // of its name, so it is cut here rather than asserted on: this helper
   // answers "which phases are on the bar", and the marks move every step.
-  // The tick or clock drawn before the number is the same kind of mark.
-  return (await pills.allInnerTexts()).map((label) =>
-    label.replace(/\s+/g, " ").split(",")[0]!.replace(/^[^\p{L}\p{N}]+/u, "").trim(),
-  );
+  // Keep the spoken label once, without the decorative marks or wordmark.
+  return pills.evaluateAll(items => items.map(item => {
+    const copy = item.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('[aria-hidden="true"]').forEach(mark => mark.remove());
+    return copy.textContent!.replace(/\s+/g, " ").split(",")[0]!.trim();
+  }));
 }
 
 /**
@@ -601,7 +603,7 @@ test.describe("a machine with nothing on it", () => {
     // Nothing can think yet, so passing over would leave a window with nothing
     // behind it: the Chief says so, the jobs show as waiting, and the card
     // stays with the same controls.
-    const notNow = app.getByRole("button", { name: /^Not now$/ });
+    const notNow = notNowBeside(app, "Connect Flux Router");
     await expect(notNow, "and leaving without a key must be a real answer").toBeEnabled();
     await notNow.click();
     // Read off the live card itself. This file shares one transcript, and the

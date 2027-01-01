@@ -352,6 +352,8 @@ it.each([
       expect(publishOutcome(id)).toBe(field === 'personId' ? 'threw' : 'dropped');
       if (field === 'personId') expect(publishRow(id)?.why).toMatch(/^HUMAN_LINK_REQUIRED:/);
       expect(stored.request).toBeUndefined(); expect(stored.queue).toBeUndefined();
+      const sourceLines = (await api('GET', `/api/threads/${room.threadId}/messages?limit=50`)).body.messages;
+      expect(sourceLines.filter((line: any) => line.id === `hcns-${id}` && line.tool?.ok === false && line.tool.name.includes('could not start'))).toHaveLength(1);
     } else {
       // the target is outside the project, so the hand-off is published to its desk, as H2's is
       expect(publishOutcome(id)).toBe('desk');

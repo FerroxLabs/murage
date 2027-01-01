@@ -10,6 +10,12 @@ const FILES = Object.freeze({
   "cua-cursor-theme": "833c6c4f51995e54a232c71776222f938da0681ad952c32dd3f83cc7ddb81b29",
 });
 
+const X11_FILES = Object.freeze({
+  "cua-driver": "1357fc61dadc85d3bc41e820f725ade86d6d57dcc5f199d5974da730ffd204c9",
+  "cua-driver-previous": "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25",
+  "cua-cursor-theme": "6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574",
+});
+
 function sha256(file, fileSystem = fs) {
   return createHash("sha256").update(fileSystem.readFileSync(file)).digest("hex");
 }
@@ -141,6 +147,7 @@ function reapStaleAppImageCuaBundles({
 
 function stageAppImageCuaBundle({
   resourcesPath,
+  folder = "cua-linux-x64",
   temporaryRoot = os.tmpdir(),
   fileSystem = fs,
   files = FILES,
@@ -154,7 +161,7 @@ function stageAppImageCuaBundle({
   ) {
     throw new Error("AppImage CUA staging paths must be absolute");
   }
-  const sourceRoot = path.join(resourcesPath, "cua-linux-x64");
+  const sourceRoot = path.join(resourcesPath, folder);
   const stageDirectory = fileSystem.mkdtempSync(
     path.join(temporaryRoot, `${STAGE_PREFIX}${processId}-`),
   );
@@ -210,6 +217,7 @@ function cleanupAppImageCuaBundle(stage, {
 }
 
 module.exports = {
+  X11_FILES,
   FILES,
   LEGACY_STAGE_GRACE_MS,
   STAGE_PREFIX,

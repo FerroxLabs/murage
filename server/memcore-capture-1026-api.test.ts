@@ -620,6 +620,17 @@ it("W-CRF a room line indexed before a member forgets its words by memory_forget
   expect({ unsettled, before, forgot: wordsAnswer(forgot), gone, cellar, control: postings(place, 'copperleaf29'), after: [has(after, 'ravenloft83'), has(after, 'cellar key')] })
     .toEqual({ unsettled: 0, before: 1, forgot: [200, 0, []], gone: 0, cellar: 0, control: 1, after: [false, false] });
 }, 240000);
+it("W-CRF pasted message: a room line indexed before a member forgets its words leaves the core file; the room's other line stays (control)", async () => {
+  const bot = await make('Capture room pasted', 'no-limits', 'memcoreseen'), room = await roomOf('Capture pasted room', bot), place = `room:${room.id}`;
+  await run(bot, [], room.id, 'The cellar plan is {"stop":"Visit\\nlarkhollow62"}.');
+  await run(bot, [], room.id, 'The attic key is copperleaf47.');
+  await settle(() => postings(place, 'cellar') > 0 && postings(place, 'copperleaf47') > 0);
+  const before = postings(place, 'cellar');
+  const [forgot] = await run(bot, [{ route: FORGET, body: { words: ['larkhollow62'] } }], undefined, FORGET_LINE);
+  await settle(() => postings(place, 'cellar') === 0);
+  expect({ unsettled, before, forgot: wordsAnswer(forgot), cellar: postings(place, 'cellar'), control: postings(place, 'copperleaf47') })
+    .toEqual({ unsettled: 0, before: 1, forgot: [200, 0, []], cellar: 0, control: 1 });
+}, 240000);
 it("W-CRA a member's words forget spelled with another apostrophe (U+02BC) than the room line's takes the line's window out of the core file; the room's other line stays (control) (Astra 032b154686 H1, chat-windows.ts chatWindowsRepurged every)", async () => {
   // Sean (1.0.25 revokekeep, 12-09): “a Forget never stops the owner's own direct turn; the forgotten words stay out of what is stored.”
   const bot = await make('Capture room apostrophe', 'no-limits', 'memcoreseen'), room = await roomOf('Capture apostrophe room', bot), place = `room:${room.id}`;

@@ -21,6 +21,7 @@
 //     with a team change open but forgets the note (base refuses too); no route moves a task (PATCH carries no tasks); S2 rows witness the store.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
@@ -33,6 +34,7 @@ import { useOutsideStoreFixture } from '../testing/outside-store-fixture.ts';
 import { ownerMemoryTicket, saveMemoryCandidate } from './authority.ts';
 import { captureSource } from './capture.ts';
 import { buildMemoryBundle, recallBudget } from './bundle.ts';
+import { refreshRecallBearing, startRecallBearing } from './recall-bearing.ts';
 import { authenticatedMemoryAgentRoute } from './http-authority.ts';
 import { assertMemoryAccess, ensureScope, lineageReaderAudience, memoryAccess, preparationLineageAudience } from './policy.ts';
 import { bindHumanThread, linkHumanBinding, observeVerifiedHuman, resolveHumanBinding, threadHumanPrincipal } from '../human-principals.ts';
@@ -177,6 +179,7 @@ it.each(['helper','words','saves'] as const)('H %s: the held access no longer fi
   const {store,bot,other,task,registry,direct,note,hold}=world('journal');
   const scope=ensureScope('conversation',task.threadId),handle=note(task.threadId,scope,'The desk keeps amber ledgers.');
   if(lister==='saves')database().prepare("INSERT INTO memory_projection_receipts(record_id,record_version,index_generation,lexical_status,embedding_status) VALUES (?,?,1,'pending','pending')").run(handle.id,handle.version);
+  refreshRecallBearing(database(),store);await startRecallBearing(database(),store);
   hold();
   const held=memoryAccess(registry,direct,()=>store);
   // helper: the helper answers with the note (search.ts:126 hands it the held scopeSet); words: no helper hit, the shared word page or its
@@ -317,6 +320,7 @@ it.each(['eligible','pending'] as const)('%s page: the held access no longer pag
     database().prepare("INSERT INTO memory_projection_receipts(record_id,record_version,index_generation,lexical_status,embedding_status) VALUES (?,?,1,'pending','pending')").run(handle.id,handle.version);
     database().prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2100) INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) SELECT 'filler-'||i,1,?,kind,'Plain filler words.','Plain filler words.','active',valid_from,created_at+i FROM n,memory_records WHERE id=?").run(ensureScope('conversation',bot.threadId),handle.id);
   }
+  refreshRecallBearing(database(),store);await startRecallBearing(database(),store);
   hold();
   const held=memoryAccess(registry,direct,()=>store);
   const ask=page==='eligible'?{search:async()=>({hits:[],vectorRows:0,resumeAfter:''})}:bridge;
@@ -348,4 +352,27 @@ it('C checkpoint control: the held access of the task thread never bundles the c
   expect(store.patchBot(bot.id,{tasks:bot.tasks!.filter(candidate=>candidate.threadId!==task.threadId)}),'setup: the task leaves the bot').not.toBeNull();
   expect(store.patchBot(other.id,{tasks:[...other.tasks!,task]}),'setup: the task joins the other bot').not.toBeNull();
   expect(await bundled(),'the held access after the task left never bundles the checkpoint').not.toContain('The desk keeps amber ledgers.');
+});
+
+it('a search finds the first note of a task when another connection reuses the last row without appending', async () => {
+  const {store,bot,task,registry,direct}=world('journal');
+  const db=database(),scope=ensureScope('conversation',task.threadId);
+  db.prepare("INSERT INTO memory_records VALUES('last-candidate',1,?,'constraint','draft','owner-statement','candidate',0,1,NULL,NULL,1)").run(ensureScope('bot',bot.id));
+  await startRecallBearing(db,store);
+  const search=async()=>{
+    const access=memoryAccess(registry,direct,()=>store);
+    const result=await searchMemory('zephyr',access,bridge,{allowance:recallBudget()});
+    return result.hits.map(hit=>hit.id);
+  };
+  expect(await search()).toEqual([]);
+  const other=new DatabaseSync(db.location()!);
+  try {
+    other.exec('BEGIN IMMEDIATE');
+    other.exec("DELETE FROM memory_records WHERE id='last-candidate'");
+    other.prepare("INSERT INTO memory_records VALUES('new-note',1,?,'constraint','zephyr fixture first','owner-statement','active',1,1,NULL,NULL,1)").run(scope);
+    other.exec('COMMIT');
+  } finally { other.close(); }
+  refreshRecallBearing(db,store);
+  await startRecallBearing(db,store);
+  expect(await search()).toEqual(['new-note']);
 });

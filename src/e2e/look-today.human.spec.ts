@@ -79,6 +79,7 @@ async function putAside(page: Page, approvals: number) {
 async function look(page: Page, approvals: number) {
   const root = main(page);
   await expect(root).toBeVisible();
+  await expect(root).not.toContainText(/quiet checks?|checked quietly/i);
   await noSidewaysScroll(page, root);
   await onePrimary(root);
   await noUnderlinedActions(root);
@@ -164,6 +165,92 @@ test.describe("it flows", () => {
     await page.locator("#today-greeting").hover();
     await expect(page.locator("[data-today-row]")).toHaveCount(2);
   });
+});
+
+test("forty bots with concurrent streams lose live counts through a reconnect until replay finishes", async ({ page }) => {
+  // Drive the wire boundary so open, replay and caught-up can be observed separately.
+  await page.addInitScript(() => {
+    let opens = 0;
+    class Stream {
+      onopen?: () => void;
+      onerror?: () => void;
+      onmessage?: (event: MessageEvent) => void;
+      send(frame: unknown) { this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) })); }
+      close() { window.removeEventListener("fixture-stream", this.receive); }
+      receive = (event: Event) => {
+        const frame = (event as CustomEvent).detail;
+        if (frame === "drop") this.onerror?.();
+        else this.send(frame);
+      };
+      constructor() {
+        window.addEventListener("fixture-stream", this.receive);
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.send({ kind: "hello", resumed: ++opens > 1, connectionId: "desktop", cursor: "test:1" });
+          if (opens === 1) this.send({ kind: "caught-up", connectionId: "desktop" });
+          document.documentElement.dataset.stream = String(opens);
+        });
+      }
+    }
+    Object.defineProperty(window, "EventSource", { value: Stream });
+  });
+  await openToday(page, { day: "streams", width: 1440 });
+  const lead = page.locator("[data-today=lead]");
+  const chief = page.locator(".sb-chief .sb-line");
+  await expect(page.locator("[data-working-now] .lk-row")).toHaveCount(39);
+  await page.evaluate(async () => {
+    for (let round = 0; round < 4; round++) {
+      for (let i = 1; i < 40; i++) window.dispatchEvent(new CustomEvent("fixture-stream", { detail: {
+        kind: "runtime", event: { type: "content.delta", streamKind: "text", threadId: "thread-" + i, delta: "word " },
+      } }));
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  await page.locator("[data-working-now] .lk-row").first().hover();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture-stream", { detail: "drop" })));
+  await expect(page.locator("html")).toHaveAttribute("data-stream", "2");
+  await expect.soft(page.locator("[data-working-now]")).toHaveCount(0);
+  expect.soft(await lead.allTextContents()).toEqual([]);
+  await expect(chief).not.toContainText("working");
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture-stream", { detail: { kind: "caught-up", connectionId: "desktop" } })));
+  await expect(lead).toHaveText("39 bots working.");
+  await expect(chief).toHaveText("39 bots working");
+});
+
+test("working bots count once with hidden work, a question and a routine sharing a chat", async ({ page }) => {
+  await openToday(page, { day: "parallel", width: 1440 });
+  const lead = page.locator("[data-today=lead]");
+  const chief = page.locator(".sb-chief .sb-line button").first();
+  await expect(lead).toHaveText("3 bots working · 2 need you.");
+  await expect(chief).toHaveText("3 bots working · 2 need you");
+  await expect(main(page).locator("[data-working-now] .lk-row")).toHaveCount(4);
+  await expect(page.locator("#today-working").locator("..")).toContainText("4");
+  await page.locator("[data-today-row]").first().getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(lead).toHaveText("3 bots working · 1 needs you.");
+});
+
+test("working conversations both open the requested chat", async ({ page }) => {
+  await openToday(page, { day: "parallel", width: 1440 });
+  for (const title of ["Draft", "Sources"]) {
+    const row = page.locator("[data-working-now] .lk-row").filter({ hasText: title });
+    await row.getByRole("button", { name: /Watch/ }).click();
+    await expect(page.getByText("Opened " + title.toLowerCase(), { exact: true })).toBeVisible();
+    await page.locator('[data-door="today"]').first().click();
+  }
+});
+
+test("an unconfirmed Stop names the original turn once and leaves its work visible", async ({ page }) => {
+  const calls: unknown[] = [];
+  await page.route("**/api/bots/bot-8/interrupt", route => {
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true, unconfirmed: true } });
+  });
+  const { now } = await openToday(page, { day: "parallel", width: 1440 });
+  await page.getByRole("button", { name: "Stop Lark", exact: true }).click();
+  await expect(page.getByText("The engine did not confirm the stop.")).toBeVisible();
+  expect(calls).toEqual([{ threadId: "thread-8", turnStartedAt: now - 9 * 60_000, queueIds: [] }]);
+  await expect(page.getByText("Stopped.", { exact: true })).toHaveCount(0);
+  await expect(page.locator("[data-working-now]")).toContainText("Lark");
 });
 
 test.describe("useful", () => {

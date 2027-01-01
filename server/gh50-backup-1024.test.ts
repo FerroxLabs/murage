@@ -168,7 +168,7 @@ describe("GitHub #50: a SQLite-recovered conversation database", () => {
     const restored = join(parent, "sqlite-restored");
     expect(recoveryWorker(keys
       ? ["restore-encrypted-new", "--data-dir", restored, "--archive", first.archive, "--sha256", first.saved.sha256, "--age-tool", keys.ageExecutable]
-      : ["restore", "--data-dir", restored, "--archive", first.archive, "--sha256", first.saved.sha256], keys?.identity)).toMatchObject({ ok: true });
+      : ["restore", "--data-dir", restored, "--target", "new", "--archive", first.archive, "--sha256", first.saved.sha256], keys?.identity)).toMatchObject({ ok: true });
     for (const words of [mailWords, forgottenWords]) expect(holding(restored, words)).toEqual([]);
     const copy = new DatabaseSync(join(restored, "messages.db"), { readOnly: true });
     try { expect(rows(copy)).toBe(before); } finally { copy.close(); }
@@ -427,7 +427,7 @@ describe("GitHub #50: no trigger the inspection does not compare fires on the ba
 const INTENTS_TRIGGER = `CREATE TABLE search_intents(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce INTEGER NOT NULL, rowid INTEGER, thread_key TEXT, CHECK ((rowid IS NULL) <> (thread_key IS NULL)), CHECK (thread_key IS NULL OR length(CAST(thread_key AS BLOB)) <= 72));
       INSERT INTO search_intents(nonce,rowid,thread_key) VALUES(1,NULL,'fixture');
       CREATE TRIGGER fixture_intents_fired AFTER DELETE ON search_intents BEGIN SELECT RAISE(ABORT,'fixture-trigger-fired'); END;`;
-const W5_SITES: Array<{ site: string; sql: string; names: RegExp; triggers?: "this build"; memoryProof?: boolean }> = [
+const W5_SITES: Array<{ site: string; sql: string; names: RegExp; triggers?: "this build"; memoryProof?: boolean; gone?: string }> = [
   { site: "projection drop (discardInboxProjection, its foreign-key cascade)", names: /trigger fixture_cascade_fired/,
     sql: `CREATE TABLE retired1_inbox_items(source_key TEXT PRIMARY KEY);
       CREATE TABLE fixture_cascade_child(k TEXT PRIMARY KEY, item TEXT REFERENCES retired1_inbox_items(source_key) ON DELETE CASCADE);
@@ -441,14 +441,17 @@ const W5_SITES: Array<{ site: string; sql: string; names: RegExp; triggers?: "th
       CREATE TRIGGER fixture_email_fired AFTER DELETE ON email_payloads BEGIN SELECT RAISE(ABORT,'fixture-trigger-fired'); END;` },
   // the other branches where the first inspection stops before it has read the whole schema and the copy still goes on (this build's
   // own trigger text, memory in the file): memory left out of the copy (1.0.22), and memory rows still to be set aside
-  { site: "memory left out, search intents delete", names: /trigger fixture_intents_fired/, sql: INTENTS_TRIGGER, triggers: "this build", memoryProof: false },
+  // memory has a column this build does not write, so it is what gets left out; the foreign trigger alone no longer refuses memory
+  { site: "memory left out, search intents delete", names: /trigger fixture_intents_fired/, sql: `ALTER TABLE memory_scopes ADD COLUMN fixture_extra TEXT; ${INTENTS_TRIGGER}`, triggers: "this build", memoryProof: false,
+    gone: "SELECT 1 FROM sqlite_schema WHERE name='memory_scopes'" },
   { site: "memory row set aside, search intents delete", names: /trigger fixture_intents_fired/, triggers: "this build", memoryProof: true,
+    gone: "SELECT 1 FROM memory_learning_events WHERE id='e1'",
     sql: `PRAGMA foreign_keys=OFF; INSERT INTO memory_learning_events(id,scope_id,kind,created_at) VALUES('e1','scope-gone','activated',1); PRAGMA foreign_keys=ON;
       ${INTENTS_TRIGGER}` },
 ];
 
 describe("GitHub #50: a foreign trigger leaves the backup copy before its first write that can fire one", () => {
-  it.each(W5_SITES)("W5 $site: an unknown trigger on that write is left out by name and never fires on the copy", async ({ sql, names, triggers, memoryProof }) => {
+  it.each(W5_SITES)("W5 $site: an unknown trigger on that write is left out by name and never fires on the copy", async ({ sql, names, triggers, memoryProof, gone }) => {
     const { parent, data, before } = folder1023(db => db.exec(sql), triggers);
     if (memoryProof !== undefined) {
       // precondition (not the witness): the branch the row names is the one the first inspection takes
@@ -462,7 +465,11 @@ describe("GitHub #50: a foreign trigger leaves the backup copy before its first 
     expect(result.outcome, result.message).toBe("made");
     expect(said).toMatch(new RegExp(`left out of the backup copy: ${names.source}`));
     const copy = new DatabaseSync(join(await restoreOutcome(parent, result.archive!, result.sha256!), "messages.db"), { readOnly: true });
-    try { expect(rows(copy)).toBe(before); } finally { copy.close(); }
+    try {
+      expect(rows(copy)).toBe(before);
+      // the row's own branch ran: what it left out of memory is not in the copy
+      if (gone) expect(copy.prepare(gone).all()).toEqual([]);
+    } finally { copy.close(); }
   }, 120_000);
 });
 
@@ -530,7 +537,7 @@ describe("GitHub #50: an object Murage did not make never costs the whole backup
     expect((manifest.skipped ?? []).filter(item => item.reason === "unrecognised").map(item => item.path)).toEqual(left.map(name => `messages.db/${name}`));
     expect(holding(directory, "foreign words canary")).toEqual([]);
     const restored = join(parent, "foreign-restored");
-    expect(recoveryWorker(["restore", "--data-dir", restored, "--archive", archive, "--sha256", createHash("sha256").update(readFileSync(archive)).digest("hex")])).toMatchObject({ ok: true });
+    expect(recoveryWorker(["restore", "--data-dir", restored, "--target", "new", "--archive", archive, "--sha256", createHash("sha256").update(readFileSync(archive)).digest("hex")])).toMatchObject({ ok: true });
     const copy = new DatabaseSync(join(restored, "messages.db"), { readOnly: true });
     try { inspectInstallationDatabase(copy); expect(rows(copy)).toBe(before); } finally { copy.close(); }
   }, 120_000);

@@ -380,7 +380,8 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
         pruneApprovals();
         if (stamp && approvals.delete(stamp)) return finish(r.id, live() ? 'allow' : 'deny');
         if (verdict.k === 'run') return finish(r.id, live() ? 'allow' : 'deny');
-        if (verdict.rule === 'wipe-check-fault') return finish(r.id);
+        // Only a check that broke off is refused here; an unread project list has its target, so the owner is asked.
+        if (verdict.rule === 'wipe-check-fault' && verdict.root !== 'unknown') return finish(r.id);
         const { v, kind, id, threadId, tool, cwd } = r;
         const effect = verdict.effect;
         const target = effect?.k === 'delete' ? effect.target : undefined;

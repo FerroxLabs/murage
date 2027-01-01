@@ -1,5 +1,15 @@
 # Releasing
 
+## Claude compatibility
+
+Prepare next release checks the newest published Claude CLI packages for macOS,
+Linux and Windows without executing them. It includes the checked patch in
+the review patch and the release PR. If a builder changes, capture the new
+shell prefix and check its setup before seeding new exact forms. Run
+`server/drivers/murage-exec-shapes-cli-1025.test.ts` with
+`MURAGE_GATE_CLAUDE_BIN` pointing to the CLI. Unchecked versions start with
+the conservative folder check.
+
 ## README release checklist
 
 Before publication, review the README in both `FerroxLabs/murage` and
@@ -609,3 +619,24 @@ on the existing tagged Windows box with its sealed collector and independently
 selected enrollment digest. It requires all 21 cases and cleanup, retains captures
 outside the checkout, and leaves release HOLD in place. Pack validation does not
 replace authenticated SAC evidence or either promotion gate.
+
+## Desktop computer drivers
+
+Windows and Ubuntu builds fetch the [modified 0.87.0-ttw.7 drivers](https://github.com/FerroxLabs/ttw-releases/releases/tag/driver-0.87.0-ttw.7).
+Staging checks the archive size and SHA-256 before extraction and the executable
+size and SHA-256 before use. To supply the same unsigned Windows or glibc 2.30
+Linux executable locally, set `MURAGE_CUA_DRIVER_DIR` to an absolute directory
+containing `built.exe` or `built-linux`, respectively. Missing or changed local
+inputs stop packaging, even when a verified stage already exists.
+
+The ordinary `pnpm package:win` path verifies the staged input before calling the
+app's Azure signer and records the signed digest in the packaged application manifest.
+The package hook verifies the original payload, digest and publisher. Run
+`node scripts/verify-windows-package.mjs release/win-unpacked/resources` on the result.
+For Linux CI, run `pnpm build:cua:linux` before `pnpm package:linux:offline`.
+Without an override the offline step rechecks both staged X11 drivers, the cursor
+and both notice sets. A missing or changed X11 stage stops packaging. To stage
+offline from local inputs instead, supply `built-linux` and cache the 0.73.7 and
+0.84.1 upstream archives in `node_modules/.cache/murage` under their release filenames.
+Verify the unpacked app, DEB and AppImage with `node scripts/verify-linux-package.mjs release`
+and run the existing GLIBC and X11 smoke checks.

@@ -24,7 +24,7 @@ import { StartupSettings } from "../../StartupSettings";
 import { TimeZoneSettings } from "../../TimeZoneSettings";
 import { AdvancedModeCard } from "../AdvancedModeCard";
 import { PageCards } from "../PageCards";
-import { FontRow, LanguageRow, ProfileFields, SendKeyRow, SidebarDensityRow, StarPromptRow } from "../rows/GeneralRows";
+import { FontRow, LanguageRow, ProfileFields, SendKeyRow, SidebarDensityRow, StarPromptRow, TipsRow } from "../rows/GeneralRows";
 import { Card } from "../../SettingsPrimitives";
 import type { ReactNode } from "react";
 import type { Bot } from "@/state/store";
@@ -49,6 +49,7 @@ export function generalCards({ desktop, cloud }: Pick<SettingsPageProps, "deskto
     card("send-key", "send-key-heading", () => (inNativeShell() ? stub("send-key-heading") : <SendKeyRow />)),
     // A phone has its own push controls; the computer has the desktop ones.
     card("notifications", "notifications-heading", () => (desktop === false ? <PhoneNotifications /> : deviceGate(desktop, "notifications-heading", () => <NotificationSettings />))),
+    card("tips", "tips-heading", () => <Card><TipsRow /></Card>),
     card("startup", "startup-heading", on("startup-heading", () => (cloudCardHidden("startup-heading", cloud) ? stub("startup-heading") : <StartupSettings />))),
     card("bring-your-ai", "bring-your-ai-heading", on("bring-your-ai-heading", () => <div tabIndex={-1} data-setting-control="bring-your-ai-heading" className="outline-none"><BringYourAi /></div>)),
   ];

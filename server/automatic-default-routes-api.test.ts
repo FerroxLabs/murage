@@ -6,6 +6,7 @@
 // Chief are control rows. The create_bot row is a guard: this harness reaches only the staged create, which applies the creator's level.
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { FAKE_ENGINE_NAME, launchVerificationServer, verificationInstances } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -16,8 +17,10 @@ const level = (bot: { autoApprove?: boolean; fullAccess?: boolean; noLimits?: bo
 it("W-F33-ROUTES: on a fresh install a bot-made bot and a team copy start at Ask; the owner's own bot starts in Automatic", async () => {
   const fixture = await launchVerificationServer(process.env, undefined, { freshInstall: true });
   try {
+    await fixture.stop();
     const config = join(fixture.info.dataDir, "config.json");
-    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), instances: verificationInstances(join(fixture.info.dataDir, FAKE_ENGINE_NAME)) }, null, 2));
+    const cli = process.platform === "win32" ? fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url)) : join(fixture.info.dataDir, FAKE_ENGINE_NAME);
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), instances: verificationInstances(cli) }, null, 2));
     await fixture.restart();
     const { secret } = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
     const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret }) => {
@@ -36,10 +39,12 @@ it("W-F33-ROUTES: on a fresh install a bot-made bot and a team copy start at Ask
     const seeded = await bots();
     expect(seeded.length, "the first Chief is seeded at boot").toBeGreaterThan(0);
     expect.soft(seeded.map(level), "the seeded first Chief").toEqual(seeded.map(() => "full"));
-    const director = (await ok("POST", "/api/bots", { name: "Route Director" })).bot;
+    const model = (await ok("GET", "/api/instances")).instances.find((row: any) => row.instanceId === "verification").models.options[0].id;
+    const modelSelection = { instanceId: "verification", model };
+    const director = (await ok("POST", "/api/bots", { name: "Route Director", modelSelection })).bot;
     expect(level(director), "the owner's own bot").toBe("full");
     await ok("PATCH", `/api/bots/${director.id}`, { section: "Demo Machine", chiefOfStaff: true });
-    const sales = (await ok("POST", "/api/bots", { name: "Route Sales" })).bot;
+    const sales = (await ok("POST", "/api/bots", { name: "Route Sales", modelSelection })).bot;
     await ok("PATCH", `/api/bots/${sales.id}`, { section: "Sales", chiefOfStaff: true });
 
     // row 1: a copy for a team (server/sharing-routes.ts copyForTeam)

@@ -1,4 +1,4 @@
-import { classifyFluxRefusal } from "../../shared/flux-refusal";
+import { classifyFluxRefusal, isFluxCheckReason } from "../../shared/flux-refusal";
 import { fatal } from "../../shared/flux-stream-contract";
 // src/lib/stream-uplink.ts
 // The page's end of streaming voice (spec C.5): a ticket over the ordinary
@@ -148,7 +148,7 @@ export class StreamUplink {
           if (!opened) return reject(signal.aborted ? stopped() : new UplinkRefused(0, String((e as CloseEvent).code), "stream closed before it opened"));
           const event = e as CloseEvent;
           const refusal = classifyFluxRefusal(event.code, this.lastError ?? event.reason);
-          const info = { code: event.code, error: refusal === "budget" ? fatal("key_budget_reached", "This Flux key has reached its budget") : refusal === "premium" ? fatal("premium_locked", "Premium access is required") : this.lastError };
+          const info = { code: event.code, error: isFluxCheckReason(refusal) ? fatal("credit_unresolved", "") : refusal === "budget" ? fatal("key_budget_reached", "This Flux key has reached its budget") : refusal === "premium" ? fatal("premium_locked", "Premium access is required") : this.lastError };
           for (const fn of [...this.closes]) fn(info);
         });
         ws.addEventListener("error", () => {
@@ -170,7 +170,7 @@ export class StreamUplink {
       this.droppedFrames += 1;
       return false;
     }
-    ws.send(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
+    ws.send(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer);
     return true;
   }
 

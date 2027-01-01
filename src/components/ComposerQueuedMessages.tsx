@@ -33,7 +33,7 @@ export interface QueuedComposerItem {
   text: string;
   sending?: boolean;
   /** The bot or room could not start this message: the words wait for "Send again" or "Dismiss". */
-  refused?: { notice: SendNoticeCode; stopGen?: string };
+  refused?: { notice: SendNoticeCode; stopGen?: string; followUp?: boolean; restoreGen?: string; forgetUnreadable?: true };
   /** Accepted and waiting, with a word from the server about it (the server is restarting: saved, runs when it is back). */
   saved?: { notice: SendNoticeCode };
 }
@@ -90,7 +90,11 @@ function refusedQueuedRow(
   onCancel: (queueId: string) => void,
   onResend?: (item: QueuedComposerItem) => void,
 ) {
-  const notice = item.refused?.notice === "notConfirmed" && item.refused.stopGen
+  const followUp = item.refused?.followUp;
+  const notice = item.refused?.forgetUnreadable ? t("sendNotice.forgetUnreadable")
+    : item.refused?.notice === "forgotten" && item.refused.restoreGen && item.text ? t("sendNotice.restoredHold")
+    : followUp ? t("sendNotice.followUp")
+    : item.refused?.notice === "notConfirmed" && item.refused.stopGen
     ? t("sendNotice.stopped") : item.refused && sendNoticeText(item.refused.notice);
   // item.text is the composed prompt (attachment tags, pasted-text
   // wrappers). Show it the way the transcript bubble does: words as
@@ -109,7 +113,7 @@ function refusedQueuedRow(
       {item.refused && (
         <div className="mt-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px] text-ink-secondary/75" data-testid="refused-send">
           <TriangleAlert size={11} aria-hidden="true" />
-          <span role="status" title={notice}>{t("sendNotice.refusedLabel")}</span>
+          <span role="status" title={notice}>{followUp ? t("sendNotice.uncertain") : t("sendNotice.refusedLabel")}</span>
           <span className="max-w-[28rem]">{notice}</span>
           {/* a chip a Forget holds is never sent again (DESIGN-FENCEPOST-1216 C): its only action is Dismiss */}
           {onResend && item.refused.notice !== "forgotten" && (
@@ -118,7 +122,7 @@ function refusedQueuedRow(
             </button>
           )}
           <button type="button" onClick={() => onCancel(item.queueId)} className="rounded px-1.5 py-0.5 hover:bg-raised hover:text-ink">
-            {t("sendNotice.dismiss")}
+            {followUp ? t("sendNotice.leaveIt") : t("sendNotice.dismiss")}
           </button>
         </div>
       )}

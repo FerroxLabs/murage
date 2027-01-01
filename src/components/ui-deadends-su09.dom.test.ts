@@ -15,7 +15,7 @@ vi.mock("@/state/store", async (original) => {
   return {
     ...real,
     api: vi.fn(async (path: string) => { fixture.reads.push(path); return fixture.answers[path] ?? {}; }),
-    useStore: () => ({ state: { ...real.initialState, config: { tts: { configured: true, ready: true, voice: "", provider: "elevenlabs", available: { flux: false, xai: false, elevenlabs: true, system: false } } } }, dispatch: fixture.dispatch }),
+    useStore: () => ({ state: { ...real.initialState, config: { tts: { configured: true, ready: true, voice: "", provider: "elevenlabs", routes: { speech: "flux" }, available: { flux: false, xai: false, elevenlabs: true, system: false } } } }, dispatch: fixture.dispatch }),
   };
 });
 
@@ -67,4 +67,16 @@ describe("SU09 a saved key can be cleared", () => {
     expect(setCredential.mock.calls).toEqual([["ttsKey", ""]]);
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { tts: { configured: false } } });
   });
+});
+
+it("Voice settings selects the replacement by its display name without overwriting the saved voice", async () => {
+  const path = "/api/tts/voices?provider=flux&botId=reader";
+  fixture.answers[path] = { voices: [{ id: "ara", label: "Maya", replaces: ["marin"], description: "Warm, friendly, American" }] };
+  const bot = { id: "reader", name: "Reader", voiceProvider: "flux", voice: "marin" };
+  const patch = vi.fn();
+  mount(h(VoiceSettings, { bot: bot as never, onPatch: patch }));
+  await settle();
+  expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain("Maya");
+  expect(document.body.textContent).not.toContain("Current voice");
+  expect(patch).not.toHaveBeenCalled();
 });

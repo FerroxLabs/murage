@@ -8,6 +8,7 @@
 // panel or in the project settings dialog (ProjectSettingsDialog.tsx).
 import { useOlderTasks } from "@/lib/use-ensure-task";
 import { t } from "@/lib/project-words-pack";
+import { conversationCapped, PROJECT_CONVERSATION_LIMIT } from "../../shared/project";
 import { allHeldTasks, findTask, taskCount } from "@/lib/task-window";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { copyOrReport } from "@/lib/copy-text";
@@ -165,6 +166,8 @@ export function ProjectHeader({ group, project, members, panelOpen, onSettings, 
           </>} />
       </nav>
     </header>
+    {project && conversationCapped(project.settings.mode, project.goal?.state) &&
+      <p className="px-4 pt-1 text-[12px] text-ink-secondary">{t("projects.page.teamLimit", PROJECT_CONVERSATION_LIMIT)}</p>}
     {moved && <div ref={toast} role="status" style={place} className="lk-toast fixed z-30">{t("projects.page.movedTo", { name: moved })}</div>}
   </div>;
 }
@@ -243,7 +246,7 @@ function ThreadMenu({ group, onSettings, onMoved, onFind, folded, actions }: { f
     if (task && title && title !== task.title) dispatch({ type: "renameGroupTask", groupId: group.id, threadId: task.threadId, title });
     close();
   };
-  const find = onFind && <MenuRow icon={Search} label={t("ux.face-g3.find")} keys={modShortcut("F")} onSelect={onFind} />;
+  const find = onFind && <MenuRow icon={Search} label={t("chatHeader.find")} keys={modShortcut("F")} onSelect={onFind} />;
   return <>
     <ToolButton icon={MoreHorizontal} ref={trigger} title={t("projects.page.threadMenu")} aria-label={t("projects.page.threadMenu")}
       aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => open ? close() : setOpen(true)} />

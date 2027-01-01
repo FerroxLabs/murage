@@ -30,3 +30,17 @@ it("the closed-app parent leaves a run alone past 32 minutes", async () => {
   await vi.advanceTimersByTimeAsync(5 * MIN + 1); expect(child.kill).toHaveBeenCalledWith("SIGTERM");
 });
 
+
+it.each(["inspect-encrypted", "restore-encrypted-new"])("large recovery keeps %s alive only while bytes advance", async operation => {
+  vi.useFakeTimers();
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => child.emit("exit", 1)) });
+  const result = runInstallationRecoveryWorker({ fork: () => child, entry: "worker", args: [operation], env: {}, track: createServerChildLifecycle }).catch(error => error.code);
+  for (const done of [1, 2, 2]) {
+    await vi.advanceTimersByTimeAsync(9 * MIN);
+    child.emit("message", { type: "murage:recovery-progress", step: "readback", elapsedMs: Date.now(), done, total: 3 });
+  }
+  expect(child.kill).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(11 * MIN + 1);
+  expect(child.kill).toHaveBeenCalledTimes(1);
+  expect(await result).toBe("RECOVERY_WORKER_TIMEOUT");
+});

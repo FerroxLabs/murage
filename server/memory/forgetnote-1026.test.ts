@@ -13,20 +13,22 @@
 //     floor the press is refused before anything is written (existing 507 disk refusal); with room again, the press finishes.
 // FN4 time of one Forget with 100 bots holding long notebooks (reported, not asserted).
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as atomic from "../atomic.ts";
 import { forgottenForEngine } from "../forget-refs.ts";
 import { DATA_DIR } from "../config.ts";
-import { resetDataRootsForTest } from "../data-roots.ts";
+import { canonical, resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
 import { activateInstallation, reviewInstallation } from "../installation-activation.ts";
 import { writeInstallationArchive } from "../installation-archive.ts";
 import { carryRestoredMemoryDeletions, heldLineKeys, keepLineForgetRequester } from "./restore.ts";
 import { restoreInstallation, rollbackInstallationRestore } from "../installation-restore.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { desktopHeaders, healthOk, sleep, startServer, waitExited } from "../testing/strict-fs.ts";
@@ -40,6 +42,8 @@ import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { insertMemoryRecord } from "./record-write.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetMemory } from "./forget.ts";
+import { putKept } from "./forgotten-phrases.ts";
+import { KEPT_LINE_KEY, KEPT_OWNER_LINE, notebookPasses, ownerLineDigest } from "./kept-passes.ts";
 import { forgottenLineKeys } from "./line-keys.ts";
 import { finishNotebookForgetsAtStart } from "./settings.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -81,7 +85,7 @@ const prompt = (id: string) => { closeDatabase(); setMemoryMode("active"); retur
 type Answer = { status: number; body: Record<string, unknown> };
 type Action = (body: Record<string, unknown>, path?: string, method?: "POST" | "PATCH") => Promise<Answer>;
 /** Boots the real server on this home and hands `use` a caller of POST /api/memory/action with the desktop's headers; stopped before return. */
-async function onServer<T>(use: (action: Action) => Promise<T>, roster_ = roster, options: { env?: Record<string, string>; config?: object; existing?: boolean } = {}): Promise<T> {
+async function onServer<T>(use: (action: Action) => Promise<T>, roster_ = roster, options: { env?: Record<string, string>; config?: object; existing?: boolean; interrupted?: boolean } = {}): Promise<T> {
   closeDatabase(); await stopWalMaintenance();
   if (!options.existing) {
     writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify(options.config ?? { instances: {} }));
@@ -92,12 +96,18 @@ async function onServer<T>(use: (action: Action) => Promise<T>, roster_ = roster
   try {
     expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);
-    return await use(async (body, path = "/api/memory/action", method = "POST") => {
+    const result = await use(async (body, path = "/api/memory/action", method = "POST") => {
       const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() as Record<string, unknown> };
     });
+    if (options.interrupted) {
+      expect(await waitExited(run)).toBe(true);
+      expect(run.out()).toContain("FORGETSTART-STOPPED notebook");
+      expect(crashSignal(run.child.signalCode, run.child.exitCode, run.out())).toBe("SIGKILL");
+    }
+    return result;
   } finally {
-    run.child.kill("SIGTERM");
+    if (run.exited() === undefined) run.child.kill("SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
   }
 }
@@ -151,12 +161,18 @@ it.skipIf(process.platform === "win32").each([["write", 0o500], ["read", 0o000]]
 });
 
 async function interruptNotebookSweep(press: typeof PRESS) {
-  const hook = join(DATA_DIR, "interrupt-notebook.mjs"), target = join(notebookRoot("wren"), "memory", "house.md");
+  const hook = join(DATA_DIR, "interrupt-notebook.mjs"), target = canonical(join(notebookRoot("wren"), "memory", "house.md"));
   writeFileSync(hook, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
 const rename = fs.renameSync;
-fs.renameSync = (from, to) => { if (to === ${JSON.stringify(target)}) process.kill(process.pid, "SIGKILL"); return rename(from, to); };
+fs.renameSync = (from, to) => {
+  if (to === ${JSON.stringify(target)}) {
+    fs.writeSync(1, "FORGETSTART-STOPPED notebook\\n");
+    process.kill(process.pid, "SIGKILL");
+  }
+  return rename(from, to);
+};
 syncBuiltinESMExports();`);
-  await onServer(async action => { await expect(action(press)).rejects.toThrow(); }, roster, { env: { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` } });
+  await onServer(async action => { await expect(action(press)).rejects.toThrow(); }, roster, { interrupted: true, env: { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` } });
 }
 
 it("FN3 a Forget whose commit landed before a crash cut the notebook pass short: the owner's next press finishes it", { timeout: 240_000 }, async () => {
@@ -187,6 +203,73 @@ it("FN14 the Memory screen's press reaches every place a bot keeps notes, and it
     .toEqual(PLACES.map(place => [place.kind, `# Memory\n\n- The plant on my desk is a fern.\n`, `## House\n\n* The boiler is in the hall.\n`, false, ROBIN]));
 });
 
+function stepBack(to: string) {
+  return spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/installation-recovery.ts", import.meta.url)), "memory-downgrade", "--data-dir", DATA_DIR, "--to", to], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+}
+
+it.each(["16", "15"])("FN17 step back to %s, edit, then update", { timeout: 300_000 }, async to => {
+  notebooks(); fact();
+  await interruptNotebookSweep(PRESS);
+  writeMemoryFile("finch", FINCH);
+  const ran = stepBack(to);
+  expect(ran.status, ran.stderr.slice(0, 800)).toBe(0);
+  expect(read("wren", "memory", "house.md")).toBe("## House\n\n* The boiler is in the hall.\n");
+  const finished = read("finch");
+  writeFileSync(join(notebookRoot("wren"), "memory", "house.md"), WREN_TOPIC);
+  await onServer(async () => {});
+  expect([finished, read("finch"), read("wren", "memory", "house.md")]).toEqual([FINCH, FINCH, WREN_TOPIC]);
+});
+
+it("FN18 step back checks the topic before changing the main notebook", { timeout: 300_000 }, async () => {
+  notebooks(); fact();
+  await interruptNotebookSweep(PRESS);
+  const file = join(notebookRoot("wren"), "memory", "house.md");
+  writeMemoryFile("wren", WREN);
+  renameSync(file, file + ".away");
+  const refused = stepBack("16");
+  expect([refused.status, refused.stderr.includes("notebook-unreachable"), read("wren")]).toEqual([1, true, WREN]);
+  renameSync(file + ".away", file);
+  expect(stepBack("16").status).toBe(0);
+  expect(read("wren", "memory", "house.md")).not.toContain(LINE);
+});
+
+it("FN19 step back keeps a newer editor line in the same topic", { timeout: 300_000 }, async () => {
+  notebooks(); fact();
+  await interruptNotebookSweep(PRESS);
+  const file = join(notebookRoot("wren"), "memory", "house.md");
+  const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  try {
+    const pass = notebookPasses(db).find(p => p.bot === "wren")!;
+    for (const digest of pass.keys) putKept(db, { bot: pass.bot, pass: "unknown:fixture:record-" + pass.epoch, kind: KEPT_LINE_KEY, digest, units: 0, seq: 1 });
+    putKept(db, { bot: pass.bot, pass: "", kind: KEPT_OWNER_LINE, digest: ownerLineDigest(DATA_DIR, file, "* " + LINE), units: 0, seq: 2 });
+  } finally { db.close(); }
+  writeFileSync(file, WREN_TOPIC + "- " + LINE + "\n");
+  expect(stepBack("15").status).toBe(0);
+  expect(readFileSync(file, "utf8")).toBe(WREN_TOPIC);
+});
+
+it.each(["", "memory"])("FN21 a Windows folder must confirm publication in %s even on retry", async part => {
+  notebooks(); fact();
+  const bot = "wren", db = database();
+  forgetMemory(ownerMemoryTicket(), { kind: "record", id: PRESS.id }, false, tx => keepLineForgetRequester(tx, [...forgottenLineKeys(LINE), ...heldLineKeys(LINE)], bot, true));
+  const folder = canonical(join(notebookRoot(bot), part));
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const flush = vi.spyOn(atomic, "flushWindowsFolder").mockImplementation(dir => dir !== folder);
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      flush.mockClear();
+      expect(() => finishNotebookForgetsAtStart(roster)).toThrow("MEMORY_NOTEBOOK_NOT_CLEANED");
+      expect(flush).toHaveBeenCalledWith(folder);
+      expect(read(bot)).not.toContain("Juniper");
+      expect(read(bot, "memory", "house.md")).not.toContain(LINE);
+    }
+    flush.mockReturnValue(true);
+    finishNotebookForgetsAtStart(roster);
+    expect(db.prepare("SELECT name FROM transcript_index_state WHERE name GLOB 'forgotten_requester_1026:*' AND skipped=1").get()).toBeUndefined();
+  } finally { Object.defineProperty(process, "platform", platform); flush.mockRestore(); }
+});
+
 it("FN15 a press cut short is finished in every place by the step back to 1.0.26, for a bot with no home folder too", { timeout: 300_000 }, async () => {
   notebooks(); fact();
   rmSync(notebookRoot("robin"), { recursive: true });
@@ -195,7 +278,7 @@ it("FN15 a press cut short is finished in every place by the step back to 1.0.26
   const at = () => PLACES.map(place => readFileSync(join(notebookRoot("robin", place), "MEMORY.md"), "utf8"));
   expect(at(), "setup: the press was cut before this bot").toEqual(PLACES.map(() => FINCH));
   expect(existsSync(notebookRoot("robin")), "setup: no home folder").toBe(false);
-  const ran = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/installation-recovery.ts", import.meta.url)), "memory-downgrade", "--data-dir", DATA_DIR, "--to", "16"], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+  const ran = stepBack("16");
   expect({ status: ran.status, notes: at() }, ran.stderr.slice(0, 800)).toEqual({ status: 0, notes: PLACES.map(() => `# Memory\n\n- The plant on my desk is a fern.\n`) });
 });
 
@@ -353,9 +436,27 @@ it("FN10 restore carries completed file sweeps forward across the backup boundar
     activateInstallation(DATA_DIR, reviewInstallation(DATA_DIR).reviewHash);
     writeMemoryFile("finch", `# Memory\n\n${LINE}\n${OTHER}\n${flower}\n`);
     expect((await onServer(action => action(third), roster, { existing: true })).status).toBe(200);
-    // MAIN-RULING :33090 (2): PRESS was unfinished in the backup and finished after it, so its line leaves the backup's files too, the topic
-    // file the crash cut short included (until caa4bb3ece the restore marked it done and both kept the line)
-    expect([...afterRestore, read("finch")]).toEqual([`# Memory\n\n`, `## House\n\n`, `# Memory\n\n${LINE}\n${OTHER}\n`]);
+    // The topic still owed the first press. The editor saved the first line again on the completed bot.
+    expect([...afterRestore, read("finch")]).toEqual([`# Memory\n\n${LINE}\n`, `## House\n\n`, `# Memory\n\n${LINE}\n${OTHER}\n`]);
+  } finally { removeTempDirSync(root); }
+});
+
+it("FN20 Undo finishes only the remaining notebooks of the original", { timeout: 300_000 }, async () => {
+  notebooks(); fact(); fact(PRESS_OTHER.id, OTHER);
+  await interruptNotebookSweep(PRESS);
+  writeMemoryFile("finch", FINCH);
+  const root = mkdtempSync(join(dirname(DATA_DIR), "forget-note-edit-"));
+  try {
+    const archive = join(root, "backup.zip");
+    const backup = await writeInstallationArchive(DATA_DIR, archive);
+    await restoreInstallation(DATA_DIR, archive, backup.sha256);
+    resetDataRootsForTest();
+    activateInstallation(DATA_DIR, reviewInstallation(DATA_DIR).reviewHash);
+    expect((await onServer(action => action(PRESS_OTHER), roster, { existing: true })).status).toBe(200);
+    closeDatabase(); await stopWalMaintenance();
+    expect(rollbackInstallationRestore(DATA_DIR).status).toBe("rolled-back");
+    resetDataRootsForTest();
+    expect([read("finch"), read("wren", "memory", "house.md")]).toEqual([FINCH, "## House\n\n* The boiler is in the hall.\n"]);
   } finally { removeTempDirSync(root); }
 });
 

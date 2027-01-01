@@ -7,18 +7,14 @@ import { basename,dirname,isAbsolute,join,normalize,win32 } from "node:path";
 import { z } from "zod";
 import { DATA_DIR } from "./config.ts";
 import { rootFor } from "./data-roots.ts";
+import { ownerEnvState } from "./env-path.ts";
 import { LocalSetupError } from "./local-setup-failure.ts";
 import type { InstanceConfig,InstanceConfigMap } from "./contracts.ts";
+import { CLAUDE_LOGIN_NAMES,scopedShellCommand } from "./engine-signin-recipe.ts";
 import { resolveCli } from "./procs.ts";
 import { BEDROCK_PROFILE_RE, BEDROCK_REGION_RE, decodeBedrockBinding, maskAccount } from "./bedrock-env.ts";
 
-export const CLAUDE_ACCOUNT_ENV_KEYS = [
-  "CLAUDE_CODE_OAUTH_TOKEN","CLAUDE_CODE_OAUTH_REFRESH_TOKEN","CLAUDE_CODE_OAUTH_SCOPES",
-  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR","CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
-  "CLAUDE_SECURESTORAGE_CONFIG_DIR","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL","ANTHROPIC_CUSTOM_HEADERS","ANTHROPIC_PROFILE",
-  "CLAUDE_CODE_USE_BEDROCK","CLAUDE_CODE_USE_VERTEX","CLAUDE_CODE_USE_FOUNDRY",
-] as const;
+export const CLAUDE_ACCOUNT_ENV_KEYS = ["CLAUDE_SECURESTORAGE_CONFIG_DIR",...CLAUDE_LOGIN_NAMES] as const;
 
 export function resolveClaudeConfigDir(configDir?:string,env:NodeJS.ProcessEnv=process.env):string {
   const home=env.HOME||env.USERPROFILE||homedir();
@@ -87,8 +83,9 @@ function directoryIdentity(path:string):string {
 }
 export function assertSeparateClaudeAccount(instances:InstanceConfigMap,id:string,entry:InstanceConfig):void {
   const directory=directoryIdentity(accountDirectory(entry));
-  const defaultDirectory=directoryIdentity(resolveClaudeConfigDir());
-  if(directory===defaultDirectory)throw Object.assign(new Error("Use the existing default Claude account or choose a separate configuration directory."),{status:409});
+  // The default account is the desktop's folder, or the one the login shell names for its chats.
+  const defaults=[process.env,ownerEnvState()?.env??process.env].map(env=>directoryIdentity(resolveClaudeConfigDir(undefined,env)));
+  if(defaults.includes(directory))throw Object.assign(new Error("Use the existing default Claude account or choose a separate configuration directory."),{status:409});
   for(const [otherId,other] of Object.entries(instances)){
     if(otherId===id||other.driver!=="claudeAgent")continue;
     let otherDirectory:string;try{otherDirectory=directoryIdentity(accountDirectory(other));}catch{continue;}
@@ -107,18 +104,16 @@ export function newClaudeAccount(instances:InstanceConfigMap,body:unknown,dataDi
 
 /** A user-pasted native login command. No credential values appear in argv;
  * the subshell/process block restores the user's shell environment on exit. */
-export function claudeSignInCommand(cli:string,directory:string,platform:NodeJS.Platform=process.platform):string {
-  const resolved=resolveCli(cli,directory?["auth","login"]:[]);
-  if(platform==="win32"){
-    const quote=(value:string)=>`'${value.replaceAll("'","''")}'`;
-    const command=`& ${[resolved.command,...resolved.args].map(quote).join(" ")}`;
-    if(!directory)return command;
-    const keys=[...CLAUDE_ACCOUNT_ENV_KEYS,"CLAUDE_CONFIG_DIR"];
-    return `& { $murageAccountKeys = ${keys.map(quote).join(",")}; $murageAccountSaved = @{}; foreach ($key in $murageAccountKeys) { $murageAccountSaved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process'); [Environment]::SetEnvironmentVariable($key, $null, 'Process') }; try { $env:CLAUDE_CONFIG_DIR = ${quote(directory)}; ${command} } finally { foreach ($key in $murageAccountKeys) { [Environment]::SetEnvironmentVariable($key, $murageAccountSaved[$key], 'Process') } } }`;
-  }
-  const quote=(value:string)=>`'${value.replaceAll("'",`'"'"'`)}'`;
-  const command=[resolved.command,...resolved.args].map(quote).join(" ");
-  return directory?`(unset ${CLAUDE_ACCOUNT_ENV_KEYS.join(" ")}; export CLAUDE_CONFIG_DIR=${quote(directory)}; ${command})`:command;
+export function claudeSignInCommand(cli:string,directory:string,platform:NodeJS.Platform=process.platform,account?:Readonly<Record<string,string|undefined>>):string {
+  const resolved=resolveCli(cli,["auth","login"]);
+  const quote=(value:string)=>`'${value.replaceAll("'",platform==="win32"?"''":`'"'"'`)}'`;
+  const command=(platform==="win32"?"& ":"")+[resolved.command,...resolved.args].map(quote).join(" ");
+  if(directory)return scopedShellCommand(command,CLAUDE_ACCOUNT_ENV_KEYS,[["CLAUDE_CONFIG_DIR",directory]],platform);
+  if(!account)return command;
+  const folders=[platform==="win32"?"USERPROFILE":"HOME","CLAUDE_CONFIG_DIR","CLAUDE_SECURESTORAGE_CONFIG_DIR"];
+  const terminal=ownerEnvState()?.env??process.env;
+  return scopedShellCommand(command,[...CLAUDE_ACCOUNT_ENV_KEYS,"CLAUDE_CONFIG_DIR"].filter(name=>account[name]===undefined&&terminal[name]!==undefined),
+    folders.flatMap(name=>account[name]!==undefined&&account[name]!==terminal[name]?[[name,account[name]!] as const]:[]),platform);
 }
 
 /** M9: what Settings shows for a Bedrock account: profile, region and the masked account (the full id only in the Save response). */
@@ -135,7 +130,7 @@ export function claudeAccountInfo(instanceId:string,entry:InstanceConfig,cli:str
   // RH4: sign-in is disabled for an account whose folder could not be re-homed
   const unavailable=typeof raw==="string"?claudeAccountUnavailable(raw):undefined;
   const bedrock=bedrockInfo(entry);
-  return {configDir,managed:!!configDir,isDefault:instanceId==="claude",signInCommand:unavailable||bedrock?"":claudeSignInCommand(cli,configDir),...(bedrock?{bedrock}:{}),...(unavailable?{unavailable}:{}),signInShell:process.platform==="win32"?"powershell" as const:"sh" as const};
+  return {configDir,managed:!!configDir,isDefault:instanceId==="claude",signInCommand:unavailable||bedrock?"":claudeSignInCommand(cli,configDir&&canonicalProvidersDir(configDir)),...(bedrock?{bedrock}:{}),...(unavailable?{unavailable}:{}),signInShell:process.platform==="win32"?"powershell" as const:"sh" as const};
 }
 
 /** Test seam, never in production: a NODE_ENV=test launch with MURAGE_TEST_ACCOUNT_RELOAD_FAIL=1 (not packaged) fails the account

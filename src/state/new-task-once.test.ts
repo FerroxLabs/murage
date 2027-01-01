@@ -25,16 +25,19 @@ describe("New conversation makes one conversation per action (upstream d124292a2
   });
 
   it("runs a click for another folder once the first one is made", async () => {
-    const once = createNewTaskOnce();
+    const pending = vi.fn();
+    const once = createNewTaskOnce(pending);
     const made: (string | undefined)[] = [];
     let release!: () => void;
     once("bot-1", "/a", () => undefined, () => { made.push("/a"); return new Promise<void>((resolve) => { release = resolve; }); });
     once("bot-1", "/b", () => undefined, async () => { made.push("/b"); });
     await flush();
     expect(made).toEqual(["/a"]);
+    expect(pending.mock.calls).toEqual([["bot-1", true]]);
     release();
     await flush(); await flush();
     expect(made).toEqual(["/a", "/b"]);
+    expect(pending.mock.calls).toEqual([["bot-1", true], ["bot-1", false]]);
   });
 
   it("takes the page intent when a queued click is kept, so a later switch keeps the screen", async () => {
@@ -92,15 +95,14 @@ describe("New conversation makes one conversation per action (upstream d124292a2
 
   it("is what the store's newTask effect goes through", () => {
     const store = readFileSync(fileURLToPath(new URL("./store.tsx", import.meta.url)), "utf8");
-    expect(store).toContain("newTaskOnce(action.botId, action.cwd, () => requestPage(rawDispatch, stateRef.current, action.botId), (intent) =>");
+    expect(store).toContain("newTaskOnce(leaving?.threadId ?? action.botId, pressOf(action.botId, action.cwd), () => requestPage(rawDispatch, stateRef.current, action.botId), (intent) =>");
   });
 
   it("a room's New conversation goes through its own guard: a double click makes one room conversation", () => {
     const store = readFileSync(fileURLToPath(new URL("./store.tsx", import.meta.url)), "utf8");
     const effect = store.slice(store.indexOf('case "newGroupTask":\n          '), store.indexOf('case "switchGroupTask":\n          api('));
-    expect(effect).toContain("newGroupTaskOnce(action.groupId, undefined, () => undefined, () =>");
+    expect(effect).toContain("newTaskOnce(stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId ?? action.groupId, pressOf(action.groupId), () => undefined, () =>");
     expect(effect).toContain("api(`/api/groups/${action.groupId}/tasks`");
-    expect(store).toContain("const newGroupTaskOnce = createNewTaskOnce();");
   });
 });
 

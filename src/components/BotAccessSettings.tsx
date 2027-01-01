@@ -1,3 +1,4 @@
+import { ChevronRight, ListChecks } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Switch } from "./SettingsPrimitives";
 import { api } from "@/state/store";
@@ -85,7 +86,11 @@ export function BotAccessSettings({botId}:{botId:string}) {
  const toggle=(tool:string)=>{if(!account)return;setGrants(current=>{const row=current.find(item=>item.accountId===account.accountId&&item.toolkit===account.toolkit);const tools=row?.tools.includes(tool)?row.tools.filter(item=>item!==tool):[...(row?.tools??[]),tool];return [...current.filter(item=>item!==row),...(tools.length?[{toolkit:account.toolkit,accountId:account.accountId,tools}]:[])];});};
  const failure=<div role="alert" className="mt-2 text-[12px] text-danger">{error} <button type="button" onClick={()=>void refresh()} className="underline">Refresh</button></div>;
  return <div className="rounded-xl bg-card p-4">
-  <button type="button" onClick={()=>setOpen(value=>!value)} aria-expanded={open} className="w-full text-left text-[14px] font-medium text-ink">App access and approvals</button>
+  <button type="button" onClick={()=>setOpen(value=>!value)} aria-expanded={open} className="w-full text-left text-[14px] font-medium text-ink">
+    <ListChecks aria-hidden="true" size={18} className="bc-icon hidden" />
+    App access and approvals
+    <ChevronRight aria-hidden="true" size={16} className="bc-next hidden" />
+  </button>
   <p className="mt-1 text-[12px] text-ink-secondary">{view?view.pending.length?`${view.pending.length} waiting for your review`:view.copyFrom?.available&&!view.enabled?COPY_FROM.offer(view.copyFrom.creatorName):"No pending approvals":"Loading permission status…"}</p>
   {error&&!(open&&view)&&failure}
   {open&&view&&<div className="mt-3 space-y-3 text-[12px] text-ink-secondary">

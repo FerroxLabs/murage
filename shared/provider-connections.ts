@@ -33,7 +33,9 @@ export interface PublicProviderConnection {
   signIn?: import("./model-signin.ts").SignInConnectionInfo;
 }
 /** A saved connection by name only: whose account it is. `alias` is an old Flux connection id that now uses the workspace's one Flux key. */
-export interface KnownConnection { id: string; preset: ProviderPreset; label?: string; alias?: true }
+export interface KnownConnection { id: string; preset: ProviderPreset; label?: string; alias?: true;
+  /** Another key or sign-in under the same id gives another one. The owner's own windows only (scopedConfig). */
+  revision?: string }
 export type ProviderConnectionMutation =
   | { action: "create"; preset: KeyProviderPreset; label?: string; key: string }
   | { action: "update"; id: string; revision: string; label?: string; key?: string; enabled?: boolean }

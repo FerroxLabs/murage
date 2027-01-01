@@ -23,6 +23,7 @@ vi.mock('../state/store', async (original) => ({
     return { ok: true, outcome: 'accepted' };
   },
 }));
+const { ApprovalCard } = await import('./ApprovalCard');
 const { PendingApprovalActions, pendingOf } = await import('./PendingApproval');
 const { isPendingApprovalMessage } = await import('../lib/pending-approval');
 const { loadPlainApproval } = await import('../lib/plain-approval');
@@ -56,6 +57,16 @@ describe('1021 Retry: Send again on a card whose answer did not reach the bot', 
     expect(fixture.calls).toEqual([['/api/threads/t1/requests/r1/retry-delivery', { method: 'POST' }]]);
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it.each([['«redacted»', 'Answer hidden'], ['Allowed', 'Approved'], ['Denied', 'Denied']])(
+    'Send again leaves the settled card truthful for %s', async (answered, label) => {
+      const view = mount(card(message('offered', answered)));
+      await flush();
+      await sendAgain();
+      expect(fixture.calls).toEqual([['/api/threads/t1/requests/r1/retry-delivery', { method: 'POST' }]]);
+      view.rerender(h(ApprovalCard, { message: message(undefined, answered) }));
+      expect(view.container.querySelector('[data-card-outcome]')?.textContent?.trim()).toBe(label);
+    });
 
   it('a Deny that did not arrive says Deny', async () => {
     mount(card(message('offered', 'Denied'))); await flush();

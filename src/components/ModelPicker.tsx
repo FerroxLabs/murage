@@ -28,24 +28,8 @@ export function planWithSignIn(plan: string, connection: PublicProviderConnectio
   return source ? `${plan} · ${source}` : plan;
 }
 const PREFS="murage-model-picker-v1";
-/** One open of the menu reads two sources: the provider connections (the
- * catalog the rows are built from) and the engine fleet (the store's
- * refreshInstances, GET /api/instances, which rejects when the probe fails —
- * FOLLOW4). They used to share one Promise.all in one try/catch, so a failed
- * fleet probe threw away a catalog that had already answered and replaced the
- * menu with the probe's raw error, though the connections were there to list.
- * Each source now fails on its own: the catalog draws whenever it answered, a
- * catalog failure is the alert, and a fleet failure is a secondary line under
- * it — the engines shown are the last known ones (FOLLOW6, FOLLOW4 verifier). */
-export interface ModelPickerRefreshSources{connections:()=>Promise<{connections?:PublicProviderConnection[]}>;fleet:()=>Promise<void>;force:boolean}
-export interface ModelPickerRefreshOutcome{/** Undefined when the catalog did not answer: the drawn list stays. */connections?:PublicProviderConnection[];error:string;fleetError:string}
-export async function refreshModelPickerCatalog({connections,fleet,force}:ModelPickerRefreshSources):Promise<ModelPickerRefreshOutcome>{
-  const[catalog,probe]=await Promise.allSettled([connections(),fleet()]);
-  const fleetError=probe.status==="rejected"?t("modelPicker.fleetRefreshError"):"";
-  if(catalog.status==="rejected")return{error:catalog.reason instanceof Error?catalog.reason.message:t("modelPicker.catalogUnavailable"),fleetError};
-  const list=catalog.value.connections??[];
-  return{connections:list,error:list.some(connection=>connection.enabled&&connection.catalog.error&&(force||connection.preset==="flux"))?t("modelPicker.partialRefresh"):"",fleetError};
-}
+import { refreshModelPickerCatalog } from "./use-model-catalog";
+export { refreshModelPickerCatalog };
 function preferences():{favorites:string[];recent:string[]}{try{const value=JSON.parse(localStorage.getItem(PREFS)??"{}");return{favorites:Array.isArray(value.favorites)?value.favorites.filter((s:unknown)=>typeof s==="string").slice(0,100):[],recent:Array.isArray(value.recent)?value.recent.filter((s:unknown)=>typeof s==="string").slice(0,12):[]};}catch{return{favorites:[],recent:[]};}}
 /** What a dialog chunk that failed to load leaves on screen: a frame shaped and placed like the dialog (the same eager clamp),
  *  with Retry focused, closable by its Close, Escape or an outside click (SETTINGS-P-LAZY-FAILURE-1019 section 2). */
@@ -84,14 +68,15 @@ export function ModelPicker({bot:given,threadId,className,contained=false,label,
   const source=useMemo(()=>chatInstances??(threadId?state.instances:botInstances(state.instances,bot)),[chatInstances,threadId,state.instances,bot]);
   const instances=useMemo(()=>source.map(i=>withTypedOpenCodeModels(i,bot.modelSelection,query)),[source,bot.modelSelection,query]);
   const refresh=async(force=false)=>{if(refreshingRef.current)return;refreshingRef.current=true;setRefreshing(true);try{
-    const readConnections=async()=>{const snapshot=await api('/api/provider-connections');
+    const readConnections=async()=>{const path=force?"/api/provider-connections?cached=1":"/api/provider-connections";
+      const snapshot=await api(path);
       const enabled=pickerConnectionsToRefresh(snapshot.connections??[],force);if(!enabled.length)return snapshot;
       // What is known now is drawn now; the lists past their time follow.
       setConnections(snapshot.connections??[]);setLoaded(true);
       for(let offset=0;offset<enabled.length;offset+=4)await Promise.all(enabled.slice(offset,offset+4).map((connection:PublicProviderConnection)=>api(`/api/provider-connections/${encodeURIComponent(connection.id)}/refresh`,{method:'POST'})));
-      return api('/api/provider-connections');};
-    const outcome=await refreshModelPickerCatalog({connections:readConnections,fleet:refreshInstances,force});
-    if(outcome.connections){setConnections(outcome.connections);setLoaded(true);}
+      return api(path);};
+    const outcome=await refreshModelPickerCatalog({connections:readConnections,fleet:()=>force?refreshInstances():refreshInstances("opened"),force});
+    if(outcome.connections){setConnections(outcome.connections);setLoaded(true);if(force)window.dispatchEvent(new CustomEvent("murage:model-catalog-checked",{detail:outcome.connections}));}
     setError(outcome.error);setFleetError(outcome.fleetError);
   }catch(cause){setError(cause instanceof Error?cause.message:t("modelPicker.catalogUnavailable"));}finally{refreshingRef.current=false;setRefreshing(false);}};
   // Opening always asks for the price snapshot: a Flux-only list never looks one up, and its dated note waits for it.

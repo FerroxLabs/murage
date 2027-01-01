@@ -1,9 +1,11 @@
+import { ReplyActions, replyHover } from "./ReplyActions";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { cardAnswerLines } from "@/lib/card-answer-line";
 import { imeComposing } from "@/lib/composer-enter";
-import { OwnWriteCard } from "./LazyChatCards";
+import { ArtifactCards, OwnWriteCard } from "./LazyChatCards";
 import { engineAccountLabel } from "../../shared/engine-account";
 import { EngineLimitRow } from "./EngineLimitRow";
+import { unavailableToolsNote } from "./UnavailableToolsNote";
 import { engineLimitNotice } from "../../shared/web-read-routing";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
@@ -83,7 +85,7 @@ import { instructionsPreview } from "@/lib/channel-instructions";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { jumpScrollBehavior, jumpToLatestVisible, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
-import { ActivityChip, ErrorBanner, ErrorRow, showErrorSetup, MessageActionSheet, type MessageAction } from "./ChatView";
+import { ActivityChip, ErrorBanner, ErrorRow, StepTooLargeCard, showErrorSetup, MessageActionSheet, type MessageAction } from "./ChatView";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { Composer } from "./Composer";
 import { StopTurn } from "./StopTurn";
@@ -111,7 +113,7 @@ import { ProjectHeader, ProjectSidePanel, ProjectStarters, projectStarters, type
 const ProjectSettings = retryableLazy(() => import("./ProjectSettingsDialog"));
 import { ConfirmDelete } from "./ConfirmDelete";
 import { CHANNEL_PROJECT_GOAL_MAX } from "../../shared/project";
-import { groupTranscript, itemKeyHolding, liveStepsId, transcriptItemKey } from "@/lib/activity-runs";
+import { groupTranscript, itemKeyHolding, liveStepsId, staleWrite, transcriptItemKey } from "@/lib/activity-runs";
 import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
@@ -229,6 +231,7 @@ export function RoomErrorRow({ message, member, roomThreadId, latestTurnId }: {
       diagnostic={tool.diagnostic}
       turnId={message.turnId}
       incident={{ threadId: roomThreadId, messageId: message.id }}
+      onChooseModel={() => dispatch({ type: "toggleSettings", open: true, botId: member.id, intent: { section: "model" } })}
       onOpenProviderSettings={() => dispatch({ type: "toggleAppSettings", open: true, section: member.modelSelection.connectionId ? "models" : "engines" })}
       onOpenAppSettings={(section, anchor) => dispatch({ type: "toggleAppSettings", open: true, section, anchor })}
     />
@@ -242,7 +245,7 @@ function RoomToolChip({ message, botName }: { message: Message; botName?: string
   if (!tool) return null;
   // A raw provider response reads as one plain sentence naming the bot
   // (G11); the provider's own words stay on hover.
-  const plain = tool.name.startsWith("error:") ? (toolBudgetLabel(tool.name.slice(6).trim()) ?? (botName ? plainEngineError(tool.name.slice(6).trim(), botName, { details: false }) : undefined)) : undefined;
+  const plain = tool.name.startsWith("error:") ? (toolBudgetLabel(tool.name.slice(6).trim()) ?? (botName ? plainEngineError(tool.name.slice(6).trim(), botName, { details: false, pictureError: t("runtimeError.picture", { botName }) }) : undefined)) : undefined;
   if (plain) return (
     <div className="flex justify-start">
       <div data-testid="tool-chip" title={tool.name.slice(6).trim()} className={cn(CHIP, "text-danger")}>
@@ -384,6 +387,10 @@ export const Transcript = memo(function Transcript({
     const member = m.from?.botId ? memberOf(m.from.botId) : undefined;
     return member && state.config?.tts?.configured && canReadAloud(m) && !isErrorActivity(m) ? member : undefined;
   };
+  const latestReply = transcript.findLast(m => m.role === "bot" && m.kind === "text" && (m.text || m.attachments?.length));
+  const togglePin = (m: Message) => dispatch({
+    type: "patchGroup", groupId: group.id, patch: { pinnedMessageId: group.pinnedMessageId === m.id ? "" : m.id },
+  });
   const roomActions = (m: Message): MessageAction[] => {
     const pinned = group.pinnedMessageId === m.id;
     const reader = speaks(m);
@@ -405,12 +412,7 @@ export const Transcript = memo(function Transcript({
         id: "pin",
         label: pinned ? "Unpin message" : "Pin message",
         icon: pinned ? <PinOff size={18} /> : <Pin size={18} />,
-        onSelect: () =>
-          dispatch({
-            type: "patchGroup",
-            groupId: group.id,
-            patch: { pinnedMessageId: pinned ? "" : m.id },
-          }),
+        onSelect: () => togglePin(m),
       },
     ];
   };
@@ -428,6 +430,8 @@ export const Transcript = memo(function Transcript({
         const newDay = !prev || new Date(prev.at).toDateString() !== new Date(first.at).toDateString();
         if (item.kind === "steps") {
           const live = item.id === liveSteps;
+          const review = live && !noComposer && item.turnId
+            ? transcript.find(message => message.turnId === item.turnId && message.from?.botId === from?.from?.botId && heldAtComposer(message)) : undefined;
           const turnOpens = from ? startsBotTurn(prev, from) || newDay : false;
           const stepsReplyTo = from && turnOpens ? shownReplyTo(from.id, prev) : undefined;
           if (item.messages.length) shownPrev = item.messages.at(-1);
@@ -447,7 +451,7 @@ export const Transcript = memo(function Transcript({
                   onJump={stepsReplyTo ? () => jumpTo(stepsReplyTo) : undefined}
                 />
               )}
-              <LazyStepsLine item={item} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
+              <LazyStepsLine item={item} reviewId={review?.card?.requestId} reviewMessageId={review?.id} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -463,6 +467,7 @@ export const Transcript = memo(function Transcript({
         // room several bots can fail in a row, and "error: ..." alone does not
         // say whose turn stopped.
         const errorRow = isErrorActivity(m);
+        const missing = m.kind === "activity" && unavailableToolsNote(m.tool);
         const routineOwner = m.kind === "routine.run" ? memberOf(m.from?.botId) : undefined;
         const routineExecutionThreadId = m.routineRun?.executionThreadId;
         const routineTarget = routineOwner && hasRoutineExecutionTask(routineOwner.tasks, routineExecutionThreadId, isTruncated(routineOwner) || findTask(routineOwner, routineExecutionThreadId) !== undefined)
@@ -476,13 +481,13 @@ export const Transcript = memo(function Transcript({
           // Allow the broker rejects
           m.kind === "activity" && m.startFailure?.code === "working_folder_missing" ? (
             <MissingFolderCard failure={m.startFailure} room={group} details={m.tool?.errorDetails} />
-          ) : m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
+          ) : missing ? missing : m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
             <EngineLimitRow text={engineLimitNotice(m.tool?.name)!.text} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : m.kind === "activity" && m.murage?.held ? (
             // SE03 (ASTRA f33c75a6f4): a room's held items get the same row as a 1:1 chat: Retry, or for an ended run Dismiss + Run again
             <HeldQueueRow text={m.tool?.name ?? ""} count={m.murage.held.count} items={m.murage.held.items} bots={state.bots} onRetry={async (id, botId, restoreGen) => { await api(`/api/bots/${botId}/held-continuations/${id}/retry`, { method: "POST", body: JSON.stringify({ threadId: group.threadId, ...(restoreGen ? { restoreGen } : {}) }) }); }} onDismiss={async (id, botId) => { await api(`/api/bots/${botId}/held-continuations/${id}/dismiss`, { method: "POST", body: JSON.stringify({ threadId: group.threadId }) }); }} onRunAgain={routineId => dispatch({ type: "runRoutine", routineId })} onJump={messageId => dispatch({ type: "focusMessage", threadId: group.threadId, messageId })} />
-          ) : m.kind === "activity" && m.tool?.notRun ? (
-            <ActivityChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
+          ) : m.kind === "activity" && (m.tool?.notRun || staleWrite(m.tool)) ? (
+            <ActivityChip hideTool={!showToolCalls} message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : actor === "murage" || (errorRow && (group.channelProject || m.murage || !memberFor(m))) ? (
             <MurageMessageRow message={m} group={group} members={members} project={project} onSettings={onSettings}
               hasCrossing={hasOtherCrossing(m)} disabledReason={group.channelProject ? projectWriteReason(project) : state.config?.features?.roomsQueue === true ? null : "Request controls are not available yet"} />
@@ -504,7 +509,7 @@ export const Transcript = memo(function Transcript({
             // a member's question: same card as a 1:1 chat, answered by
             // the room's thread; a late answer goes out as a room message
             <div className="flex justify-start">
-              <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} answerText={answers.words.get(m.id)} lost={answers.lost.has(m.id)} />
+              <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} answerAt={answers.times.get(m.id)} running={!!group.busyBotId} answerText={answers.words.get(m.id)} lost={answers.lost.has(m.id)} />
             </div>
           ) : m.kind === "options" && m.card?.emailTrustOffer ? (
             // the trust offer first: its card also carries an emailSend link to its approval record
@@ -572,6 +577,9 @@ export const Transcript = memo(function Transcript({
               <ImagesLeftOutRow botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} count={imagesLeftOutCount(m.tool.name)!} />
             ) : imagesNotSent(m.tool.name) ? (
               <ImagesNotSentRow counts={imagesNotSent(m.tool.name)!} />
+            ) : m.tool.stepTooLarge ? (
+              <StepTooLargeCard threadId={group.threadId} tool={m.tool}
+                messages={channelReadOnlyReason(group) ? undefined : group.messages} />
             ) : m.tool.name.startsWith("error:") && memberFor(m) ? (
               <RoomErrorRow
                 latestTurnId={group.messages.at(-1)?.turnId}
@@ -584,7 +592,7 @@ export const Transcript = memo(function Transcript({
               <RoomToolChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name} />
             ) : null
           ) : m.kind === "text" && (m.text || m.attachments?.length) ? (
-            <div className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
+            <div {...replyHover} className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
               <div className={cn("flex w-full items-end gap-1.5", user ? "justify-end" : "justify-start")}>
                 {/* HOVER-ONLY RAIL — `opacity-0` until a pointer hovers the
                     row, and a phone reports `hover: none`, so on a phone these
@@ -654,7 +662,7 @@ export const Transcript = memo(function Transcript({
                   {user ? (
                     <>
                       {attachments && attachments.images.length > 0 && (
-                        <AttachedImageGallery paths={attachments.images} />
+                        <AttachedImageGallery paths={attachments.images} names={attachments.imageNames} />
                       )}
                       {attachments && attachments.files.length > 0 && (
                         <AttachedFileChips
@@ -680,7 +688,7 @@ export const Transcript = memo(function Transcript({
                         // plain Save a copy link.
                         <ChatMarkdown text={m.text} scope={m.from?.botId ? { botId: m.from.botId, threadId: group.threadId } : undefined} />
                       ) : null}
-                      {m.kind === "text" && <ServedModelNote served={m.servedModel} />}
+                      {m.kind === "text" && <ServedModelNote served={m.servedModel} omissions={m} />}
                       {m.postedFrom && (
                         <div className="mt-1 text-[11px] text-ink-secondary/70">{venuePostNote(m.postedFrom, state.bots)}</div>
                       )}
@@ -691,31 +699,19 @@ export const Transcript = memo(function Transcript({
                     </>
                   )}
                 </div>
-                {/* the other side of the same hover-only rail */}
-                <div className="max-md:hidden md:contents">
-                {!user && (
-                  <>
-                    {m.text && speaks(m) && (
-                      <SpeakButton threadId={group.threadId} text={m.text} botId={m.from?.botId} messageId={m.id} voiceId={speaks(m)?.voice} />
-                    )}
-                    {markOwner(m) && <OutcomeRailButtons bot={markOwner(m)!} botId={markOwner(m)!.id} messageId={m.id} message={m} />}
-                    <button
-                      type="button"
-                      onClick={() => onReply(m)}
-                      aria-label="Reply to message"
-                      title="Reply"
-                      className="rounded-md p-1.5 text-ink-secondary opacity-0 transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                    >
-                      <MessageSquareReply size={14} />
-                    </button>
-                    <PinToggle group={group} message={m} />
-                  </>
-                )}
-                </div>
-                <span className="self-end pb-1 text-[11px] tabular-nums text-ink-secondary/70 opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden">
+                {user && <span className="self-end pb-1 text-[11px] tabular-nums text-ink-secondary/70 opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden">
                   {formatTime(m.at)}
-                </span>
+                </span>}
               </div>
+              {!user && (
+                <ReplyActions at={m.at} text={m.text} latest={m.id === latestReply?.id} reply={() => onReply(m)}
+                  pinned={group.pinnedMessageId === m.id} pin={() => togglePin(m)}>
+                  {m.text && speaks(m) && (
+                    <SpeakButton threadId={group.threadId} text={m.text} botId={m.from?.botId} messageId={m.id} voiceId={speaks(m)?.voice} />
+                  )}
+                  {markOwner(m) && <OutcomeRailButtons bot={markOwner(m)!} botId={markOwner(m)!.id} messageId={m.id} message={m} />}
+                </ReplyActions>
+              )}
               {user && m.memoryNote === "export-paste" && <ExportPasteNote message={m} room />}
               {!user && markOwner(m) && <MessageOutcome messageId={m.id} />}
               {!user && markOwner(m) && <MessageChip messageId={m.id} botName={markOwner(m)!.name} />}
@@ -752,6 +748,7 @@ export const Transcript = memo(function Transcript({
             {actor === "routine" && <span className="text-[12px] text-ink-secondary">Routine</span>}
             {actor === "person" && <span className="text-[12px] text-ink-secondary">Person</span>}
             {row}
+            {m.role === "bot" && m.kind === "text" && m.artifactIds?.length ? <ArtifactCards ids={m.artifactIds} /> : null}
           </div>
         );
       });
@@ -1409,7 +1406,7 @@ export function GroupView({ group }: { group: Group }) {
   // Conversation order from parent links, not arrival order: hosted-tool
   // text saved in front of its row arrives after it (room-transcript.ts).
   // Everything below (window, focus, follow, replies) reads this order.
-  const roomMessages = useMemo(() => roomTranscript(olderOpenCards(group, group.messages)), [group.messages, group.openCards, group.openCardsLeaf]);
+  const roomMessages = useMemo(() => roomTranscript(olderOpenCards(group, group.unstoredLine ? [...group.messages, group.unstoredLine] : group.messages)), [group.messages, group.unstoredLine, group.openCards, group.openCardsLeaf]);
   const stream = useStreaming();
   const roomHelpers = group.busyBotId
     ? pickSubtasks(stream.helpers.live[group.threadId], findTask(group, group.threadId)?.subtasks)
@@ -1790,7 +1787,7 @@ export function GroupView({ group }: { group: Group }) {
         group.busyBotId === b.id && "ring-2 ring-accent/50 ring-offset-1 ring-offset-app",
       )}
     >
-      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={20} animated={false} />
+      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={24} animated={false} />
       {group.busyBotId === b.id && (
         <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-app bg-accent" />
       )}
@@ -1859,7 +1856,7 @@ export function GroupView({ group }: { group: Group }) {
           <Plus size={14} aria-hidden />
         </button>}
         {!setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen(open => !open)} />}
-        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label="Find in conversation" aria-pressed={findOpen} title={`Find in conversation (${modShortcut("F")})`} />
+        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label={t("chatHeader.find")} aria-pressed={findOpen} title={`${t("chatHeader.find")} (${modShortcut("F")})`} />
         <GroupCallButton group={group} members={members} />
         {!group.dm && <>
           {!group.channelProject && <ToolButton icon={PanelRight} ref={detailsTriggerRef} onClick={() => setDetailsSection(detailsSection ? null : "about")}

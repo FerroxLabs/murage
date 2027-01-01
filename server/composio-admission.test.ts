@@ -8,7 +8,7 @@ import { createComposioAdmissionHost } from "../electron/composio-admission-port
 import { connectComposioAuthority, disconnectComposioAuthority, receiveComposioAdmission, composioAdmissionStatus, composioFetch as admittedFetch, resetComposioLifecycleForTests } from "./composio-lifecycle.ts";
 import type { AppConfig } from "./config.ts";
 import { createSupervisorPort } from "./cloud-home/supervisor-port.ts";
-import { fluxKeyFingerprint } from "../electron/flux-composio-token.mjs";
+import { brokerTokenFingerprint, fluxKeyFingerprint } from "../electron/flux-composio-token.mjs";
 import { readFileSync } from "node:fs";
 import { checkRepository, readLists, select } from "../scripts/ci-test-tiers.mjs";
 
@@ -650,7 +650,7 @@ it.each(["throw-before", "commit-then-throw"])("T2 dev credential_commit_preserv
     return realWrite(path, value, options);
   });
   try {
-    const result = await dev.ensureDevFluxBrokerToken({ fluxBrokerUrl: base, env: { FLUX_API_KEY: key }, force: true,
+    const result = await dev.ensureDevFluxBrokerToken({ fluxBrokerUrl: base, env: { FLUX_API_KEY: key }, force: true, rejectedTokenFingerprint: brokerTokenFingerprint(previous),
       fetchImpl: async () => Response.json({ token: minted, expiresAt: "2099-01-01T00:00:00.000Z" }) });
     expect(w2, JSON.stringify({ admission: composioAdmissionStatus(), resultFields: Object.keys(result) })).toBe(true);
     const disk = JSON.parse(readFileSync(file, "utf8"));

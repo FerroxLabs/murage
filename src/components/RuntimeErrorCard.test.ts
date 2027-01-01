@@ -65,6 +65,16 @@ it.each([
 });
 
 const approvedCopy: Record<string, { text: string }> = approved.strings;
+it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("shows the unavailable selection in %s", async locale => {
+  await setLocale(locale);
+  const [visible] = render({ message: "team::model: unavailable", errorKind: "model_unavailable" }).split("<details");
+  const line = locale === "en" ? "{model}: unavailable" : (locales[locale] as Record<string, string>)["imageSettings.modelUnavailable"]!;
+  expect(visible).toContain(rendered(line.replace("{model}", "team::model")));
+  const [withReason] = render({ message: "team::model: unavailable\nModel mismatch", errorKind: "model_unavailable" }).split("<details");
+  expect(withReason).toContain(rendered(line.replace("{model}", "team::model")));
+  expect(withReason).not.toContain("Model mismatch");
+});
+
 it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR11c uses the approved recovery copy in %s", async locale => {
   await setLocale(locale);
   try {

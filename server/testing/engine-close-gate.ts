@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Windows also confirms an empty job independently of Node close. Hold
  * both receipts for the fake engine until the test releases its close.
+ * The model list is read by a process of its own (--no-session-persistence): it runs no turn, so its close is not held.
  */
 export function engineCloseGate(root: string) {
   const ready = join(root, "engine-close-ready"), release = join(root, "engine-close-release"), waiting = join(root, "admission-waiting");
@@ -28,7 +29,7 @@ if(process.platform==='win32')setPlatformProcessHooks({confirmStopped:async info
 const spawn=cp.spawn;
 cp.spawn=function(file,args,...rest){
   const child=spawn.call(this,file,args,...rest);
-  if((file===${JSON.stringify(fake)} || args?.includes(${JSON.stringify(fake)})) && args?.includes("--output-format")){
+  if((file===${JSON.stringify(fake)} || args?.includes(${JSON.stringify(fake)})) && args?.includes("--output-format") && !args.includes("--no-session-persistence")){
     queueMicrotask(()=>{
       const info=processHandleInfo(child);
       if(info)closes.set(info,new Promise(resolve=>child.once('close',resolve)));

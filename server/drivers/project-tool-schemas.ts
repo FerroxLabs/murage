@@ -7,13 +7,16 @@
 // (lane cards review 2 N6).
 import { murageToolOnThisServer } from "../murage-tool-surface.ts";
 
+const assignmentCard = {type: "object", additionalProperties: false, required: ["key", "assignee", "title"], properties: {key: {type: "string", maxLength: 40}, assignee: {type: "string", maxLength: 200, description: "A member's bot id or exact name."}, title: {type: "string", maxLength: 120}, description: {type: "string", maxLength: 2000}, writes: {type: "boolean"}, workRoot: {type: "integer", minimum: 0}, needs: {type: "array", maxItems: 8, items: {type: "string", maxLength: 100}}, touches: {type: "array", maxItems: 10, items: {type: "string", maxLength: 512}}, dependsOn: {type: "array", maxItems: 10, items: {type: "string", maxLength: 200}}}};
+
 /** Lane M's project tools (SPEC-P 11.3), listed on project turns only. */
 export const PROJECT_TOOLS = [
   {
     name: "project_assign",
-    description: "Lead only: assign one to twelve cards to project members. Each card has a key (unique in this plan), an assignee (a member's bot id or exact name), a title and a description.",
-    inputSchema: {type: "object", additionalProperties: false, required: ["cards"], properties: {
-      cards: {type: "array", minItems: 1, maxItems: 12, items: {type: "object", additionalProperties: false, required: ["key", "assignee", "title"], properties: {key: {type: "string", maxLength: 40}, assignee: {type: "string", maxLength: 200, description: "A member's bot id or exact name."}, title: {type: "string", maxLength: 120}, description: {type: "string", maxLength: 2000}, writes: {type: "boolean"}, workRoot: {type: "integer", minimum: 0}, needs: {type: "array", maxItems: 8, items: {type: "string", maxLength: 100}}, touches: {type: "array", maxItems: 10, items: {type: "string", maxLength: 512}}, dependsOn: {type: "array", maxItems: 10, items: {type: "string", maxLength: 200}}}}},
+    description: "Only the lead can assign work to project members. For one card, send assignee and title directly. Or send cards as a list of one to twelve cards, each with a unique key, assignee and title. Use only one form. The assignee is a member's bot id or exact name.",
+    inputSchema: {type: "object", additionalProperties: false, properties: {
+      ...assignmentCard.properties,
+      cards: {type: "array", minItems: 1, maxItems: 12, items: assignmentCard},
     } },
   },
   {

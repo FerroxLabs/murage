@@ -1,0 +1,138 @@
+/* Copyright 2026 Ferrox Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later */
+.ember-start, .ember-welcome {
+  --card: var(--color-control);
+  --line: color-mix(in srgb, var(--color-ink) 14%, transparent);
+  --warm: color-mix(in srgb, var(--color-accent) 10%, var(--card));
+  --orange: var(--color-accent);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+[data-skin=light] :is(.ember-start,.ember-welcome) { --card: white; --orange: #bb461c; }
+dialog.ember-start {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0 16px;
+  margin: 0;
+  background: radial-gradient(520px 340px at 50% 30%, color-mix(in srgb,var(--color-accent) 13%,transparent),transparent 70%),
+    radial-gradient(900px 500px at 50% 112%,color-mix(in srgb,var(--color-accent) 7%,transparent),transparent 70%), var(--color-app);
+}
+.ember-start[open] { display: flex; flex-direction: column; }
+.ember-start[data-ask=true] { background: radial-gradient(700px 360px at 30% -6%,color-mix(in srgb,var(--color-accent) 9%,transparent),transparent 70%),var(--color-app); }
+.ember-start > header,.ember-start > footer { display: flex; flex: none; align-items: center; min-height: 44px; gap: 5px; font-size: 13px; color: var(--color-ink-secondary); }
+.ember-start > header { position: sticky; top: 0; padding-left: env(titlebar-area-x, 0); }
+.ember-start > footer { justify-content: center; flex-wrap: wrap; }
+.ember-language,.ember-ai { display: flex; align-items: center; gap: 6px; min-height: 36px; }
+.ember-language { position: relative; margin-left: auto; }
+.ember-language select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.ember-kind:focus-visible, .ember-start button:focus-visible, .ember-language:focus-within { outline: 2px solid var(--orange); outline-offset: 1px; }
+.ember-start > footer button,.ember-name p button,.ember-found button { text-decoration: underline; text-underline-offset: 3px; }
+.ember-start button:not(:disabled) { cursor: pointer; }
+.ember-start button:disabled { opacity: .58; }
+.ember-name { margin: auto; display: flex; flex-direction: column; align-items: center; width: min(520px,100%); text-align: center; gap: 14px; padding-bottom: 4vh; }
+.ember-name > img { width: 156px; filter: drop-shadow(0 22px 18px rgb(120 40 0/.22)); }
+.ember-name h1,.ember-ask h1,.ember-welcome h2 { font-size: 30px; font-weight: 650; letter-spacing: -.022em; line-height: 1.27; }
+.ember-name form { display: flex; padding: 6px; width: min(100%,440px); background: var(--card); border-radius: 18px; box-shadow: 0 0 0 1px var(--line),0 14px 34px -14px rgb(60 20 0/.28); }
+.ember-name form:focus-within,.ember-entry textarea:focus { box-shadow: 0 0 0 1.5px var(--orange),0 0 0 5px color-mix(in srgb,var(--orange) 16%,transparent); }
+.ember-name input { color: var(--color-ink); flex: 1; min-width: 0; padding: 0 14px; min-height: 48px; outline: none; font-size: 17px; }
+.ember-name form button,.ember-entry button:not(.skip) { min-height: 48px; background: #b94116; color: white; border-radius: 13px; padding: 0 22px; font-weight: 600; }
+.ember-name form button:disabled { background: var(--line); color: var(--color-ink); }
+.ember-name p,.ember-found small,.ember-start .skip { color: var(--color-ink-secondary); font-size: 13px; line-height: 1.45; }
+.ember-name p { max-width: 44ch; }
+@media (min-height: 781px) {
+  .ember-name h1 { max-width: 380px; text-wrap: balance; }
+  .ember-name p.ember-lock { max-width: 440px; }
+}
+.ember-lock { display: flex; gap: 10px; text-align: left; background: color-mix(in srgb,var(--color-ink) 4%,transparent); padding: 10px 14px; border-radius: 12px; }
+.ember-lock svg { flex: none; color: var(--orange); margin-top: 2px; }
+.ember-ask { width: min(820px,100%); margin: 0 auto; padding: 14px 0 18px; flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+.ember-ask h1,.ember-history div { display: flex; align-items: center; gap: 10px; }
+.ember-ask h1 { font-size: 26px; }
+.ember-ask h1 img { width: 58px; }
+.ember-history { margin-top: auto; color: var(--color-ink-secondary); }
+.ember-history span { display: block; width: fit-content; margin: 12px 0 0 auto; padding: 9px 14px; background: var(--warm); border-radius: 16px; }
+.ember-ai { position: absolute; top: 4px; right: 200px; font-size: 13px; }
+.ember-found { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; font-size: 15px; background: var(--card); box-shadow: 0 0 0 1px var(--line),0 8px 22px -14px rgb(0 0 0/.28); }
+.ember-found small { display: block; }
+.ember-found .marks { display: flex; }
+.ember-found i { display: grid; place-items: center; background: var(--card); width: 32px; height: 32px; margin-right: -4px; border-radius: 9px; box-shadow: 0 0 0 1px var(--line); }
+.ember-kinds,.ember-points { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 8px; padding: 2px; overflow-y: auto; flex: 0 1 auto; min-height: 68px; }
+.ember-kinds button,.ember-points button { display: flex; align-items: center; gap: 10px; grid-column: span 4; min-height: 50px; border-radius: 14px; color: var(--color-ink); text-align: left; padding: 5px 10px; font-size: 14px; line-height: 18px; font-weight: 550; background: var(--card); box-shadow: 0 0 0 1px var(--line),0 6px 14px -10px rgb(0 0 0/.3); }
+.ember-kinds button svg,.ember-points svg { flex: none; width: 32px; height: 32px; padding: 7px; color: var(--orange); background: var(--warm); border-radius: 10px; }
+.ember-kinds button:first-child { grid-column: 1/-1; background: linear-gradient(100deg,var(--warm),var(--card) 65%); font-size: 17px; min-height: 64px; }
+.ember-kinds button:first-child::after { content: ""; margin-left: auto; width: 9px; height: 9px; border-right: 2px solid var(--orange); border-top: 2px solid var(--orange); transform: rotate(45deg); }
+.ember-kinds button:first-child svg,.ember-kinds button[aria-pressed=true] svg { background: #ba471c; color: white; }
+.ember-kinds[data-all=true] button:not(:first-child) { grid-column: span 3; min-height: 46px; }
+.ember-kinds button:is(.more,.other) { grid-column: span 6; background: transparent; color: var(--color-ink-secondary); min-height: 44px; }
+.ember-kinds button:is(.more,.other) svg { background: none; color: inherit; }
+.ember-kinds [aria-pressed=true],.ember-kinds button:hover,.ember-points button:hover { background: var(--warm); box-shadow: 0 0 0 1.5px var(--orange); }
+.ember-points { flex: none; min-height: 120px; grid-template-columns: repeat(auto-fit,minmax(0,1fr)); gap: 10px; }
+.ember-points button { position: relative; align-items: start; flex-direction: column; grid-column: auto; padding: 12px 36px 12px 14px; background: var(--warm); box-shadow: 0 0 0 1px color-mix(in srgb,var(--orange) 38%,transparent); }
+.ember-points svg:first-child { background: var(--card); }
+.ember-points svg:last-child { position: absolute; bottom: 4px; right: 4px; background: none; }
+.ember-entry { display: flex; gap: 12px; align-items: center; margin-top: auto; }
+.ember-entry textarea { color: var(--color-ink); flex: 1; min-width: 0; resize: none; border-radius: 14px; padding: 12px 14px; background: var(--card); outline: none; box-shadow: 0 0 0 1px var(--line); }
+.ember-start .skip { min-height: 38px; min-width: 44px; font-size: 14px; }
+.ember-welcome { width: min(100%,720px); display: grid; gap: 14px; }
+.ember-welcome h2 { font-size: 26px; }
+@media (max-height: 780px), (max-width: 760px) {
+  .ember-history { display: none; }
+  .ember-name > img { width: 112px; }
+  .ember-name h1 { font-size: 24px; }
+  .ember-name { gap: 9px; padding-bottom: 0; }
+  .ember-ask { gap: 10px; padding: 2px 0 12px; }
+  .ember-ask h1 { font-size: 21px; }
+  .ember-ask h1 img { width: 38px; }
+  .ember-kinds button,.ember-kinds button:first-child { min-height: 42px; }
+  .ember-points { min-height: 105px; }
+}
+@media (max-width: 760px) {
+  .ember-kinds[data-all=false] [data-narrow=false] { display: none; }
+  .ember-kinds button:not(:first-child),.ember-kinds[data-all=true] button:not(:first-child) { grid-column: span 6; gap: 6px; padding: 4px 6px; font-size: 13px; }
+  .ember-points { grid-template-columns: 1fr; height: 174px; min-height: 0; gap: 6px; overflow: auto; align-content: start; }
+  .ember-points button { flex-direction: row; align-items: center; padding: 6px; min-height: 50px; }
+  .ember-points svg:last-child { position: static; margin-left: auto; }
+  .ember-found { font-size: 14px; padding: 8px; }
+  .ember-found i:not(:first-child) { display:none; }
+  .ember-ai { right: auto; left: 58px; max-width: 40%; overflow: auto; }
+  .ember-name form { flex-direction: column; }
+}
+@media (max-height: 640px) {
+  .ember-ask { justify-content: flex-start; overflow-y: auto; gap: 5px; padding-bottom: 4px; }
+  .ember-ask > :not(.ember-kinds) { flex-shrink: 0; }
+  .ember-found,.ember-ask h1 { max-height: 22vh; overflow-y: auto; }
+  .ember-points { height: 150px; }
+  .ember-points button { min-height: 40px; }
+}
+@media (max-height: 510px) {
+  .ember-ask { gap: 5px; padding: 0 0 6px; }
+  .ember-ask h1 { font-size: 17px; max-height: 44px; }
+  .ember-ask h1 img { width: 26px; }
+  .ember-found { max-height: 48px; font-size: 13px; padding: 2px 8px; }
+  .ember-points { height: 82px; }
+  .ember-entry textarea { padding: 8px; }
+  .ember-kinds { min-height: 48px; gap: 4px; }
+  .ember-name > img { width: 50px; }
+  .ember-name { gap: 5px; }
+  .ember-name form { flex-direction: row; }
+  .ember-name p { max-width: 62ch; }
+  .ember-lock { padding: 6px; }
+}
+@media (max-height: 510px) and (min-width: 600px) {
+  .ember-points { grid-template-columns: repeat(auto-fit,minmax(0,1fr)); align-content: stretch; }
+  .ember-points button { padding: 6px; font-size: 13px; }
+  .ember-points svg:last-child { display: none; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .ember-name > img,.ember-found i,.ember-points button { animation: ember-rise .24s both; }
+  @keyframes ember-rise { from { opacity: 0; transform: translateY(5px); } }
+}
+@media (width < 480px) {
+  .ember-name form,.ember-name form:focus-within { flex-direction: column; padding: 0; gap: 12px; background: none; box-shadow: none; }
+  .ember-name input { flex: none; height: 54px; padding: 0 16px; border-radius: 14px; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+  .ember-name input:focus { box-shadow: 0 0 0 1.5px var(--orange),0 0 0 5px color-mix(in srgb,var(--orange) 16%,transparent); }
+  .ember-name > img { width: clamp(44px,14vh,100px); }
+}

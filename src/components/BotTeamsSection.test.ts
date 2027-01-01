@@ -1,12 +1,16 @@
+// @vitest-environment jsdom
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Bot settings > Teams (SPEC-X 13.1), each state rendered without a store.
-import { createElement } from "react";
+// Bot settings > Teams (SPEC-X 13.1).
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SharingView } from "@/lib/shared-teams";
+import { installDOMHarness, mount, settle } from "@/testing/dom-harness";
+import { TeamsPart } from "./bot-pages/BotTeamsPage";
+import type { BotPanelCtx } from "./bot-pages/context";
 import { TeamsSectionBody, type TeamsSectionBodyProps } from "./BotTeamsSection";
 
 const view = (overrides: Partial<SharingView> = {}): SharingView => ({
@@ -36,6 +40,49 @@ const props = (overrides: Partial<TeamsSectionBodyProps> = {}): TeamsSectionBody
 const render = (overrides: Partial<TeamsSectionBodyProps> = {}) => renderToStaticMarkup(createElement(TeamsSectionBody, props(overrides)));
 
 describe("the Teams section", () => {
+  it.each(["new work", "reused name"])("reopening Teams uses current permissions for %s", async (change) => {
+    const cleanup = installDOMHarness();
+    const patches: unknown[] = [];
+    let current = view(change === "new work" ? { sharedWith: { mode: "all", teams: [] } } : {});
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/general-notes")) return Response.json({ text: "", revision: "initial" });
+      if (!url.endsWith("/sharing")) return new Response(null, { status: 404 });
+      if (init?.method === "PATCH") patches.push(JSON.parse(String(init.body)));
+      return Response.json(current);
+    });
+    const page = (section: "teams" | "model") => createElement(TeamsPart, {
+      ctx: { bot: { id: "iris", name: "Iris" }, desktop: true, section, state: { settingsFrame: true } } as BotPanelCtx,
+    });
+    try {
+      const { container, rerender } = mount(page("teams"));
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const click = async (label: string) => {
+        const control = [...container.querySelectorAll("button, label")].find(el => el.textContent === label);
+        await act(async () => { (control as HTMLElement).click(); });
+      };
+      await click(change === "new work" ? "No other team" : "These teams");
+      rerender(page("model"));
+      current = change === "new work"
+        ? view({ sharedWith: current.sharedWith, load: [{ teamId: "sales", name: "Sales", running: 1, queued: 0, waitingOnYou: 0 }] })
+        : view({ teams: current.teams.map(team => ({ ...team, name: team.id === "sales" ? "Internal" : team.id === "support" ? "Sales" : team.name })) });
+      rerender(page("teams"));
+      await settle();
+      if (change === "reused name") await click("Sales");
+      await click("Save");
+      if (change === "new work") {
+        expect(patches).toEqual([]);
+        expect(container.textContent).toContain("Iris is working for Sales now.");
+        await click("Stop it now");
+        expect(patches).toEqual([{ mode: "none", running: "stop" }]);
+      } else {
+        expect(patches).toEqual([{ mode: "list", teamIds: ["support"] }]);
+      }
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("off: names the home team, offers the three choices, the copy button and no honest limit yet", () => {
     const html = render();
     expect(html).toContain("Iris&#x27;s home team is Design.");

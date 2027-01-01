@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Fixture and HTTP consumer owner: r7orph-fx3. Behavior authority: MAIN G17.
 import { browserProfileReplacementPatch } from "../src/lib/browser-profiles.ts";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ENGINE_CLOSED_LATE_NOTE } from "./direct-late-close.ts";
 import { W1_LINE as PROVIDER_STOP_UNCONFIRMED_LINE } from "./testing/sr11-words.ts";
@@ -437,6 +437,7 @@ it("W13: sentinel-blocked Claude reservation replays the active-profile Stop and
   const bot = (await api("POST", "/api/bots", { name: "Reservation fixture", modelSelection: { instanceId: "blocked", model: "claude-sonnet-5" } })).body.bot;
   const sentinel = file("version-release");
   writeFileSync(sentinel + ".armed", "");
+  utimesSync(file("sentinel-cli.mjs"), new Date(), new Date(Date.now() + 60_000)); // an updated engine: its version is read again before the turn
   try {
     expect((await api("PATCH", "/api/config", { browserProfiles: [{ id: "active", name: "Active" }], expectedBrowserProfiles: [] })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { browserProfile: "active", computer: "off", browser: false, composio: false })).status).toBe(200);

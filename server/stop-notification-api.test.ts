@@ -26,7 +26,7 @@ describe("Stop completion notification wiring", () => {
       "if (!url.endsWith('/fake-late-terminal-driver.ts')) return nextLoad(url, context);",
       "let source = fs.readFileSync(new URL(url), 'utf8');",
       "if (!source.includes('setTimeout(() => {')) throw new Error('fixture anchor changed');",
-      "source = source.replace('setTimeout(() => {', 'emit({ type: \"item.completed\", itemType: \"assistant_text\", text: \"Partial answer\", threadId: turn.threadId, turnId }); void waitForFile(input.environment.FAKE_FINISH_PREFIX + turnId).then(() => {').replace('}, 25);', '});').replace('ok: false, stopReason: \"interrupted\"', 'ok: true, stopReason: \"cancelled\"');",
+      "source = source.replace('setTimeout(() => {', 'emit({ type: \"item.completed\", itemType: \"assistant_text\", text: \"Partial answer\", threadId: turn.threadId, turnId }); void waitForFile(input.environment.FAKE_FINISH_PREFIX + turnId).then(() => {').replace('}, Number(input.environment.FAKE_LATE_REPLY_DELAY_MS ?? 25));', '});').replace('ok: false, stopReason: \"interrupted\"', 'ok: true, stopReason: \"cancelled\"');",
       "return { format: 'module-typescript', shortCircuit: true, source }; }});",
       "const { BUILT_IN_DRIVERS } = await import(" + JSON.stringify(new URL("./drivers/builtIn.ts", import.meta.url).href) + ");",
       "const { makeLateTerminalDriver } = await import(" + JSON.stringify(new URL("./testing/fake-late-terminal-driver.ts", import.meta.url).href) + ");",
@@ -65,7 +65,7 @@ describe("Stop completion notification wiring", () => {
     rmSync(join(fixture.info.dataDir, "terminal.emitted"), { force: true });
     const { bot } = await api<{ bot: Bot }>("POST", "/api/bots", { name: "Stopped", modelSelection: { instanceId: "late", model: "late-1" } });
     await api<Record<string, never>>("PATCH", "/api/bots/" + bot.id, { notifications: true, computer: "off" });
-    const stream = await openSse(fixture.info.url + "/api/events");
+    const stream = await openSse(fixture.info.url + "/api/events", headers);
     try {
       await stream.until(frame => frame.kind === "hello");
       const stopped = await send(bot, "Stop this partial response");

@@ -132,14 +132,19 @@ export function createEngineRepick(deps: {
     }
   }
 
-  async function pass(attemptZeroDone: () => void): Promise<void> {
+  function waitingBots() {
     // Revisions are read once, before any await: an owner write during the pass makes every later write for that bot stale.
     const waiting = new Map<string, number>();
+    for (const bot of deps.store.bots) if (couldMoveEngine(deps.registry, bot)) waiting.set(bot.id, bot.engineRev ?? 0);
+    return waiting;
+  }
+
+  async function pass(attemptZeroDone: () => void): Promise<void> {
     // Only the owner saving a key asks for a fresh scan, which probes the hosts they added (registry.scan). Boot and the setup poll scan "due",
     // which leaves those hosts alone: packaged boot never probes a user-added local host (local-probe-boot.test.ts).
     const catalogs: "fresh" | "due" = freshWanted ? "fresh" : "due";
     freshWanted = false;
-    for (const bot of deps.store.bots) if (couldMoveEngine(deps.registry, bot)) waiting.set(bot.id, bot.engineRev ?? 0);
+    const waiting = waitingBots();
     let ticket = deps.registry.scanTicket();
     try {
       for (let index = 0; index < ladder.length && waiting.size; index++) {
@@ -166,6 +171,8 @@ export function createEngineRepick(deps: {
   }
 
   function request(trigger: string): Promise<void> {
+    // A server edit already has the local reading. Apply it now, even while the boot pass sleeps.
+    if (trigger === "local") return attempt(waitingBots(), deps.registry.scanTicket(), "due");
     if (trigger === "key") freshWanted = true;
     if (!running) return start();
     if (!queued) { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); queued = { promise, resolve }; }

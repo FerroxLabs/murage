@@ -1,3 +1,5 @@
+import { RecallViewLost } from './recall-recovery.ts';
+import { settleTestHandles } from '../test-handle-registry.ts';
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { mkdirSync } from "node:fs";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
@@ -22,7 +24,7 @@ import { openTurnLineage, closeTurnLineage, checkedOpenTurns } from "./lineage-w
 import { bindFixtureTurn, fixtureHttp } from "../testing/consuming-fixture.ts";
 import { stageResultProvenance } from "../consuming-turn-response.ts";
 
-afterEach(()=>setMemoryCaptureRoster(null));
+afterEach(async () => { setMemoryCaptureRoster(null); await settleTestHandles(DATA_DIR); });
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
 function fixture(notOwnerAudience=false){
   const roster={bots:[{id:"bot",threadId:"thread"},{id:"other",threadId:"private"}],groups:[]};
@@ -123,7 +125,7 @@ it("routes identity corrections to the dedicated identity write contract before 
 it('C7 close lesson saves a bot-scoped candidate backed by the project, without grounding activation', async () => {
   const roster={bots:[{id:'bot',threadId:'direct'}],groups:[{id:'project',threadId:'room',memberIds:['bot']}]};
   reconcileMemoryRoster(roster);setMemoryMode('active');
-  const {setMemoryCaptureRoster}=await import('./capture-scope.ts');setMemoryCaptureRoster(()=>roster);
+  setMemoryCaptureRoster(()=>roster);
   captureSource(database(),{id:'project-evidence',threadId:'room',kind:'text',speaker:'owner',outcome:'recorded',text:'Project closed: what I learned'});
   const {channelToProjectRows}=await import('../project-settings.ts');const {startGoalCloseSummary,resumeGoalCloseSummaries,resumeProjectCloses}=await import('../project-close.ts');const {markRequestDispatched}=await import('../room-requests.ts');
   channelToProjectRows(database(),{groupId:'project',bulletin:'',leadBotId:null,now:1});
@@ -151,12 +153,25 @@ it('C7 close lesson saves a bot-scoped candidate backed by the project, without 
   startProjectClose1025(database(),deps);resumeProjectCloses(database(),deps);
   const closeLessonId=String(database().prepare("SELECT id FROM room_requests WHERE admission_key LIKE 'close-lesson:%'").get()!.id);markRequestDispatched(database(),closeLessonId,{now:3,targetThreadId:'room'});
   // as on 1.0.25: the close lesson's own save succeeds first, so the after-Reopen checks replay a save made under this same request
-  expect(await memoryAgentRoute('/api/internal/memory/save',body,access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId})).toMatchObject({state:'candidate'});
+  expect(await memoryAgentRoute('/api/internal/memory/save',body,access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId})).toMatchObject({state:'candidate'});await expect(memoryAgentRoute('/api/internal/memory/search',{query:'closed lesson'},access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId}),'C7: the live close lesson still reads').resolves.toMatchObject({hits:expect.any(Array)});
   const {reopenProject}=await import('../project-close.ts');
   reopenProject(database(),{groupId:'project',now:4,sync:()=>{}});
   const before=Number(database().prepare('SELECT COUNT(*) AS n FROM memory_records').get()!.n);
   await expect(memoryAgentRoute('/api/internal/memory/save',{...body,idempotencyKey:'after-reopen'},access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId})).rejects.toThrow('MEMORY_CLOSE_LESSON_REQUIRED');
   expect(Number(database().prepare('SELECT COUNT(*) AS n FROM memory_records').get()!.n)).toBe(before);
+  await expect(memoryAgentRoute('/api/internal/memory/save',body,{...access},{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId})).rejects.toThrow('MEMORY_UNAUTHORIZED');
+  await expect(memoryAgentRoute('/api/internal/memory/search',{query:'closed lesson'},access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId})).rejects.toBeInstanceOf(RecallViewLost);
+  // C7 (MAIN-RULING :39468 (2)(b)): a get under the withdrawn request is refused the same way, and the refusal is the request's, not the
+  // bot's: an ordinary turn of the same bot in the reopened project still finds the project's note.
+  const note=database().prepare("SELECT r.id,r.version FROM memory_records r JOIN memory_scopes s ON s.id=r.scope_id WHERE s.kind='room' AND r.state='active'").get() as {id:string;version:number};
+  await expect(memoryAgentRoute('/api/internal/memory/get',{handles:[{id:note.id,version:Number(note.version)}]},access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId})).rejects.toBeInstanceOf(RecallViewLost);
+  // the same refusal with the 1.0.25 core on (MURAGE_MEMCORE=1, memcore/door.ts): the withdrawn request is refused before the core door answers
+  const memcoreWas=process.env.MURAGE_MEMCORE;process.env.MURAGE_MEMCORE='1';
+  try { await expect(memoryAgentRoute('/api/internal/memory/search',{query:'closed lesson'},access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:closeLessonId}),'C7: the core door never answers the withdrawn request').rejects.toBeInstanceOf(RecallViewLost); }
+  finally { if(memcoreWas===undefined)delete process.env.MURAGE_MEMCORE;else process.env.MURAGE_MEMCORE=memcoreWas; }
+  registry.begin('bot','room','ordinary');const ordinaryToken=registry.mint({botId:'bot',threadId:'room',generation:'ordinary',depth:0,kind:'memory',skillAuthoring:false});
+  const ordinary=memoryAgentRoute('/api/internal/memory/search',{query:'closed lesson'},memoryAccess(registry,registry.resolve(`Bearer ${ordinaryToken}`)!,()=>roster),{search:async()=>({hits:[],vectorRows:0})},undefined,null,{}) as Promise<{hits:Array<{id:string}>}>;
+  await expect(ordinary.then(found=>found.hits.map(hit=>hit.id)),'an ordinary turn of the same bot still reads the reopened project').resolves.toEqual([note.id]);
 });
 it("holds an automatic correction when its prior evidence crosses the destination boundary",async()=>{
  const f=fixture(),db=database(),text="Correction: new note";

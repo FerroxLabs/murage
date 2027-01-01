@@ -114,3 +114,10 @@ it("a starting host reads as checking, never as unavailable or needing a verifie
   expect(remoteBackupStatus({supported:false,pending:false,configured:false,state:"unavailable",checking:true}).checking).toBe(true);
   expect(REMOTE_CHECKING).not.toMatch(/\u2014|\bsafe|safety|unavailable/i);
 });
+it("shows automatic recovery only with saved consent",()=>{
+ const status={supported:true,pending:false,configured:true,state:"connected",revision:2,remoteRef:"remote-one"};
+ const automaticUpload={enabled:true,state:"waiting"};
+ expect(()=>remoteBackupStatus({...status,automaticUpload:{enabled:false,state:"waiting"}})).toThrow();
+ expect(()=>remoteBackupStatus({...status,automaticUpload})).not.toThrow();
+ expect(remoteBackupStatus({...status,automaticUpload})).toMatchObject({automaticUpload});
+});

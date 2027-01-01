@@ -1,5 +1,6 @@
+import { fluxCheckLine } from "../../shared/flux-refusal-copy.ts";
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
-import { classifyFluxRefusal } from "../../shared/flux-refusal.ts";
+import { classifyFluxRefusal, isFluxCheckReason, type FluxCheckReason } from "../../shared/flux-refusal.ts";
 // Speech to text, on the Flux key the workspace already has.
 //
 // WHY THIS FILE EXISTS, AND WHAT FLUX ACTUALLY OFFERS
@@ -76,6 +77,7 @@ export type TranscriptionFailure =
   | "unavailable"
   | "auth"
   | "premium"
+  | FluxCheckReason
   | "budget"
   | "too_large"
   | "rate_limit"
@@ -286,6 +288,10 @@ export async function transcribe(recording: Recording, options: TranscribeOption
 
   if (!res.ok) {
     const failureBody = await safeJson(res);
+    if (!own && res.status === 402) {
+      const reason = classifyFluxRefusal(402, failureBody, res.headers.get("x-flux-hold-reason"));
+      if (isFluxCheckReason(reason)) throw new TranscriptionUnavailable(reason, fluxCheckLine(reason));
+    }
     if (!own && res.status === 402) { try { reportFlux402(JSON.stringify(failureBody), key); } catch { /* not JSON: today's behavior */ } } // UX-L2C-PAUSE r6: the audio 402 arms its scoped refusal
     const failure = failureFor(res.status, failureBody);
     if (own && failure.reason === "budget") throw new TranscriptionUnavailable("premium", "Check this provider’s billing and limits.");

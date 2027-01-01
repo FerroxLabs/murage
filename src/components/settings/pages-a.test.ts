@@ -66,7 +66,7 @@ describe("pages 1 to 4 list every registered card once", () => {
 describe("Simple and Advanced on General", () => {
   it("Simple keeps the mode switch, About you, Appearance, Notifications and sounds and Start at login", () => {
     expect(generalCards(on).filter((card) => card.simple).map((card) => card.id)).toEqual([
-      "general.mode", "general.profile", "general.about-me", "general.appearance", "general.sidebar-density", "general.notifications", "general.startup",
+      "general.mode", "general.profile", "general.about-me", "general.appearance", "general.sidebar-density", "general.notifications", "general.tips", "general.startup",
     ]);
   });
   it("Files bots make is the Simple card on How every bot behaves, and the other Advanced pages stay Advanced", () => {

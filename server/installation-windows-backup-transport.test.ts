@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runWindowsBackupTransport, type WindowsBackupChild, type WindowsBackupRequest } from "./installation-windows-backup-transport.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -185,4 +185,17 @@ it("output fd is closed before validation begins", async () => {
 it.skipIf(!existsSync("/dev/full"))("1.0.12: a full disk while the backup is decrypted for its check is named as a full disk", async () => {
   const f = fixture();
   await expect(runWindowsBackupTransport(f.request, { ...f.dependencies, openExclusiveOutput: () => openSync("/dev/full", "w") })).rejects.toMatchObject({ code: "BACKUP_DISK_FULL" });
+});
+
+it("large recovery renews the Windows transport while plaintext advances",async()=>{
+  const f=fixture({neverOutput:true});
+  vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+  try{
+    const run=runWindowsBackupTransport(f.request,f.dependencies).then(result=>result.value,error=>error.code);
+    await vi.advanceTimersByTimeAsync(800);
+    f.child.stdout.write("hel");
+    await vi.advanceTimersByTimeAsync(800);
+    f.child.stdout.write("lo");
+    expect(await run).toBe("validated");
+  }finally{vi.useRealTimers();}
 });

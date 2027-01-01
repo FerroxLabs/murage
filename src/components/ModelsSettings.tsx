@@ -95,7 +95,7 @@ function Piece({ split, id, children }: { split?: true; id: string; children: Re
 
 /** `split`: the redrawn Models page puts each account's own controls behind its row, so every piece goes to a slot of its own
  *  (components/settings/ModelAccounts.tsx) instead of the one "models.providers" card. What a piece does is the same. */
-export function ModelsSettings({ openAIOnly = false, split, signInNow = null }: { openAIOnly?: boolean; split?: true; signInNow?: { plan: SignInPreset; press: number } | null } = {}) {
+export function ModelsSettings({ openAIOnly = false, split, signInNow = null, onAdd }: { /** Called at the press that saves a key, before anything is waited for. What it returns is told of that key's connection alone. */ onAdd?: () => (connection: PublicProviderConnection) => void; openAIOnly?: boolean; split?: true; signInNow?: { plan: SignInPreset; press: number } | null } = {}) {
   useSyncExternalStore(subscribeModelMetadata, modelMetadataRevision, modelMetadataRevision);
   useEffect(() => { void preloadModelMetadata(); }, []);
   const { state, dispatch } = useStore();
@@ -126,7 +126,16 @@ export function ModelsSettings({ openAIOnly = false, split, signInNow = null }: 
   useEffect(() => {
     mounted.current = true; const element = key.current; void reload();
     const changed = () => { void reload(); }; window.addEventListener("murage:provider-connections-changed", changed);
-    return () => { mounted.current = false; if (element) element.value = ""; window.removeEventListener("murage:provider-connections-changed", changed); };
+    const checked = (event: Event) => {
+      if (!running.current) setSnapshot(previous => previous && { ...previous, connections: (event as CustomEvent<PublicProviderConnection[]>).detail });
+    };
+    window.addEventListener("murage:model-catalog-checked", checked);
+    return () => {
+      mounted.current = false;
+      if (element) element.value = "";
+      window.removeEventListener("murage:provider-connections-changed", changed);
+      window.removeEventListener("murage:model-catalog-checked", checked);
+    };
   }, []);
   const recognize = () => {
     const raw = key.current?.value.trim() ?? "", extracted = extractKeys(raw), detected = modelProviderCandidates(raw);
@@ -159,13 +168,17 @@ export function ModelsSettings({ openAIOnly = false, split, signInNow = null }: 
     const label = name.current?.value.trim();
     const oldIds = new Set(snapshot?.connections.map(connection => connection.id));
     running.current = true; setBusy("create"); setError(""); setNotice("");
+    const connected = onAdd?.();
     try {
       const next = await mutate({ action: "create", preset: chosen, key: value, ...(label ? { label } : {}) });
       if (key.current) key.current.value = ""; if (name.current) name.current.value = "";
       setHasKey(false); setHints([]); setChosen(null); setSnapshot(next); setNotice("Connection saved."); notifyConnectionsChanged();
       const added = next.connections.filter(connection => !connection.legacy && !oldIds.has(connection.id) && connection.preset === chosen);
       if (added.length === 1) {
-        try { const catalog: ProviderCatalog = await api(`/api/provider-connections/${encodeURIComponent(added[0].id)}/refresh`, { method: "POST" }); notifyConnectionsChanged(); await readList(); if (catalog.error) setNotice("Connection saved. Check its model list below for details."); }
+        try { const catalog: ProviderCatalog = await api(`/api/provider-connections/${encodeURIComponent(added[0].id)}/refresh`, { method: "POST" }); notifyConnectionsChanged();
+          const saved = (await readList()).connections.find(row => row.id === added[0].id);
+          if (catalog.error || !saved) setNotice("Connection saved. Check its model list below for details.");
+          else if (mounted.current) connected?.(saved); }
         catch { setNotice("Connection saved. Refresh its model list below when the provider is available."); }
       }
     } catch (cause) { setError(failureMessage(cause, "save this model connection")); }
@@ -211,7 +224,7 @@ export function ModelsSettings({ openAIOnly = false, split, signInNow = null }: 
       </form>
       <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary">{snapshot?.storage === "encrypted" ? "New connections are encrypted by your operating system. Saved keys are never shown." : snapshot ? "Development mode uses local configuration storage, not OS encryption." : "Loading connection storage…"}</p>
   </>;
-  if (openAIOnly) return <div>{keyForm}
+  if (openAIOnly || onAdd) return <div>{keyForm}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="text-danger">{error}</p>}
   </div>;

@@ -465,6 +465,7 @@ test("every IPC channel main.mjs registers refuses a foreign sender before its l
     // the launch id the renderer checks every answer against (server-follow.mjs): a refused sender gets "", as for the secret
     "desktop:server-launch": { threw: false, hasReturnValue: true, returnValue: "" },
     // the chat on screen, for a window that follows a restarted engine: fire-and-forget
+    "desktop:call-active": { threw: false, hasReturnValue: false, returnValue: null },
     "desktop:open-chat": { threw: false, hasReturnValue: false, returnValue: null },
     "desktop:unread-count": { threw: false, hasReturnValue: false, returnValue: null },
     // call audio for a fed recognizer session (0.1.59): fire-and-forget

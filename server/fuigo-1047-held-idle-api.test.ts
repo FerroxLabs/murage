@@ -8,7 +8,9 @@
 // still stopped by the idle guard; a real permission ask in the same setup is a decision and keeps the turn open.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { raiseLevel } from "./testing/raise-level.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 const IDLE_MS = 1500;
@@ -61,10 +63,11 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.close(); });
 
 /** A fresh bot (fresh thread, fresh engine process) on an engine configured by `env`, one turn started through the message route. */
-async function start(env: Record<string, string>) {
+async function start(env: Record<string, string>, noLimits = false) {
   writeFileSync(join(fixture.info.dataDir, "f1047-env"), JSON.stringify({ FAKE_ACP_PERMISSION_SESSION: "1", ...env }));
   let { bot } = await api("POST", "/api/bots", {});
   await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "fuigo", model }, computer: "off", browser: false, composio: false, autoApprove: false, fullAccess: false });
+  if (noLimits) await raiseLevel(async (method, path, body) => ({ status: 200, body: await api(method, path, body) }), bot.id, { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true });
   bot = (await api("GET", `/api/bots/${bot.id}`)).bot;
   await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "hello" });
   const busy = async () => (await api("GET", `/api/bots/${bot.id}`)).bot.busy === true;
@@ -139,3 +142,52 @@ describe("Fuigo 1.0.47 held MCP card and the idle guard through the booted serve
     await expect.poll(async () => !(await t.busy()), { timeout: 20_000, interval: 200 }).toBe(true);
   }, 60_000);
 });
+
+it("no typed or spoken answer turns a held server on; a press on its card turns on just that one", async () => {
+  const log = join(fixture.info.dataDir, "held-requests");
+  const servers = [...held, { name: "calendar", heldDigest: "d2" }];
+  const t = await start({ FAKE_ACP_MODE: "hang", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_LIST_HELD: JSON.stringify(servers), FAKE_ACP_RPC_FULL_LOG: log });
+  const { id, threadId } = t.bot;
+  await expect.poll(t.cards, { timeout: 15_000, interval: 50 }).toHaveLength(2);
+  const rows = (await api("GET", `/api/threads/${threadId}/messages?limit=20`)).messages;
+  const questionHandle = rows.find((m: any) => m.card?.questions?.[0]?.question.includes("calendar"))?.card.requestHandle;
+  expect(questionHandle).toMatch(/^q\./);
+  const send = async (sendId: string, handle = questionHandle) => {
+    const response = await fetch(fixture.info.url + `/api/bots/${id}/messages`, { method: "POST", headers,
+      body: JSON.stringify({ threadId, text: "1", sendId, questionHandle: handle }) });
+    return { status: response.status, body: await response.json() };
+  };
+  // two cards are open and neither takes words: nothing is sent, whatever the client names
+  const before = (await api("GET", `/api/threads/${threadId}/messages?limit=20`)).messages.length;
+  for (const [n, handle] of ["none", "", questionHandle].entries()) {
+    expect(await send("typed-answer-fixture-" + n, handle)).toMatchObject({ status: 409, body: { noticeCode: "questionsOpen", error: "More than one question is open. Please answer on the card." } });
+  }
+  expect((await api("GET", `/api/threads/${threadId}/messages?limit=20`)).messages).toHaveLength(before);
+  expect(await t.cards()).toHaveLength(2);
+  const respond = async (body: unknown) => (await fetch(fixture.info.url + `/api/threads/${threadId}/respond`, { method: "POST", headers, body: JSON.stringify(body) })).status;
+  const press = { requestHandle: questionHandle, action: "answer", answers: [{ questionHandle: "q.0", optionHandles: ["o.0.0"] }] };
+  expect(await respond({ ...press, spoken: true })).toBe(409);
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+  const requestId = (db.prepare("SELECT json_extract(json,'$.card.requestId') id FROM messages WHERE id=?").get(questionHandle.slice(2)) as { id: string }).id;
+  db.close();
+  expect(await respond({ requestId, behavior: "answer", message: "Approve" })).toBe(409);
+  expect(await t.cards()).toHaveLength(2);
+  expect(await respond(press)).toBe(200);
+  const toggles = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(m => m.method === "_fuigo/mcp/toggle");
+  expect(toggles.map(m => [m.params.server_name, m.params.digest])).toEqual([["calendar", "d2"]]);
+}, 60_000);
+
+it.each([["Ask", false], ["No limits", true]] as const)("a 1 typed beside a changed server and a numbered question reaches neither and is not sent (%s)", async (_level, noLimits) => {
+  const t = await start({ FAKE_ACP_MODE: "fuigo-question", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_MCP_LIST_HELD: JSON.stringify(held) }, noLimits);
+  await expect.poll(t.cards, { timeout: 15_000, interval: 50 }).toHaveLength(2);
+  const { id, threadId } = t.bot;
+  const rows = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=20`)).messages as any[];
+  const before = (await rows()).length;
+  for (const [n, questionHandle] of [undefined, "", "none"].entries()) {
+    const response = await fetch(fixture.info.url + `/api/bots/${id}/messages`, { method: "POST", headers,
+      body: JSON.stringify({ threadId, text: "1", sendId: `beside-server-${noLimits}-${n}`, questionHandle }) });
+    expect([response.status, (await response.json() as { noticeCode?: string }).noticeCode]).toEqual([409, "questionsOpen"]);
+  }
+  expect((await rows()).slice(before).map(row => row.text)).toEqual([]);
+  expect(await t.cards()).toHaveLength(2);
+}, 60_000);

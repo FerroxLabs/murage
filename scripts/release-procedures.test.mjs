@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { prepareRelease } from './release-preparation.mjs';
+import { checkBuilder, refreshedShapes } from './refresh-claude-shapes.mjs';
 import { handleCla, SIGNATURE } from './cla-record.mjs';
 const sha = 'a'.repeat(40);
 const repo = 'owner/repo';
@@ -31,10 +32,12 @@ it('preparation creates only the version branch, opens its PR and dispatches CI'
   ['POST',`${prefix}/git/refs`,{}],['GET',prs,[]],['POST',`${prefix}/pulls`,{number:42,html_url:'https://github.com/owner/repo/pull/42'}],
   ['POST',`${prefix}/actions/workflows/ci.yml/dispatches`,null],
  ]);
- const result=await prepareRelease({repository:repo,version:'1.2.3',sha},f.api);
+ const result=await prepareRelease({repository:repo,version:'1.2.3',sha,claudeVersion:'2.1.999'},f.api);
  expect(result.number).toBe(42); f.done();
  expect(f.calls.find(c=>c.path.endsWith('/git/refs')).body.ref).toBe(`refs/heads/${branch}`);
  expect(JSON.parse(f.calls.find(c=>c.path.endsWith('/git/trees')).body.tree[0].content).version).toBe('1.2.3');
+ const list=f.calls.find(c=>c.path.endsWith('/git/trees')).body.tree.find(row=>row.path==='server/drivers/murage-exec.shapes');
+ expect(list?.content ?? '').toMatch(/^# Checked 2[.]1 patches: .* 999$/m);
  expect(f.calls.at(-1).body).toEqual({ref:branch,inputs:{full:true}});
 });
 it.each([true,false])('preparation inspects an existing branch and reuses PR=%s without rewriting',async existing=>{
@@ -100,4 +103,14 @@ it('release and CLA procedures document the exact implemented handoffs',()=>{
  expect(cla).toContain('signatures/cla.json');
  expect(cla).toContain('pr_number');
  expect(cla).toContain('Re-run failed jobs');
+});
+
+it('a release can reseed the reviewed builder from its predecessor and refuses an unknown CLI', () => {
+ const source=readFileSync(new URL('../server/drivers/murage-exec.shapes',import.meta.url),'utf8');
+ const prior=source.split('\n').filter(line=>!line.includes('extglob failglob ||')).join('\n');
+ const next=refreshedShapes('2.1.999',prior);
+ expect(next).toContain(" && { 'rm-guard' } && eval C < P && pwd -P >| P");
+ expect(refreshedShapes('2.1.999',next)).toBe(next);
+ expect(()=>checkBuilder(Buffer.from('unsupported'),next)).toThrow(/builder changed/);
+ expect(()=>refreshedShapes('2.1.999\nextra',prior)).toThrow(/Review/);
 });

@@ -31,7 +31,7 @@ describe("pollers pause while hidden", () => {
       expect(found).toHaveLength(count);
       for (const effect of found) {
         if (file === "WorkspacePane.tsx" && effect.includes("readAgain.current()")) {
-          expect(source).toContain("watching = pageVisible && Boolean(listing) && (!resting || plain);");
+          expect(source).toContain("watching = pageVisible && Boolean(listing || found && canAdd) && (!resting || plain);");
           expect(effect).toContain("if (!watching) return;");
           expect(effect.endsWith("[watching, probeMs]);")).toBe(true);
           continue;

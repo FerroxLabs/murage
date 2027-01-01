@@ -31,7 +31,8 @@ module.exports = {
       fs.renameSync(from, to);
       return 0;
     }
-    try { fs.linkSync(from, to); } catch (error) { if (error.code === "EEXIST") return 1; throw error; }
+    // 2, as the real addon answers: a drive with no such move (exFAT and FAT32 have no hard links)
+    try { fs.linkSync(from, to); } catch (error) { if (error.code === "EEXIST") return 1; if (error.code === "ENOTSUP") return 2; throw error; }
     fs.unlinkSync(from);
     return 0;
   },

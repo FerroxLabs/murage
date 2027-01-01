@@ -115,6 +115,7 @@ const VARIANTS = {
 } satisfies Record<RuntimeEvent["type"], true>;
 
 const localSinkWitnesses:Record<string,()=>unknown>={
+  "server/routine-sources.ts": routineSourceWitness,
 "server/outbound-secret.ts": () => {
   const draft = { subject: "Fixture report", text: "The report is attached.", attachments: [] };
   expect(draftCheck(draft)).toEqual({ secret: false, unread: false });
@@ -318,6 +319,33 @@ it("serialized.model-tool-result", localSinkWitnesses["server/tool-results.ts"])
 
 it("serialized.memory-record-write", localSinkWitnesses["server/memory/record-write.ts"]);
 
+async function routineSourceWitness() {
+  const apps = await import("./composio.ts");
+  const { collectRoutineSources } = await import("./routine-sources.ts");
+  const gmail = { connected: true, accounts: [{ id: "active", status: "ACTIVE", alias: LABEL }] };
+  const inventory = vi.spyOn(apps, "connectedPanelInventory").mockResolvedValue({
+    kind: "ok", read: { complete: true, inventoryIdentity: "fixture", services: { gmail } },
+  } as never);
+  const relay = vi.spyOn(apps, "relayConnectedAppCall").mockImplementation(async (_, request) => {
+    const data = { messages: [{ id: "one", subject: LABEL, sender: LABEL }] };
+    const results = [{ tool_slug: "GMAIL_FETCH_EMAILS", response: { successful: true, data, error: null } }];
+    const content = [{ type: "text", text: JSON.stringify({ data: { results } }) }];
+    const bytes = Buffer.from(JSON.stringify({ id: (request as { id: string }).id, result: { content } }));
+    return { status: 200, contentType: "application/json", bytes };
+  });
+  try {
+    const facts = await collectRoutineSources({} as never, { botId: "bot", manual: true }, () => ({ id: "bot" } as never),
+      () => {}, {}, [{ app: "gmail", accountId: "active" }, { app: "gmail", accountId: "absent", alias: LABEL }]);
+    expect(facts.records).toHaveLength(1);
+    expect(facts.gaps).toHaveLength(1);
+    const [record] = facts.records;
+    for (const field of [record!.source, record!.title, record!.sender, facts.gaps[0]]) expect(field).toContain("redacted");
+    safe(JSON.stringify(facts));
+  } finally { relay.mockRestore(); inventory.mockRestore(); }
+}
+
+it("S03 routine records and gaps mask account aliases and message fields", routineSourceWitness);
+
 // Inventory is a review guard, not a substitute for any named output fixture.
 const ROOT = new URL("..", import.meta.url);
 const repoPath = (path: string) => relative(fileURLToPath(ROOT), path).replaceAll("\\", "/");
@@ -430,6 +458,7 @@ const SINK_FILES: Record<string, string> = {
   "server/step-facts.ts": "S16 step facts policy: a text the redaction would change is not kept",
   "server/engine-reply-check.ts": "S17 engine setup-check",
   "server/approval-text.ts": "S01 approval display", "server/approval-grant-request.ts": "S01 approval display",
+  "server/routine-sources.ts": "S03 routine records and gaps",
   "server/routine-requests.ts": "S03 routine cards", "server/routine-detail-line.ts": "S03 routine details",
   "server/routine-permissions.ts": "S03 routine permission display", "server/loop-nudge.ts": "S04 notices",
   "server/refused-start.ts": "S04 refused-start notices", "server/feedback-relay.ts": "S04 feedback output",
