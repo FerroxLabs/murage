@@ -4,7 +4,7 @@
 import type { Page } from "@playwright/test";
 
 import { clippedText } from "./clipped-text";
-import { chiefHasSpoken } from "./first-run-chief";
+import { chiefHasSpoken, notNowBeside } from "./first-run-chief";
 import { dismissFirstRunWelcome, expect, test } from "./fixtures";
 import { launchVerificationServer } from "../../scripts/control-murage";
 import { createServer, type ViteDevServer } from "vite";
@@ -144,11 +144,23 @@ async function reachTheJobs(app: Page, flux: "connected" | "none"): Promise<void
   await app.getByRole("textbox", { name: "Your name", exact: true }).fill("Fixture Owner");
   await app.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(app.getByRole("button", { name: "Next", exact: true })).toHaveCount(0);
+  const move = app.getByRole("button", { name: "Move my bots", exact: true });
+  await expect(app.getByLabel("Your Flux Router key", { exact: true })).toBeVisible();
+  if (await move.isVisible()) await move.locator("..").getByRole("button", { name: "Not now", exact: true }).click();
   if (flux === "connected") await connectFlux(app);
-  else await app.getByRole("button", { name: "Not now", exact: true }).click();
+  else {
+    await expect(app.getByText("using this now", { exact: true })).toBeVisible();
+    await notNowBeside(app, "Connect Flux Router").click();
+  }
   // The browser has no native notification chooser; that card settles itself.
-  // Decline the team with the visible card button before choosing a first job.
-  await app.getByRole("button", { name: "Not now", exact: true }).click();
+  // The earlier Flux card can still have its own Not now. Decline only the team.
+  const hire = app.getByRole("button", { name: "Hire all 3 great fits", exact: true });
+  const latest = app.getByRole("button", { name: "Jump to latest messages" });
+  await expect(async () => {
+    if (await latest.isVisible()) await latest.click();
+    expect(await hire.isVisible()).toBe(true);
+  }).toPass({ timeout: 10_000 });
+  await hire.locator("..").getByRole("button", { name: "Not now", exact: true }).click();
   await expect(app.getByRole("checkbox", { name: new RegExp(BRIEF, "i") })).toBeEnabled();
 }
 
@@ -278,6 +290,8 @@ test.use({
           openExternal: async () => undefined,
         };
       });
+      // Resume a pre-shortStart checklist so every legacy connection and hiring assertion remains live.
+      expect((await setupView()).shortStart).toBeFalsy();
       await page.goto(`http://127.0.0.1:${address.port}`);
       // Every child is fresh: await the real welcome, including a late first setup read.
       await dismissFirstRunWelcome(page);
@@ -476,10 +490,11 @@ test.describe("the checks in this file can fail", () => {
     await choose(app, BRIEF);
     const flux = connectRow(app, FLUX_REASON);
     await expect(flux, "with no key, the brief's connect screen must ask for Flux Router").toHaveCount(1);
-    await expect(flux.getByText("Flux Router", { exact: true }), "and name it").toBeVisible();
+    await expect(flux.getByRole("img", { name: "Flux Router", exact: true }), "and name it").toBeVisible();
 
     // Preserve the original reconnect outcome through this job's actual key screen.
     await flux.getByRole("button", { name: "Connect", exact: true }).click();
+    await app.getByRole("button", { name: "Connect by hand", exact: true }).click();
     await app.getByLabel("Your Flux Router key", { exact: true }).fill(FAKE_FLUX_KEY);
     await app.getByRole("button", { name: "Connect", exact: true }).click();
     await expect.poll(async () => (await setupView()).fluxReady).toBe(true);

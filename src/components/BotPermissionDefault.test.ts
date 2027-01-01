@@ -30,6 +30,11 @@ const levelRow = (markup: string, mode: string) => {
   const start = markup.lastIndexOf("<button", at);
   return markup.slice(start, markup.indexOf("</button>", start)).replace(/&#x27;/g, "'");
 };
+const levelDetail = (markup: string, mode: string) => {
+  const at = markup.indexOf(`data-level-detail="${mode}"`);
+  expect(at, `no ${mode} detail`).toBeGreaterThan(-1);
+  return markup.slice(at, markup.indexOf("</div>", at)).replace(/&#x27;/g, "'");
+};
 type Node = { type: unknown; props: Record<string, unknown> & { children?: ReactNode } };
 const nodes = (root: ReactNode): Node[] => {
   if (Array.isArray(root)) return root.flatMap(nodes);
@@ -75,25 +80,28 @@ describe("Bot Settings approval default", () => {
     // Full access counts only on top of Auto, as the server reads it
     expect(pressed(render({ autoApprove: false, fullAccess: true }))).toEqual(["Ask"]);
     const markup = render({ autoApprove: false });
-    expect(markup).not.toContain("<details");
+    expect(markup.indexOf("<details")).toBeGreaterThan(markup.indexOf('data-level-option="unlimited"'));
+    expect(markup).toContain(">What this means</summary>");
     expect(markup).not.toContain("Advanced");
     expect([...markup.matchAll(/data-level-option="([a-z]+)"/g)].map((match) => match[1])).toEqual(["ask", "auto", "full", "unlimited"]);
     expect(levelRow(markup, "ask")).toContain("You approve what it does.");
     expect(levelRow(markup, "auto")).toContain("May ask before paying, posting in public or deleting files outside its folder.");
     expect(levelRow(markup, "full")).toContain("Keeps going without asking.");
-    expect(levelRow(markup, "unlimited")).toContain("The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
+    expect(levelRow(markup, "unlimited")).toContain("Pauses only for signs of a wipe");
+    expect(levelDetail(markup, "unlimited")).toContain("The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
     expect(markup).toContain("Level for new chats");
     expect(markup).toContain("New conversations start");
   });
 
-  it("stands the two extra switches inside the Full access row, ahead of No limits", () => {
+  it("keeps the two extra switches below the level cards, outside the group of radios", () => {
     const markup = render({ autoApprove: true, fullAccess: true });
-    const full = markup.indexOf('data-level-option="full"'), unlimited = markup.indexOf('data-level-option="unlimited"');
+    const unlimited = markup.indexOf('data-level-option="unlimited"');
+    const endOfGroup = markup.indexOf("</button></div>", unlimited);
+    expect(endOfGroup).toBeGreaterThan(unlimited);
     const switches = [...markup.matchAll(/role="switch"/g)].map((match) => match.index!);
     expect(switches).toHaveLength(2);
     for (const at of switches) {
-      expect(at).toBeGreaterThan(full);
-      expect(at).toBeLessThan(unlimited);
+      expect(at).toBeGreaterThan(endOfGroup);
     }
   });
 
@@ -250,8 +258,8 @@ describe("the level sentences are true", () => {
     expect(command(full, `rm -rf ${home}/Documents/old`, read)).toBe(false);
     expect(command(full, `cat ${keys}`, read)).toBe(false);
     const sentence = "a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking";
-    const other = levelRow(render({ autoApprove: false }), "full");
-    const chosen = levelRow(render({ autoApprove: true, fullAccess: true }), "full");
+    const other = levelDetail(render({ autoApprove: false }), "full");
+    const chosen = levelDetail(render({ autoApprove: true, fullAccess: true }), "full");
     expect(other.toLowerCase()).toContain("if the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking");
     expect(chosen).toContain(sentence);
     expect(chosen).not.toContain("deleting outside its folder, or reading your keys");
@@ -260,7 +268,7 @@ describe("the level sentences are true", () => {
   it("Ask: its own folder goes ahead without a card, so the row does not promise that each action asks", () => {
     const ask: AutoApprover = { autoApprove: false };
     expect(goesAhead(ask, "Write", { file_path: `${work}/notes.md`, content: "n" }, "Write notes.md", { ...ownTurn, ownWorkspace: true })).toBe(true);
-    const row = levelRow(render({ autoApprove: false }), "ask");
+    const row = levelDetail(render({ autoApprove: false }), "ask");
     expect(row).not.toContain("each action");
     expect(row).toContain("Writing in its own folder");
   });

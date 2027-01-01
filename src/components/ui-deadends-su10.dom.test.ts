@@ -95,6 +95,9 @@ const render = async () => {
 describe("SU10 no usable engine never hides the open conversation", () => {
   it("an open chat stays readable with one notice line and Open Engines; the install screen does not replace it", async () => {
     await render();
+    expect(document.body.textContent).not.toContain("Your conversations are all here.");
+    fixture.state.config = { language: "en" } as AppState["config"];
+    await render();
     expect(document.body.textContent).toContain("the old answer worth rereading");
     expect(document.body.textContent).not.toContain(INSTALL);
     const notice = [...document.querySelectorAll('[role="status"]')].find((node) => node.textContent?.includes("Your conversations are all here."));
@@ -102,4 +105,18 @@ describe("SU10 no usable engine never hides the open conversation", () => {
     expect(notice?.querySelector("button")?.textContent).toBe("Open Engines");
   });
 
+});
+
+it.each([
+  [1, true, "1 message from the backup couldn't be restored."],
+  [3, false, "3 messages from the backup couldn't be restored."],
+] as const)("shows the restore omission and list for %i missing messages", async (count, off, expected) => {
+  fixture.state.config = { language: "en", restoreMessages: { count, incomplete: false } } as unknown as AppState["config"];
+  if (off) fixture.state.instances = fixture.state.instances.map(instance => ({ ...instance, enabled: false }));
+  await render();
+  const notice = [...document.querySelectorAll('[role="status"]')].find(node => node.textContent?.includes("Open Engines"));
+  expect(notice?.textContent).toContain(expected);
+  expect(notice?.textContent).toContain("restore-review.json");
+  expect(notice?.textContent).not.toContain("Your conversations are all here.");
+  expect(document.body.textContent).toContain("the old answer worth rereading");
 });

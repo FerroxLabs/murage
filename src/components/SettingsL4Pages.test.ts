@@ -16,11 +16,17 @@ const PAGE_ANCHORS = new Set(readdirSync(fileURLToPath(new URL("./settings/pages
 
 // Every file a page draws its cards from.
 const PAGE_FILES: Record<string, string[]> = {
-  general: ["SettingsModal.tsx", "AboutMeSettings.tsx", "NotificationSettings.tsx", "StartupSettings.tsx", "ScriptAccessSettings.tsx"],
+  general: ["SettingsModal.tsx", "settings/AdvancedModeCard.tsx", "AboutMeSettings.tsx", "NotificationSettings.tsx", "StartupSettings.tsx", "ScriptAccessSettings.tsx"],
   calls: ["CallsSettings.tsx"],
   botDefaults: ["BotsSettings.tsx", "HouseRulesSettings.tsx", "StarterProfiles.tsx", "RoomTurnTimeoutSettings.tsx", "RoomRoutingSettings.tsx", "ProjectAutonomySetting.tsx"],
-  models: ["ModelsSettings.tsx", "EnginesSettings.tsx", "ClaudeAccountsSettings.tsx", "LocalModelsSettings.tsx"],
+  models: ["settings/pages/FluxRouterPage.tsx", "ModelsSettings.tsx"],
+  subscriptions: ["settings/pages/SubscriptionsPage.tsx", "ClaudeAccountsSettings.tsx"],
+  providers: ["settings/pages/ApiKeysPage.tsx", "ModelsSettings.tsx", "PasteKeys.tsx"],
+  engines: ["settings/pages/EnginesPage.tsx", "EnginesSettings.tsx"],
+  localModels: ["settings/pages/LocalModelsPage.tsx", "LocalModelsSettings.tsx"],
+  whoPays: ["settings/pages/WhoPaysPage.tsx", "BotModelRows.tsx"],
   webSearch: ["ToolsSettings.tsx", "SearchSettings.tsx", "ImageSettings.tsx", "TranscriptionSettings.tsx"],
+  browser: ["settings/pages/BrowserPage.tsx", "SettingsModal.tsx", "settings/pages/ChromeSettingsCard.tsx", "BrowserExternalClients.tsx"],
   computer: ["settings/pages/ComputerPage.tsx", "SettingsModal.tsx", "LocalComputerSection.tsx", "ScriptAccessSettings.tsx"],
   companion: ["settings/pages/CompanionPage.tsx", "CompanionSection.tsx"],
   channelsAlias: ["settings/pages/ChannelsPage.tsx", "TelegramSettings.tsx"],
@@ -48,8 +54,10 @@ describe("the regrouped pages", () => {
       const file = registry.match(new RegExp(String.raw`${page.id}: \(\) => import\("\./pages/(\w+)"\)`))?.[1];
       expect(file, page.id).toBeTruthy();
       const source = read(`settings/pages/${file}.tsx`);
-      expect(source.match(/<PageCards /g)?.length, page.id).toBe(1);
-      expect(source, page.id).toContain("mode={mode}");
+      // On the desktop, Messaging draws its apps and its Advanced cards in two groups of its own; every other window keeps the one list.
+      const lists = source.split("<PageCards ").slice(1);
+      expect(lists.length, page.id).toBe(page.id === "messaging" ? 3 : 1);
+      for (const list of lists) expect(list, page.id).toContain("mode={mode}");
     }
     // Models, Memory and Search put their Advanced parts on their cards, from the components that hold them.
     for (const name of ["ModelsSettings.tsx", "EnginesSettings.tsx", "SearchSettings.tsx", "ImageSettings.tsx"]) {
@@ -75,7 +83,7 @@ describe("the regrouped pages", () => {
     for (const page of ["general", "about"]) expect(SECTION_PAGES.find((entry) => entry.id === page)!.desktopOnly, page).toBeFalsy();
     expect(read("settings/pages/AboutPage.tsx")).toMatch(/desktop === true\s*\? <><NewsSignupSettings \/><Anchor id="announcements-heading"><AnnouncementsSettings/);
     expect(read("settings/pages/SkillsPage.tsx")).toContain('<WorkspaceFeatureRow feature="skillRecorder" />');
-    expect(read("settings/pages/ComputerPage.tsx")).toContain("<WorkspaceFeatureRow feature=\"browser\" />");
+    expect(read("settings/pages/BrowserPage.tsx")).toContain("<WorkspaceFeatureRow feature=\"browser\" />");
     expect(modal).not.toContain("ExperimentalFeaturesRow");
     expect(modal).not.toContain('id="experimental-settings"');
   });

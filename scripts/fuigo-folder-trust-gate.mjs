@@ -13,6 +13,7 @@
 // trusted_folders runs both servers and the hook, so "nothing ran" above is real. A 127.0.0.1 stub answers the key check and
 // the model list: no network, nothing sent anywhere. Exit 0 only if every row holds.
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -53,6 +54,8 @@ async function row(binary, base, { saved = false, trusted = false }) {
   let child;
   try {
     mkdirSync(join(home, ".fuigo"), { recursive: true });
+    // the app puts this file there before every start (server/drivers/acp/fuigo-agent-id.ts), so the gate starts the same engine
+    writeFileSync(join(home, ".fuigo", "agent_id"), randomUUID(), { mode: 0o600 });
     mkdirSync(join(proj, ".fuigo", "hooks"), { recursive: true });
     // MAIN-RULING :34190 (1): a folder that is no repository is not the owner's case (git missing from PATH, the canary
     // start): its rows prove nothing either way, so the engine is not run and the whole run ends as SETUP, never a verdict

@@ -33,7 +33,7 @@ export function boxProblems(source: string, read: (name: string) => string = () 
   for (const match of source.matchAll(ROOT)) {
     // A selector in a string is not a box.
     const line = source.slice(source.lastIndexOf("\n", match.index) + 1, source.indexOf("\n", match.index));
-    if (/querySelector|\.closest\(|^\s*'\[|^\s*\/\/|^\s*\/?\*|'\[aria-modal/.test(line)) continue;
+    if (/^\[(?:role|aria-modal)="[^"]*"\]/.test(source.slice(match.index - 1)) || /querySelector|\.closest\(|^\s*'\[|^\s*\/\/|^\s*\/?\*/.test(line)) continue;
     const tag = openingTag(source, match.index);
     if (seen.has(tag)) continue;
     seen.add(tag);
@@ -67,6 +67,10 @@ describe("every box is built on BoxShell", () => {
   it("catches a box that skips the shell", () => {
     expect(boxProblems('<div role="dialog" aria-modal="true" className="max-h-96 overflow-y-auto p-4"><h2>Hi</h2></div>')).toHaveLength(2);
     expect(boxProblems('<dialog ref={r} className="m-auto"><p>Hi</p></dialog>')).toHaveLength(1);
+    expect(boxProblems(`const selector = '[role="alertdialog"],[aria-modal="true"]';\n<div role="alertdialog">Confirm</div>`)).toEqual([
+      'box root skips BoxShell: <div role="alertdialog">',
+    ]);
+    expect(boxProblems('const boxes = [<dialog ref={r} className="m-auto"><p>Hi</p></dialog>];')).toHaveLength(1);
     expect(boxProblems('<div role="dialog" className={cn(BOX_FRAME, "w-80")}><p>Hi</p></div>')).toEqual(["box has no BoxHead", "box has no BoxBody"]);
     expect(boxProblems('<div role="dialog" data-box-exempt="no">x</div>')).toHaveLength(1);
   });

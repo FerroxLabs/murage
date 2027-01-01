@@ -41,7 +41,7 @@ const waitHold = async (instance: string, n: number, threadId: string) => {
 };
 
 beforeAll(async () => {
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { env: { FAKE_CLAUDE_DUMP_EACH_TURN: "1" }, instrumentationSource: `
     const fs=await import('node:fs'); const path=await import('node:path');
     const dir=process.env.MURAGE_DATA_DIR;
     const {registerHooks}=await import('node:module');

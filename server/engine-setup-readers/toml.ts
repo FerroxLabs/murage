@@ -185,8 +185,18 @@ function readToml(text: string, check: () => void, keepMultiline = false, keepIn
   return root;
 }
 
+function fuigoRoles(config: Table): unknown {
+  const roles = config.get("models");
+  return roles instanceof Table ? Object.fromEntries(roles) : roles;
+}
+
 export function tomlTopLevelNames(text: string): string[] {
   return [...readToml(text, () => {}, true).keys()];
+}
+
+export function readTomlFuigoOverlay(text: string) {
+  const config = readToml(text, () => {}, true);
+  return { names: [...config.keys()], roles: fuigoRoles(config) };
 }
 
 export function readTomlFuigoLimits(text: string, pick: string | null | undefined) {
@@ -201,7 +211,7 @@ export function readTomlFuigoLimits(text: string, pick: string | null | undefine
   return { bytes: typeof bytes === "bigint" ? bytes : 0n, window: typeof window === "bigint" ? Number(window) : undefined };
 }
 
-export function readTomlFuigoModel(text: string, pick: string): { model?: string; overridden: boolean; baseUrl?: string | null; endpoints: boolean } {
+export function readTomlFuigoModel(text: string, pick: string) {
   const config = readToml(text, () => {}, true);
   const models = config.get("model");
   const entry = models instanceof Table ? models.get(pick) : undefined;
@@ -209,7 +219,9 @@ export function readTomlFuigoModel(text: string, pick: string): { model?: string
   if (model !== undefined && typeof model !== "string") return refuse();
   const endpoints = config.get("endpoints");
   const baseUrl = endpoints instanceof Table ? endpoints.get("fuigo_api_base_url") : endpoints;
-  return { model, overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null, endpoints: endpoints !== undefined };
+  const otherRoutes = config.has("model_providers") || (endpoints instanceof Table && [...endpoints.keys()].some(key => key !== "fuigo_api_base_url"));
+  return { model, otherRoutes, roles: fuigoRoles(config), entries: models instanceof Table ? models : new Map<string, unknown>(),
+    overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null, endpoints: endpoints !== undefined };
 }
 
 /** What the owner's own Fuigo settings say a model runs on: "own" (their own address), the sign-in an auth provider of theirs names, or

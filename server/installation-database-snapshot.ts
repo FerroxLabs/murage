@@ -1,3 +1,4 @@
+import { clearAlarmConsent } from "./phones/alarm-consent.ts";
 import { initializeOwnWriteHolds, sanitizeOwnWriteHoldsForRestore } from "./own-write-holds.ts";
 import { assertLedgerStoreReadable } from "./channels/delivery-ledger-store.ts";
 import * as messageTableDefinitions from "./message-tables.ts";
@@ -1051,7 +1052,7 @@ function digestFile(path: string): string {
  * publishes without replacing any existing destination. No runtime Store,
  * migration, provider or scheduler is constructed. Other app-state components
  * must eventually share this offline epoch in the complete backup builder. */
-async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, destination: string, component: "messages.db" | "memory-index.db" | "connected-app-ledger.db" | "phone-calls.db" | "memcore.db" | "memory-set-aside.db" | "delivery-ledger.db", inspect: (db: DatabaseSync) => T, onProgress?: BackupProgressReport, relative: string = component) {
+async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, destination: string, component: "messages.db" | "memory-index.db" | "connected-app-ledger.db" | "phone-calls.db" | "morning-brief.db" | "memcore.db" | "memory-set-aside.db" | "delivery-ledger.db", inspect: (db: DatabaseSync) => T, onProgress?: BackupProgressReport, relative: string = component) {
   const report = safeBackupProgress(onProgress);
   const root = dataDirLeasePaths(dataDir).canonicalDataDir;
   if (!destination || /[\r\n\0]/.test(destination) || [".", "..", ""].includes(basename(destination))) throw new InstallationSnapshotError("INVALID_DESTINATION");
@@ -1222,7 +1223,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
         } catch (error) { throw error instanceof InstallationSnapshotError ? error : new InstallationSnapshotError(rowRefusal ?? "DATABASE_SCHEMA_UNSUPPORTED", { cause: error }); }
       }
     }, beforeVacuum: db => {
-      sanitizeStagedEmailRows(db); sanitizeOwnWriteHoldsForRestore(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); } });
+      sanitizeStagedEmailRows(db); sanitizeOwnWriteHoldsForRestore(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); clearAlarmConsent(db); } });
     report("database-verify");
     const copied = openSqlite(staged, { readOnly: true, timeout: 1000 });
     let counts;
@@ -1365,8 +1366,8 @@ function snapshotConnectedLedgerWhileOwned(dataDir: string, destination: string)
 }
 
 // Bot phone calls (BOT-CALLS-1020): the owner's call history and caller settings travel with a backup, so a restore never loses them.
-function snapshotPhoneCallsWhileOwned(dataDir: string, destination: string) {
-  return snapshotSqliteWhileOwned(dataDir, destination, "phone-calls.db", db => {
+function snapshotCheckedWhileOwned(dataDir: string, destination: string, component: "phone-calls.db" | "morning-brief.db") {
+  return snapshotSqliteWhileOwned(dataDir, destination, component, db => {
     const rows = db.prepare("PRAGMA integrity_check").all();
     if (rows.length !== 1 || Object.values(rows[0])[0] !== "ok") throw new InstallationSnapshotError("DATABASE_INTEGRITY_FAILED");
     return {};
@@ -1406,7 +1407,7 @@ export function snapshotChannelLedgerWhileOwned(dataDir: string, relative: strin
 
 export interface OfflineInstallation {
   readonly dataDir: string;
-  snapshotPhoneCalls(destination: string): Promise<Awaited<ReturnType<typeof snapshotPhoneCallsWhileOwned>>>;
+  snapshotChecked(destination: string, component: "phone-calls.db" | "morning-brief.db"): Promise<Awaited<ReturnType<typeof snapshotCheckedWhileOwned>>>;
   snapshotConnectedLedger(destination: string): Promise<Awaited<ReturnType<typeof snapshotConnectedLedgerWhileOwned>>>;
   snapshotMemcore(destination: string): Promise<Awaited<ReturnType<typeof snapshotMemcoreWhileOwned>>>;
   snapshotSetAside(destination: string): Promise<Awaited<ReturnType<typeof snapshotSetAsideWhileOwned>>>;
@@ -1444,9 +1445,9 @@ export async function withOfflineInstallation<T>(dataDir: string, operation: (in
         void result.then(() => pending.delete(result), () => pending.delete(result));
         return result;
       },
-      snapshotPhoneCalls(destination: string) {
+      snapshotChecked(destination: string, component: "phone-calls.db" | "morning-brief.db") {
         if (!active) return Promise.reject(new InstallationSnapshotError("SNAPSHOT_EPOCH_CLOSED"));
-        const result = snapshotPhoneCallsWhileOwned(root, destination);
+        const result = snapshotCheckedWhileOwned(root, destination, component);
         pending.add(result);
         void result.then(() => pending.delete(result), () => pending.delete(result));
         return result;

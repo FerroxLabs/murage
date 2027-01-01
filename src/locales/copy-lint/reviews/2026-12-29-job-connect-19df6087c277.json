@@ -1,0 +1,1660 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "startui-copy-reader",
+    "account": "Independent wording review of first connection cards by the first start screens lane"
+  },
+  "author": "startconnect",
+  "date": "2026-12-29",
+  "base": "e586851ad3e2fcd0583ffd35cf11f26b6cb91c9f",
+  "scope": "jobConnect",
+  "strings": {
+    "en:jobConnect.fxHd": {
+      "text": "Murage runs best with",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxT": {
+      "text": "I'm ready to start. I just need a brain.",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxB": {
+      "text": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxL1": {
+      "text": "Search the web and show my sources",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxL2": {
+      "text": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxL3": {
+      "text": "Make and edit pictures",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxL4": {
+      "text": "Read answers aloud and write up recordings",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxOne": {
+      "text": "One switch. One account. One bill.",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxKeep": {
+      "text": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fxGo": {
+      "text": "Switch Ember on",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "en:jobConnect.ownAcct": {
+      "text": "Use an AI I already pay for",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "en:jobConnect.notNow": {
+      "text": "Later",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "en:jobConnect.jobKept": {
+      "text": "Your job is kept. It starts by itself when I'm connected.",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.jobWaits": {
+      "text": "Your job is waiting in the message box.",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payQ": {
+      "text": "Which one do you pay for?",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payOther": {
+      "text": "Other",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payBack": {
+      "text": "Back",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payNo": {
+      "text": "Never mind",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payStepO": {
+      "text": "For another AI I need its API key. You find it in that AI's account settings.",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payKey": {
+      "text": "Add an API key",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "en:jobConnect.payGuideT": {
+      "text": "Set up {a}",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "en:jobConnect.needSign": {
+      "text": "One thing first: please sign in to {a}.",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.fluxInstead": {
+      "text": "Use Flux Router instead",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "en:jobConnect.inBrowser": {
+      "text": "Sign in in your browser. I carry on by myself afterwards.",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.notNowO": {
+      "text": "Not now",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "en:jobConnect.calG": {
+      "text": "Google Calendar",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "en:jobConnect.calAsk": {
+      "text": "To show you your day, I need your calendar.",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.calWhy": {
+      "text": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.calGo": {
+      "text": "Connect Flux Router",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "en:jobConnect.approve": {
+      "text": "Finish connecting in your browser. You can cancel here.",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.manual": {
+      "text": "Paste a key instead",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "en:jobConnect.rejected": {
+      "text": "Flux Router didn't accept that key. Paste another one.",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.failed": {
+      "text": "I couldn't confirm the connection. Please try again.",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.install": {
+      "text": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.check": {
+      "text": "Checking the connection…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "en:jobConnect.account": {
+      "text": "Account label",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "en:jobConnect.connect": {
+      "text": "Connect",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "en:jobConnect.cancel": {
+      "text": "Cancel",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "en:jobConnect.appB": {
+      "text": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "en:jobConnect.calPick": {
+      "text": "Flux Router is on. Now your calendar: which one do you use?",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "en:jobConnect.codex": {
+      "text": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxHd": {
+      "text": "Murage läuft am besten mit",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxT": {
+      "text": "Ich bin startklar. Mir fehlt nur noch ein Gehirn.",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxB": {
+      "text": "Flux Router gibt mir über 60 KI-Modelle, darunter Spitzenmodelle aus den USA, Europa und China, und wählt für jede Aufgabe ein passendes. Und es gibt mir Hände:",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxL1": {
+      "text": "Im Web suchen und Quellen zeigen",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxL2": {
+      "text": "Über 2.000 Apps verbinden, etwa Gmail, Slack und Notion",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxL3": {
+      "text": "Bilder erstellen und bearbeiten",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxL4": {
+      "text": "Antworten vorlesen und Aufnahmen abtippen",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxOne": {
+      "text": "Ein Schalter. Ein Konto. Eine Rechnung.",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxKeep": {
+      "text": "Dein Guthaben verfällt nicht. Flux Router bewahrt eine Kopie des Aufgabentexts bis zu 30 Tage auf.",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fxGo": {
+      "text": "Ember einschalten",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "de:jobConnect.ownAcct": {
+      "text": "Eine KI nutzen, für die ich schon zahle",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "de:jobConnect.notNow": {
+      "text": "Später",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "de:jobConnect.jobKept": {
+      "text": "Deine Aufgabe ist gemerkt. Sie startet von selbst, sobald ich verbunden bin.",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.jobWaits": {
+      "text": "Deine Aufgabe wartet im Nachrichtenfeld.",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payQ": {
+      "text": "Für welche zahlst du?",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payOther": {
+      "text": "Andere",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payBack": {
+      "text": "Zurück",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payNo": {
+      "text": "Doch nicht",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payStepO": {
+      "text": "Für eine andere KI brauche ich ihren API-Schlüssel. Du findest ihn in den Kontoeinstellungen dieser KI.",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payKey": {
+      "text": "API-Schlüssel hinzufügen",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "de:jobConnect.payGuideT": {
+      "text": "{a} einrichten",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "de:jobConnect.needSign": {
+      "text": "Eins noch: Melde dich kurz bei {a} an.",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.fluxInstead": {
+      "text": "Lieber Flux Router nutzen",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "de:jobConnect.inBrowser": {
+      "text": "Melde dich im Browser an. Danach mache ich automatisch weiter.",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.notNowO": {
+      "text": "Nicht jetzt",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "de:jobConnect.calG": {
+      "text": "Google Kalender",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "de:jobConnect.calAsk": {
+      "text": "Um dir deinen Tag zu zeigen, brauche ich deinen Kalender.",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.calWhy": {
+      "text": "Einmal verbinden, dann ist er auch für deine nächsten Aufgaben da, egal mit welcher KI.",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.calGo": {
+      "text": "Flux Router verbinden",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "de:jobConnect.approve": {
+      "text": "Schließe die Verbindung im Browser ab. Hier kannst du abbrechen.",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.manual": {
+      "text": "Stattdessen einen Schlüssel einfügen",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "de:jobConnect.rejected": {
+      "text": "Flux Router hat diesen Schlüssel nicht akzeptiert. Füge einen anderen ein.",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.failed": {
+      "text": "Ich konnte die Verbindung nicht bestätigen. Versuch es noch einmal.",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.install": {
+      "text": "Ich kann {a} nicht für dich installieren. Folge der Anleitung und melde dich dann an.",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.check": {
+      "text": "Verbindung wird geprüft…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "de:jobConnect.account": {
+      "text": "Kontobezeichnung",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "de:jobConnect.connect": {
+      "text": "Verbinden",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "de:jobConnect.cancel": {
+      "text": "Abbrechen",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "de:jobConnect.appB": {
+      "text": "Flux Router verbindet Murage damit und mit über 2.000 Apps. Dein {a} bleibt die KI, die die Arbeit macht.",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "de:jobConnect.calPick": {
+      "text": "Flux Router ist eingeschaltet. Jetzt dein Kalender: Welchen nutzt du?",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "de:jobConnect.codex": {
+      "text": "ChatGPT läuft hier über Codex. Melde dich an, um zu prüfen, ob dein Abo Codex enthält.",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxHd": {
+      "text": "Murage funciona mejor con",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxT": {
+      "text": "Estoy listo para empezar. Solo me falta un cerebro.",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxB": {
+      "text": "Flux Router me da acceso a más de 60 modelos de IA, incluidos los mejores de EE. UU., Europa y China, y elige uno adecuado para cada tarea. También me da manos para hacer todo esto.",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxL1": {
+      "text": "Buscar en Internet y mostrar mis fuentes",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxL2": {
+      "text": "Conectar más de 2000 aplicaciones, como Gmail, Slack y Notion",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxL3": {
+      "text": "Crear y editar imágenes",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxL4": {
+      "text": "Leer respuestas en voz alta y transcribir grabaciones",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxOne": {
+      "text": "Un interruptor. Una cuenta. Una factura.",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxKeep": {
+      "text": "Tu saldo no caduca. Flux Router conserva una copia del texto de la tarea durante un máximo de 30 días.",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fxGo": {
+      "text": "Activar a Ember",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "es:jobConnect.ownAcct": {
+      "text": "Usar una IA que ya pago",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "es:jobConnect.notNow": {
+      "text": "Más tarde",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "es:jobConnect.jobKept": {
+      "text": "Tu tarea está guardada. Empezará sola cuando me conecte.",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.jobWaits": {
+      "text": "Tu tarea te espera en el cuadro de mensaje.",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payQ": {
+      "text": "¿Cuál pagas?",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payOther": {
+      "text": "Otra",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payBack": {
+      "text": "Volver",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payNo": {
+      "text": "No importa",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payStepO": {
+      "text": "Para otra IA necesito su clave de API. Está en los ajustes de tu cuenta de esa IA.",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payKey": {
+      "text": "Añadir una clave de API",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "es:jobConnect.payGuideT": {
+      "text": "Configurar {a}",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "es:jobConnect.needSign": {
+      "text": "Primero, inicia sesión en {a}.",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.fluxInstead": {
+      "text": "Usar Flux Router en su lugar",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "es:jobConnect.inBrowser": {
+      "text": "Inicia sesión en tu navegador. Después continuaré automáticamente.",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.notNowO": {
+      "text": "Ahora no",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "es:jobConnect.calG": {
+      "text": "Calendario de Google",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "es:jobConnect.calAsk": {
+      "text": "Para mostrarte tu día, necesito tu calendario.",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.calWhy": {
+      "text": "Conéctalo una vez y podrás usarlo en las próximas tareas, elijas la IA que elijas.",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.calGo": {
+      "text": "Conectar Flux Router",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "es:jobConnect.approve": {
+      "text": "Termina la conexión en el navegador. Puedes cancelar aquí.",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.manual": {
+      "text": "Pegar una clave en su lugar",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "es:jobConnect.rejected": {
+      "text": "Flux Router no aceptó esa clave. Pega otra.",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.failed": {
+      "text": "No pude confirmar la conexión. Vuelve a intentarlo.",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.install": {
+      "text": "No puedo instalar {a} por ti. Sigue los pasos e inicia sesión.",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.check": {
+      "text": "Comprobando la conexión…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "es:jobConnect.account": {
+      "text": "Etiqueta de la cuenta",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "es:jobConnect.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "es:jobConnect.cancel": {
+      "text": "Cancelar",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "es:jobConnect.appB": {
+      "text": "Flux Router conecta Murage a tu calendario y a más de 2000 aplicaciones. Tu IA, {a}, sigue haciendo el trabajo.",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "es:jobConnect.calPick": {
+      "text": "Flux Router está conectado. ¿Qué calendario usas?",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "es:jobConnect.codex": {
+      "text": "ChatGPT funciona aquí a través de Codex. Inicia sesión para ver si tu plan lo incluye.",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxHd": {
+      "text": "Murage fonctionne mieux avec",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxT": {
+      "text": "Je suis prêt à démarrer. Il ne me manque qu’un cerveau.",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxB": {
+      "text": "Flux Router me donne accès à plus de 60 modèles d’IA, dont les meilleurs des États-Unis, d’Europe et de Chine, et en choisit un adapté à chaque tâche. Il me donne aussi les moyens d’agir.",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxL1": {
+      "text": "Faire des recherches sur le Web et citer mes sources",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxL2": {
+      "text": "Connecter plus de 2 000 applis, dont Gmail, Slack et Notion",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxL3": {
+      "text": "Créer et retoucher des images",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxL4": {
+      "text": "Lire mes réponses à voix haute et transcrire des enregistrements",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxOne": {
+      "text": "Un bouton. Un compte. Une facture.",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxKeep": {
+      "text": "Ton crédit n’expire pas. Flux Router conserve une copie du texte de la tâche pendant 30 jours maximum.",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fxGo": {
+      "text": "Activer Ember",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.ownAcct": {
+      "text": "Utiliser une IA que je paie déjà",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.notNow": {
+      "text": "Plus tard",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.jobKept": {
+      "text": "Ta tâche est enregistrée. Elle démarrera dès que je serai connecté.",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.jobWaits": {
+      "text": "Ta tâche t’attend dans le champ de saisie.",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payQ": {
+      "text": "Laquelle paies-tu ?",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payOther": {
+      "text": "Autre",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payBack": {
+      "text": "Retour",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payNo": {
+      "text": "Laisser tomber",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payStepO": {
+      "text": "Pour une autre IA, il me faut sa clé API. Tu la trouveras dans les paramètres de ton compte chez ce fournisseur.",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payKey": {
+      "text": "Ajouter une clé API",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.payGuideT": {
+      "text": "Configurer {a}",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.needSign": {
+      "text": "D’abord, connecte-toi à {a}.",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.fluxInstead": {
+      "text": "Utiliser plutôt Flux Router",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.inBrowser": {
+      "text": "Connecte-toi dans ton navigateur. Je reprendrai ensuite tout seul.",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.notNowO": {
+      "text": "Pas maintenant",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.calG": {
+      "text": "Agenda Google",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.calAsk": {
+      "text": "Pour te montrer ta journée, j’ai besoin de ton agenda.",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.calWhy": {
+      "text": "Connecte-le une fois et tu pourras t’en servir pour les prochaines tâches, quelle que soit l’IA utilisée.",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.calGo": {
+      "text": "Connecter Flux Router",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.approve": {
+      "text": "Termine la connexion dans ton navigateur. Tu peux annuler ici.",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.manual": {
+      "text": "Coller une clé à la place",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.rejected": {
+      "text": "Flux Router n’a pas accepté cette clé. Colle-en une autre.",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.failed": {
+      "text": "Je n’ai pas pu vérifier la connexion. Réessaie.",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.install": {
+      "text": "Je ne peux pas installer {a} à ta place. Suis les étapes, puis connecte-toi.",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.check": {
+      "text": "Vérification de la connexion…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.account": {
+      "text": "Libellé du compte",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.connect": {
+      "text": "Connecter",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.cancel": {
+      "text": "Annuler",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.appB": {
+      "text": "Flux Router relie Murage à ton agenda et à plus de 2 000 applis. C’est toujours {a} qui fait le travail.",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.calPick": {
+      "text": "Flux Router est connecté. Quel agenda utilises-tu ?",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "fr:jobConnect.codex": {
+      "text": "Ici, ChatGPT passe par Codex. Connecte-toi pour vérifier si ton abonnement l’inclut.",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxHd": {
+      "text": "Murage सबसे अच्छा चलता है इसके साथ",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxT": {
+      "text": "मैं तैयार हूँ। बस एक दिमाग़ चाहिए।",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxB": {
+      "text": "Flux Router मुझे 60 से ज़्यादा एआई मॉडल देता है, जिनमें अमेरिका, यूरोप और चीन के बेहतरीन मॉडल शामिल हैं। यह हर काम के लिए सही मॉडल चुनता है। इससे मैं ये काम भी कर सकता हूँ।",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxL1": {
+      "text": "वेब पर खोजकर स्रोत दिखाना",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxL2": {
+      "text": "Gmail, Slack और Notion जैसे 2,000 से ज़्यादा ऐप जोड़ना",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxL3": {
+      "text": "तस्वीरें बनाना और बदलना",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxL4": {
+      "text": "जवाब पढ़कर सुनाना और रिकॉर्डिंग को लिखना",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxOne": {
+      "text": "एक स्विच। एक खाता। एक बिल।",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxKeep": {
+      "text": "तुम्हारा क्रेडिट कभी समाप्त नहीं होता। Flux Router काम के टेक्स्ट की एक कॉपी 30 दिन तक रखता है।",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fxGo": {
+      "text": "Ember चालू करो",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.ownAcct": {
+      "text": "वह एआई इस्तेमाल करो जिसके पैसे मैं पहले से देता हूँ",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.notNow": {
+      "text": "बाद में",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.jobKept": {
+      "text": "तुम्हारा काम सहेज लिया है। कनेक्ट होते ही यह अपने आप शुरू हो जाएगा।",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.jobWaits": {
+      "text": "तुम्हारा काम संदेश वाले बॉक्स में है।",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payQ": {
+      "text": "तुम किस एआई के लिए भुगतान करते हो?",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payOther": {
+      "text": "अन्य",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payBack": {
+      "text": "पीछे",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payNo": {
+      "text": "रहने दो",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payStepO": {
+      "text": "दूसरे एआई के लिए उसकी एपीआई कुंजी चाहिए। यह उस एआई की खाता सेटिंग में मिलेगी।",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payKey": {
+      "text": "एपीआई कुंजी जोड़ो",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.payGuideT": {
+      "text": "{a} सेट अप करो",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.needSign": {
+      "text": "पहले {a} में साइन इन करो।",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.fluxInstead": {
+      "text": "इसके बजाय Flux Router इस्तेमाल करो",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.inBrowser": {
+      "text": "ब्राउज़र में साइन इन करो। उसके बाद मैं अपने आप आगे बढ़ूँगा।",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.notNowO": {
+      "text": "अभी नहीं",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.calG": {
+      "text": "Google कैलेंडर",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.calAsk": {
+      "text": "तुम्हारा दिन दिखाने के लिए मुझे तुम्हारा कैलेंडर चाहिए।",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.calWhy": {
+      "text": "एक बार जोड़ लो। आगे के कामों में इसे किसी भी एआई के साथ इस्तेमाल कर सकोगे।",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.calGo": {
+      "text": "Flux Router जोड़ो",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.approve": {
+      "text": "ब्राउज़र में कनेक्शन पूरा करो। यहाँ रद्द कर सकते हो।",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.manual": {
+      "text": "इसके बजाय कुंजी पेस्ट करो",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.rejected": {
+      "text": "Flux Router ने वह कुंजी स्वीकार नहीं की। दूसरी पेस्ट करो।",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.failed": {
+      "text": "कनेक्शन की पुष्टि नहीं हुई। फिर कोशिश करो।",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.install": {
+      "text": "मैं तुम्हारे लिए {a} इंस्टॉल नहीं कर सकता। सेटअप के निर्देशों के बाद साइन इन करो।",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.check": {
+      "text": "कनेक्शन की जाँच हो रही है…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.account": {
+      "text": "खाते का लेबल",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.connect": {
+      "text": "जोड़ो",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.cancel": {
+      "text": "रद्द करो",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.appB": {
+      "text": "Flux Router, Murage को तुम्हारे कैलेंडर और 2,000 से ज़्यादा ऐप से जोड़ता है। काम अब भी तुम्हारा {a} ही करेगा।",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.calPick": {
+      "text": "Flux Router जुड़ गया है। अब बताओ, कौन सा कैलेंडर इस्तेमाल करते हो?",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "hi:jobConnect.codex": {
+      "text": "यहाँ ChatGPT, Codex के ज़रिए काम करता है। साइन इन करके देखो कि यह तुम्हारे प्लान में है या नहीं।",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxHd": {
+      "text": "Murageの力を最大限に引き出すのは",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxT": {
+      "text": "準備はできたよ。あとは頭脳が必要だよ。",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxB": {
+      "text": "Flux Routerなら、米国、欧州、中国の主要なAIを含む60以上のモデルから、作業に合うものを選んでくれるよ。こんなこともできるよ。",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxL1": {
+      "text": "ウェブで調べて出典を示す",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxL2": {
+      "text": "Gmail、Slack、Notionなど2,000以上のアプリを接続する",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxL3": {
+      "text": "画像を作成、編集する",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxL4": {
+      "text": "回答を読み上げ、録音を文字に起こす",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxOne": {
+      "text": "スイッチはひとつ。アカウントも請求もひとつ。",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxKeep": {
+      "text": "クレジットに有効期限はないよ。Flux Routerは依頼文のコピーを最長30日間保存するよ。",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fxGo": {
+      "text": "Emberを起動する",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.ownAcct": {
+      "text": "契約中のAIを使う",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.notNow": {
+      "text": "あとで",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.jobKept": {
+      "text": "依頼は保存したよ。接続できたら自動で始めるよ。",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.jobWaits": {
+      "text": "依頼はメッセージ欄に残っているよ。",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payQ": {
+      "text": "どのAIを契約している？",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payOther": {
+      "text": "その他",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payBack": {
+      "text": "戻る",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payNo": {
+      "text": "やめる",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payStepO": {
+      "text": "ほかのAIにはAPIキーが必要だよ。そのAIのアカウント設定で確認してね。",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payKey": {
+      "text": "APIキーを追加",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.payGuideT": {
+      "text": "{a}を設定",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.needSign": {
+      "text": "まず{a}にログインしてね。",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.fluxInstead": {
+      "text": "代わりにFlux Routerを使う",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.inBrowser": {
+      "text": "ブラウザでログインしてね。あとは自動で続けるよ。",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.notNowO": {
+      "text": "今はしない",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.calG": {
+      "text": "Google カレンダー",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.calAsk": {
+      "text": "今日の予定を表示するにはカレンダーが必要だよ。",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.calWhy": {
+      "text": "一度接続すれば、次からはどのAIでも使えるよ。",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.calGo": {
+      "text": "Flux Routerを接続",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.approve": {
+      "text": "ブラウザで接続を完了してね。ここでキャンセルできるよ。",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.manual": {
+      "text": "代わりにキーを貼り付ける",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.rejected": {
+      "text": "Flux Routerでキーが認証されなかったよ。別のキーを貼り付けてね。",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.failed": {
+      "text": "接続を確認できなかったよ。もう一度試してね。",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.install": {
+      "text": "{a}は自動でインストールできないよ。手順に沿って設定してからログインしてね。",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.check": {
+      "text": "接続を確認中…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.account": {
+      "text": "アカウントのラベル",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.connect": {
+      "text": "接続",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.cancel": {
+      "text": "キャンセル",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.appB": {
+      "text": "Flux RouterでMurageをカレンダーや2,000以上のアプリに接続できるよ。作業は引き続き{a}が担当するよ。",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.calPick": {
+      "text": "Flux Routerに接続したよ。どのカレンダーを使っている？",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "ja:jobConnect.codex": {
+      "text": "ここではCodexを通じてChatGPTを使うよ。ログインして、プランに含まれるか確認してね。",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxHd": {
+      "text": "Murage funciona melhor com",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxT": {
+      "text": "Estou pronto para começar. Só falta um cérebro.",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxB": {
+      "text": "O Flux Router me dá acesso a mais de 60 modelos de IA, entre os melhores dos EUA, da Europa e da China, e escolhe um adequado para cada tarefa. Com ele também posso fazer tudo isso.",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxL1": {
+      "text": "Pesquisar na internet e mostrar minhas fontes",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxL2": {
+      "text": "Conectar mais de 2.000 apps, como Gmail, Slack e Notion",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxL3": {
+      "text": "Criar e editar imagens",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxL4": {
+      "text": "Ler respostas em voz alta e transcrever gravações",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxOne": {
+      "text": "Um botão. Uma conta. Uma fatura.",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxKeep": {
+      "text": "Seu crédito não expira. O Flux Router guarda uma cópia do texto da tarefa por até 30 dias.",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fxGo": {
+      "text": "Ativar o Ember",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.ownAcct": {
+      "text": "Usar uma IA que já pago",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.notNow": {
+      "text": "Mais tarde",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.jobKept": {
+      "text": "Sua tarefa está salva. Ela começa sozinha quando eu me conectar.",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.jobWaits": {
+      "text": "Sua tarefa está na caixa de mensagem.",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payQ": {
+      "text": "Qual delas você paga?",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payOther": {
+      "text": "Outra",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payBack": {
+      "text": "Voltar",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payNo": {
+      "text": "Deixa pra lá",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payStepO": {
+      "text": "Para outra IA, preciso da chave de API dela. Ela fica nas configurações da sua conta dessa IA.",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payKey": {
+      "text": "Adicionar uma chave de API",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.payGuideT": {
+      "text": "Configurar {a}",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.needSign": {
+      "text": "Antes de tudo, entre no {a}.",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.fluxInstead": {
+      "text": "Usar o Flux Router no lugar",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.inBrowser": {
+      "text": "Entre pelo navegador. Depois, continuo automaticamente.",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.notNowO": {
+      "text": "Agora não",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.calG": {
+      "text": "Agenda do Google",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.calAsk": {
+      "text": "Para mostrar seu dia, preciso da sua agenda.",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.calWhy": {
+      "text": "Conecte uma vez e use nas próximas tarefas, com qualquer IA.",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.calGo": {
+      "text": "Conectar o Flux Router",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.approve": {
+      "text": "Conclua a conexão no navegador. Você pode cancelar aqui.",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.manual": {
+      "text": "Colar uma chave no lugar",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.rejected": {
+      "text": "O Flux Router não aceitou essa chave. Cole outra.",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.failed": {
+      "text": "Não consegui confirmar a conexão. Tente de novo.",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.install": {
+      "text": "Não consigo instalar {a} para você. Siga os passos e entre na conta.",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.check": {
+      "text": "Verificando a conexão…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.account": {
+      "text": "Nome da conta",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.cancel": {
+      "text": "Cancelar",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.appB": {
+      "text": "O Flux Router conecta o Murage à sua agenda e a mais de 2.000 apps. A IA que faz o trabalho continua sendo {a}.",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.calPick": {
+      "text": "O Flux Router está conectado. Qual agenda você usa?",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "pt-br:jobConnect.codex": {
+      "text": "Aqui o ChatGPT funciona pelo Codex. Entre na conta para ver se seu plano inclui o Codex.",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxHd": {
+      "text": "与 Murage 配合最佳的是",
+      "en": "Murage runs best with",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxT": {
+      "text": "我准备好了，只差一个大脑。",
+      "en": "I'm ready to start. I just need a brain.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxB": {
+      "text": "Flux Router 提供 60 多个 AI 模型，包括来自美国、欧洲和中国的顶尖模型，并为每项任务选择合适的模型。它还能帮我完成这些事。",
+      "en": "Flux Router gives me 60+ AI models, with top ones from the US, Europe and China, and picks one that suits each job. It gives me hands, too:",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxL1": {
+      "text": "搜索网页并列出来源",
+      "en": "Search the web and show my sources",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxL2": {
+      "text": "连接 Gmail、Slack、Notion 等 2,000 多个应用",
+      "en": "Connect 2,000+ apps, like Gmail, Slack and Notion",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxL3": {
+      "text": "生成和编辑图片",
+      "en": "Make and edit pictures",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxL4": {
+      "text": "朗读回答并将录音转成文字",
+      "en": "Read answers aloud and write up recordings",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxOne": {
+      "text": "一个开关。一个账户。一张账单。",
+      "en": "One switch. One account. One bill.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxKeep": {
+      "text": "你的余额不会过期。Flux Router 会保留任务文本的副本，最长 30 天。",
+      "en": "Your credit doesn't expire. Flux Router keeps a copy of job text for up to 30 days.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fxGo": {
+      "text": "启用 Ember",
+      "en": "Switch Ember on",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.ownAcct": {
+      "text": "使用我已付费的 AI",
+      "en": "Use an AI I already pay for",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.notNow": {
+      "text": "稍后",
+      "en": "Later",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.jobKept": {
+      "text": "任务已保留。连接后会自动开始。",
+      "en": "Your job is kept. It starts by itself when I'm connected.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.jobWaits": {
+      "text": "任务还在消息框里。",
+      "en": "Your job is waiting in the message box.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payQ": {
+      "text": "你订阅的是哪一个？",
+      "en": "Which one do you pay for?",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payOther": {
+      "text": "其他",
+      "en": "Other",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payBack": {
+      "text": "返回",
+      "en": "Back",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payNo": {
+      "text": "算了",
+      "en": "Never mind",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payStepO": {
+      "text": "使用其他 AI 需要它的 API 密钥。你可以在该 AI 的账户设置中找到。",
+      "en": "For another AI I need its API key. You find it in that AI's account settings.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payKey": {
+      "text": "添加 API 密钥",
+      "en": "Add an API key",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.payGuideT": {
+      "text": "设置 {a}",
+      "en": "Set up {a}",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.needSign": {
+      "text": "请先登录 {a}。",
+      "en": "One thing first: please sign in to {a}.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.fluxInstead": {
+      "text": "改用 Flux Router",
+      "en": "Use Flux Router instead",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.inBrowser": {
+      "text": "请在浏览器中登录。之后我会自动继续。",
+      "en": "Sign in in your browser. I carry on by myself afterwards.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.notNowO": {
+      "text": "暂不",
+      "en": "Not now",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.calG": {
+      "text": "Google 日历",
+      "en": "Google Calendar",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.calAsk": {
+      "text": "要显示今天的安排，我需要访问你的日历。",
+      "en": "To show you your day, I need your calendar.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.calWhy": {
+      "text": "只需连接一次，以后无论用哪个 AI 都能用它处理任务。",
+      "en": "Connect it once and it's there for your next jobs too, whichever AI you use.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.calGo": {
+      "text": "连接 Flux Router",
+      "en": "Connect Flux Router",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.approve": {
+      "text": "请在浏览器中完成连接。你可以在这里取消。",
+      "en": "Finish connecting in your browser. You can cancel here.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.manual": {
+      "text": "改为粘贴密钥",
+      "en": "Paste a key instead",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.rejected": {
+      "text": "Flux Router 未接受该密钥。请粘贴另一个。",
+      "en": "Flux Router didn't accept that key. Paste another one.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.failed": {
+      "text": "我无法确认连接。请重试。",
+      "en": "I couldn't confirm the connection. Please try again.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.install": {
+      "text": "我无法替你安装 {a}。请按步骤完成设置，然后登录。",
+      "en": "I can't install {a} for you. Follow the setup steps, then sign in.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.check": {
+      "text": "正在检查连接…",
+      "en": "Checking the connection…",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.account": {
+      "text": "账户标签",
+      "en": "Account label",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.connect": {
+      "text": "连接",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.cancel": {
+      "text": "取消",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.appB": {
+      "text": "Flux Router 将 Murage 连接到你的日历和 2,000 多个应用。任务仍由你的 {a} 完成。",
+      "en": "Flux Router is what connects Murage to it, and to 2,000+ apps. Your {a} stays the AI that does the work.",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.calPick": {
+      "text": "Flux Router 已连接。你用的是哪个日历？",
+      "en": "Flux Router is on. Now your calendar: which one do you use?",
+      "verdict": "pass"
+    },
+    "zh:jobConnect.codex": {
+      "text": "这里通过 Codex 使用 ChatGPT。请登录，确认你的套餐是否包含 Codex。",
+      "en": "ChatGPT works here through Codex. Sign in to check whether your plan includes it.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"train9-union\",\n      \"account\": \"Mechanical check of the two reviewer lists against their parents\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-memhold-copyrev\",\n      \"account\": \"Independent read-only review of the approved SR07c handoff in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev3\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the 11 rescue and file display strings MAIN approved in q1026-copyreview2 r3, and of this reviewers list (wrote, proposed and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sr11c-copyrev\",\n      \"account\": \"Independent Opus read-only SR11c copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev\",\n      \"account\": \"fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the three trigger link texts in eight languages and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev2\",\n      \"account\": \"second fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the six No limits summaries the first seat (q1026-gg4-copyrev) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev3\",\n      \"account\": \"third fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the de and hi No limits summaries the second seat (q1026-gg4-copyrev2) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-t1fixB-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"fencecopy1-opus-copyrev\",\n      \"account\": \"claude opus 5.5, cl-rv-fencecopy1 read-only Forget-fence copy review (sendNotice.forgotten, the will-not-be-sent table); wrote none of the strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-landforget-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-landforget r4: memoryNotes.rescueFolder in English as Sean approved it (SEAN-YES H130w) and its seven translations against it, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-projfix-core r8: the six de, es, hi, ja, pt-br and zh threadsAtOnce corrections the q1026-projfix-core-copyrev seat proposed, the other ten strings, and this reviewers list; wrote, proposed and reviewed none of them before, except that the shipped fr threadsAtOnceHelp text is its own correction, which the lane applied and the q1026-projfix-core-copyrev seat then reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fix-unstick2-h204p-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-fix-unstick2 H204p: reviewed memoryRecall.murageRestartToSend in en/de/es/fr/hi/ja/pt-br/zh against each pack's murageNotStarted, engine-hook-repair-failed and restoreBlocked wording and MURAGE_RESTART_TO_SEND_LINE; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r10: this reviewers list after the merge of fix/1026-final 7bb723a765 into fix/1026-p01b-default-on (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-gg4 r6: this reviewers list after the merge of fix/1026-final af5396584f into fix/1026-gg4 (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-final-r34-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-final r34: this reviewers list after the merge of fix/1026-gg4 95ef2598fa into fix/1026-final (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-droidwin-copy-review\",\n      \"account\": \"Independent read-only review of the Droid for Windows card across eight locale catalogs\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-h48copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-h48copyrev: memoryReview.statePast (H48 Past) in eight languages, with a blind second Opus read; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-p09copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4-union\",\n      \"account\": \"builder seat q1026-mergetrain4: mechanical union of the train 3 (wip/1026-train3-1219 2960731deb, q1026-droidwin) and fix/1026-red10 ae057375e2 (q1026-h48copyrev, q1026-p09copyrev) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4\",\n      \"account\": \"Train 5 copy review for the eight incoming payment hint strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-nightlyreds-copyreview\",\n      \"account\": \"Independent read-only review of the project settings strings in eight supported locales\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev\",\n      \"account\": \"r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-cloudempty r171: the eight alwaysOn and the es and hi whileOff texts the q1026-cloudempty-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before, except that the shipped ja alwaysOn text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8b-r2-mergerev\",\n      \"account\": \"fresh read-only merge seat for the Train 8b side integration: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifypill: the fr needsYouMore and ja needsYouMore/finishedBy texts the q1026-notifypill-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifycount: this reviewers list entry pair and the five texts corrected after the first seat's fails; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-mergerev\",\n      \"account\": \"fresh read-only merge seat for q1026-notifypillrace: the reviewers list after the union of the notifypill and Train 8 rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifyfix r195 (Notify me defect fixes): the five new or changed Notify me strings in eight languages and this reviewers list entry; wrote none of them, except that the shipped ja pill.finishedJob text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the q1026-notifyfix merge of Train 8: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the Train 8 intake of the notch pill and Notify me fix lanes: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev2\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-sidebar-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-sidebar: the new and changed sidebar strings in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1027-cutnotice merge of dev/1027-next: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looksmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-looksmall: the quick panel failure title in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev\",\n      \"account\": \"claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-listrev\",\n      \"account\": \"claude opus subagent, third fresh read-only seat for cl-1027-looktoday: the three cl-1027-looktoday entries of this reviewers list and no other text; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-lookhealth: the nine strings the cl-1027-lookhealth-copyrev seat reworded, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int3-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the third train of 1.0.27: the reviewers list after the union of the cutnotice, looksmall, looktoday and lookhealth rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"noanswer1027-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookneeds-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookneeds: the two new Needs you lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int4-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the fourth train of 1.0.27: the reviewers list after the union of the noanswer1027 and lookneeds rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-sidebar-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-sidebar merge of dev/1027-next: the reviewers list after the union of both sides' rows, and the same-as-english list without the two rows of a removed label\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-fuigoaccounts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-fuigoaccounts: the four model source lines and the two sign-in error lines in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-signinwords-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-signinwords: the two Fuigo sign-in refusal lines in eight languages; wrote none of them; proposed the no Flux Router fix in the two pt-br lines, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-ghsmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-ghsmall: the three memory page reload strings in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-ghsmall-copyrev2\",\n      \"account\": \"claude subagent, second fresh read-only copy seat for cl-1028-ghsmall: the es and hi memorySettings.upToDate texts the first seat proposed, the other memory page reload strings again, and this reviewers list entry pair; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-ghsmall-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for cl-1028-ghsmall: the reviewers list after the union of the cl-1028-ghsmall and 1.0.27 rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-memfiles-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-wajournal-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-wajournal: the two new WhatsApp lines in eight languages and this reviewers list entry; wrote none of the submitted text; proposed the corrected de, ja and pt-br otherPhone lines and the corrected hi setAside line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-wajournal-r2-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-wajournal-r2: two WhatsApp status lines in eight languages and this reviewers list entry; wrote none of the submitted text; proposed the corrected en, fr and pt-br setAside lines and the corrected fr and hi wipeFailed lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1028-trial-mergerev\",\n      \"account\": \"claude subagent, fresh read-only merge seat for the 1.0.28 trial merge: the reviewers list after the union of the 1.0.28 branch rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-smallrest-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-smallrest: the one line for a forgotten memory whose notebook is still to clean, in eight languages, and this reviewers list entry; wrote none of them; proposed the hi and ja fixes\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl1028channels3-copyrev\",\n      \"account\": \"claude opus subagent, independent read-only copy review of the Telegram waiting line in 8 languages; wrote none of the original lines; proposed the pt-br fix, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-r3-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the Full access claim lines and example table rows in eight languages; drafted none of them; suggested corrections to some hi, ja and zh lines, which the author applied and this seat re-checked\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-backupshow-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-backupshow-r2: the waiting line for a backup folder that is not there, in eight languages; wrote none of the first texts; proposed the corrections in de, es, hi and ja, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-upmodels-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-upmodels-r2: the dictation price line in eight languages and this reviewers list entry; wrote none of them; proposed the eingestellt fix in the German line and this entry's corrected wording\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-cards-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-cards: the approval card lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-topbar: the chat bar, side panel, Today and Usage page strings in eight languages; wrote none of them, and proposed the sixteen replacement texts that the cl-1028-topbar-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-topbar: the sixteen texts the first seat proposed and 38 later texts; wrote none of them, and proposed the pt-br browser.takeOverTip text that the cl-1028-topbar-copyrev seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r2: the first and last texts of the two usage breakdown strings, and the two cl-1028-topbar-r2 entries of this reviewers list; wrote none of the texts, and proposed the two German ones that the cl-1028-topbar-r2-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r2: the two usage breakdown strings in eight languages; wrote none of them, and proposed the two Chinese replacement texts and this entry's wording, which the cl-1028-topbar-r2-copyrev seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev3\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1028-topbar-r2: the three bot settings panel strings in eight languages; wrote none of them, and proposed the two German replacement texts that the cl-1028-topbar-r2-copyrev4 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r2-copyrev4\",\n      \"account\": \"claude opus subagent, fourth fresh read-only copy seat for cl-1028-topbar-r2: the two German replacement texts of the bot settings panel, and the reviewers list after the merge, with this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker: the model picker strings in eight languages, their same-as-english entries and this reviewers list entry pair; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker: only texts reworded after the first seat's fails; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-picker merge of dev/1027-next: the reviewers list after the union of both sides' rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r2-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r2: the picker words of the second round and links.json; wrote none of them; its proposals for ten strings are reviewed by cl-1028-picker-r2-copyrev2\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r2-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker-r2: only the ten strings reworded after the first seat's fails, and the reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r2-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1028-picker-r2 merge of dev/1027-next: only the reviewers list after the union of both sides' rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-picker-r4-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r4: the two picker lines about a server on this computer in eight languages, and this reviewers list entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-words-copyrev\",\n      \"account\": \"claude sonnet subagent, fresh read-only copy seat for cl-1028-words: one shortened Connected apps sentence in eight languages; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r7-copyrev1\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-topbar-r7: the ten find and inject strings in eight languages; wrote none of them, and proposed the two German inject texts that the cl-1028-topbar-r7-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-topbar-r7-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-topbar-r7: the two German inject texts, and the reviewers list with this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-r2-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-levels-r2: the changed Level words in eight languages; drafted none of them; its corrections to four lines were applied word for word\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"levels-copy-reader\",\n      \"account\": \"Independent read-only review of the eight access level translations for 1.0.28\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-audience-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-audience: the two Someone else lines of Memory review in eight languages, and this reviewers list entry; wrote none of them; proposed the pt-br line with the day in brackets, which ships as proposed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-browser-app: the browser card, Browser tab, screen and attachment strings in eight languages; wrote none of them and proposed new wording for five, which the cl-1028-browser-app-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app: the six strings worded anew after the cl-1028-browser-app-copyrev seat; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev3\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1028-browser-app: Continue on the browser card, its message, the two short lines under More in the Browser tab, in eight languages; wrote none of them and proposed new wording for the site access line, which the cl-1028-browser-app-copyrev4 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-copyrev4\",\n      \"account\": \"claude opus subagent, fourth fresh read-only copy seat for cl-1028-browser-app: the site access line in eight languages after the cl-1028-browser-app-copyrev3 seat, and this reviewers list with the rows of the 1.0.27 lanes; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-r2-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1028-browser-app-r2: the four new lines of My Chrome (direct) and the two reworded causes in eight languages, and this reviewers list entry; wrote none of them and proposed new wording for six, which the cl-1028-browser-app-r2-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-browser-app-r2-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1028-browser-app-r2: the three Hindi and three Chinese lines worded anew after the cl-1028-browser-app-r2-copyrev seat, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memory-notice-reader\",\n      \"account\": \"Independent read-only review of the memory notice in eight languages and this registry entry\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-screentruth-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-screentruth: the five new sentences in eight languages, and this reviewers list entry; wrote none of them; proposed the wording of eight lines (the rename sentence in six languages, two pt-br lines), then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-smallrows-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-smallrows: the restored sign-in and engine-closing lines and the stopped-threads line in eight languages, the reviewers list after the merge with this entry, and the same-as-English list; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"outlookwords-reader\",\n      \"account\": \"Independent read-only Astra review of Outlook guidance in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallrows-repair-reader\",\n      \"account\": \"Independent read-only review of the draft choice and metered sign-in wording in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-fullredse-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-fullredse: the new and changed 1.0.28 lines in eight languages and the links and same-as-English lists; wrote none of them; failed fifteen lines and proposed new wording, which the cl-1028-fullredse-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-fullredse-copyrev2\",\n      \"account\": \"claude subagent, second fresh read-only copy seat for cl-1028-fullredse: the fifteen lines worded anew after the cl-1028-fullredse-copyrev seat, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"approval-menu-reader\",\n      \"account\": \"Independent read-only review of the Ask first instructions in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"wipe-help-reader\",\n      \"account\": \"Independent read-only review of wipe and deletion guidance in eight languages and the reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"page-join-reader\",\n      \"account\": \"Independent read-only review of the merged Settings, Memory and Files reviewer lists and pinned copy files\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-setparts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-setparts: the new Settings page part strings in eight languages, and this reviewers list entry; wrote none of the first texts; proposed thirteen replacement texts, then passed them as applied (not an independent review of those thirteen)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-setframe-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-setframe: the three settings page frame lines in eight languages, the thirteen replacement texts recorded by cl-1029-setparts-copyrev, and this reviewers list entry; wrote none of the first texts; proposed the replacement texts for the three Hindi frame lines (not an independent review of those three)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-setpages-copyrev\",\n      \"account\": \"claude subagents, fresh read-only copy seats for cl-1029-setpages: the redrawn Settings page strings in eight languages, and this reviewers list entry; the first two seats read every string and proposed replacement texts; two other seats, who wrote none of them, read every changed string and passed it\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"facelift-copy-reader\",\n      \"account\": \"Independent review of the facelift screens and language packs, excluding recorder corrections\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"facelift-recorder-reader\",\n      \"account\": \"Independent review of recorder corrections and the picker link and reviewer inventories\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-memoryui-copyrev\",\n      \"account\": \"two claude subagents, fresh read-only copy seats for cl-1029-memoryui: the memory panel words in eight languages, four languages each; wrote none of the drafts; proposed the 78 replacement texts that ship\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memory-draft-copy-review\",\n      \"account\": \"Independent read-only review of the memory draft sentence and two buttons in eight languages and this entry. Wrote none of the drafts.\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-filesui-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1029-filesui: the Files panel words in eight languages and this lane's same-as-English entry; wrote none of the drafts; proposed the fixes, then passed the corrected texts\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"relwords-copy-reader\",\n      \"account\": \"Independent read-only review of the 1.0.28 release page in eight languages and the reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1029-answercards-copyrev\",\n      \"account\": \"claude subagents, fresh read-only copy seats for cl-1029-answercards: the answer card and waiting message lines in eight languages; wrote none of them; proposed the corrections of the first round, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"facelift-wording-reader\",\n      \"account\": \"Independent read-only review of the joined facelift wording corrections and reviewer list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"startui-copy-reader\",\n      \"account\": \"Independent wording review of first connection cards by the first start screens lane\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

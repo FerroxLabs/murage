@@ -21,7 +21,6 @@ const configureNoteRecorder = (_recorder?: unknown): void => {};
 import type { Message } from "./store.ts";
 import { released } from "./testing/released.ts";
 import { cardAskText, changesRequestedBlock, continuationResultsPrompt } from "./project-prompt.ts";
-import { PROJECT_TOOLS } from "./drivers/project-tool-schemas.ts";
 import { projectToolCardManage, type ProjectToolContext } from "./project-tools.ts";
 import { projectCardById } from "./project-records.ts";
 import { completeRequest, markRequestDispatched, roomRequest, type RoomRequest } from "./room-requests.ts";
@@ -177,19 +176,19 @@ describe("changes-requested churn converges", () => {
 
 describe("what the lead and the assignee are told", () => {
   const result = (next: NonNullable<ReturnType<typeof step>>) => ({ botName: "Reed", state: "done" as const, review: { verdict: "changes" as const, cardNumber: 1 }, next });
-  it("the lead's first send back quotes the reviewer; the second decision offers accept and reassign, not send back", () => {
+  it("the lead gets the reviewer's notes and can hand off changes or accept the old work", () => {
     let run = startCard();
     const first = step(runThenReview(run, "changes", "Add the FOUNDER40 code."))!;
     const firstText = continuationResultsPrompt(true, [result(first)]);
     expect(firstText).toContain(JSON.stringify("Add the FOUNDER40 code."));
-    expect(firstText).toContain('action "send_back"');
+    expect(firstText).toMatch(/delegate_bot.*say what to change/);
     run = sendBackAndDispatch();
     const second = step(runThenReview(run, "changes", "Still no annual price."))!;
     const text = continuationResultsPrompt(true, [result(second)]);
     expect(text).toContain(JSON.stringify("Still no annual price."));
     expect(text).toMatch(/project_accept/);
-    expect(text).toMatch(/reassign/);
-    expect(text).toMatch(/why/i);
+    expect(text).toMatch(/delegate_bot.*say what is needed/);
+    expect(text).toContain("You decide.");
     expect(text).not.toContain('action "send_back"');
   });
 
@@ -297,15 +296,13 @@ describe("prompt text (lane cards review)", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).toMatch(/cardAskText\(\{[^}]*redo: request\.verb === "assign" \? releasedRedoNotes\(database\(\), redoContext\(database\(\), card\.id\), !ownerAudience\)/);
   });
-  it("every field a project prompt or refusal names is in project_card_manage's schema (M1)", () => {
-    const schema = PROJECT_TOOLS.find(tool => tool.name === "project_card_manage")!.inputSchema.properties as Record<string, unknown>;
+  it("the lead can hand off the changes from an old review using the project thread tool", () => {
     const step2 = step(runThenReview(startCard(), "changes", "n"))!;
-    const lines = [continuationResultsPrompt(true, [{ botName: "Reed", state: "done", review: { verdict: "changes", cardNumber: 1 }, next: { ...step2, step: "decide_changes", reviewers: [{ id: "cole", name: "Cole" }] } }])];
-    const manage = lines.join("\n").split("\n").filter(line => line.includes("project_card_manage"));
-    const relevant = manage.join("\n").match(/\b[a-z]+(?:_[a-z]+)*_(?:id|root)\b/g) ?? [];
-    expect(relevant).toContain("assignee_bot_id");
-    for (const word of relevant) expect(Object.keys(schema), word).toContain(word);
-    expect(lines.join("\n")).not.toMatch(/assigneeBotId/);
+    const prompt = continuationResultsPrompt(true, [{ botName: "Reed", state: "done", review: { verdict: "changes", cardNumber: 1 }, next: { ...step2, step: "decide_changes", reviewers: [{ id: "cole", name: "Cole" }] } }]);
+    expect(prompt).not.toContain("project_card_manage");
+    expect(prompt).toContain("delegate_bot");
+    expect(prompt).toContain('"Cole" (cole)');
+    expect(prompt).not.toMatch(/assigneeBotId/);
   });
 });
 
@@ -374,7 +371,7 @@ describe("lane cards review 2", () => {
     const lines = notes.leadPlanRefusalLines("g-n3", "lead");
     expect(lines).toContain(reason);
     expect(lines).toContain('card_id "c3"');
-    expect(lines).toMatch(/project_card_manage/);
+    expect(lines).toMatch(/delegate_bot/);
     expect(lines.split("\n").every(line => !/^Owner:/.test(line))).toBe(true);
     expect(lines).not.toMatch(/[\u2028\u2029]/);
     // another bot (a new lead) is not told, and a delivered turn clears what it carried

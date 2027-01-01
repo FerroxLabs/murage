@@ -23,6 +23,11 @@ export function continuationInitiator(source: Pick<ContinuationProvenance, "acto
   return initiator;
 }
 
+export function ownerContinuationMatches(source: ContinuationProvenance | undefined, principal: string, ownerOnly: boolean): boolean {
+  return ownerOnly && source?.roomOwnerOnly === true && source.principal === principal
+    && source.actor === "owner" && source.initiator.k === "owner-typed";
+}
+
 export function isPlacedLocalDelete(hit: StopHit | null): boolean {
   // The reader supplies a canonical absolute scope only when all targets are placed.
   return hit?.kind === "delete" && hit.unread !== true && hit.place?.startsWith("/") === true;
@@ -44,6 +49,7 @@ export function providerApprovalEdge(
   outsideRead: boolean,
   ownerChat = false,
   newChatClean?: () => boolean,
+  ownerContinuation = false,
 ): ProviderApprovalEdge | undefined {
   const steer = turnSteer(actor);
   // Sean 11-12: money is an edge only when outside content pushed it; the owner's own clean turn keeps its level.
@@ -65,6 +71,7 @@ export function providerApprovalEdge(
   if ((outside || actor === "owner-routine") && sends.length) {
     return { kind: "refuse", message: "This action would send to a new recipient or publish outside this chat. Nothing was sent." };
   }
-  const consent = steer === "edge" ? stops.find(stop => stop.kind === "delete" && !stop.unread && stop.place !== undefined) : undefined;
+  // The place scopes a remembered answer. Its absence cannot supply consent.
+  const consent = steer === "edge" && !ownerContinuation ? stops.find(stop => stop.kind === "delete") : undefined;
   if (consent) return { kind: "card", verdict: { approve: null, source: "stop-line", rule: consent.kind, note: consent.what } };
 }

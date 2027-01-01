@@ -102,6 +102,27 @@ it.each(['after pending','after ready'] as const)('a failure %s replacement leav
 it('production authority mutations remain confined to root wiring and its publisher',async()=>{
  const {readdirSync}=await import('node:fs');const {fileURLToPath}=await import('node:url');const root=fileURLToPath(new URL('.',import.meta.url));
  const visit=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?visit(join(dir,entry.name)):entry.name.endsWith('.ts')&&!entry.name.includes('.test.')?[join(dir,entry.name)]:[]);
- const callers=visit(root).filter(file=>!file.includes('/wipe/')&&!file.includes('/testing/')).filter(file=>/registeredWipeProjects\s*\.\s*(?:replace|drop|dropBot|clear|lazyBuild)\s*\(/.test(readFileSync(file,'utf8')));
+ const callers=visit(root).filter(file=>!/[\\/](?:wipe|testing)[\\/]/.test(file)).filter(file=>/registeredWipeProjects\s*\.\s*(?:replace|drop|dropBot|clear|lazyBuild)\s*\(/.test(readFileSync(file,'utf8')));
  expect(callers).toEqual([]);
+});
+it('a folder that is missing at the start holds Pi, then publishes the complete list once it returns',async()=>{
+ vi.useFakeTimers();const {writeFileSync,rmSync}=await import('node:fs');const {installPiRootInventoryWiring,assertPiInventoryAvailable}=await import('./pi-root-inventory.ts');
+ const drive=join(dir,'drive'),path=join(drive,'roots','inventory');writeFileSync(drive,'offline');
+ const registry=new RootRegistry({realpath:p=>p,isBlockDevice:()=>false});
+ expect(()=>installPiRootInventoryWiring({bots:()=>[{id:'fixture',cwd:'/fixture/project'}],groups:()=>[],groupRoots:()=>[],onChange:()=>()=>{}},registry,{path})).not.toThrow();
+ expect(()=>assertPiInventoryAvailable(path)).toThrow('wipe-root-inventory-unavailable');
+ // The drive comes back with the ready list of an earlier run.
+ rmSync(drive);mkdirSync(join(drive,'roots'),{recursive:true});writeFileSync(path,'MURAGE-PI-ROOTS 1 R 00000000-0000-4000-8000-000000000001\n[]');
+ expect(()=>assertPiInventoryAvailable(path)).toThrow('wipe-root-inventory-unavailable');
+ await vi.advanceTimersByTimeAsync(60_000);
+ expect(()=>assertPiInventoryAvailable(path)).not.toThrow();expect(readFileSync(path,'utf8').split('\n').slice(1).join('\n')).toBe('["/fixture/project"]');
+});
+it.each([' P ',' R '])('a%swrite that fails during a run is tried again without another change',async part=>{
+ vi.useFakeTimers();const {writeFileAtomic}=await import('./atomic.ts');const {assertPiInventoryAvailable}=await import('./pi-root-inventory.ts');let broken=false;
+ const f=await fixture(1,{write:(path:string,data:string)=>{if(broken&&data.includes(part))throw Error('fixture write fault');writeFileAtomic(path,data,{mode:0o600});}});
+ f.bots[0]!.cwd='/fixture/changed';broken=true;
+ expect(()=>f.emit({type:'workroot',owner:'bot:fixture:cwd',botId:'fixture',paths:['/fixture/changed']})).toThrow('fixture write fault');
+ await vi.advanceTimersByTimeAsync(60_000);broken=false;await vi.advanceTimersByTimeAsync(60_000);
+ expect(()=>assertPiInventoryAvailable(f.path)).not.toThrow();expect(readFileSync(f.path,'utf8').split('\n')[0]).toContain(' R ');
+ expect(f.read().roots.sort()).toEqual(['/fixture/changed','/fixture/group','/fixture/task/0']);
 });

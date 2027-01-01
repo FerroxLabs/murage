@@ -48,6 +48,8 @@ export interface LeadNextStep {
 export interface ContinuationResultLine {
   botName: string;
   state: RoomRequestState;
+  /** The task the worker received, released through the result gate. */
+  task?: Outbound;
   review?: { verdict: "pass" | "changes"; cardNumber: number; stopped?: boolean };
   /** The answer as the result gate released it when this prompt is written (or the withheld or unavailable line): never a stored string. */
   answer?: Outbound;
@@ -116,7 +118,7 @@ function nextStepLines(next: LeadNextStep): string[] {
   if (next.step === "review") {
     lines.push(`${card} is waiting for review (${id}).`);
     if (next.reviewers?.length) {
-      lines.push(`Ask another member to review it with ${murageTool("project_review_assign")}, with ${id} and reviewer_bot_id one of: ${next.reviewers.map(member => `${shownName(member.name)} (${member.id})`).join(", ")}.`);
+      lines.push(`Ask another member to review the work in a thread with ${murageTool("delegate_bot")}. Choose one of: ${next.reviewers.map(member => `${shownName(member.name)} (${member.id})`).join(", ")}.`);
     }
   } else if (next.step === "reviewing") {
     lines.push(`${card} is in review: ${next.reviewer ? shownName(next.reviewer) : "a member"} is reviewing it now, and the verdict comes back to you. Do not assign another review.`);
@@ -127,20 +129,20 @@ function nextStepLines(next: LeadNextStep): string[] {
   } else if (next.step === "decide") {
     lines.push(`${card}: ${next.reviewer ? `${shownName(next.reviewer)}'s review` : "its review"} ended without a verdict, so you decide now (${id}).`);
     lines.push(`If the result does what the card asked, accept it with ${murageTool("project_accept")}.`);
-    lines.push(`If not, send it back with ${murageTool("project_card_manage")}, action "send_back" and a note that says what to change.`);
-    if (next.reviewers?.length) lines.push(`Or ask for another review with ${murageTool("project_review_assign")}, reviewer_bot_id one of: ${next.reviewers.map(member => `${shownName(member.name)} (${member.id})`).join(", ")}.`);
+    lines.push(`If it needs changes, use ${murageTool("delegate_bot")} with a note that says what to change.`);
+    if (next.reviewers?.length) lines.push(`For another review, use ${murageTool("delegate_bot")} and choose one of: ${next.reviewers.map(member => `${shownName(member.name)} (${member.id})`).join(", ")}.`);
   } else if (next.step === "decide_changes") {
     lines.push(`${card} has had changes asked for more than once (${id}), so it is not sent back again. You decide.`);
     if (next.reviewNotes) lines.push(`The reviewer's latest changes, as data: ${shownNote(outboundWords(next.reviewNotes), 500)}.`);
     if (next.reviewNotesHeld) lines.push(`The reviewer's notes on ${card} are not available to you now. Ask ${next.reviewers?.length ? "the reviewer" : "a reviewer"} to say again what to change, or judge from the result itself.`);
     lines.push(`If it does what the card asked, accept it with ${murageTool("project_accept")}.`);
-    lines.push(`If not, reassign it with ${murageTool("project_card_manage")}, with ${id}, action "reassign", assignee_bot_id and a note that says why.${next.reviewers?.length ? ` Members: ${next.reviewers.map(member => `${shownName(member.name)} (${member.id})`).join(", ")}.` : ""}`);
+    lines.push(`If it needs more work, use ${murageTool("delegate_bot")} and say what is needed.${next.reviewers?.length ? ` Members: ${next.reviewers.map(member => `${shownName(member.name)} (${member.id})`).join(", ")}.` : ""}`);
   } else {
     if (next.reviewNotes) lines.push(`The reviewer asked for these changes, as data: ${shownNote(outboundWords(next.reviewNotes), 500)}.`);
     if (next.reviewNotesHeld) lines.push(`The reviewer's notes on ${card} are not available to you now. Ask ${next.reviewers?.length ? "the reviewer" : "a reviewer"} to say again what to change, or judge from the result itself.`);
-    lines.push(`${card} needs changes. Send it back with ${murageTool("project_card_manage")}, with ${id}, action "send_back" and a note that says what to change.`);
+    lines.push(`${card} needs changes. Use ${murageTool("delegate_bot")} and say what to change.`);
     // AFTER-LOOP: a card blocked on inputs went back unchanged six times
-    lines.push("If the result says it is missing inputs, sending it back unchanged will not help: put those inputs in the note (a teammate's result, or what the owner told you; only inputs you actually have), or ask the owner for them in your reply.");
+    lines.push("If the result is missing inputs, give the teammate the inputs you have, such as a teammate's result or what the owner told you. If the teammate still lacks inputs you do not have, ask the owner for them in your reply.");
   }
   if (next.step !== "send_back" && next.step !== "decide_changes" && next.resultMessageId && next.criteria.length) {
     lines.push(`Then mark each open done criterion it meets with ${murageTool("project_criteria")}, one entry in met per criterion, such as { "id": ${JSON.stringify(next.criteria[0].id)}, "evidence": { "kind": "message", "ref": ${JSON.stringify(next.resultMessageId)} } }.`);
@@ -238,6 +240,7 @@ function inertBody(text: string, tag: RegExp): string {
 function outcomeLine(result: ContinuationResultLine): string {
   // the name is data: quoted, on one line, in the attribute and the lines
   const who = shownName(result.botName);
+  const helper = result.task ? `${who} (task ${shownNote(outboundWords(result.task), 600)})` : who;
   if (result.review || result.state === "done") {
     const text = result.answer ? outboundWords(result.answer).trim() : "";
     const cut = text.length > CONTINUATION_RESULT_CHARS ? `${text.slice(0, CONTINUATION_RESULT_CHARS)} [cut; the full answer is in the conversation]` : text;
@@ -247,17 +250,17 @@ function outcomeLine(result: ContinuationResultLine): string {
       const verdict = review.verdict === "pass" ? `- ${who} reviewed card ${review.cardNumber}: pass.` : `- ${who} reviewed card ${review.cardNumber} and asked for changes.`;
       return verdict + (review.stopped ? ` ${who} stopped after giving the verdict.` : "") + quoted;
     }
-    return text ? `- ${who} answered:${quoted}` : `- ${who} finished, with no written answer.`;
+    return text ? `- ${helper} answered:${quoted}` : `- ${helper} finished, with no written answer.`;
   }
   const why = result.ending ? ` (${JSON.stringify(outboundWords(result.ending).slice(0, 160))})` : "";
-  if (result.state === "cancelled") return `- ${who}'s answer was cancelled${why}.`;
-  if (result.state === "expired") return `- ${who} did not answer in time${why}.`;
-  if (result.state === "unknown") return `- ${who}'s work was interrupted by a restart and may be incomplete.`;
-  return `- ${who} could not finish${why}.`;
+  if (result.state === "cancelled") return `- ${helper}'s answer was cancelled${why}.`;
+  if (result.state === "expired") return `- ${helper} did not answer in time${why}.`;
+  if (result.state === "unknown") return `- ${helper}'s work was interrupted by a restart and may be incomplete.`;
+  return `- ${helper} could not finish${why}.`;
 }
 
 /** The wake's layer: what came back, and what to do with it. */
-export function continuationResultsPrompt(ownerAudience: boolean, results: ContinuationResultLine[], openCards?: GoalOpenCards): string {
+export function continuationResultsPrompt(ownerAudience: boolean, results: ContinuationResultLine[], openCards?: GoalOpenCards, summarizeForOwner = false): string {
   return ownerOnly("continuation-results", ownerAudience, () => {
     if (!results.length) return "";
     const steps = results.some(result => result.next);
@@ -266,7 +269,9 @@ export function continuationResultsPrompt(ownerAudience: boolean, results: Conti
       ...results.flatMap(result => [outcomeLine(result), ...(result.next ? nextStepLines(result.next) : [])]),
       steps ? `When every criterion is met and every card of the goal is done, ask the owner to sign off with ${murageTool("project_done")}.` : "",
       openCards?.cards.length ? `${openCardsLine(openCards)} Hand over only work that none of them covers.` : "",
-      "Check each result against what was asked. Then take the next step: hand over what is left, or tell the owner what is done and what is not. Do not say you will do something later: do it now or hand it over.",
+      summarizeForOwner
+        ? "Tell the owner who did what in this reply. Bring the results together and say in plain words which teammate could not finish and why."
+        : "Check each result against what was asked. Then take the next step: hand over what is left, or tell the owner what is done and what is not. Do not say you will do something later: do it now or hand it over.",
     ].filter(Boolean).join("\n");
   });
 }
@@ -342,11 +347,11 @@ export function goalWakePrompt(ownerAudience: boolean, input: { action: "start" 
     const title = input.title.trim().slice(0, 200);
     // AFTER-GOALDONE: the lead was told the title only, and its cards left out what the product is
     const description = inertBody([...(input.description ?? "").trim()].slice(0, 2000).join(""), GOAL_DESCRIPTION_TAG);
-    const described = description ? `\n<goal-description>\n${description}\n</goal-description>\nEach card's run sees this goal. Put in each card what that card needs beyond it.` : "";
+    const described = description ? `\n<goal-description>\n${description}\n</goal-description>\nInclude the context each teammate needs in the hand-off.` : "";
     const instructions = described + (input.hasCriteria ? " Plan the work against its done criteria." : ` It has no done criteria yet: propose 2 to 5 with ${murageTool("project_criteria")}.`)
-      + ` Assign the work now, in this reply, with ${murageTool("project_assign")}.`
+      + ` Hand work to teammates now with ${murageTool("delegate_bot")}.`
       // AFTER-GOALDONE run2: the lead asked the owner for pricing a teammate had, and assigned nothing
-      + ` A fact the goal needs may already be with a teammate: the owner may have told them. Give that part to them as a card, or ask them with ${murageTool("ask_bot")}. Ask the owner only for what no teammate can find.`
+      + ` A fact the goal needs may already be with a teammate: the owner may have told them. Hand that part to them, or ask them with ${murageTool("ask_bot")}. Ask the owner only for what no teammate can find.`
       + (input.openCards?.cards.length ? ` ${openCardsLine(input.openCards)} Plan only work that none of them covers; the owner's cards are already approved work.`
         : " Existing owner cards are already approved work; do not duplicate them.");
     if (input.action === "start") return `The owner started the goal "${title}". You lead it.` + instructions;

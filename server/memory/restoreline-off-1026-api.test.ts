@@ -166,6 +166,7 @@ async function restore(fixture: VerificationServer, scratch: string, archive: Aw
   const target = separate ? join(scratch, "restored") : data;
   const restored = await installationRecoveryCommand([
     archive.credentials ? "restore-encrypted-new" : "restore", "--data-dir", target,
+    ...(separate && !archive.credentials ? ["--target", "new"] : []),
     "--archive", archive.archive, "--sha256", archive.sha256, ...archive.flags,
   ], archive.credentials);
   expect(restored).toMatchObject({ status: "restored-review-required" });

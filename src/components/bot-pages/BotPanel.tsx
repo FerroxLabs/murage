@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Settings v10 B0: moved out of SettingsPanel.tsx verbatim (behaviour unchanged).
+import "./bot-look.css";
 import { ChevronLeft, X } from "lucide-react";
+import { sw } from "@/lib/settings-words";
+import { SettingsAskLine } from "../SettingsAskLine";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { LocalComputerAutoWarning } from "../LocalComputerAutoWarning";
 import { FullAccessWarning } from "../FullAccessWarning";
 import { OverviewHeadPart, OverviewRolePart } from "./BotOverviewPage";
 import { IdentityPart } from "./BotIdentityPage";
-import { PermissionsPeersPart, PermissionsLevelPart } from "./BotPermissionsPage";
+import { PermissionsLevelPart } from "./BotPermissionsPage";
 import { AccessAppsPart, AccessComputerPart, AccessFolderPart } from "./BotAccessPage";
 import { ModelPart } from "./BotModelPage";
 import { UsagePart } from "./BotUsagePage";
@@ -83,7 +86,6 @@ export function BotPanel({ bot, section, embedded = false }: { bot: Bot; section
           <OverviewRolePart ctx={ctx} />
 
 
-          <PermissionsPeersPart ctx={ctx} />
           <AccessAppsPart ctx={ctx} />
           <ModelPart ctx={ctx} />
           <AccessComputerPart ctx={ctx} />
@@ -107,6 +109,10 @@ export function BotPanel({ bot, section, embedded = false }: { bot: Bot; section
           <RoutinesPart ctx={ctx} />
           <TeamsPart ctx={ctx} />
           <HistoryPart ctx={ctx} />
+          <footer className="mx-1 mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--lk-line-soft)] pt-4">
+            <SettingsAskLine botId={bot.id} />
+            <p className="text-xs text-ink-secondary">{sw("settings.center.note")}</p>
+          </footer>
         </div>
       </div>
     </aside>

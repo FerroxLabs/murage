@@ -157,6 +157,24 @@ describe("Cline turns (fake CLI)", () => {
   });
   const dumped = (dump: string) => JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; env: Record<string, string | undefined> };
 
+  it("catalog repair offers only the model that receives the Cline prompt", async () => {
+    write(keyFile());
+    const dump = join(scratch, "choice.json");
+    process.env.FAKE_ACP_DUMP = dump;
+    process.env.FAKE_ACP_SESSION_MODELS = "other,claude-fixture-4";
+    try {
+      await create();
+      await instance!.refreshModels!();
+      const offered = instance!.models.options.map(row => row.id);
+      const model = offered.find(id => id === "other") ?? offered[0];
+      await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "choice", text: "hi", model });
+      expect(await recorder!.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+      const calls = JSON.parse(readFileSync(`${dump}.config.json`, "utf8"));
+      const received = calls.find((call: { method: string }) => call.method === "session/set_model")?.params.modelId;
+      expect({ offered, received }).toEqual({ offered: ["claude-fixture-4"], received: "claude-fixture-4" });
+    } finally { delete process.env.FAKE_ACP_SESSION_MODELS; }
+  });
+
   it("a key provider: the child gets the selected key, the hand, digests and events never do, and the saved model is pinned", async () => {
     write(keyFile());
     const dump = join(scratch, "dump.json");

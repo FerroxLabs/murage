@@ -46,9 +46,10 @@ const FAKE_FLUX = `
   globalThis.__fixtureEmailBooted=()=>traceBoot('done');
   globalThis.__fixtureArchiveFence=()=>fs.existsSync(path.join(dir,'archive-fence'));
   globalThis.__fixtureEmailServices=()=>traceBoot('services');
+  globalThis.__fixtureEmailPollStarted=()=>traceBoot('poll');
   const originalInterval=globalThis.setInterval;
   globalThis.setInterval=(callback,delay,...args)=>{
-    if(fs.existsSync(bootTrace)&&new Error().stack?.includes('/server/email/runtime.ts:'))traceBoot('poll');
+    if(fs.existsSync(bootTrace)&&new Error().stack?.includes('/server/email/runtime.ts:'))traceBoot('upkeep');
     return originalInterval(callback,delay,...args);
   };
   registerHooks({load(url,context,next){
@@ -66,6 +67,12 @@ const FAKE_FLUX = `
       const commit='next.set(entry.item.ref,entry); this.commit(next);';
       if(source.split(commit).length!==2)throw new Error('Fixture queue commit anchor moved');
       return {...loaded,source:source.replace(commit,commit+'if(entry.state==="cancelled" && entry.item.kind==="email")(globalThis as any).__fixtureCrashAt?.("crash-before-proof-release",entry.item.ref);')};
+    }
+    if(url.endsWith('/server/email/event-reader.ts')){
+      const source=String(loaded.source);
+      const started='    this.running = true;';
+      if(source.split(started).length!==2)throw new Error('Fixture email event reader anchor moved');
+      return {...loaded,source:source.replace(started,started+' (globalThis as any).__fixtureEmailPollStarted();')};
     }
     if(url.endsWith('/server/email/runtime.ts')){
       const source=String(loaded.source);
@@ -89,7 +96,7 @@ const FAKE_FLUX = `
     if(!source.includes(anchor))throw new Error('Fixture send fence anchor moved');
     return {...loaded,source:source.replace(anchor,anchor+'(globalThis as any).__fixtureLegacyFence?.() || ')};
   }});
-  registerHooks({load(url,context,next){const loaded=next(url,context);if(url.endsWith('/server/index.ts')){const text=String(loaded.source);const authority='await saveContinuation(proof, { threadId, generation });\\n      return await run(Object.freeze({ claim, proof, identity }));';const level='const settings = applyResolvedRoutineCeilings(store.projectBotForTask(botId, threadId) ?? bot, [routineRunLevel(threadId, botId)?.mode, routineConversationMode(threadId)';return {...loaded,source:text.replace(authority,authority.replace('\\n      return await run', '\\n      (globalThis as any).__fixtureCrashAt?.("crash-at-k1",sendId);return await run')).replace(level,level.replace('store.projectBotForTask(botId, threadId)', '((globalThis as any).__fixtureLevelRead?.(), store.projectBotForTask(botId, threadId))'))};}if(url.endsWith('/server/decision/implementation.ts')){const head='export async function saveContinuation(key:T.ContinuationKey,parent:T.TurnIdentity):Promise<void>{';const write='function commitPresentation(row:records.RecordRow,ref:T.ApprovalRef,view:T.ApprovalView){';if(!String(loaded.source).includes(write))throw new Error('Fixture card write anchor moved');const rec='export async function recover():Promise<void>{return skillSettlementWork.drain(async()=>{';if(!String(loaded.source).includes(rec))throw new Error('Fixture core recover anchor moved');const text=String(loaded.source).replace(write,write+'(globalThis as any).__fixtureCardWrite?.(row);').replace(rec,rec+'if((globalThis as any).__fixtureCoreRecoverFail?.())throw new Error("fixture: decision recovery failed at start");');const tail='export async function deleteContinuation(key:T.ContinuationKey):Promise<void>{';return text.includes(head)?{...loaded,source:text.replace(head,head+'await (globalThis as any).__fixtureHoldContinuation?.(key);').replace(tail,tail+'(globalThis as any).__fixtureContinuationDeleted?.(key);')}:{...loaded,source:text};}if(url.endsWith('/server/email/runtime.ts')){const wake='async replaySpendWaits(): Promise<void> {';return {...loaded,source:String(loaded.source).replace(wake,wake+"(globalThis as any).__fixtureReplayNote?.('wake');if((globalThis as any).__fixtureSkipWake?.())return;").replace("await this.services()?.send.replaySpendWaits(); }","await this.services()?.send.replaySpendWaits();(globalThis as any).__fixtureReplayNote?.('wake-done'); }")};}if(url.endsWith('/server/email/cards.ts')){const sweep='  async sweep(): Promise<void> {';const text=String(loaded.source);if(!text.includes(sweep))throw new Error('Fixture sweep anchor moved');return {...loaded,source:text.replace(sweep,sweep+'if((globalThis as any).__fixtureSkipSweep?.())return;')};}if(!url.endsWith('/server/email/send-service.ts'))return loaded;
+  registerHooks({load(url,context,next){const loaded=next(url,context);if(url.endsWith('/server/index.ts')){const text=String(loaded.source);const authority='await saveContinuation(proof, { threadId, generation });\\n      return await run(Object.freeze({ claim, proof, identity }));';const level=': store.projectBotForTask(botId, threadId) ?? bot;';if(text.split(level).length!==2)throw new Error('Fixture cold level projection anchor moved');return {...loaded,source:text.replace(authority,authority.replace('\\n      return await run', '\\n      (globalThis as any).__fixtureCrashAt?.("crash-at-k1",sendId);return await run')).replace(level,level.replace('store.projectBotForTask(botId, threadId)', '((globalThis as any).__fixtureLevelRead?.(), store.projectBotForTask(botId, threadId))'))};}if(url.endsWith('/server/decision/implementation.ts')){const head='export async function saveContinuation(key:T.ContinuationKey,parent:T.TurnIdentity):Promise<void>{';const write='function commitPresentation(row:records.RecordRow,ref:T.ApprovalRef,view:T.ApprovalView){';if(!String(loaded.source).includes(write))throw new Error('Fixture card write anchor moved');const rec='export async function recover():Promise<void>{return skillSettlementWork.drain(async()=>{';if(!String(loaded.source).includes(rec))throw new Error('Fixture core recover anchor moved');const text=String(loaded.source).replace(write,write+'(globalThis as any).__fixtureCardWrite?.(row);').replace(rec,rec+'if((globalThis as any).__fixtureCoreRecoverFail?.())throw new Error("fixture: decision recovery failed at start");');const tail='export async function deleteContinuation(key:T.ContinuationKey):Promise<void>{';return text.includes(head)?{...loaded,source:text.replace(head,head+'await (globalThis as any).__fixtureHoldContinuation?.(key);').replace(tail,tail+'(globalThis as any).__fixtureContinuationDeleted?.(key);')}:{...loaded,source:text};}if(url.endsWith('/server/email/runtime.ts')){const wake='async replaySpendWaits(): Promise<void> {';return {...loaded,source:String(loaded.source).replace(wake,wake+"(globalThis as any).__fixtureReplayNote?.('wake');if((globalThis as any).__fixtureSkipWake?.())return;").replace("await this.services()?.send.replaySpendWaits(); }","await this.services()?.send.replaySpendWaits();(globalThis as any).__fixtureReplayNote?.('wake-done'); }")};}if(url.endsWith('/server/email/cards.ts')){const sweep='  async sweep(): Promise<void> {';const text=String(loaded.source);if(!text.includes(sweep))throw new Error('Fixture sweep anchor moved');return {...loaded,source:text.replace(sweep,sweep+'if((globalThis as any).__fixtureSkipSweep?.())return;')};}if(!url.endsWith('/server/email/send-service.ts'))return loaded;
     // the first live decision entry this build has: decideWith (H82 tip, where submit() enters) or decide (before H82)
     let source=String(loaded.source);
     if(url===legacySend){
@@ -335,12 +342,13 @@ async function refusedThenShown(subject: string, make: (arm: () => void) => Prom
   const dir = f.info.dataDir; const fail = join(dir, "card-write-fail"); const log = join(dir, "card-write-fail.log");
   const refusals = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).length : 0;
   const own = async () => (await cardsOn()).filter(message => JSON.stringify(message.card).includes(subject));
-  // Decline and expiry lines have no address to identify them; compare the thread before the send.
+  // Decline and expiry lines have no address to identify them: a line is this send's when the thread did not hold it before. Ids, not two counts:
+  // the route answers the newest page, and in a long thread an older line leaves it meanwhile.
   const lines = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages`)).messages as any[])
-    .filter(message => message.kind === "activity" && /^(Not sent:|Sent(:|$))/.test(message.tool?.name ?? "")).length;
+    .filter(message => message.kind === "activity" && /^(Not sent:|Sent(:|$))/.test(message.tool?.name ?? "")).map(message => String(message.id));
   let shown: unknown = null; let after: unknown = null; let firstIn: number | null = null;
   try {
-    const before = await lines();
+    const before = new Set(await lines());
     const sendId = await make(() => writeFileSync(fail, "")); const madeAt = Date.now();
     // the row's state from the first refused write on (a boot pass decides it after the server listens; a warm row waits for its tick)
     const states = new Set<string>(); const sample = () => { if (refusals() >= 1) states.add(stateOf(sendId) ?? "missing"); };
@@ -351,7 +359,7 @@ async function refusedThenShown(subject: string, make: (arm: () => void) => Prom
     rmSync(fail, { force: true }); const released = Date.now();
     await until(async () => { sample(); return (await own()).length > 0; }, 75000);
     const cards = await own(); sample();
-    shown = { refused: refused >= 3, inTwoTicks: Date.now() - released <= 65000, states: [...states], code: codeOf(sendId), calls: sendsOf(sendId), cards: cards.length, lines: await lines() - before };
+    shown = { refused: refused >= 3, inTwoTicks: Date.now() - released <= 65000, states: [...states], code: codeOf(sendId), calls: sendsOf(sendId), cards: cards.length, lines: (await lines()).filter(id => !before.has(id)).length };
     if (cards.length) {
       const answered = await call("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: cards[0].card.requestHandle, action: "allow" });
       expect(answered.status, JSON.stringify(answered.body)).toBe(200);
@@ -970,30 +978,30 @@ it.skipIf(process.platform !== "linux")("RL5 E-SEND / E-BOOT / E-TICK (control):
   expect(seen).toEqual({ state: "sent", calls: 1, cards: 0 });
 }, 600000);
 
-it.skipIf(process.platform !== "linux")("W22w E-SEND / E-WAKE (WARM): released in the owner's No limits turn, parked by the spend gate, thread lowered to Ask: sent once after the wake, no card", async () => {
+it.skipIf(process.platform !== "linux")("W22w E-SEND / E-WAKE (WARM): released in the owner's No limits turn, parked by the spend gate, thread lowered to Ask: one approval card after the wake, no send", async () => {
   await f.stop(); setAutoApproveOffline(true); await f.restart(); await restartHeaders();
   const subject = "W22w released"; let row = { armed: false, parked: false, released: false, sendId: "" }; let cleared = false; let seen = {};
   spendFixtureOn();
   try {
     row = await releasedThenParked("EMAIL_COLD_W22W", subject);
-    // every tick does nothing from here (the tick also replays spend waits, send-service.ts:1068): only the gate's wake (index.ts:10117) can send the row
+    // every tick does nothing from here (the tick also replays spend waits, send-service.ts:1068): only the gate's wake can decide the row
     writeFileSync(join(f.info.dataDir, "skip-tick"), "");
     const reads = limitReads(); rmSync(join(f.info.dataDir, "spend-402"), { force: true });
     await until(() => limitReads() > reads, 150000); cleared = limitReads() > reads;
-    await until(async () => stateOf(row.sendId) === "sent" && await ownCards(subject) === 0, 120000); seen = { state: stateOf(row.sendId), calls: sendsOf(row.sendId), cards: await ownCards(subject) }; // read while ticks are still off
+    await until(async () => stateOf(row.sendId) === "awaiting_owner" && await ownCards(subject) === 1, 120000); seen = { state: stateOf(row.sendId), calls: sendsOf(row.sendId), cards: await ownCards(subject) }; // read while ticks are still off
   } finally { spendFixtureOff(); rmSync(join(f.info.dataDir, "skip-tick"), { force: true }); }
-  expect({ armed: row.armed, parked: row.parked, released: row.released, cleared, ...seen }).toEqual({ armed: true, parked: true, released: true, cleared: true, state: "sent", calls: 1, cards: 0 });
+  expect({ armed: row.armed, parked: row.parked, released: row.released, cleared, ...seen }).toEqual({ armed: true, parked: true, released: true, cleared: true, state: "awaiting_owner", calls: 0, cards: 1 });
 }, 1000000);
 
 // W22 E-BOOT leg: the own-turn release is cut by the app dying right after its receipt (send-service.ts:468), before the move to dispatching, so
 // the row is `prepared` with the No limits receipt and its turn is gone; the thread is lowered to Ask while the app is down; the boot recovery
-// decides it cold. Base 86ed1c00b7: the boot pass has no turn for the row (approvals.open throws), so it stays prepared (RED at `sent`).
+// applies MAIN :32363 and holds one approval card because the thread is now at Ask.
 const lowerOffline = () => {
   const file = join(f.info.dataDir, "bots.json");
   const level = (settings: any) => settings && typeof settings === "object" && "autoApprove" in settings ? { ...settings, autoApprove: false, fullAccess: false, noLimits: false } : settings;
   writeFileSync(file, JSON.stringify((JSON.parse(readFileSync(file, "utf8")) as any[]).map(record => record.id === bot.id ? { ...level(record), ...(Array.isArray(record.tasks) ? { tasks: record.tasks.map(level) } : {}) } : record)));
 };
-it.skipIf(process.platform !== "linux")("W22b E-SEND / E-BOOT: released in the owner's No limits turn, the app died before the call, thread lowered to Ask: sent once after the restart, no card", async () => {
+it.skipIf(process.platform !== "linux")("W22b E-SEND / E-BOOT: released in the owner's No limits turn, the app died before the call, thread lowered to Ask: one approval card after the restart, no send", async () => {
   await f.stop(); setAutoApproveOffline(true); await f.restart(); await restartHeaders();
   const subject = "W22b released"; let seen = {};
   // setup: the thread goes to No limits through the owner's route and the owner's turn starts on it
@@ -1010,13 +1018,13 @@ it.skipIf(process.platform !== "linux")("W22b E-SEND / E-BOOT: released in the o
   // setup, not the behaviour under test: the app died after the release, so the row is prepared with its No limits receipt, and no turn holds it
   expect({ state: stateOf(sendId), released: receiptOf(sendId) !== null, crashed: !existsSync(join(f.info.dataDir, "crash-after-receipt")) }).toEqual({ state: "prepared", released: true, crashed: true });
   lowerOffline();
-  // every tick does nothing across this boot (recover() ends with one, send-service.ts:1116): only the recovery decision itself (:1104) can send the row
+  // every tick does nothing across this boot (recover() ends with one, send-service.ts:1116): only the recovery pass can decide the row
   writeFileSync(join(f.info.dataDir, "skip-tick"), "");
   try {
     await f.restart(); await restartHeaders();
-    await until(async () => stateOf(sendId) === "sent" && await ownCards(subject) === 0, 120000); seen = { state: stateOf(sendId), calls: sendsOf(sendId), cards: await ownCards(subject) }; // read while ticks are still off
+    await until(async () => stateOf(sendId) === "awaiting_owner" && await ownCards(subject) === 1, 120000); seen = { state: stateOf(sendId), calls: sendsOf(sendId), cards: await ownCards(subject) }; // read while ticks are still off
   } finally { rmSync(join(f.info.dataDir, "skip-tick"), { force: true }); }
-  expect(seen).toEqual({ state: "sent", calls: 1, cards: 0 });
+  expect(seen).toEqual({ state: "awaiting_owner", calls: 0, cards: 1 });
 }, 1000000);
 
 // W22 owner-Send-receipt variant (DESIGN-EMAILCOLD-1026 r4 W22 "same for a row with the owner's Send receipt", rule A's owner half,
@@ -1612,7 +1620,7 @@ it.skipIf(process.platform !== "linux")("W24b E-SEND / E-BOOT, E-TICK, E-BOOT: a
   // the email queue's own file: an item still waiting (not accepted or cancelled) for this row
   const items = (sendId: string) => { const file = join(dir, "decision-queues", "email.json"); if (!existsSync(file)) return 0; return (JSON.parse(readFileSync(file, "utf8")).entries as any[]).filter(entry => entry.item?.ref === sendId && !["accepted", "cancelled", "cancelled-before-effect", "not-run", "unconfirmed"].includes(entry.state)).length; };
   // the row's owner line: the expiry activity line (shared/email-copy.ts activityLine, written by cards.ts ownerLine); counted as new lines
-  const lines = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages`)).messages as any[]).filter(message => !message.card?.emailSend && JSON.stringify(message).includes("Not sent: it ran out waiting")).length;
+  const lines = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages`)).messages as any[]).filter(message => !message.card?.emailSend && JSON.stringify(message).includes("Not sent: it ran out waiting")).map(message => String(message.id));
   await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { autoApprove: false }); // the thread's own route (after W27b the bot-wide PATCH is refused)
   let seen: unknown = null;
   try {
@@ -1620,7 +1628,7 @@ it.skipIf(process.platform !== "linux")("W24b E-SEND / E-BOOT, E-TICK, E-BOOT: a
     await f.restart(); await restartHeaders();
     const own = async () => (await cardsOn()).filter(message => JSON.stringify(message.card).includes(subject) && !message.card.answered);
     await until(async () => (await own()).length > 0);
-    const before = await lines();
+    const before = new Set(await lines()); // ids: the route answers the newest page only
     writeFileSync(join(dir, "crash-at-drop"), "");
     writeFileSync(join(dir, "clock-skew"), String(73 * 3600 * 1000));
     await until(() => stateOf(sendId) === "expired" && !existsSync(join(dir, "crash-at-drop")), 75000);
@@ -1630,7 +1638,7 @@ it.skipIf(process.platform !== "linux")("W24b E-SEND / E-BOOT, E-TICK, E-BOOT: a
     const ended = { state: stateOf(sendId), items: items(sendId) };
     await f.restart(); await restartHeaders();
     await until(() => items(sendId) === 0 && proofs(sendId) === 0, 30000);
-    seen = { ended, afterBoot: { state: stateOf(sendId), items: items(sendId), proofs: proofs(sendId), lines: (await lines()) - before, calls: sendsOf(sendId) } };
+    seen = { ended, afterBoot: { state: stateOf(sendId), items: items(sendId), proofs: proofs(sendId), lines: (await lines()).filter(id => !before.has(id)).length, calls: sendsOf(sendId) } };
   } finally { for (const name of ["crash-at-drop", "clock-skew"]) rmSync(join(dir, name), { force: true }); }
   expect(seen).toEqual({ ended: { state: "expired", items: 1 }, afterBoot: { state: "expired", items: 0, proofs: 0, lines: 1, calls: 0 } });
 }, 300000);
@@ -1726,7 +1734,7 @@ for (const mode of ["cold-off", "cached-off", "enabled"] as const) {
     expect({ status, capsReads, boot, extraCalls,
       orphan: { state: stateOf(orphan), proof: sendProofs(orphan), item: queueItems(orphan), sends: sendsOf(orphan) },
       waiting: await waitingState(), rollback: rollback() })
-      .toEqual({ status: isOff ? 404 : 200, capsReads: 1, boot: mode === "cold-off" ? ["done"] : isOff ? ["services", "done"] : ["services", "poll", "done"], extraCalls: [],
+      .toEqual({ status: isOff ? 404 : 200, capsReads: 1, boot: isOff ? ["services", "upkeep", "done"] : ["services", "poll", "upkeep", "done"], extraCalls: [],
         orphan: { state: "expired", proof: 0, item: 0, sends: 0 }, waiting: stillWaiting,
         rollback: waiting ? "DOWNGRADE_WORK_PENDING" : "clear" });
   }), 300000);

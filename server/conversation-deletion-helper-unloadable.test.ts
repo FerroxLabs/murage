@@ -122,7 +122,7 @@ describe("a helper that cannot load on this system", () => {
     await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
     const result = await deletions.retryNow();
     expect(count.plans()).toBe(2);
-    expect(result.still).toEqual([{ engine: "claude", code: "helper-unloadable" }]);
+    expect(result.still).toEqual([{ engine: "claude", label: "Claude Code", code: "helper-unloadable" }]);
     expect(result.line).toBe("Nothing changed. Murage tries again after its next update.");
     await delay(300);
     expect(count.plans()).toBe(2);
@@ -211,7 +211,7 @@ describe("a helper that cannot load on this system", () => {
     expect(deletions.pending()[0]!.owed?.items.map((item) => item.code).sort()).toEqual(["held", "helper-unloadable"]);
     expect(notices[0]!.waitsForUpdate, "the held folder keeps Try again now on this line").toBeUndefined();
     const result = await deletions.retryNow();
-    expect(result.still).toEqual([{ engine: "claude", code: "helper-unloadable" }]);
+    expect(result.still).toEqual([{ engine: "claude", label: "Claude Code", code: "helper-unloadable" }]);
     expect(result.line).toBe("Nothing changed. Murage tries again after its next update.");
   });
 });
@@ -230,19 +230,19 @@ describe("the answer to \"Try again now\"", () => {
   };
   it("a folder in use: the next start or Try again now once it is closed", async () => {
     const result = await pressed([buildFixture("claude", scratch)], () => "held");
-    expect(result.still).toEqual([{ engine: "claude", code: "held" }]);
-    expect(result.line).toBe("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+    expect(result.still).toEqual([{ engine: "claude", label: "Claude Code", code: "held" }]);
+    expect(result.line).toBe("Another program is using Claude Code's files. Close it and press Finish now, or Murage will try again at the next start.");
   });
   it("a helper that cannot load: no try before the next update", async () => {
     const result = await pressed([buildFixture("claude", scratch)], () => undefined);
-    expect(result.still).toEqual([{ engine: "claude", code: "helper-unloadable" }]);
+    expect(result.still).toEqual([{ engine: "claude", label: "Claude Code", code: "helper-unloadable" }]);
     expect(result.line).toBe("Nothing changed. Murage tries again after its next update.");
   });
   it("both, on two engines: each is told what finishes it", async () => {
     const codex = buildFixture("codex", scratch), claude = buildFixture("claude", scratch);
     const result = await pressed([codex, claude], (key) => key.startsWith("codex\0") ? "held" : undefined);
-    expect(result.still).toEqual([{ engine: "codex", code: "held" }, { engine: "claude", code: "helper-unloadable" }]);
-    expect(result.line).toBe("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed. Murage tries Claude Code again after its next update.");
+    expect(result.still).toEqual([{ engine: "codex", label: "Codex", code: "held" }, { engine: "claude", label: "Claude Code", code: "helper-unloadable" }]);
+    expect(result.line).toBe("Another program is using Codex's files. Close it and press Finish now, or Murage will try again at the next start. Murage tries Claude Code again after its next update.");
   });
 });
 

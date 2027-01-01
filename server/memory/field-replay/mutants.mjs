@@ -7,7 +7,7 @@ import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {spawnSync,execFileSync} from 'node:child_process';
 const root=process.cwd();
-if(!process.env.FIELD_REPLAY_SCRATCH||!root.startsWith('/work')&&!root.includes('/bld-s2m-r4/'))throw new Error('Mutants require an explicitly designated bld-s2m-r4 scratch checkout');
+if(!process.env.FIELD_REPLAY_SCRATCH||!root.startsWith('/work')&&!root.replaceAll('\\','/').includes('/bld-s2m-r4/'))throw new Error('Mutants require an explicitly designated bld-s2m-r4 scratch checkout');
 const output=resolve(process.env.FIELD_REPLAY_EVIDENCE??'server/memory/evidence/field-replay');mkdirSync(output,{recursive:true});
 const sha=process.env.FIELD_REPLAY_SHA??execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const report=join(output,'mutants.jsonl');

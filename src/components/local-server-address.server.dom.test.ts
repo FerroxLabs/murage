@@ -5,21 +5,24 @@
 // The owner changes the address of a saved local model server (1.0.28). What an open chat, its bot's rows and the picker say of the
 // place belongs to the address the next message goes to, not to the server's id. A booted server with its real event stream, the real
 // store, button, picker and "Switch them too", and two model servers: one here, one reached by a name on the network.
-import { act, createElement as h } from "react";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { act, createElement as h, useEffect } from "react";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { LOCAL_HOSTS } from "../../server/drivers/local-inject.ts";
+import { SSE_REPLAY_MAX_ENTRIES } from "../../server/sse-buffer.ts";
 import { setDesktopSurfaceSecretForTest } from "../lib/live-events";
+import { setComposerDraftText } from "../lib/drafts";
 import { StoreProvider, useStore, type Bot } from "../state/store";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import { BotFollowModelRow } from "./BotModelRows";
 import { ModelChipLine } from "./ModelChip";
 import { ServerCard } from "./LocalModelsSettings";
 import { ModelPicker } from "./ModelPicker";
+import { ChatView } from "./ChatView";
 
 const BOX = "model-box.lan", MODEL = "house-model", FAKE_ACP = join(process.cwd(), "server/testing/fake-acp-cli.ts");
 const PRIVATE_NAME = "owner-private-gateway-model";
@@ -49,12 +52,23 @@ cfg.instances.fuigohouse = { driver: 'fuigoAgent', displayName: 'Fuigo house', c
   FAKE_ACP_MCP_READY: '1', FAKE_ACP_MCP_READY_METHOD: '_fuigo/mcp_initialized', FAKE_ACP_MCP_CONNECT: '1', FAKE_ACP_PROMPT_SCOPE: '1' } };
 cfg.instances.droidhouse = { driver: 'droidAgent', displayName: 'Droid house', config: { cli: ${JSON.stringify(FAKE_ACP)} }, environment: {
   FACTORY_HOME_OVERRIDE: path.join(process.env.MURAGE_DATA_DIR, 'droid-home'), FACTORY_API_KEY: 'fixture', FAKE_ACP_RPC_FULL_LOG: path.join(process.env.MURAGE_DATA_DIR, 'droid.rpc') } };
+cfg.instances.modelcheck = { ...cfg.instances.droidhouse, environment: { ...cfg.instances.droidhouse.environment,
+  FACTORY_HOME_OVERRIDE: path.join(process.env.MURAGE_DATA_DIR, 'model-check'),
+  FAKE_ACP_MODE: 'set-model-invalid-params', FAKE_ACP_RPC_FULL_LOG: path.join(process.env.MURAGE_DATA_DIR, 'model-check.rpc') } };
 fs.writeFileSync(file, JSON.stringify(cfg));
 `;
 
 /** A llama.cpp as it answers. While `held`, it takes requests and says nothing. */
 class ModelServer {
   prompts: string[] = [];
+  model = MODEL;
+  otherModel: string | undefined;
+  reverseCatalog = false;
+  ollama: "here" | "cloud" | undefined;
+  tagsOnline = true;
+  listTags = true;
+  listModels = true;
+  discoveryOnline = true;
   /** Chat requests it has taken, answered or not. */
   asked = 0;
   /** Its next answer asks for one of the tools it was offered. */
@@ -72,9 +86,18 @@ class ModelServer {
       let body = ""; for await (const chunk of req) body += chunk;
       if (req.url === "/v1/chat/completions") this.asked++;
       this.waiting++; await this.gate; this.waiting--;
+      if (!this.discoveryOnline && req.url !== "/v1/chat/completions") { res.destroy(); return; }
       const json = (value: unknown) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
       if (req.url === "/props") return json({ total_slots: 1, default_generation_settings: { n_ctx: 32768 } });
-      if (req.url === "/v1/models") return json({ object: "list", data: [{ id: MODEL, object: "model", owned_by: "llamacpp" }] });
+      if (req.url === "/v1/models") {
+        const ids = this.listModels ? [this.model, ...(this.otherModel ? [this.otherModel] : [])] : [];
+        return json({ object: "list", data: (this.reverseCatalog ? ids.reverse() : ids).map(id => ({ id, object: "model", owned_by: "llamacpp" })) });
+      }
+      if (req.url === "/api/tags" && !this.tagsOnline) { res.writeHead(503); return res.end("{}"); }
+      if (this.ollama && req.url === "/api/tags") return json({ models: !this.listTags ? [] : [{
+        name: this.model, ...(this.ollama === "cloud" ? { remote_host: "https://ollama.com", remote_model: "remote:cloud" } : {}),
+      }] });
+      if (this.ollama && req.url === "/api/ps") return json({ models: this.ollama === "here" ? [{ name: this.model }] : [] });
       if (req.url !== "/v1/chat/completions") { res.writeHead(404); return res.end("{}"); }
       this.prompts.push(body);
       const choice = (delta: object, finish_reason: string | null = null) => ({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] });
@@ -99,11 +122,23 @@ const api = async (method: string, path: string, body?: unknown, over: Record<st
 /** The engine lists this window asks for: how many it has read, and a way to keep the answers from it for a while (those asked for from then on). */
 const lists = { read: 0, waiting: 0, gate: undefined as Promise<void> | undefined, open: () => {},
   hold() { this.gate = new Promise((resolve) => { this.open = resolve; }); }, release() { this.open(); this.gate = undefined; } };
+/** The order of the latest engine list this window was given (server/index.ts listOrder). */
+let listTaken = 0;
+const localReading = { ...lists, started: 0 };
+/** Engine list or server status requests that this window gets no usable answer to. */
+let refused: { read: number } | undefined;
 const pageFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const path = String(input), gate = path.startsWith("/api/instances") ? lists.gate : undefined;
+  const path = String(input);
+  const read = path.startsWith("/api/instances") ? lists : /^\/api\/local-models\/servers\/[^/]+$/.test(path) ? localReading : undefined;
+  if (read === localReading) localReading.started++;
+  if (read && read === refused) { read.read++; return new Response("{}", { status: 503 }); }
+  const gate = read?.gate;
   const answer = await transport(path.startsWith("/") ? server.info.url + path : input, init);
-  if (gate) { lists.waiting++; await gate; lists.waiting--; }
-  if (path.startsWith("/api/instances")) lists.read++;
+  if (read) {
+    if (gate) { read.waiting++; await gate; read.waiting--; }
+    read.read++;
+    if (read === lists) listTaken = (await answer.clone().json()).listed?.n ?? listTaken;
+  }
   return answer;
 };
 /** The browser's event stream over the real one. */
@@ -111,10 +146,12 @@ class Events {
   static open: Events[] = [];
   /** When this window was told that its engine list is out of date. */
   static told: number[] = [];
+  static held: Array<() => void> | undefined;
   onopen: (() => void) | null = null; onerror: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   controller = new AbortController();
-  constructor(url: string) { Events.open.push(this); void this.read(new URL(url, server.info.url)); }
+  resumed: boolean | undefined;
+  constructor(readonly url: string) { Events.open.push(this); void this.read(new URL(url, server.info.url)); }
   async read(url: URL) {
     try {
       const response = await transport(url, { signal: this.controller.signal, headers });
@@ -124,7 +161,17 @@ class Events {
         buffer += decoder.decode(chunk, { stream: true });
         for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
           const lines = buffer.slice(0, end).split("\n"); buffer = buffer.slice(end + 2);
-          for (const line of lines) if (line.startsWith("data: ")) { if (JSON.parse(line.slice(6)).kind === "instances.changed") Events.told.push(Date.now()); this.onmessage?.({ data: line.slice(6), lastEventId: lines.find((row) => row.startsWith("id: "))?.slice(4) ?? "" }); }
+          for (const line of lines) if (line.startsWith("data: ")) {
+            const data = line.slice(6);
+            const deliver = () => this.onmessage?.({ data, lastEventId: lines.find((row) => row.startsWith("id: "))?.slice(4) ?? "" });
+            const frame = JSON.parse(data);
+            if (frame.kind === "hello") this.resumed = frame.resumed;
+            if (frame.kind === "instances.changed") {
+              Events.told.push(Date.now());
+              if (Events.held) { Events.held.push(deliver); continue; }
+            }
+            deliver();
+          }
         }
       }
     } catch (error) { if (!this.controller.signal.aborted) throw error; }
@@ -132,20 +179,25 @@ class Events {
   close() { this.controller.abort(); }
 }
 
-beforeAll(async () => {
-  await here.start(); await away.start(); await paid.start();
-  if (posix) chmodSync(FAKE_ACP, 0o755);
-  server = await launchVerificationServer(process.env, undefined, { instrumentationSource: instrumentation() });
+async function desktopSecret() {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret", undefined, {})).body.secret };
   setDesktopSurfaceSecretForTest(headers["x-murage-surface-secret"]!);
+}
+beforeAll(async () => {
+  await here.start(); await away.start(); await paid.start();
+  server = await launchVerificationServer(process.env, undefined, { instrumentationSource: instrumentation() });
+  await desktopSecret();
   restore = installDOMHarness();
 }, 120_000);
 afterAll(async () => { restore?.(); await server?.close(); await here.stop(); await away.stop(); await paid.stop(); });
 afterEach(async () => {
   cleanup(); Events.open.splice(0).forEach((stream) => stream.close()); vi.unstubAllGlobals(); localStorage.clear();
-  here.release(); away.release(); lists.release();
+  Events.held = undefined; refused = undefined;
+  here.release(); away.release(); lists.release(); localReading.release();
   for (const path of made.splice(0)) await api("DELETE", path);
-  for (const model of [here, away, paid]) Object.assign(model, { prompts: [], asked: 0, wantsTool: false });
+  for (const model of [here, away, paid]) Object.assign(model, {
+    model: MODEL, otherModel: undefined, reverseCatalog: false, ollama: undefined, tagsOnline: true, listTags: true, prompts: [], asked: 0, wantsTool: false, listModels: true, discoveryOnline: true,
+  });
 });
 
 const until = async (what: string, check: () => boolean | Promise<boolean>, ms = 20_000) => {
@@ -155,11 +207,11 @@ const until = async (what: string, check: () => boolean | Promise<boolean>, ms =
 const made: string[] = [];
 const save = (id: string, at: string) => api("PATCH", `/api/local-models/servers/${id}`, { address: `http://${at}` });
 /** A saved server at `at` that has answered, and a bot on its model with a second chat on a model of its own. */
-async function world(at: string, instanceId = "house", saved: object = { name: "Workshop", kind: "llamacpp" }) {
+async function world(at: string, instanceId = "house", saved: object = { name: "Workshop", kind: "llamacpp" }, modelName = MODEL) {
   const added = await api("POST", "/api/local-models/servers", { address: `http://${at}`, ...saved });
   expect(added.status, JSON.stringify(added.body)).toBe(201);
   made.unshift(`/api/local-models/servers/${added.body.server.id}`);
-  const model = `${added.body.server.id}::${MODEL}`, modelSelection = { instanceId, model };
+  const model = `${added.body.server.id}::${modelName}`, modelSelection = { instanceId, model };
   const created = await api("POST", "/api/bots", { name: "Sable", modelSelection });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot as Bot;
@@ -170,11 +222,16 @@ async function world(at: string, instanceId = "house", saved: object = { name: "
   return { id: added.body.server.id as string, bot };
 }
 /** One window on that bot's chat: its model button and picker, and its "Switch them too". */
-async function look(bot: Bot) {
+function connectWindow() {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("EventSource", Events);
   vi.stubGlobal("fetch", pageFetch);
+  if (!HTMLElement.prototype.scrollTo) HTMLElement.prototype.scrollTo = () => {};
+  if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
+}
+async function look(bot: Bot) {
+  connectWindow();
   function Chat() {
     const { state } = useStore(), now = state.bots.find((row) => row.id === bot.id);
     return now && state.instances.length ? h("div", null, h(ModelPicker, { bot: now, threadId: bot.threadId }), h(BotFollowModelRow, { bot: now }), h(ModelChipLine, { bot: now })) : null;
@@ -324,6 +381,23 @@ it.skipIf(!posix)("an engine with a home of its own is sent to the new address t
   expect(routes()).toEqual([[MODEL, `http://${awayAt()}/v1`]]);
 }, 120_000);
 
+it("links a refused model selection to the original message", async () => {
+  const { bot } = await world(hereAt(), "modelcheck");
+  const file = join(server.info.dataDir, "model-check.rpc");
+  const sendId = crypto.randomUUID();
+  const result = await api("POST", `/api/bots/${bot.id}/messages`, { text: "my message", threadId: bot.threadId, sendId });
+  expect(result.status).toBeLessThan(300);
+  await until("model selection", () => existsSync(file) && readFileSync(file, "utf8").includes("session/set_model"));
+  await until("idle", () => idle(bot));
+  expect(readFileSync(file, "utf8")).not.toContain("session/prompt");
+  const messages: Bot["messages"] = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages;
+  const source = messages.find(row => row.sendId === sendId);
+  expect(source?.text).toBe("my message");
+  expect(messages.find(row => row.tool?.errorKind === "model_unavailable")?.tool).toMatchObject({
+    sourceMessageId: source!.id, name: expect.stringContaining(MODEL),
+  });
+});
+
 it("a reader who is not the owner is not given the address the owner moved a server to", async () => {
   const { id } = await world(hereAt());
   away.hold();
@@ -390,6 +464,406 @@ it("an answer to the picker that left before the address changed and comes in la
 
 const GONE = "This bot's AI connection is unavailable. Choose another model, or reconnect your provider in App Settings.";
 const words = async (bot: Bot) => JSON.stringify((await api("GET", `/api/threads/${bot.threadId}/messages`)).body);
+it.each(["restart", "reconnect", "resumed reconnect"] as const)("the cloud destination of a saved Ollama alias is disclosed before sending after %s", async mode => {
+  const alias = "helper:latest";
+  here.model = alias;
+  here.ollama = mode === "restart" ? "cloud" : "here";
+  const { bot } = await world(hereAt(), "house", { name: "Workshop", kind: "ollama" }, alias);
+  const { instances } = (await api("GET", "/api/instances")).body;
+  const verification = instances.find((item: { instanceId: string }) => item.instanceId === "verification");
+  expect((await api("PATCH", `/api/bots/${bot.id}`, {
+    modelSelection: { instanceId: "verification", model: verification.models.default },
+  })).status).toBe(200);
+  if (mode === "restart") {
+    await server.restart();
+    await desktopSecret();
+    here.hold();
+  }
+  connectWindow();
+  function Chat() {
+    const { state, dispatch } = useStore();
+    const current = state.bots.find(row => row.id === bot.id);
+    useEffect(() => { if (current) dispatch({ type: "select", id: bot.id }); }, [Boolean(current), dispatch]);
+    return current && h(ChatView, { bot: current });
+  }
+  mount(h(StoreProvider, null, h(Chat)));
+  const modelButton = () => document.querySelector<HTMLButtonElement>('[aria-label^="Thread model:"]');
+  const line = () => modelButton()?.textContent ?? "";
+  const title = () => modelButton()?.getAttribute("aria-label") ?? "";
+  const sendButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+  if (mode !== "restart") {
+    await expect.poll(line, { timeout: 20_000 }).toContain("this computer");
+    const current = Events.open.at(-1)!;
+    const resumed = mode === "resumed reconnect";
+    if (resumed) {
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { name: "Sable connected" })).status).toBe(200);
+      await until("the previous stream applied a numbered edit", () => document.querySelector("[data-chat-header-name]")?.textContent === "Sable connected");
+      here.ollama = "cloud";
+      here.hold();
+    }
+    await act(async () => { window.dispatchEvent(new Event("offline")); });
+    expect(current.controller.signal.aborted).toBe(true);
+    if (!resumed) {
+      await server.restart();
+      await desktopSecret();
+      here.ollama = "cloud";
+      here.hold();
+    }
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await until("the new stream is checking the destination", () => Events.open.at(-1) !== current && Events.open.at(-1)?.resumed === resumed && !title().includes("this computer"));
+    if (resumed) expect(new URL(Events.open.at(-1)!.url, server.info.url).searchParams.get("since") ?? "").toMatch(/:\d+$/);
+  }
+  await until("the saved alias is drawn and its server is being asked", () => title().includes(alias) && here.waiting > 0);
+  await act(async () => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, "Send only after the destination is shown"); });
+  expect.soft(line()).toContain("Checking…");
+  expect.soft(title()).not.toContain("this computer");
+  expect.soft(sendButton()).toBeNull();
+  expect(here.asked).toBe(0);
+  here.release();
+  await expect.poll(line, { timeout: 7_000 }).toContain("runs on ollama.com");
+  expect(title()).toContain("runs on ollama.com");
+  expect(here.asked).toBe(0);
+  await act(async () => { modelButton()!.click(); });
+  await until("the cloud group in the picker is drawn", () => Boolean(account("ollama-cloud")));
+  expect(account("ollama-cloud")?.textContent).toContain(alias);
+  expect(account("ollama-cloud")?.textContent).toContain("These models run on ollama.com");
+  await act(async () => { modelButton()!.click(); });
+  await until("the prepared message can now be sent", () => Boolean(sendButton() && !sendButton()?.disabled));
+  await act(async () => { sendButton()!.click(); });
+  await until("the selected alias received the message", () => here.prompts.some(prompt => prompt.includes("Send only after the destination is shown")));
+  expect(here.prompts.map(prompt => JSON.parse(prompt).model)).toEqual([alias]);
+  await until("the turn settled", () => idle(bot));
+}, 60_000);
+
+it("a scoped probe tells a warm picker that the same Ollama alias moved to the cloud", async () => {
+  const alias = "helper:latest";
+  here.model = alias;
+  here.ollama = "here";
+  const { id, bot } = await world(hereAt(), "house", { name: "Workshop", kind: "ollama" }, alias);
+  await look(bot);
+  await openPicker();
+  await until("the loaded model is in the local group", () => both("this computer") && Boolean(account("local")?.textContent?.includes(alias)));
+  const checkButton = () => document.querySelector('[title="Check for new models"]');
+  await until("the picker's opening scan settled", () => Boolean(checkButton() && !checkButton()?.hasAttribute("aria-disabled")));
+  here.ollama = "cloud";
+  expect((await api("GET", `/api/local-models/servers/${id}`)).status).toBe(200);
+  await expect.poll(chip, { timeout: 7_000 }).toBe(" · runs on ollama.com");
+  expect(account("ollama-cloud")?.textContent).toContain(alias);
+  expect(account("local")).toBeNull();
+}, 60_000);
+
+it.each(["listed", "unlisted", "unreachable", "moved", "moved after a fresh list"])("a saved local chat names its model across restart (%s discovery)", async discovery => {
+  const moved = discovery.startsWith("moved");
+  const { id, bot } = await world(hereAt(), "house", moved ? { kind: "openai" } : undefined);
+  const { instances } = (await api("GET", "/api/instances")).body;
+  const verification = instances.find((item: { instanceId: string }) => item.instanceId === "verification");
+  expect((await api("PATCH", `/api/bots/${bot.id}`, {
+    modelSelection: { instanceId: "verification", model: verification.models.default },
+  })).status).toBe(200);
+  here.listModels = discovery === "listed";
+  here.discoveryOnline = discovery !== "unreachable";
+  await server.restart();
+  await desktopSecret();
+  expect((await api("GET", `/api/local-models/servers/${id}`, undefined, {})).status).toBe(404);
+  lists.hold();
+  here.hold();
+  connectWindow();
+  let visible: Bot["messages"] = [];
+  let refresh!: ReturnType<typeof useStore>["refreshInstances"];
+  function Chat() {
+    const { state, dispatch, refreshInstances } = useStore();
+    refresh = refreshInstances;
+    const current = state.bots.find(row => row.id === bot.id);
+    useEffect(() => { if (current) dispatch({ type: "select", id: bot.id }); }, [Boolean(current), dispatch]);
+    if (!current) return null;
+    visible = current.messages;
+    return h(ChatView, { bot: current });
+  }
+  mount(h(StoreProvider, null, h(Chat)));
+  const title = () => document.querySelector('[aria-label^="Thread model:"]')?.getAttribute("aria-label") ?? "";
+  await until("the saved thread and name are drawn while its server is checked", () => title().includes(MODEL) && here.waiting > 0);
+  expect.soft(title()).toBe(`Thread model: ${MODEL} · Checking…`);
+  lists.release();
+  here.release();
+  if (discovery === "unreachable") {
+    await until("the server is marked unavailable after a failed read", () => title().includes("local server unavailable"));
+  }
+  await act(async () => { await send(bot, "after restarting"); });
+  await until("the model has answered", async () => (await words(bot)).includes("Fixture answer."));
+  await until("the reply reached the selected chat", () => visible.some(message => message.text === "Fixture answer." && message.turnTerminal));
+  expect(visible.find(message => message.text === "Fixture answer.")).toMatchObject({
+    engine: { instanceId: bot.modelSelection.instanceId, model: bot.modelSelection.model },
+  });
+  expect(here.prompts).toHaveLength(1);
+  if (moved) {
+    await expect.poll(title, { timeout: 20_000 }).toBe(`Thread model: ${MODEL} · ${hereAt()}`);
+    away.listModels = false;
+    const delayedNotice = discovery === "moved after a fresh list";
+    if (delayedNotice) Events.held = [];
+    else { away.hold(); lists.hold(); }
+    Events.told = [];
+    const saved = save(id, awayAt());
+    await until("the other window's address edit reached this window", () => Events.told.length > 0);
+    if (delayedNotice) {
+      expect((await saved).status).toBe(200);
+      await act(async () => { await refresh(); });
+      const notices = Events.held!;
+      Events.held = undefined;
+      await act(async () => { for (const notice of notices) notice(); });
+      expect(title()).not.toContain(hereAt());
+    } else expect(title()).toBe(`Thread model: ${MODEL} · Checking…`);
+    away.release();
+    expect((await saved).status).toBe(200);
+    lists.release();
+    await expect.poll(title, { timeout: 20_000 }).toBe(`Thread model: ${MODEL} · ${awayAt()}`);
+    await send(bot, "after the move");
+    await until("the next message reached the new address", () => away.prompts.some(prompt => prompt.includes("after the move")));
+    await until("idle", () => idle(bot));
+    expect(here.prompts).toHaveLength(1);
+    return;
+  }
+  if (discovery === "unreachable") expect(title()).toBe(`Thread model: ${MODEL} · llama.cpp on Workshop`);
+  else await expect.poll(title, { timeout: 20_000 }).toContain(`Thread model: ${MODEL} · llama.cpp on Workshop`);
+}, 60_000);
+
+function lookAtChat(bot: Bot) {
+  connectWindow();
+  function Chat() {
+    const { state, dispatch } = useStore();
+    const current = state.bots.find(row => row.id === bot.id);
+    useEffect(() => { if (current) dispatch({ type: "select", id: bot.id }); }, [Boolean(current), dispatch]);
+    return current && h(ChatView, { bot: current });
+  }
+  mount(h(StoreProvider, null, h(Chat)));
+  const modelButton = () => document.querySelector<HTMLButtonElement>('[aria-label^="Thread model:"]');
+  const title = () => modelButton()?.getAttribute("aria-label") ?? "";
+  const line = () => modelButton()?.textContent ?? "";
+  const sendButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+  return { modelButton, title, line, sendButton };
+}
+
+/** This window takes in an engine list that the server answered after now. */
+async function freshList() {
+  const now = (await api("GET", "/api/instances")).body.listed.n;
+  await until("a later engine list arrived", () => {
+    if (listTaken <= now) window.dispatchEvent(new Event("focus"));
+    return listTaken > now;
+  });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+}
+
+async function lookAtUnlistedModel(discoveryOnline = true) {
+  const { id, bot } = await world(hereAt(), "house", { kind: "openai" });
+  here.listModels = false;
+  await expect.poll(async () => JSON.stringify((await api("GET", "/api/instances?fresh=1")).body)).not.toContain(bot.modelSelection.model);
+  here.discoveryOnline = discoveryOnline;
+  if (!discoveryOnline) lists.hold();
+  return { id, bot, ...lookAtChat(bot) };
+}
+
+it.each([
+  { what: "tags fail", failed: { tagsOnline: false } },
+  { what: "tags fail and the model list leaves it out", failed: { tagsOnline: false, listModels: false } },
+  { what: "tags and the model list are empty", failed: { listTags: false, listModels: false } },
+  { what: "tags fail and the model list leaves out one chat's own pick", failed: { tagsOnline: false, listModels: false }, chatOnly: true },
+])("keeps a warm Ollama cloud warning and Send when $what but chat works", async ({ failed, chatOnly }) => {
+  const alias = "helper:latest";
+  here.model = alias;
+  here.ollama = "cloud";
+  const { id, bot } = await world(hereAt(), "house", { name: "Workshop", kind: "ollama" }, alias);
+  if (chatOnly) {
+    const { instances } = (await api("GET", "/api/instances")).body;
+    const verification = instances.find((item: { instanceId: string }) => item.instanceId === "verification");
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "verification", model: verification.models.default } })).status).toBe(200);
+  }
+  const { title, line, sendButton } = lookAtChat(bot);
+  await expect.poll(title).toContain("runs on ollama.com");
+  await act(async () => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, "Keep the destination visible"); });
+  await until("the warm composer can send", () => Boolean(sendButton() && !sendButton()?.disabled));
+
+  Object.assign(here, failed);
+  await act(async () => { expect((await api("GET", `/api/local-models/servers/${id}`)).body.status).toBe("running"); });
+  await freshList();
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { name: "Sable after discovery" })).status).toBe(200);
+  await until("the chat received events through the failed tags read", () => document.querySelector("[data-chat-header-name]")?.textContent === "Sable after discovery");
+  await until("the composer can still send", () => Boolean(sendButton() && !sendButton()?.disabled));
+  expect.soft(title()).toContain("runs on ollama.com");
+  expect.soft(line()).toContain("runs on ollama.com");
+  await act(async () => { sendButton()!.click(); });
+  await until("the same alias received the message", () => here.prompts.some(prompt => prompt.includes("Keep the destination visible")));
+  expect(here.prompts.map(prompt => JSON.parse(prompt).model)).toEqual([alias]);
+  await until("the turn settled", () => idle(bot));
+
+  Object.assign(here, { tagsOnline: true, listTags: true, listModels: true });
+  here.ollama = "here";
+  expect((await api("GET", `/api/local-models/servers/${id}`)).status).toBe(200);
+  await expect.poll(line, { timeout: 7_000 }).toContain("this computer");
+
+  here.ollama = "cloud";
+  expect((await api("GET", `/api/local-models/servers/${id}`)).status).toBe(200);
+  await expect.poll(line, { timeout: 7_000 }).toContain("runs on ollama.com");
+  away.model = alias;
+  away.tagsOnline = false;
+  expect((await save(id, awayAt())).status).toBe(200);
+  await expect.poll(line, { timeout: 7_000 }).toContain("through Ollama on Workshop");
+  expect(title()).not.toContain("runs on ollama.com");
+}, 60_000);
+
+it("a local alias replaced by a cloud one while Ollama's list fails no longer says this computer before Send", async () => {
+  const alias = "helper:latest";
+  here.model = alias;
+  here.ollama = "here";
+  const { id, bot } = await world(hereAt(), "house", { name: "Workshop", kind: "ollama" }, alias);
+  const { title, line, sendButton } = lookAtChat(bot);
+  await expect.poll(line, { timeout: 7_000 }).toContain("this computer");
+  await act(async () => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, "Where does this go"); });
+  await until("the warm composer can send", () => Boolean(sendButton() && !sendButton()?.disabled));
+
+  here.ollama = "cloud";
+  here.tagsOnline = false;
+  await act(async () => { expect((await api("GET", `/api/local-models/servers/${id}`)).body.status).toBe("running"); });
+  await freshList();
+  await until("the composer can send again", () => Boolean(sendButton() && !sendButton()?.disabled));
+  expect(title()).toContain(alias);
+  expect.soft(line()).not.toContain("this computer");
+  expect.soft(title()).not.toContain("this computer");
+  expect.soft(said()).not.toMatch(HERE);
+  await act(async () => { sendButton()!.click(); });
+  await until("the alias received the message", () => here.prompts.some(prompt => prompt.includes("Where does this go")));
+  await until("the turn settled", () => idle(bot));
+}, 60_000);
+
+it.each(["status", "engine list"] as const)("a refused %s request leaves the message box usable and claims no place", async request => {
+  const alias = "helper:latest";
+  here.model = alias;
+  here.ollama = "here";
+  const { id, bot } = await world(hereAt(), "house", { name: "Workshop", kind: "ollama" }, alias);
+  const { title, line, sendButton } = lookAtChat(bot);
+  await expect.poll(line, { timeout: 7_000 }).toContain("this computer");
+  await act(async () => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, "Still goes out"); });
+  await until("the composer can send", () => Boolean(sendButton() && !sendButton()?.disabled));
+  const target = request === "status" ? localReading : lists;
+  refused = target;
+  const before = target.read;
+  here.otherModel = "another-model";
+  expect((await api("GET", `/api/local-models/servers/${id}`)).status).toBe(200);
+  await until("this window's request was refused", () => target.read > before);
+  if (request === "status") await freshList();
+  await expect.poll(() => Boolean(sendButton() && !sendButton()?.disabled) && !title().includes("Checking"), { timeout: 15_000 }).toBe(true);
+  expect(title()).toContain(alias);
+  expect(title()).not.toContain("this computer");
+  await act(async () => { sendButton()!.click(); });
+  await until("the message went out", () => here.prompts.some(prompt => prompt.includes("Still goes out")));
+  await until("the turn settled", () => idle(bot));
+}, 60_000);
+
+it("a refused engine list after a change notice keeps the cloud warning beside Send", async () => {
+  const alias = "helper:latest";
+  here.model = alias;
+  here.ollama = "cloud";
+  const { id, bot } = await world(hereAt(), "house", { name: "Workshop", kind: "ollama" }, alias);
+  const { title, line, sendButton } = lookAtChat(bot);
+  await expect.poll(line, { timeout: 7_000 }).toContain("runs on ollama.com");
+  await act(async () => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, "Known destination"); });
+  await until("the composer can send", () => Boolean(sendButton() && !sendButton()?.disabled));
+  refused = lists;
+  const before = lists.read, checks = localReading.started;
+  here.otherModel = "another-model";
+  expect((await api("GET", `/api/local-models/servers/${id}`)).status).toBe(200);
+  await until("this window's list request was refused", () => lists.read > before);
+  await until("the message box is open", () => Boolean(sendButton() && !sendButton()?.disabled));
+  expect(localReading.started, "a known cloud destination needs no further check").toBe(checks);
+  expect(line()).toContain("runs on ollama.com");
+  expect(title()).toContain("runs on ollama.com");
+}, 60_000);
+
+it("a gateway that reorders the same model IDs does not restart the chat check", async () => {
+  here.otherModel = "another-model";
+  const { id, bot } = await world(hereAt(), "house", { name: "Workshop", kind: "openai" });
+  const { title, sendButton } = lookAtChat(bot);
+  await expect.poll(title).toContain(`Thread model: ${MODEL} · Workshop`);
+  await act(async () => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, "The order does not matter"); });
+  await until("the composer can send", () => Boolean(sendButton() && !sendButton()?.disabled));
+  const before = localReading.started;
+  localReading.hold();
+  here.reverseCatalog = true;
+  expect((await api("GET", `/api/local-models/servers/${id}`)).body.status).toBe("running");
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { name: "Sable after reorder" })).status).toBe(200);
+  await until("the chat received events through the reordered catalog", () => document.querySelector("[data-chat-header-name]")?.textContent === "Sable after reorder");
+  expect.soft(localReading.started).toBe(before);
+  expect.soft(sendButton()?.disabled).toBe(false);
+  localReading.release();
+}, 60_000);
+
+it("opening the picker clears a failed read when the recovered server lists the model", async () => {
+  const { id, bot } = await world(hereAt(), "house", { kind: "openai" });
+  const { modelButton, title } = lookAtChat(bot);
+  await expect.poll(title).toContain(`Thread model: ${MODEL} · ${hereAt()}`);
+  here.discoveryOnline = false;
+  expect((await api("GET", `/api/local-models/servers/${id}`)).body.status).toBe("not-answering");
+  await expect.poll(title).toBe(`Thread model: ${MODEL} · local server unavailable`);
+  here.discoveryOnline = true;
+  await act(async () => { modelButton()!.click(); });
+  const button = () => document.querySelector<HTMLButtonElement>('[title="Check for new models"]');
+  await until("the picker's opening scan settled", () => Boolean(button() && !button()?.hasAttribute("aria-disabled")));
+  expect(JSON.stringify((await api("GET", "/api/instances")).body)).toContain(bot.modelSelection.model);
+  await expect.poll(title, { timeout: 7_000 }).toContain(`Thread model: ${MODEL} · ${hereAt()}`);
+}, 60_000);
+
+it("a non-resumable reconnect forgets the old address while checking an unlisted model", async () => {
+  const { id, bot, title, line } = await lookAtUnlistedModel();
+  await expect.poll(title).toBe(`Thread model: ${MODEL} · ${hereAt()}`);
+  const current = Events.open.at(-1)!;
+  expect(current.resumed).toBe(false);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { name: "Sable connected" })).status).toBe(200);
+  await until("the first stream has applied a numbered edit", () => document.querySelector("[data-chat-header-name]")?.textContent === "Sable connected");
+  await act(async () => { window.dispatchEvent(new Event("offline")); });
+  expect(current.controller.signal.aborted).toBe(true);
+
+  away.listModels = false;
+  const notices = Events.told.length;
+  expect((await save(id, awayAt())).status).toBe(200);
+  // Ordinary bot edits age out the original stream cursor while this window is offline.
+  for (let n = 0; n <= SSE_REPLAY_MAX_ENTRIES; n++) {
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { name: `Sable ${n}` })).status).toBe(200);
+  }
+  const catalogs = await Promise.all(["/api/instances?fresh=1", "/api/local-models"].map(path => api("GET", path)));
+  for (const catalog of catalogs) {
+    expect(catalog.status).toBe(200);
+    expect(JSON.stringify(catalog.body)).not.toContain(bot.modelSelection.model);
+  }
+  localReading.hold();
+  const before = lists.read;
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  await until("the server declined replay and the recovery list arrived", () => Events.open.at(-1) !== current && Events.open.at(-1)?.resumed === false && lists.read > before);
+  expect(Events.told).toHaveLength(notices);
+  expect(new URL(Events.open.at(-1)!.url, server.info.url).searchParams.get("since") ?? "").toMatch(/:\d+$/);
+  expect(title()).toBe(`Thread model: ${MODEL} · Checking…`);
+  expect(line()).toContain(`${MODEL} · Checking…`);
+  await until("a current scoped reading is in flight", () => localReading.waiting > 0);
+  localReading.release();
+  await expect.poll(title).toBe(`Thread model: ${MODEL} · ${awayAt()}`);
+  expect(line()).toContain(`${MODEL} · ${awayAt()}`);
+  await send(bot, "after the reconnect");
+  await until("the next message reached the LAN address", () => away.prompts.some(prompt => prompt.includes("after the reconnect")));
+  await until("idle", () => idle(bot));
+  expect(here.prompts).toEqual([]);
+}, 60_000);
+
+it("checking for new models clears a failed reading when the recovered server still omits the model", async () => {
+  const { bot, title } = await lookAtUnlistedModel(false);
+  await expect.poll(title).toBe(`Thread model: ${MODEL} · local server unavailable`);
+  lists.release();
+  await openPicker();
+  const button = () => document.querySelector<HTMLButtonElement>('[title="Check for new models"]');
+  await until("the picker's initial read settled", () => Boolean(button() && !button()?.hasAttribute("aria-disabled")));
+  here.discoveryOnline = true;
+  await act(async () => { button()!.click(); });
+  await until("the explicit fleet check settled", () => Boolean(button() && !button()?.hasAttribute("aria-disabled")));
+  expect(JSON.stringify((await api("GET", "/api/instances")).body)).not.toContain(bot.modelSelection.model);
+  await expect.poll(title).toBe(`Thread model: ${MODEL} · ${hereAt()}`);
+}, 60_000);
+
 it("a server that was removed: the next message fails with the sentence and reaches no other service", async () => {
   const { id, bot } = await world(hereAt(), "paid");
   expect((await api("DELETE", `/api/local-models/servers/${id}`)).status).toBe(200);

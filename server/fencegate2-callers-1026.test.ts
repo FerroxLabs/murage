@@ -133,17 +133,17 @@ it("NOTE-ANSWER the lead's wake prompt never quotes a review note or answer whos
   forget([[reedDesk, answer.id]]);
   const after = wakePrompt(reviewId);
   console.info("NOTE-ANSWER", after);
-  expect({ word: after.includes(WORD), sendBack: after.includes('action "send_back"') }).toEqual({ word: false, sendBack: true });
+  expect({ word: after.includes(WORD), sendBack: /needs changes\. Use .*delegate_bot.* and say what to change\./.test(after) }).toEqual({ word: false, sendBack: true });
 });
 
-it("NOTE-TOOL a tool verdict's note holding forgotten words is held in the lead's wake prompt even though its review answer holds none; control: quoted before", () => {
+it.each([" ", "\\n"])("NOTE-TOOL a tool verdict's note holding forgotten words is held in the lead's wake prompt even though its review answer holds none; control: quoted before (%#)", gap => {
   const { reviewId } = inReview("Draft pricing sheet: launch on 14 Nov, list price 40.");
-  expect(applyReviewVerdict(db(), { cardId: "c1", requestId: reviewId, reviewerBotId: reed.id, verdict: "changes", notes: `Remove ${WORD} from the sheet`, now: tick() }).ok).toBe(true);
+  expect(applyReviewVerdict(db(), { cardId: "c1", requestId: reviewId, reviewerBotId: reed.id, verdict: "changes", notes: `Remove${gap}${WORD} from the sheet`, now: tick() }).ok).toBe(true);
   finishReview(reviewId, "Review recorded.");
   // the Forget's own chat line (the owner's line naming the word) is what it records; the review answer holds no word
   const owner = store.appendMessage(group.threadId, { role: "user", kind: "text", text: `Please forget ${WORD}` } as never);
   const before = wakePrompt(reviewId);
-  expect(before, "control: the gate releases the note").toContain(`Remove ${WORD}`);
+  expect(before, "control: the gate releases the note").toContain(JSON.stringify(`Remove${gap}${WORD}`).slice(1, -1));
   forget([[group.threadId, owner.id]]);
   const after = wakePrompt(reviewId);
   console.info("NOTE-TOOL", after);

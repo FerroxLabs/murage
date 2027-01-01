@@ -86,9 +86,16 @@ async function home(seed: (db: DatabaseSync) => void = () => {}, empty: string[]
 }
 type Call = (method: string, path: string) => Promise<{ status: number; body: any }>;
 async function onServer<T>(use: (call: Call) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
-  const port = await freePortBlock([0, 1], 21_961, 2_000), run = startServer(dirname(DATA_DIR), port, { NODE_ENV: "test", MURAGE_ENGINE_EXCLUSION_PATH: at("fixture-helper.cjs"), MURAGE_DATA_DIR: DATA_DIR, ...env });
+  const start = async () => {
+    const port = await freePortBlock([0, 1], 21_961, 2_000);
+    return { port, run: startServer(dirname(DATA_DIR), port, { NODE_ENV: "test", MURAGE_ENGINE_EXCLUSION_PATH: at("fixture-helper.cjs"), MURAGE_DATA_DIR: DATA_DIR, ...env,
+      NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${new URL("./testing/idle-load-preload.mjs", import.meta.url).href}`].filter(Boolean).join(" ") }) };
+  };
+  let { port, run } = await start(), up = await healthOk(port, run, 150_000);
+  // another test's server took the port between the look and the start: this server never ran, so it starts on another one
+  for (let left = 3; !up && left > 0 && run.exited() !== undefined && run.out().includes("EADDRINUSE"); left--) { ({ port, run } = await start()); up = await healthOk(port, run, 150_000); }
   try {
-    expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
+    expect(up, run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);
     return await use(async (method, path) => { const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers }); return { status: response.status, body: await response.json() }; });
   } finally {

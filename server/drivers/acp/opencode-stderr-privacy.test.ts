@@ -61,3 +61,37 @@ it.each(["1.15.11", "1.19.6"])("an empty OpenCode reply distinguishes a newer ch
       "OpenCode finished without a reply, an image or a tool result, so nothing came back."]);
   } finally { recorder.stop(); await instance.dispose(); await removeTempDir(root); }
 });
+
+it.each([
+  ["1.15.11", "empty-reply", true],
+  ["v1.15.11", "empty-reply", true],
+  ["1.19.6", "empty-reply", false],
+  ["1.15.12", "empty-reply", false],
+  ["1.15.11-dev", "empty-reply", false],
+  ["unknown", "empty-reply", false],
+  ["1.15.11", "echo", false],
+] as const)("fresh OpenCode %s with %s", async (version, mode, update) => {
+  resetVersionProbeBackoff();
+  const root = await mkdtemp(join(tmpdir(), "opencode-fresh-"));
+  const driver = createOpenCodeDriver(async () => ({ default: "fixture/mock", options: [{ id: "fixture/mock", label: "Mock" }] }));
+  const instance = await driver.create({ instanceId: "fresh", displayName: undefined, enabled: true, environment: {
+    HOME: root, OPENCODE_DB: ":memory:", FAKE_ACP_MODE: mode, FAKE_ACP_MODELS: "fixture/mock", FAKE_ACP_VERSION: version,
+  }, config: { cli: fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url)), fullAuto: false } });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    await instance.adapter.sendTurn({ threadId: "fresh", text: "hello", model: "fixture/mock", cwd: root });
+    const done = await recorder.until(e => e.type === "turn.completed");
+    const errors = recorder.events.filter(e => e.type === "runtime.error");
+    if (mode === "echo") {
+      expect(done).toMatchObject({ ok: true });
+      expect(errors).toEqual([]);
+    } else if (update) {
+      expect(errors).toMatchObject([{ message: "Update OpenCode to use this chat.", errorKind: "opencode_update" }]);
+      expect(done).toMatchObject({ ok: false, stopReason: "update_required" });
+    } else {
+      expect(errors.map(e => e.message)).toEqual(["OpenCode finished without a reply, an image or a tool result, so nothing came back."]);
+      expect(errors[0]?.errorKind).toBeUndefined();
+      expect(done).toMatchObject({ ok: false, stopReason: "empty_turn" });
+    }
+  } finally { recorder.stop(); await instance.dispose(); await removeTempDir(root); }
+});

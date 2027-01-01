@@ -8,6 +8,7 @@ export declare const SPAWNED_PROXY_FILES: Readonly<{
   importGuardWorker: string;
   engineHistoryWorker: string;
   transcriptReadWorker: string;
+  privatePythonReader: string;
   inboxFillWorker: string;
   backupRun: string;
   jobLauncher: string;

@@ -21,9 +21,9 @@ export function stoppedTurnFixture(root: string, options: { legacyRequestedStop?
   const events = join(root, 'native-terminal-events.jsonl');
   const stopCalled = join(root, 'stop-interrupt-called'), stopRelease = join(root, 'stop-interrupt-release');
   const setupCalled = join(root, 'setup-step-called'), setupRelease = join(root, 'setup-step-release');
-  const setupStep = 'stopGate.step(e, resolveClaudeTurnModel(turn.model, turnEnvironment))';
+  const setupStep = 'stopGate.step(e, resolveClaudeTurnModel(turn.model, turnEnvironment, unsettledPayer))';
   const heldSetupStep = 'stopGate.step(e, (async()=>{const fs=process.getBuiltinModule("node:fs");fs.writeFileSync('+JSON.stringify(setupCalled)+',"called");'
-    + 'while(!fs.existsSync('+JSON.stringify(setupRelease)+'))await new Promise(resolve=>setTimeout(resolve,10));return resolveClaudeTurnModel(turn.model, turnEnvironment);})())';
+    + 'while(!fs.existsSync('+JSON.stringify(setupRelease)+'))await new Promise(resolve=>setTimeout(resolve,10));return resolveClaudeTurnModel(turn.model, turnEnvironment, unsettledPayer);})())';
   const heldInterrupt = options.stopInterrupt === 'refuse'
     ? 'async()=>{throw new Error("fixture: the engine refused the Stop");}'
     : 'async(threadId,turnId)=>{const fs=process.getBuiltinModule("node:fs");fs.writeFileSync('+JSON.stringify(stopCalled)+',"called");'

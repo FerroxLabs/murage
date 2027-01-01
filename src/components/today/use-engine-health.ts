@@ -16,6 +16,7 @@ export const ENGINE_HEALTH_PATH = "/api/engine-health";
 export const ENGINE_HEALTH_REFRESH_MS = 60_000;
 
 let answer: EngineHealthAnswer | null = null;
+let failed = false;
 let users = 0;
 let timer = 0;
 let inFlight: Promise<void> | null = null;
@@ -23,6 +24,7 @@ const listeners = new Set<() => void>();
 
 function publish(next: EngineHealthAnswer | null) {
   answer = next;
+  failed = next === null;
   for (const listener of [...listeners]) listener();
 }
 
@@ -64,6 +66,9 @@ export function useEngineHealthAnswer(): EngineHealthAnswer | null {
   useEffect(() => { start(); return stop; }, []);
   return useSyncExternalStore(subscribe, read, readServer);
 }
+
+/** The last read gave no answer. False while the first one is on its way. */
+export const useEngineHealthFailed = (): boolean => useSyncExternalStore(subscribe, () => failed, () => false);
 
 /** The engine Today names and the Flux state: the server's answer when it has one, else the app's own engine list. */
 /** `engine` is the one Today names; `health` is the one the Health level reads (healthEngine): the default and the
@@ -115,5 +120,5 @@ export function resetEngineHealthForTests(): void {
   window.clearInterval(timer);
   window.removeEventListener("focus", onWake);
   window.removeEventListener("online", onWake);
-  answer = null; users = 0; timer = 0; inFlight = null; listeners.clear();
+  answer = null; failed = false; users = 0; timer = 0; inFlight = null; listeners.clear();
 }

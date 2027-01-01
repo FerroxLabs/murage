@@ -23,7 +23,7 @@ import { parseBotPackage } from "./bot-package.ts";
 // budget (server/memory/revoke-budget.ts) has its own tests; here it is lifted in the server child, as revoke-bounded.test.ts lifts
 // it in-process, so a turn is not held behind marker work the budget is pacing. Set before the harness module starts the child.
 vi.hoisted(() => { process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET = "1"; });
-import { BASE, DESKTOP_HEADERS, PAIRED_PHONE, SERVER_DIR, STATE_ONLY_SELECTION, indexDisplayApis, delayedJsonBody, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, DESKTOP_HEADERS, PAIRED_PHONE, SERVER_DIR, STATE_ONLY_SELECTION, indexDisplayApis, delayedJsonBody, fakeClaudeDump, home, readJsonFileWhenReady, startInternalFixtureTurn, waitForLineageSettled } from "./testing/index-harness.ts";
 const { api, desktopApi } = indexDisplayApis();
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -2366,9 +2366,14 @@ describe("harness HTTP API", () => {
       const cursor = dumpCursor();
       // Another bot's real launch must not stand in for the requested skill turn.
       const { dump: unrelatedDump } = await startInternalFixtureTurn(unrelated.id, undefined, "hold an unrelated fixture turn");
-      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, {
+      await waitForLineageSettled(bot.threadId);
+      const started = await desktopApi("POST", `/api/bots/${bot.id}/messages`, {
+        threadId: bot.threadId,
         text: "/create-verification-skill for my notes app",
-      })).status).toBe(202);
+      });
+      expect(started.status).toBe(202);
+      expect(started.body.steered).not.toBe(true);
+      expect(started.body.queued).not.toBe(true);
       await readBotDump(bot.id, cursor);
       writeFileSync(fakeClaudeDump, JSON.stringify(unrelatedDump));
       const seen = await readBotDump(bot.id, cursor);

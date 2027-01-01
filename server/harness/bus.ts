@@ -7,7 +7,7 @@ import { checkAllHookCanon } from "../hook-safety.ts";
 // a per-thread canonical NDJSON log (the debugging trick both upstream and
 // agentcal lean on), and delivered to subscribers (the SSE endpoint and
 // the server-side message folder).
-import { looksLikeAuthFailure, noteInstanceAuthFailure, noteInstanceTurnOk } from "../key-rejections.ts";
+import { CODEX_SIGN_IN_REQUIRED, looksLikeAuthFailure, noteInstanceAuthFailure, noteInstanceTurnOk } from "../key-rejections.ts";
 // the engines that sign in with an account (Claude, Codex, Grok, Kimi, OpenCode, Antigravity), by their real driver kinds
 import { turnSucceeded } from "../turn-outcome.ts";
 import { SIGNIN_ENGINE_LABELS } from "../cloud-home/engine-signins.ts";
@@ -330,6 +330,8 @@ export class EventBus {
    * locked database backs off on its own; other threads are never held behind it. */
   private pendingByThread = new Map<string, QueuedDelivery[]>();
   private retryState = new Map<string, { at: number; attempts: number }>();
+  /** Threads whose durable events wait, in order, until a turn's acceptance is stored (server/hand-over.ts); how many holds each has. */
+  private heldThreads = new Map<string, number>();
   /** Every event still owed. All of it is in RAM and none of it is ever written to a side file: revoked content must not
    * outlive its deletion, so the bound is kept by slowing the producers (see intake.ts), never by spilling. */
   private reserveCount = 0;
@@ -617,7 +619,7 @@ export class EventBus {
       // Queue only the immutable safe payload. Retrying an owed listener never
       // re-enters the collector or captures the execution graph.
       const safe = emission.event as unknown as RuntimeEvent;
-      if (this.pendingByThread.has(safe.threadId) || this.gate?.held()) this.enqueue(safe, owed);
+      if (this.pendingByThread.has(safe.threadId) || this.heldThreads.has(safe.threadId) || this.gate?.held()) this.enqueue(safe, owed);
       else { const left = this.runOwed(safe, owed); if (left.length) this.enqueue(safe, left); }
     }
   }
@@ -643,7 +645,7 @@ export class EventBus {
     if (!owed.length) return;
     // Durable listeners write to messages.db. While the lock is held, or earlier events of the same thread are still waiting,
     // this one queues behind them (per-thread order is kept); otherwise it runs now.
-    if (this.pendingByThread.has(descriptorLogEvent(event).threadId) || this.gate?.held()) { this.enqueue(event, owed); return; }
+    if (this.pendingByThread.has(descriptorLogEvent(event).threadId) || this.heldThreads.has(descriptorLogEvent(event).threadId) || this.gate?.held()) { this.enqueue(event, owed); return; }
     const left = this.runOwed(event, owed);
     if (left.length) this.enqueue(event, left);
   }
@@ -733,6 +735,7 @@ export class EventBus {
       const now = Date.now();
       let budget = this.limits.batch, soonest = Infinity;
       for (const [threadId, queue] of [...this.pendingByThread]) {
+        if (this.heldThreads.has(threadId)) { soonest = Math.min(soonest, now + 50); continue; }
         const state = this.retryState.get(threadId);
         if (state && state.at > now) { soonest = Math.min(soonest, state.at); continue; }
         while (queue.length && budget > 0) {
@@ -764,6 +767,24 @@ export class EventBus {
       // hand the loop back between batches; sleep until the soonest retry when every thread is backing off
       await new Promise<void>(resolve => budget <= 0 ? setImmediate(resolve) : setTimeout(resolve, Math.max(5, Math.min(this.limits.retryMaxMs, soonest - Date.now()))));
     }
+  }
+
+  /** Only events whose durable delivery has not finished, in their original order. */
+  waitingEvents(threadId: string): RuntimeEvent[] {
+    return this.pendingByThread.get(threadId)?.map(entry => entry.event) ?? [];
+  }
+
+  /** The thread's durable events queue from now on, in order, until the returned function is called. Live streaming is untouched. */
+  holdThread(threadId: string): () => void {
+    this.heldThreads.set(threadId, (this.heldThreads.get(threadId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.heldThreads.get(threadId) ?? 1) - 1;
+      if (left > 0) this.heldThreads.set(threadId, left); else this.heldThreads.delete(threadId);
+      if (this.pendingDurable()) this.kick();
+    };
   }
 
   /** Test seam: tighter bounds and timings. */
@@ -816,6 +837,15 @@ export class EventBus {
 /** An authentication-class failure on an engine marks it signed out; a turn that finishes well clears the mark.
  *  Read from the event's own words (and the structured provider error when there is one), never from tool names. */
 function observeSignIn(instanceId: string, event: RuntimeEvent, subscriptionLogin = false): void {
+  const refused = event.type === "runtime.error" && !event.fluxDecision
+    && (event.authRequired === true || event.providerError?.kind === "authentication"
+      || (event.provider === "codex" && event.setup === true && event.message === CODEX_SIGN_IN_REQUIRED)
+      || looksLikeAuthFailure(event.message, { engineLevel: subscriptionLogin }));
+  if (refused) {
+    const engine = subscriptionLogin ? SIGNIN_ENGINE_LABELS[event.provider] : "Engine";
+    const unauthorized = event.providerError?.httpStatus === 401 || event.httpStatus === 401 || /\b401\b/.test(event.message.slice(0, 600));
+    console.warn(`[engine] ${engine} refused the request: sign-in required${unauthorized ? " (401)" : ""}`);
+  }
   if (event.type === "turn.completed") {
     if (turnSucceeded(event)) noteInstanceTurnOk(instanceId);
     return;
@@ -825,5 +855,5 @@ function observeSignIn(instanceId: string, event: RuntimeEvent, subscriptionLogi
     if (event.fluxDecision.reason === "keyRevoked") noteInstanceAuthFailure(instanceId, Date.now(), { signIn: false });
     return;
   }
-  if (event.authRequired === true || event.providerError?.kind === "authentication" || looksLikeAuthFailure(event.message, { engineLevel: subscriptionLogin })) noteInstanceAuthFailure(instanceId, Date.now(), { signIn: subscriptionLogin });
+  if (refused) noteInstanceAuthFailure(instanceId, Date.now(), { signIn: subscriptionLogin });
 }

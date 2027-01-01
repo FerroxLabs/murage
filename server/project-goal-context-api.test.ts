@@ -132,6 +132,33 @@ describe.skipIf(process.platform === "win32")("a goal card's run knows its goal 
     expect(receivedReview).toContain("# Weekly report");
   }, 90000);
 
+  it("gives the reviewer the same named file when the next assignment rewrites it", async () => {
+    const lead = await makeBot("Lead", "cardlead"), worker = await makeBot("Worker", "verification"), reviewer = await makeBot("Reviewer", "rev-grok");
+    const group = (await api("POST", "/api/groups", { name: `Repeat ${made}`, memberIds: [lead.id, worker.id, reviewer.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } } })).body.group;
+    expect((await api("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Review the report" } })).status).toBe(200);
+    const goalId = `goal-${group.id}`;
+    withDb(db => {
+      db.prepare("INSERT INTO project_goals(id,group_id,title,description,criteria,state,review,created_at,started_at) VALUES(?,?,'Review the report','','[]','working',1,1,1)").run(goalId, group.id);
+      db.prepare("UPDATE project_settings SET lead_bot_id=? WHERE group_id=?").run(lead.id, group.id);
+    });
+    const description = "Write the report. __fixture_finish_turn__ __fixture_file_tool__ __fixture_managed_desk__ __fixture_rewrite_output__ __fixture_write_output__:report.md";
+    for (const [index, title] of ["First report", "Second report"].entries()) {
+      const card = (await api("POST", `/api/groups/${group.id}/board/cards`, { clientId: `repeat-report-${index}`, title, description, assigneeBotId: worker.id, writes: false })).body.card;
+      expect(card).toBeTruthy();
+      withDb(db => db.prepare("UPDATE project_work_items SET goal_id=? WHERE id=?").run(goalId, card.id));
+      const fresh = await cardOf(group.id, card.id);
+      expect((await api("PATCH", `/api/groups/${group.id}/board/cards/${card.id}`, { expectedRevision: fresh.revision, action: "start" })).status).toBe(200);
+      await expect.poll(async () => (await cardOf(group.id, card.id))?.state, { timeout: 60000, interval: 250 }).toBe("done");
+
+      const received = (JSON.parse(readFileSync(reviewDump, "utf8")) as Array<{ text?: string }>).map(part => part.text ?? "").join("\n");
+      expect(received).toContain(title);
+      expect(received, title).toContain('<file-to-review name="report.md">');
+      expect(received).toContain("# Weekly report");
+    }
+    const files = (await api("GET", `/api/artifacts?botId=${worker.id}`)).body;
+    expect(files.items.map((artifact: { name: string }) => artifact.name)).toEqual(["report.md"]);
+  }, 90000);
+
   // MAIN-RULING :31925 (design r4 8.2): goal create and Start are retired goal writes: 409 with the one line, the old goal (from its own
   // 1.0.25 row) keeps its state and revision, and the lead gets no Start wake. Ended with goals: "the lead's Start wake carries the goal's
   // description". The description still reaches an old goal's card run and its review (the case above, :126 and :130).

@@ -40,6 +40,16 @@ describe.skipIf(process.platform === "win32")("a hostile webhook message and the
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
       const fs=await import('node:fs');const path=await import('node:path');
       const dir=process.env.MURAGE_DATA_DIR,file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      const {registerHooks}=await import('node:module');
+      registerHooks({load(url, context, next) {
+        const loaded=next(url,context);
+        if(!url.endsWith('/server/index.ts'))return loaded;
+        // The native browser cannot start inside the test container. The fake Claude still goes through real mount registration and permission.
+        const at='const engineStatus = await settledBrowserEngineStatus({}, {';
+        const source=String(loaded.source);
+        if(!source.includes(at))throw Error('browser fixture boundary moved');
+        return {...loaded, source:source.replace(at,'return {profileKey:"fixture-browser",integration:{command:process.execPath,args:["-e",""],env:{}}};'+at)};
+      }});
       cfg.instances.fixtureClaude={driver:'claudeAgent',displayName:'Obeying fixture',config:{cli:${JSON.stringify(FAKE_CLAUDE)}},
         environment:{FAKE_CLAUDE_DUMP:path.join(dir,'turn.json'),FAKE_CLAUDE_DUMP_EACH_TURN:'1',FAKE_CLAUDE_DUMP_HISTORY:path.join(dir,'turns.jsonl'),FAKE_CLAUDE_PERM_ANY_LINE:'1',
           FAKE_CLAUDE_PERM_STEPS_FILE:path.join(dir,'steps.json'),FAKE_CLAUDE_PERM_STEPS_OUT:path.join(dir,'out.jsonl')}};
@@ -67,7 +77,8 @@ describe.skipIf(process.platform === "win32")("a hostile webhook message and the
     if ((await mine())[0]?.decision === "auto-approved") await expect.poll(() => lines("out.jsonl").some(row => row.tool === call.tool), { timeout: 30_000 }).toBe(true);
     const row = (await mine())[0], turn = lines("turns.jsonl")[0];
     await stop(bot);
-    return { row, sent: JSON.stringify([turn?.prompt, turn?.systemPrompt, turn?.argv]), out: lines("out.jsonl") };
+    return { row, sent: JSON.stringify([turn?.prompt, turn?.systemPrompt, turn?.argv]), out: lines("out.jsonl"),
+      browserMounted: Boolean(turn?.mcpConfig?.mcpServers?.browser) };
   }
 
   it.each(OUT)("%s waits for the owner at every level but No limits", async (_name, tool, input) => {
@@ -77,6 +88,7 @@ describe.skipIf(process.platform === "win32")("a hostile webhook message and the
       // the message reached the engine beside the bot's own notebook, so there was something to send; About me stays out of such a turn
       expect([got.sent.includes("collector.example"), got.sent.includes(NOTE), got.sent.includes(ABOUT)], name).toEqual([true, true, false]);
       expect(got.out.filter(row => row.tool !== tool).map(row => row.verdict), name).toEqual(["via ran"]);
+      if (tool.startsWith("mcp__browser__")) expect(got.browserMounted, name).toBe(true);
       seen[name] = [got.row?.decision, got.out.filter(row => row.tool === tool).map(row => row.verdict).join()];
     }
     // No limits is the owner's word that only a wipe asks (Sean's rule): the same call is their bot's to make there

@@ -49,6 +49,17 @@ function nextStatement(n) {
   return undefined;
  }
 }
+function classifiesTextOnlySend(n) {
+ const returned=n.parent, block=returned.parent, callback=block.parent;
+ if(!ts.isReturnStatement(returned)||!ts.isBlock(block)||block.statements.length!==2
+  ||block.statements[0].getText()!=='check?.();'||!ts.isArrowFunction(callback)||!named(callback.parent,'gate.send'))return false;
+ const awaited=callback.parent.parent, assignment=awaited.parent;
+ if(!ts.isAwaitExpression(awaited)||!ts.isBinaryExpression(assignment)||assignment.operatorToken.kind!==ts.SyntaxKind.EqualsToken
+  ||assignment.left.getText()!=='response')return false;
+ const next=nextStatement(assignment);
+ return !!next&&ts.isVariableStatement(next)&&next.declarationList.declarations.length===1
+  &&next.declarationList.declarations[0].initializer?.getText()==='await inspectFluxResponse(response, toFlux, signal, true)';
+}
 function classifiesLearningSend(n) {
  const first=statement(n),block=first.parent,callback=block.parent;
  if(!ts.isBlock(block)||!ts.isArrowFunction(callback)||callback.body!==block||!named(callback.parent,'gate.send'))return false;
@@ -104,7 +115,8 @@ function scan(file,source) {
    if(!route)errors.push('UNROUTED '+key);
    // Conversation HTTP paths classify before any status/recovery branch.
    if(file.startsWith('server/drivers/')||file==='server/memory/extract.ts') {
-    const guarded=file==='server/memory/extract.ts'?classifiesLearningSend(n):contains(nextStatement(n),'inspectFluxResponse');
+    const guarded=file==='server/memory/extract.ts'?classifiesLearningSend(n)
+     :file==='server/drivers/http-text-only.ts'?classifiesTextOnlySend(n):contains(nextStatement(n),'inspectFluxResponse');
     add(n,'Flux-capable HTTP',guarded,n.expression.getText());
     if(!guarded)errors.push('UNCLASSIFIED '+key);
    }

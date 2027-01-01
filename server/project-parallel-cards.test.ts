@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { createProjectGoal } from "./project-goals.ts";
-import { continuationResults, listRoomRequests, cancelRoomRequest } from "./room-requests.ts";
+import { cancelRoomRequest, continuationResults, isProjectDeskHandoff, isProjectHandoff, listRoomRequests, roomRequestsTransaction } from "./room-requests.ts";
 import { continuationResultsPrompt } from "./project-prompt.ts";
 import { DATA_DIR } from "./config.ts";
 import { database } from "./database.ts";
@@ -464,9 +464,11 @@ function serverStop(name: string, deps: Record<string, unknown>) {
   const all: Record<string, unknown> = { replyState: { invalidate: () => {} }, askerWakes: { dropBot: () => {} }, dropHeldAskerWakes: () => {}, stopHeldHandoffs: () => {},
     stopBrowserSetupContinuations: () => {}, browserExtension: undefined, pendingConnectorResumes: new Map(), pendingSecretResumes: new Map(),
     // the in-memory project hand-off map a project Stop clears (index.ts projectHandoffs): this fixture holds none
-    projectHandoffs: new Map(),
+    projectHandoffs: new Map(), serviceQueue: () => ({ pendingApprovals: () => [] }),
     // a bot Stop first ends each conversation's pending automatic busy resend (gateway-busy-resend.ts); this fixture holds none
-    cancelBusyResend: () => {}, ...deps };
+    cancelBusyResend: () => {},
+    transaction: (operation: (db: DatabaseSync) => unknown) => { const db = (deps.database as () => DatabaseSync)(); return roomRequestsTransaction(db, () => operation(db)); },
+    ...deps };
   // a bot Stop also walks the bot's pending threads to drop their held wakes; this fixture holds none
   const store = all.store as Record<string, unknown> | undefined;
   if (store && !("pendingThreadsFor" in store)) all.store = { ...store, tasks: () => [], pendingThreadsFor: () => [] };
@@ -523,7 +525,7 @@ it.each([["closed", { closeConfirmed: true }, { turns: 1, unconfirmed: 0 }], ["d
     database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
     dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
     projectHooks: { setRunState: () => f.setOpen(false) } })({ id: "g" });
-  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk");
+  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("lead-desk", undefined, undefined);
   expect(stopped).toMatchObject(counted);
 });
 it("Stop all counts a lead turn as not confirmed when there is no engine to ask", async () => {
@@ -793,7 +795,7 @@ function leadPrompt(f: ReturnType<typeof fixture>, wake: NonNullable<ReturnType<
     continuationOutcome, boundaryStoreView: { ...boundaryStore({ bot: () => ({ name: "Ivy" }), group: () => ({ memberIds: ["lead", "a", "reviewer"] }), messagesFor: (thread: string) => thread === "g-reviewer" ? [{ id: "review-text", text }] : [] } as never),
       // this fixture's requests live in f.db, not the process database
       roomRequest: (id: string) => roomRequest(f.db, id), requestEnding: (request: RoomRequest) => requestEnding(f.db, request) },
-    requestSourceThread: (id: string) => requestSourceThread(id, f.db),
+    requestSourceThread: (id: string) => requestSourceThread(id, f.db), isProjectDeskHandoff, isProjectHandoff,
     continuationResultsForThread: (db: DatabaseSync, request: RoomRequest, threadId: string) => continuationResults(request).filter(result => requestReturnsTo(db, result.requestId, threadId)),
     store: { bot: () => ({ name: "Ivy" }), group: () => ({ memberIds: ["lead", "a", "reviewer"] }), messagesFor: (thread: string) => thread === "g-reviewer" ? [{ id: "review-text", text }] : [], messageById: (thread: string, id: string) => thread === "g-reviewer" && id === "review-text" ? { id: "review-text", text } : undefined } };
   const code = ts.transpileModule(source.slice(begin, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

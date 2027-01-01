@@ -421,34 +421,42 @@ describe("index standalone sink sites", () => {
     return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
   };
   const bindings = async () => ({ ...await import("./redact.ts"), ...await import("./transcript-page.ts") });
-  it.each([15436, 15491, 15552, 15634, 17967])("serialized.channel-%i", async site => {
+  it.each(["Telegram", "Slack", "Discord", "Signal", "WhatsApp"])("serialized.channel-%s", async channel => {
     const { channelReplyText } = await import("./draft-only.ts");
     const { redactConfiguredValues } = await import("../shared/configured-value-redaction.cjs");
-    const nodes = collect(node => ts.isReturnStatement(node) && Boolean(node.expression?.getText(source).startsWith("run ? { status: run.status, output: channelReplyText")));
-    expect(nodes).toHaveLength(5);
-    const node = nodes[[15436, 15491, 15552, 15634, 17967].indexOf(site)] as import("typescript").ReturnStatement;
-    // 78defd7656c: Telegram, Slack and Discord send the whole answer of a run through withWholeAnswer; the shipped helper runs here too.
+    const { assertHumanPrincipal, OWNER } = await import("./human-principals.ts");
     const { RUN_OUTPUT_MAX } = await import("./routines.ts");
-    const { redactSecretsInText } = await import("./redact.ts");
-    const helper = collect(item => ts.isFunctionDeclaration(item) && item.name?.text === "withWholeAnswer");
-    expect(helper).toHaveLength(1);
-    const code = `${helper[0].getText(source)}\nreturn ${node.expression!.getText(source)};`;
-    const run = { status: "completed", botId: "bot", output: markdown, error: markdown };
-    const original = JSON.stringify(run);
-    const common = { ...await bindings(), RUN_OUTPUT_MAX, channelReplyText, redactConfiguredValues, channelLimitNotice: () => undefined, appToken: "fixture-app-token", botToken: "fixture-bot-token" };
-    const result = execute(code, { ...common, run, store: { bot: () => ({ id: "bot", name: "Fixture" }) } });
-    noSecrets(JSON.stringify(result)); expect(JSON.stringify(run)).toBe(original);
-    // a cut summary: the whole reply is read from the chat, and it leaves masked as well
-    const long = `${existing}\n${"plain words ".repeat(RUN_OUTPUT_MAX / 6)}\n${existing}\nthe last line`;
-    const cutRun = { status: "completed", botId: "bot", threadId: "run-thread", channelTurnId: "run-turn", output: redactSecretsInText(long).trim().slice(0, RUN_OUTPUT_MAX) };
-    const sent = execute(code, { ...common, run: cutRun, store: { bot: () => ({ id: "bot", name: "Fixture" }), turnRowsBounded: () => [{ role: "bot", kind: "text", text: long }] } });
-    noSecrets(JSON.stringify(sent));
-    expect(String(sent.output).includes("the last line")).toBe(node.expression!.getText(source).includes("withWholeAnswer("));
+    const deps = await bindings();
+    const [helper] = collect(node => ts.isFunctionDeclaration(node) && node.name?.text === "withWholeAnswer");
+    const [callback] = collect(node => {
+      if (!ts.isPropertyAssignment(node) || !ts.isIdentifier(node.name) || !["result", "runResult"].includes(node.name.text)) return false;
+      for (let parent: import("typescript").Node | undefined = node.parent; parent; parent = parent.parent) {
+        if (ts.isNewExpression(parent)) return parent.expression.getText(source) === channel + "Service";
+      }
+      return false;
+    }) as import("typescript").PropertyAssignment[];
+    const binding = { connectionId: "fixture" };
+    const whole = [existing, "plain words ".repeat(RUN_OUTPUT_MAX / 6), existing, "the last line"].join("\n");
+    const cut = deps.redactSecretsInText(whole).trim().slice(0, RUN_OUTPUT_MAX);
+    const store = { bot: () => ({ id: "bot", name: "Fixture" }), turnRowsBounded: () => [{ role: "bot", kind: "text", text: whole }] };
+    for (const output of [markdown, cut]) {
+      const run = { id: "run", status: "completed", botId: "bot", threadId: "thread", channelTurnId: "turn", output, error: markdown,
+        humanPrincipal: OWNER, channelOrigin: { ...binding, platform: channel.toLowerCase() } };
+      const original = JSON.stringify(run);
+      const result = execute(`${helper.getText(source)}; return (${callback.initializer.getText(source)})("run");`, {
+        ...deps, RUN_OUTPUT_MAX, assertHumanPrincipal, binding, routines: { runById: () => run }, store, channelReplyText,
+        redactConfiguredValues, channelLimitNotice: () => undefined, appToken: "fixture-app-token", botToken: "fixture-bot-token",
+      });
+      expect(result).toMatchObject({ status: "completed", output: expect.any(String) });
+      noSecrets(JSON.stringify(result));
+      expect(JSON.stringify(run)).toBe(original);
+      if (output === cut) expect(result.output.includes("the last line")).toBe(channel !== "Discord");
+    }
   });
   it.each([
-    [10135, "turn.retrying thread="], [10153, "runtime.error thread="], [10321, "[output-publication]"], [14966, "[routines] a run's result"],
-    [20246, "could not get ready in"], [20248, "back after a failed setup"], [28097, "[setup-brief]"],
-  ] as const)("serialized.console-%i", async (_site, marker) => {
+    "turn.retrying thread=", "runtime.error thread=", "[output-publication]", "[routines] a run's result",
+    "could not get ready in", "back after a failed setup", "[setup-brief]",
+  ] as const)("serialized.console-%s", async marker => {
     const nodes = collect(node => ts.isCallExpression(node) && /^(?:console\.(?:info|warn|error)|rateLimited)$/.test(node.expression.getText(source)) && node.getText(source).includes(marker));
     expect(nodes).toHaveLength(1);
     const output: unknown[][] = [];
@@ -457,17 +465,16 @@ describe("index standalone sink sites", () => {
     execute(marker === "runtime.error thread=" && ts.isBlock(nodes[0].parent.parent) ? nodes[0].parent.parent.getText(source) : nodes[0].getText(source), { ...await bindings(), rateLimited, console: { info: (...args: unknown[]) => output.push(args), warn: (...args: unknown[]) => output.push(args), error: (...args: unknown[]) => output.push(args) }, event, audienceMasked: false, turnMasked: () => false, bot: { id: "host-bot" }, threadId: "host-thread", raw: markdown, error: new Error(markdown), releaseError: new Error(markdown), providerError: { engine: "fixture", kind: "limit", httpStatus: 429, providerSaid: markdown, providerTeam: "SIBLINGSECRET" } });
     expect(output).toHaveLength(1); noSecrets(output);
   });
-  it.each([5744, 5810])("serialized.notification-%i.goal-card", async site => {
-    const name = site === 5744 ? "finishGroupGoalRun" : "updateGroupGoalRunProgress";
+  it.each(["finishGroupGoalRun", "updateGroupGoalRunProgress"])("serialized.notification-%s.goal-card", async name => {
     const functions = collect(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     expect(functions).toHaveLength(1);
     const output: unknown[] = [];
     const operation = { threadId: "host-thread", goalRun: { runId: "host-run", cardMessageId: "host-card", goal: "SIBLINGSECRET", coordinatorName: "SIBLINGSECRET", coordinatorBotId: "host-bot", turnCount: 1, maxTurns: 3, startedAt: 1 } };
-    execute(`${functions[0].getText(source)}; ${name}(${site === 5744 ? '"host-group", operation, "completed", detail' : 'operation, detail'});`, { ...await bindings(), operation, detail: markdown, routines: undefined, store: { group: () => ({ dm: true, threadId: "host-thread" }), messageById: () => undefined, patchMessage: (_thread: string, _id: string, patch: unknown) => output.push(patch) } });
+    execute(`${functions[0].getText(source)}; ${name}(${name === "finishGroupGoalRun" ? '"host-group", operation, "completed", detail' : 'operation, detail'});`, { ...await bindings(), operation, detail: markdown, routines: undefined, store: { group: () => ({ dm: true, threadId: "host-thread" }), messageById: () => undefined, patchMessage: (_thread: string, _id: string, patch: unknown) => output.push(patch) } });
     expect(output).toHaveLength(1); noSecrets(output);
     expect(JSON.stringify(output)).toContain("host-run");
   });
-  it("serialized.notification-14581.before-summary-and-click-unchanged", async () => {
+  it("serialized.notification.before-summary-and-click-unchanged", async () => {
     const { buildNotification: buildRawNotification } = await import("./notify.ts");
     const functions = collect(node => ts.isFunctionDeclaration(node) && node.name?.text === "buildNotification");
     const bot = { id: "host-bot", name: "SIBLINGSECRET" };
@@ -476,7 +483,7 @@ describe("index standalone sink sites", () => {
     const result = execute(code, { ...await bindings(), buildRawNotification, bot, detail: markdown, extra });
     noSecrets(result); expect(result).toMatchObject({ botId: "host-bot", threadId: "host-thread", messageId: "host-message", requestId: "host-request" });
   });
-  it("serialized.notification-14735.incident-detail", async () => {
+  it("serialized.notification.incident-detail", async () => {
     const declarations = collect(node => ts.isVariableDeclaration(node) && node.name.getText(source) === "incident" && node.initializer?.getText(source).includes("redactSecretsInText(input.detail)") === true) as import("typescript").VariableDeclaration[];
     expect(declarations).toHaveLength(1);
     const result = execute(`return ${declarations[0].initializer!.getText(source)};`, { ...await bindings(), input: { detail: markdown }, bot: { id: "host-bot", name: "Fixture" }, threadId: "host-thread", task: null, group: null, teamIncidentContext: () => ({ lastRequest: null, lastReply: null }) });
@@ -497,32 +504,41 @@ it("R1 scrubs named credentials in a JSON tool error before shortening the detai
   for (const value of ["plum", "4821", "lilac"]) expect(detail).not.toContain(value);
   expect(piToolErrorDetail({ result: { rawOutput: { errorToken: "plum", error: "Connection refused" } } })).toBe("Connection refused");
 });
-it.each([2388, 4616, 4773])("serialized.acp-notice-%i", async site => {
-  const ts = await import("typescript"), { redactSecretsInText, redactToolErrorText } = await import("./redact.ts"), { stripVTControlCharacters } = await import("node:util");
-  const { toolFailureText } = await import("../shared/tool-activity.ts");
-  const file = ts.createSourceFile("core.ts", readFileSync(join(process.cwd(), "server/drivers/acp/core.ts"), "utf8"), ts.ScriptTarget.Latest, true);
-  let expression: import("typescript").Node | undefined;
-  const walk = (node: import("typescript").Node) => {
-    const text = node.getText(file);
-    if (site === 2388 && ts.isCallExpression(node) && node.expression.getText(file) === "proc.owner.hooks.notice" && text.includes("redactSecretsInText")) expression = node;
-    if (site === 4616 && ts.isVariableDeclaration(node) && node.name.getText(file) === "detail" && node.initializer?.getText(file).includes('u.status === "failed" ? redactSecretsInText(toolFailureText(u, redactToolErrorText)')) expression = node.initializer;
-    if (site === 4773 && ts.isVariableDeclaration(node) && node.name.getText(file) === "diagnostic" && node.initializer?.getText(file) === "redactSecretsInText(stripVTControlCharacters(captured))") expression = node.initializer;
-    ts.forEachChild(node, walk);
-  };
-  walk(file); expect(expression).toBeTruthy();
-  const output: unknown[] = [], proc = { owner: { hooks: { notice: (text: string) => output.push(text) } } };
-  const code = ts.transpileModule(`return ${expression!.getText(file)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const evaluate = new Function("redactSecretsInText", "redactToolErrorText", "stripVTControlCharacters", "toolFailureText", "proc", "line", "captured", "u", code);
-  const render = (text: string) => evaluate(redactSecretsInText, redactToolErrorText, stripVTControlCharacters, toolFailureText, proc, `Fuigo: ${text}`, text, { status: "failed", content: [{ type: "text", text }] });
-  const result = render(markdown);
-  if (site !== 2388) output.push(result);
-  expect(output).toHaveLength(1); expect(output[0]).toBeTruthy(); noSecrets(output);
-  if (site === 4616) {
-    const detail = render(JSON.stringify({ message: "Connection refused", token: "plum", pin: 4821 }));
-    expect(detail).toContain("Connection refused");
-    expect(detail).toContain("«redacted");
-    expect(detail).not.toMatch(/plum|4821/);
-  }
+describe("serialized ACP notices", () => {
+  const expressions = new Map<string, string>();
+  let ts: typeof import("typescript");
+  beforeAll(async () => {
+    ts = await import("typescript");
+    const file = ts.createSourceFile("core.ts", readFileSync(join(process.cwd(), "server/drivers/acp/core.ts"), "utf8"), ts.ScriptTarget.Latest, true);
+    const walk = (node: import("typescript").Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText(file) === "proc.owner.hooks.notice") expressions.set("notice", node.getText(file));
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        const name = node.name.text;
+        if (name === "diagnostic" || (name === "detail" && /\bu\b/.test(node.initializer.getText(file)))) expressions.set(name, node.initializer.getText(file));
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(file);
+  });
+  it.each(["notice", "detail", "diagnostic"])("scrubs %s", async site => {
+    const { redactSecretsInText, redactToolErrorText } = await import("./redact.ts"), { stripVTControlCharacters } = await import("node:util");
+    const { toolFailureText } = await import("../shared/tool-activity.ts");
+    const expression = expressions.get(site);
+    expect(expression).toBeTruthy();
+    const output: unknown[] = [], proc = { owner: { hooks: { notice: (text: string) => output.push(text) } } };
+    const code = ts.transpileModule(`return ${expression};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const evaluate = new Function("redactSecretsInText", "redactToolErrorText", "stripVTControlCharacters", "toolFailureText", "proc", "line", "captured", "u", code);
+    const render = (text: string) => evaluate(redactSecretsInText, redactToolErrorText, stripVTControlCharacters, toolFailureText, proc, `Fuigo: ${text}`, text, { status: "failed", content: [{ type: "text", text }] });
+    const result = render(markdown);
+    if (site !== "notice") output.push(result);
+    expect(output).toHaveLength(1); expect(output[0]).toBeTruthy(); noSecrets(output);
+    if (site === "detail") {
+      const detail = render(JSON.stringify({ message: "Connection refused", token: "plum", pin: 4821 }));
+      expect(detail).toContain("Connection refused");
+      expect(detail).toContain("«redacted");
+      expect(detail).not.toMatch(/plum|4821/);
+    }
+  });
 });
 
 it("serialized.memory-reveal and execution.memory-policy.unchanged", async () => {

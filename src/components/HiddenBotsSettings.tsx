@@ -4,6 +4,7 @@
 // The Hidden bots card on the How every bot behaves page: every bot hidden from the sidebar, with Unhide and Delete (1.0.26 E05). The sidebar's "Show hidden" sits above a
 // long list and was out of reach with 40 bots, which left a hidden bot with no place to delete it.
 import { useRef, useState } from "react";
+import { isHiddenFromSidebar } from "@/lib/settings-simple-cards";
 import { api, useStore, type Bot } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
 import { newDeleteAttempt } from "@/state/page-intent";
@@ -13,7 +14,7 @@ import { botDeleteDetail } from "./Sidebar";
 
 export function HiddenBotsSettings() {
   const { state, dispatch } = useStore();
-  const hidden = state.bots.filter((bot) => !bot.hidden && bot.sidebarHidden);
+  const hidden = state.bots.filter(isHiddenFromSidebar);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Bot | null>(null);

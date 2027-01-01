@@ -4,20 +4,16 @@
 // A bot's voice picker: a list you can listen down. Every row has its own
 // play button, so a voice can be heard without choosing it first.
 //
-// The list is the ARIA listbox pattern with roving focus on the rows: arrows,
-// Home, End, Page Up and Page Down move; typing a name jumps to it; Enter or
-// Space chooses. An option may not hold a button, so the play buttons are a
-// column laid over the right edge of the rows, outside the listbox, in the
-// same scrolling box. Every row is the same height, which is what lines the
-// two up. Only the active row's play button is in the Tab order, right after
-// the list itself; the rest are one click away.
-//
+// The listbox keeps roving focus and type-ahead. Its separate play buttons
+// sit on a matching grid, so no option contains an interactive descendant.
+
 // Nothing here talks to the network: the caller owns the list and the
 // speaker, and a preview is only made when a play button is pressed.
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Check, Loader2, Play, Search, Square, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { botSettingsWord as word } from "./settings/bot-settings-words";
 import {
   filterVoices,
   listKey,
@@ -35,6 +31,7 @@ import {
 
 /** Every row is this tall, the play column included. At least 44px. */
 const ROW = 52;
+const LIBRARY_ROW = 66;
 const GENDER_LABEL = { female: "Female", male: "Male", neutral: "Neutral" } as const;
 
 export interface VoicePickerProps {
@@ -47,6 +44,8 @@ export interface VoicePickerProps {
   onChange: (id: string) => void;
   /** The list's accessible name, e.g. "Nova's voice". */
   label: string;
+  accountLabel?: string;
+  usedBy?: ReadonlyMap<string, readonly string[]>;
   loading?: boolean;
   preview: (id: string) => { state: RowPreviewState; error?: string };
   /** Play the voice, or stop it when it is the one playing. */
@@ -57,7 +56,7 @@ export interface VoicePickerProps {
   onQueryChange?: (query: string) => void;
 }
 
-export function VoicePicker({ voices, pinned = [], value, onChange, label, loading, preview, onPreview, onQueryChange }: VoicePickerProps) {
+export function VoicePicker({ voices, pinned = [], value, onChange, label, loading, preview, onPreview, onQueryChange, accountLabel, usedBy }: VoicePickerProps) {
   const uid = useId();
   const listId = `${uid}-list`;
   const [query, setQuery] = useState("");
@@ -75,21 +74,11 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
   const [active, setActive] = useState(-1);
   const current = active >= 0 && active < rows.length ? active : Math.max(selectedIndex, 0);
 
-  const scroller = useRef<HTMLDivElement>(null);
   const options = useRef<Array<HTMLDivElement | null>>([]);
   const typed = useRef({ text: "", at: 0 });
 
-  // The chosen voice is in view whenever the list changes under it: when the
-  // voices arrive, and after a filter.
   const rowsKey = rows.map((v) => v.id).join("\n");
-  useLayoutEffect(() => {
-    const box = scroller.current;
-    if (!box) return;
-    setActive(-1);
-    const at = rows.findIndex((v) => v.id === value);
-    box.scrollTop = at < 0 ? 0 : Math.max(0, at * ROW - (box.clientHeight - ROW) / 2);
-    // value is read, not watched: choosing a voice must not jump the list
-  }, [rowsKey]);
+  useLayoutEffect(() => { setActive(-1); }, [rowsKey]);
 
   const focusRow = (index: number) => {
     setActive(index);
@@ -141,7 +130,8 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
 
   return (
     <div>
-      <div className="relative">
+      <div className="bot-voice-filters">
+      <div className="relative min-w-[180px] flex-1">
         <Search size={14} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-secondary" />
         <input
           type="search"
@@ -160,14 +150,14 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
           aria-label="Search voices"
           aria-controls={listId}
           autoComplete="off"
-          className="h-11 w-full rounded-lg border border-hairline/40 bg-inset pl-9 pr-3 text-[13px] text-ink placeholder:text-ink-secondary focus:border-hairline focus:outline-none"
+          className="h-10 w-full rounded-lg border border-hairline/40 bg-inset pl-9 pr-3 text-[13px] text-ink placeholder:text-ink-secondary focus-visible:outline-2 focus-visible:outline-focus"
         />
       </div>
 
       {filters.sources.length > 0 && (
         // One list can mix sources (Flux: Grok, OpenAI and ElevenLabs); each
         // keeps to its own block in the list and has its own chip here.
-        <div role="group" aria-label="Voice source" className="mt-2 flex flex-wrap gap-x-1.5 gap-y-3 py-1.5">
+        <div role="group" aria-label="Voice source" className="flex flex-wrap gap-x-1.5 gap-y-2 py-1">
           <Chip pressed={source === "all"} onClick={() => setSource("all")}>All sources</Chip>
           {filters.sources.map((s) => (
             <Chip key={s} pressed={source === s} onClick={() => setSource(source === s ? "all" : s)}>
@@ -178,7 +168,7 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
       )}
 
       {(filters.genders.length > 1 || filters.accents.length > 0) && (
-        <div role="group" aria-label="Filter voices" className="mt-2 flex flex-wrap gap-x-1.5 gap-y-3 py-1.5">
+        <div role="group" aria-label="Filter voices" className="flex flex-wrap gap-x-1.5 gap-y-2 py-1">
           {filters.genders.length > 1 && (
             <>
               <Chip pressed={gender === "all"} onClick={() => setGender("all")}>All</Chip>
@@ -198,14 +188,14 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
         </div>
       )}
 
+      </div>
       <div aria-live="polite" className="sr-only">
         {loading ? "" : filtering ? `${rows.length} of ${voices.length} voices` : ""}
       </div>
 
-      <div
-        ref={scroller}
-        className="relative mt-2 max-h-[min(364px,50dvh)] overflow-y-auto overscroll-contain rounded-xl border border-hairline/50 bg-card"
-      >
+      <section aria-label={accountLabel}>
+        {accountLabel && <h3 className="mt-4 text-[15px] font-semibold">{accountLabel}</h3>}
+        <div className="relative mt-2">
         <div
           id={listId}
           role="listbox"
@@ -215,11 +205,12 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
           // With no rows there is nothing to focus inside, so the list itself
           // stays reachable and says why it is empty.
           tabIndex={rows.length ? undefined : 0}
-          className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          className="bot-voice-grid outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           {rows.map((voice, index) => {
             const selected = voice.id === value;
             const row = preview(voice.id);
+            const others = usedBy?.get(voice.id);
             return (
               <div
                 key={voice.id || "(default)"}
@@ -235,52 +226,47 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
                   onChange(voice.id);
                 }}
                 onFocus={() => setActive(index)}
-                style={{ height: ROW }}
+                style={{ height: voice.publicOwnerId ? LIBRARY_ROW : ROW }}
                 data-voice={voice.id}
                 className={cn(
-                  "relative flex cursor-pointer items-center gap-2.5 pl-3 pr-14 outline-none",
-                  "focus-visible:z-[1] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
-                  selected ? "bg-accent/10 hover:bg-accent/15" : "hover:bg-raised-hover",
-                  index > 0 && "border-t border-hairline/35",
+                  "bot-look-card bot-voice-option relative flex cursor-pointer items-center gap-1.5 ps-12 pe-2 outline-none",
+                  "focus-visible:z-[1] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus hover:bg-raised-hover",
                 )}
               >
-                <span aria-hidden className={cn("absolute inset-y-2 left-0 w-[3px] rounded-r-full", selected ? "bg-accent" : "bg-transparent")} />
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate text-[13.5px] leading-5", selected ? "font-medium text-ink" : "text-ink")}>
+                  <span className={cn("block truncate text-[13.5px] leading-[18px]", selected ? "font-medium text-ink" : "text-ink")}>
                     {voice.label}
                   </span>
                   {row.state === "error" ? (
                     <span className="block truncate text-[12px] leading-4 text-danger">Couldn't play</span>
                   ) : (
                     voice.description && (
-                      <span className="block truncate text-[12px] leading-4 text-ink-secondary">{capitalise(voice.description)}</span>
+                      <span className="block truncate text-[12px] leading-[14px] text-ink-secondary">{capitalise(voice.description)}</span>
                     )
                   )}
+                  {!!others?.length && <span className="block truncate text-[11px] leading-[13px] text-ink-secondary" title={others.join(", ")}>{word("voiceUsedBy", { names: others.join(", ") })}</span>}
+                  {voice.publicOwnerId && <span className="block text-[11px] leading-[13px] text-ink-secondary" data-testid="voice-library-row">{word("voiceLibrary")}</span>}
                 </span>
                 {voice.provider && filters.sources.length > 0 && source === "all" && (
-                  <span className="hidden shrink-0 text-[11px] text-ink-secondary sm:inline" data-source={voice.provider}>
+                  <span className="sr-only" data-source={voice.provider}>
                     {voice.provider === "elevenlabs" ? "ElevenLabs" : SOURCE_LABEL[voice.provider]}
                   </span>
                 )}
-                {voice.publicOwnerId && (
-                  <span className="shrink-0 text-[11px] text-ink-secondary" data-testid="voice-library-row">Voice Library</span>
-                )}
                 {voice.gender && gender === "all" && (
-                  <span className="hidden shrink-0 text-[11px] text-ink-secondary sm:inline">{GENDER_LABEL[voice.gender]}</span>
+                  <span className="sr-only">{GENDER_LABEL[voice.gender]}</span>
                 )}
-                {selected ? <Check size={15} aria-hidden className="shrink-0 text-accent-text" /> : <span aria-hidden className="w-[15px] shrink-0" />}
+                {selected ? <Check size={15} aria-hidden className="shrink-0 text-ink" /> : <span aria-hidden="true" className="bot-voice-use">{word("voiceUse")}</span>}
               </div>
             );
           })}
         </div>
 
-        {/* The play column: one button per row, same height, same order. */}
-        <div className="pointer-events-none absolute right-1 top-0">
+        <div className="pointer-events-none absolute right-1 top-0 bot-voice-grid" style={{ insetInline: 0 }}>
           {rows.map((voice, index) => {
             const row = preview(voice.id);
             const button = previewButton(row.state, voice.label);
             return (
-              <div key={voice.id || "(default)"} style={{ height: ROW }} className="flex items-center">
+              <div key={voice.id || "(default)"} style={{ height: voice.publicOwnerId ? LIBRARY_ROW : ROW }} className="flex items-center">
                 <button
                   type="button"
                   tabIndex={index === current ? 0 : -1}
@@ -290,11 +276,8 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
                   title={button.text}
                   data-preview={row.state}
                   className={cn(
-                    "pointer-events-auto flex size-11 items-center justify-center rounded-full outline-none transition-colors",
-                    "focus-visible:ring-2 focus-visible:ring-accent",
-                    row.state === "playing" || row.state === "loading"
-                      ? "bg-accent/15 text-accent-text hover:bg-accent/25"
-                      : "text-ink-secondary hover:bg-control hover:text-ink",
+                    "bot-voice-play pointer-events-auto flex size-11 items-center justify-center rounded-full",
+                    "focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-focus",
                   )}
                 >
                   {row.state === "loading" ? (
@@ -326,7 +309,8 @@ export function VoicePicker({ voices, pinned = [], value, onChange, label, loadi
             )}
           </div>
         )}
-      </div>
+        </div>
+      </section>
 
       {failed && (
         <div role="alert" className="mt-1.5 text-[11.5px] text-danger">

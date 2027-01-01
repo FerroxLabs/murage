@@ -180,7 +180,7 @@ describe("Esc on Health", () => {
     expect(loading).toContain(">Close<");
     expect(renderToStaticMarkup(createElement(LazyFallback))).not.toContain("data-lazy-overlay");
     expect(read("../LazyFallback.tsx")).toContain('<OverlayShell label="Loading" onDismiss={onDismiss}');
-    expect(read("../../App.tsx")).toContain('<LazyOverlay name="settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={Settings.retry} onDismiss={() => dispatch({ type: "toggleAppSettings", open: false })}>');
+    expect(read("../../App.tsx")).toContain('<LazyOverlay name="settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} canReturnFocus={() => !settingsWasOpen.current} onRetry={Settings.retry} onDismiss={() => dispatch({ type: "toggleAppSettings", open: false })}>');
     // Every loading view but an always-cover's null goes through the shell (behaviour: lazy-overlay.dom R5-M8).
     expect(read("../LazyOverlay.tsx")).toContain(": <LazyFallback onDismiss={owner.dismiss}>{fallback ?? undefined}</LazyFallback>");
     const boundary = new LazyBoundary({ onRetry: vi.fn(), onDismiss: vi.fn(), children: null });

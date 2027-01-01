@@ -3,7 +3,7 @@
 //
 // While a bot waits for its owner (1.0.28, spec/STEPS.md): the row that stands for the box where there is none, and the way back to
 // a question card that is scrolled out of view. Both load the first time they are needed.
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown, ArrowUp, Pause } from "lucide-react";
 import { useStepsCopy } from "@/lib/step-words";
 import { t } from "@/lib/i18n";
@@ -39,26 +39,40 @@ export function placeOf(pane: HTMLElement, messageId: string, messages: readonly
   const box = row.getBoundingClientRect(), view = pane.getBoundingClientRect();
   return box.bottom <= view.top ? "above" : box.top >= view.bottom ? "below" : "in";
 }
-export function JumpToQuestion({ messageId, messages, scrollRef, bottom, onJump }: { messageId: string; /** the chat's messages, oldest first */ messages: readonly { id: string }[]; scrollRef: RefObject<HTMLElement | null>; bottom: number; onJump: () => void }) {
+export function JumpToQuestion({ messageId, next = false, messages, scrollRef, bottom, onJump }: { messageId: string; /** it comes after the question that was landed on */ next?: boolean; /** the chat's messages, oldest first */ messages: readonly { id: string }[]; scrollRef: RefObject<HTMLElement | null>; bottom: number; onJump: () => void }) {
   const copy = useStepsCopy();
   const [place, setPlace] = useState<Place>("in");
+  // It never lies on a question's choices or its answer field: while a card reaches that far down, it is away.
+  const button = useRef<HTMLButtonElement>(null);
+  const [covers, setCovers] = useState(true);
   useEffect(() => {
     const pane = scrollRef.current;
     if (!pane) return;
     let frame = 0;
-    const read = () => { frame = 0; setPlace(placeOf(pane, messageId, messages)); };
+    const read = () => {
+      frame = 0;
+      setPlace(placeOf(pane, messageId, messages));
+      const own = button.current?.getBoundingClientRect();
+      setCovers(!own || [...pane.querySelectorAll("[data-question-state=open], [data-question-state=expired]")].some((card) => {
+        const box = card.getBoundingClientRect();
+        return box.top < own.bottom && box.bottom > own.top;
+      }));
+    };
     const ask = () => { frame ||= requestAnimationFrame(read); };
     ask();
     pane.addEventListener("scroll", ask, { passive: true });
     window.addEventListener("resize", ask);
-    return () => { cancelAnimationFrame(frame); pane.removeEventListener("scroll", ask); window.removeEventListener("resize", ask); };
-  }, [messageId, messages, scrollRef]);
+    // a card that grows (a longer answer, an opened record) without a scroll
+    const grown = globalThis.ResizeObserver && pane.firstElementChild ? new ResizeObserver(ask) : undefined;
+    grown?.observe(pane.firstElementChild!);
+    return () => { grown?.disconnect(); cancelAnimationFrame(frame); pane.removeEventListener("scroll", ask); window.removeEventListener("resize", ask); };
+  }, [messageId, messages, scrollRef, bottom, place]);
   if (place === "in") return null;
   const Arrow = place === "above" ? ArrowUp : ArrowDown;
   return (
-    <button type="button" data-testid="jump-to-question" onClick={onJump} style={{ bottom }}
+    <button ref={button} type="button" data-testid="jump-to-question" onClick={onJump} style={{ bottom, visibility: covers ? "hidden" : undefined }}
       className="absolute left-1/2 z-10 flex min-h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-warning/50 bg-raised px-3 text-[12.5px] font-medium text-ink shadow-lg hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus max-md:min-h-11">
-      <Pause size={14} aria-hidden="true" className="text-warning" />{copy("steps.jump")}<Arrow size={14} aria-hidden="true" className="text-warning" />
+      <Pause size={14} aria-hidden="true" className="text-warning" />{next ? t("answerCard.next") : copy("steps.jump")}<Arrow size={14} aria-hidden="true" className="text-warning" />
     </button>
   );
 }

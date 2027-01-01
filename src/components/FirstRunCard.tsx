@@ -16,7 +16,7 @@
 
 import FluxWordmark from "./FluxWordmark";
 import { LazyFirstRunPhoneCard } from "./FirstRunPhoneCardLazy";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { FIRST_RUN_COPY, stepHeadingFor } from "@/lib/first-run-copy";
 import { permissionModeOf } from "@/lib/permission-mode";
@@ -25,7 +25,7 @@ import { useDesktopSurface } from "@/lib/use-surface";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { uxCloud } from "@/lib/cloud-ux-copy";
 import { firstRunDetection, type FirstRunEngineRow } from "@/lib/first-run-detect";
-import type { Bot, Message } from "@/state/store";
+import { useStore, type Bot, type Message } from "@/state/store";
 import { renderBriefHtml } from "../../shared/brief-html";
 import { trustedPreviewDocument, useSanitizerReady } from "@/lib/trusted-html";
 import { sampleBrief } from "../../shared/brief-sample";
@@ -58,8 +58,19 @@ import { FirstRunHireCard } from "./FirstRunHireCard";
 import { FirstRunMoveGrokCard } from "./FirstRunMoveGrokCard";
 import { SandboxedFrame } from "./SandboxedFrame";
 
+import { useFirstRunBackupRun } from "./first-run-backup-run";
+import { LazyFirstRunBackupsRow } from "./FirstRunBackupsRowLazy";
+
+function StartBackups() {
+  const backup = useFirstRunBackupRun(useStore().state.appSettingsOpen);
+  return <LazyFirstRunBackupsRow backup={backup} />;
+}
+
+const EmberStart = lazy(() => import("./EmberStart"));
+
 export function FirstRunCard({ bot, message }: { bot: Bot; message: Message }) {
   const desktop = useDesktopSurface();
+  const { view } = useSetupView();
   const card = readSetupCard(message.card);
   if (!card) return null;
   const settled = Boolean(card.settled);
@@ -83,6 +94,16 @@ export function FirstRunCard({ bot, message }: { bot: Bot; message: Message }) {
   if (isCloudHome()) {
     const passed = CLOUD_PASSED_CARDS[card.variant];
     if (passed !== undefined) return passed === "none" ? null : <PassedStep step={passed} settled={settled} />;
+  }
+  if (view?.shortStart && view.chiefBotId === bot.id && (card.variant === "welcome" || card.variant === "jobs")) {
+    // The short path ends at chat. Only the legacy flow reaches FirstRunNextCard.
+    const finished = view.next === null && card.variant === "jobs" && view.steps.some(step => step.id === "chat" && step.skipped);
+    if (!finished && card.step !== view.next) return null;
+    return <>
+      {(!finished || bot.messages.at(-1)?.id === message.id) &&
+        <Suspense fallback={null}><EmberStart key={bot.threadId} bot={bot} view={view} welcome={finished} /></Suspense>}
+      {finished && !isCloudHome() && <StartBackups />}
+    </>;
   }
   const heading = stepHeadingFor(card.variant);
   const body = firstRunCardBody(bot, message, card.variant, settled);

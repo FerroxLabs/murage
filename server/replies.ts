@@ -7,7 +7,7 @@ const MAX_REPLY_EXCERPT = 900;
 
 export function replyExcerpt(text: string, limit = MAX_REPLY_EXCERPT): string {
   const clean = text
-    .replace(/<attached-image\s+path="[^"]*"\s*\/>/g, "[image]")
+    .replace(/<attached-image\s+path="[^"]*"(?:\s+name="[^"]*")?\s*\/>/g, "[image]")
     .replace(/\s+/g, " ")
     .trim();
   if (clean.length <= limit) return clean;
@@ -38,8 +38,9 @@ export function promptWithReply(text: string, target: Message | undefined, userN
   ].join("\n");
 }
 
-/** Compact relationship marker used while replaying room/direct history. */
-export function transcriptText(stored: Message, messagesById: { get(id: string): Message | undefined }, userName = "User"): string {
+/** Compact relationship marker used while replaying room/direct history. `lineAbove`: the person's line the reader has just read whole; a reply
+ * to it names it without saying its words again. */
+export function transcriptText(stored: Message, messagesById: { get(id: string): Message | undefined }, userName = "User", lineAbove?: string): string {
   // images a turn left out stay out of every replay of this message
   const message = stored.imagesNotSent?.length && stored.text ? { ...stored, text: withoutImageTags(stored.text, stored.imagesNotSent) } : stored;
   // an earlier routine run's standing instruction reads as that run, not as
@@ -50,5 +51,6 @@ export function transcriptText(stored: Message, messagesById: { get(id: string):
   if (!message.text || !message.replyToId) return message.text ?? "";
   const target = messagesById.get(message.replyToId);
   if (!target?.text) return message.text;
+  if (message.replyToId === lineAbove) return `[replying to ${replySpeaker(target, userName)}]\n${message.text}`;
   return `[replying to ${replySpeaker(target, userName)}: “${quotedExcerpt(target, 220)}”]\n${message.text}`;
 }

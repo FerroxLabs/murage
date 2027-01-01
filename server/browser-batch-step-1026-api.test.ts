@@ -219,3 +219,29 @@ it("BB1026-C1 control: a card the owner is shown while open runs still hands the
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
   }
 }, 60_000);
+
+it("reports a built-in sign-in wall to the matching bot's local Settings without moving the turn", async () => {
+  const bot = await fullAccessBot("Browser sign-in fixture");
+  const { browser } = await turn(bot.id, bot.threadId, "sign-in-fixture");
+  const settings = "/api/browser-extension/setup";
+  const botSettings = `${settings}?bot=${encodeURIComponent(bot.id)}`;
+  const report = async (trigger: "sticky" | "login") => {
+    const response = await fetch(fixture.info.url + "/api/internal/unified-browser", {
+      method: "POST",
+      headers: { authorization: `Bearer ${turnSecret("MURAGE_CONTROL_TOKEN", browser.env)}`, "content-type": "application/json" },
+      body: JSON.stringify({ method: "murage/floor-read", params: { trigger, host: "login.fixture.test" } }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ climb: false });
+  };
+  expect(await api("GET", botSettings)).toMatchObject({ status: 200, body: { connected: false } });
+  await report("sticky");
+  expect((await api("GET", botSettings)).body.browsedAt).toBeUndefined();
+  await report("login");
+  const current = await api("GET", botSettings);
+  expect(current.body.browsedAt).toBeTypeOf("number");
+  expect(JSON.stringify(current.body)).not.toContain("login.fixture.test");
+  expect((await api("GET", settings)).body.browsedAt).toBeUndefined();
+  expect((await api("GET", `${settings}?bot=other`)).body.browsedAt).toBeUndefined();
+  expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+});

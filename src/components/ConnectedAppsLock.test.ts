@@ -51,10 +51,12 @@ describe("the connected-apps catalog", () => {
 
   it.each(localeChoices)("offers 2,600+ apps in $code with the same examples and unlock method", async ({ code }) => {
     const pack = await loadLocalePack(code);
-    const offer = pack["connectedApps.lock.body"];
+    const offer = pack["connectedApps.lock.body"] ?? "";
     expect(offer).toMatch(/2[,.\s]?600\+/);
     for (const word of ["Gmail", "Slack", "Notion", "Flux Router"]) expect(offer).toContain(word);
     expect(pack["connectedApps.flux.ctaBody"]).toBe(offer);
+    for (const key of ["jobConnect.fxL2", "jobConnect.appB"] as const)
+      expect(pack[key]).toContain(offer.match(/2[,.\s]?600\+/)![0]);
   });
 
   it("is never described by the name of the company behind it", () => {

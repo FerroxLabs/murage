@@ -43,6 +43,7 @@ it.each([
   ["mailbox-sealed-media/picture.png", false],
   ["settings-journal.json", false],
   ["no-limits-move.json", false],
+  ["flux-memory-choice", false],
   ["remote-control.json", true],
   ["chief-transfer.json", true],
 ])("classifies %s in application-data backup coverage and recovery bytes", async (path, recover) => {
@@ -126,6 +127,8 @@ it("classifies the restore alert marker without changing its existing backup beh
 
 /** A scan hit that is not the Murage data folder: file -> joined name -> why. */
 const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
+  "server/memory/rescue-copies.ts": { "<<name>>": "indexQuarantineNames enumerates existing quarantines for cleanup and creates no files" },
+  "server/project-copy-cleanup.ts": { "<<name>>": "only checks expired project-rows-before-prune copies from readdir, classified by PROJECT_PRUNE_COPY_NAME" },
   "server/memory/open-set-aside.ts": { "<<name>>": "the rescue copy READS each existing top-level name (readdirSync) to copy it into the sibling <data>-rescue-<ts> folder; it writes no new name inside the data folder except memory-rescue.json (classified)" },
   "server/settle-copy.ts": { "<<name>>": "deletes only the fixed SEARCH_FILES family (search.db, search.db-wal, search.db-shm), all explicitly excluded; T-INVENTORY and per-family M16 tests cover each name" },
   "server/step-detail.ts": { "<<name>>": "removes only the unreleased step-details.db and its -wal and -shm files at startup; details now stay in memory" },
@@ -155,7 +158,6 @@ const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
   "server/index.ts": { "<<relative>>": "relative paths inside DATA_DIR/workspaces", "<<BACKUP_RUNS_NAME>>": "Cloud-published backup-runs.json, covered by the application-data backup test above" },
   "electron/composio-admission-store.mjs": { "<<ADMISSION_FILE>>": "composio-admission.json (classified, owner-file): COMPOSIO_ADMISSION_FILE from electron/composio-release-config.mjs, pinned by the constant-resolution test below" },
   "electron/memory-upgrade-status.mjs": { "<<name>>": "deletes only memory-upgrade-status.json and its memory-upgrade-status.json.<pid>.tmp (both classified), matched by name before removal" },
-  "server/memory/forget-one.ts": { "<<name>>": "the Forget answer READS (readdirSync) which set-aside copies exist to list them to the owner: memcore.db.corrupt-*, messages.pre-memory-v2/v3/v4.db and memory-index.db.corrupt-* (all classified); it writes no name" },
   "server/memory/selfheal-1021.ts": { "<<MEMORY_REPAIRS_FILE>>": "memory-repairs.json (classified): MEMORY_REPAIRS_FILE from memory/keepall-unwedge.ts, the repairs note this repair reads and writes" },
   "server/database.ts": { "<<UPGRADE_COUNTS_FILE>>": "memory-upgrade-counts.json (classified): the upgrade screen's cached counts", "<<MEMORY_PRE_V2_SNAPSHOT>>": "messages.pre-memory-v2.db, from memory/schema.ts", "<<MEMORY_PRE_V4_SNAPSHOT>>": "messages.pre-memory-v4.db, from memory/schema.ts", "<<MEMORY_PRE_V3_SNAPSHOT>>": "messages.pre-memory-v3.db, from memory/schema.ts" },
 };

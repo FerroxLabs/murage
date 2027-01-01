@@ -20,7 +20,7 @@ export type Value = { k: 'known'; s: string;entryOf?:EntryOf;entryAlternatives?:
 /** Options that belong to one shell process. */
 export interface ProcOpts{nounset?:boolean;errexit?:boolean;allexport?:boolean;delayed?:boolean;strict?:boolean}
 export type MaySet=Value & {values:string[];opaque:boolean;candidates?:string[];original?:string;maybeUnset?:boolean};
-export type ShellState = { meter?:{calls:number};/** The text names no shell and this reading is a guess (a file it only writes may read as a command): it keeps the plain reading. */guessed?:boolean;namedFds?:Set<string>;fnStack?:string[];proc?:ProcOpts;exported?:Set<string>;exportedFns?:Set<string>;inheritedFns?:Set<string>;family?:'fish'|'csh';noEnv?:boolean; pipeFrom?:Invocation; piped?:boolean; produced?:Map<string,Invocation>; blocks?:Map<string,Script[]>;locals?:{env:Map<string,string|undefined>;vars:Map<string,MaySet>;delayed?:boolean}[];successCwd?:Value;startCwd?:string;oldpwd?:Value;dirStack?:Value[];drive?:string;functions?:Map<string,Script[]>;functionDepth?:number;links?:Map<string,string>;weak?:boolean;defining?:boolean;lexicalProtected?:(path:string)=>boolean;stdin?:Value;vars?:Map<string,MaySet>;arrays?:Map<string,Value[]>;positional?:Value[];positionals?:Value[][];ifs?:string;platform?:NodeJS.Platform; env: Map<string, string | undefined>; cwd: MaySet; home: string; dialect: Dialect; depth: number };
+export type ShellState = { meter?:{calls:number};/** The text names no shell and this reading is a guess (a file it only writes may read as a command): it keeps the plain reading. */guessed?:boolean;pwshArgs?:Set<string>;namedFds?:Set<string>;fnStack?:string[];proc?:ProcOpts;exported?:Set<string>;exportedFns?:Set<string>;inheritedFns?:Set<string>;family?:'fish'|'csh';noEnv?:boolean; pipeFrom?:Invocation; piped?:boolean; produced?:Map<string,Invocation>; blocks?:Map<string,Script[]>;locals?:{env:Map<string,string|undefined>;vars:Map<string,MaySet>;delayed?:boolean}[];successCwd?:Value;startCwd?:string;oldpwd?:Value;dirStack?:Value[];drive?:string;functions?:Map<string,Script[]>;functionDepth?:number;links?:Map<string,string>;weak?:boolean;defining?:boolean;lexicalProtected?:(path:string)=>boolean;stdin?:Value;vars?:Map<string,MaySet>;arrays?:Map<string,Value[]>;positional?:Value[];positionals?:Value[][];ifs?:string;platform?:NodeJS.Platform; env: Map<string, string | undefined>; cwd: MaySet; home: string; dialect: Dialect; depth: number };
 export type Invocation = {
  program: string; argv: Value[]; rawArgv: Word[];
  redirects: { op: Redirect['op']; target: Value }[];
@@ -51,20 +51,25 @@ export type EffectRecord = Readonly<{
 }>;
 /** fault: the reader failed and this is the recovery reading; it never makes a release fingerprint (MAIN-RULING :32736). */
 export type WipeScan = Readonly<{hit:AlwaysAskHit|null;records:readonly EffectRecord[];fault?:true}>;
-export type RootClass = 'fs-root'|'drive-root'|'home'|'homes-parent'|'os-dir'|'murage-data'|'project-root';
+/** 'unknown': no drive, system folder or home, and the project list cannot say whether it is a project. It is never a project folder. */
+export type RootClass = 'fs-root'|'drive-root'|'home'|'homes-parent'|'os-dir'|'murage-data'|'project-root'|'unknown';
+/** The project list's answers. A list that is not built says 'unknown', never yes and never an empty list. */
+export interface ProjectList { protectedSubtreeChildren?(dir:string):string[]|'unknown';protectedChildren?(dir:string):string[]|'unknown';contains(path:string):boolean|'unknown';containsIdentity?(stat:PathStat):boolean|'unknown' }
 export type Verdict = { k: 'run' } | { k: 'card'; rule: AlwaysAskHit['rule'] | 'wipe-check-fault'; what: string; effect?: WipeEffect; root?: RootClass };
 export interface PathStat {dev:number|bigint|string;ino:number|bigint|string;isSymbolicLink?():boolean}
 export interface PathPort { confirmMount?(p:string):boolean|null; mountId?(p:string):string|null;lstat?(p:string):PathStat|null;stat?(p:string):PathStat|null;statfs?(p:string):{type:number|bigint}|null; realpath(p: string): string | null; isBlockDevice(p: string): boolean | null }
 export interface RegistryStats { replaceCalls: number; trieNodesTouched: number; realpathCalls: number; queries: number;mountRefreshes:number }
 export interface WipeContext {
+ /** Only the folder a delete surely names counts as the project folder: a `cd` that may not have run leaves two (Auto and Full access). */
+ sure?:boolean;
  degraded?:boolean; cwd?: string; cwdOpaque?: boolean; workFolder?: string; project?: string; home?: string; dataDir?: string;
  env?: Readonly<Record<string,string|undefined>>; platform?: NodeJS.Platform;
  shell?: 'pwsh'; lang?: 'sh'|'pwsh'|'py'|'js'; dialect?: Dialect;
  /** OVERREACH #6: the script files this session wrote and a bounded reader for them. A command that runs one has the body read for the wipe check only. */
- sessionEdits?: ReadonlySet<string>; sessionFile?: (path:string)=>{text:string}|'unavailable'; scriptDepth?: number;
+ sessionEdits?: ReadonlySet<string>; /** those of `sessionEdits` only a shell command wrote */ shellScripts?: ReadonlySet<string>; sessionFile?: (path:string)=>{text:string}|'unavailable'; scriptDepth?: number;
  /** Test/host ports are injected once; ordinary callers use the singleton. */
  pathPort?: PathPort; mountInventory?:{contains(path:string):boolean;has?(path:string):boolean;add?(path:string):void;drop?(path:string):void};
- registry?: { protectedChildren?(dir:string):string[];contains(path: string): boolean;containsIdentity?(stat:PathStat):boolean };
+ registry?: ProjectList;
 }
 export const known = (s: string): Extract<Value,{k:'known'}> & MaySet => ({k:'known',s,values:[s],opaque:false,original:s});
 export const opaque = (why: string): Extract<Value,{k:'opaque'}> & MaySet => ({k:'opaque',why,values:[],opaque:true});

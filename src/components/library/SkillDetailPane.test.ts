@@ -334,6 +334,26 @@ describe("the skill detail pane", () => {
     expect(document.querySelector('[role="note"]')?.textContent).toContain("You are editing your copy.");
     await click("Save"); expect(mocks.copy).not.toHaveBeenCalled(); expect(mocks.save.mock.calls[0][0]).toBe("collection:testing-copy");
   });
+  it.each(["succeeds", "fails"])("keeps both changes when Edit is reopened before the read after a save %s", async (answer) => {
+    const mine = detail({ ref: "collection:testing-copy", kind: "collection", text: "---\nname: testing-copy\ndescription: Test well\n---\nFirst paragraph.\n\nSecond paragraph.\n" });
+    // Like the real reply to a save: a summary with its scan, no instructions.
+    const { ref, name, description, kind, verdict, source, usedBy, scan } = mine;
+    mocks.save.mockResolvedValue({ skill: { ref, name, description, kind, verdict, source, usedBy, scan }, needsLook: [], failed: [] });
+    let finish = () => {};
+    const saved = "First paragraph. One.\n\nSecond paragraph.\n";
+    mocks.fetch.mockResolvedValueOnce(mine).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => answer === "fails" ? reject(new Error("offline")) : resolve({ ...mine, text: `---\nname: testing-copy\ndescription: Test well\n---\n${saved}` });
+    }));
+    const instructions = () => document.querySelector<HTMLTextAreaElement>("[data-rich-editor]")!;
+    await mount({ skillId: "collection:testing-copy" }); await click("Edit");
+    await input(instructions(), saved); await click("Save");
+    await click("Edit");
+    await act(async () => finish());
+    await input(instructions(), instructions().value.replace("Second paragraph.", "Second paragraph. Two."));
+    await click("Save");
+    expect(mocks.save).toHaveBeenCalledTimes(2);
+    expect(mocks.save.mock.calls[1]![1].body).toBe("First paragraph. One.\n\nSecond paragraph. Two.\n");
+  });
   it("keeps failed saves editable and retries the same copy without making duplicates", async () => {
     mocks.save.mockRejectedValueOnce(new Error("Could not save"));
     await mount(); await click("Edit"); await input(document.querySelector<HTMLInputElement>("input")!, "Unsaved name"); await click("Save as my copy");

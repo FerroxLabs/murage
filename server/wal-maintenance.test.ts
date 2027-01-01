@@ -153,6 +153,43 @@ it("a reader that pins the log holds the scrub back without stalling the app, an
   expect(fileHas(walFile(), canary)).toBe(false);
 });
 
+it.each(["before the deleted text", "at the end of the log"])("a scrub that a reader held back (%s) is finished once the reader is gone, with no retry due", async (where) => {
+  const db = await ready();
+  fill(db, 1, "pinned-before");
+  const reader = new DatabaseSync(messagesFile());
+  const hold = () => { reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM canary").get(); };
+  if (where === "before the deleted text") hold();
+  const canary = `CANARY-${crypto.randomUUID()}`;
+  fill(db, 1, canary, "gone");
+  db.prepare("DELETE FROM canary WHERE thread_id='gone'").run();
+  if (where === "at the end of the log") hold(); // everything can be copied, but the log can't start again
+  const before = walMark(walFile());
+  walMaintenanceTestHooks.retryMs = 3_600_000;
+  expect(await scrubWalAfterDelete(600)).toBe(false);
+  expect(walScrubPending()).toBe(true);
+  expect(fileHas(walFile(), canary)).toBe(true);
+  reader.exec("COMMIT"); reader.close();
+  await vi.waitFor(() => { expect(walScrubPending()).toBe(false); expect(walScrubbed(walFile(), before)).toBe(true); }, { timeout: 15_000 });
+  expect(fileHas(walFile(), canary)).toBe(false);
+  expect(fileHas(messagesFile(), canary)).toBe(false);
+});
+
+it("a scrub whose time ran out before its copy was through is finished by that copy, with no retry due", async () => {
+  const db = await ready();
+  const canary = `CANARY-${crypto.randomUUID()}`;
+  fill(db, 1, canary, "gone");
+  db.prepare("DELETE FROM canary WHERE thread_id='gone'").run();
+  await expect(settleWal()).resolves.toBe(true); // nothing is left for the worker's own clock to copy
+  const before = walMark(walFile());
+  walMaintenanceTestHooks.retryMs = 3_600_000;
+  barrier.setHoldMs(1500);
+  expect(await scrubWalAfterDelete(400)).toBe(false);
+  expect(walScrubPending()).toBe(true);
+  expect(fileHas(walFile(), canary)).toBe(true);
+  await vi.waitFor(() => { expect(walScrubPending()).toBe(false); expect(walScrubbed(walFile(), before)).toBe(true); }, { timeout: 15_000 });
+  expect(fileHas(walFile(), canary)).toBe(false);
+});
+
 it("main-thread writes all commit with no BUSY while the worker copies a log of 200 MB (REPORTED, Sean 11-08)", { tags: ["perf-budget"] }, async () => {
   const db = await ready();
   fill(db, 200);
@@ -479,6 +516,7 @@ it("no connection of the server process runs TRUNCATE or RESTART on messages.db 
     "memory/session-collector-matrix.ts", // a test's own table of temporary databases, imported by no shipped file
     "memcore/index.ts",                 // memcore.db only (never messages.db)
     "memcore/chat-windows.ts",          // memcore.db only
+    "memcore/restore-forgets.ts",       // memcore.db only, while applying carried Forgets to an offline restore or Undo target
     "memcore/legacy-removal.ts",        // memcore.db only
     "memcore/legacy-v14.ts",            // 1.0.24's memory copy, purged whenever it is owed (a Forget can make it owed again): messages.db at the first open of the memory core in a process (the start opens it before listen, memcore/door.ts purgeIfOwed) and in the step back, then its memory-index.db on a connection of its own; each waits at most one second for whoever holds the file (PURGE_WAIT_MS, foldLogWithin), and what is still held stays owed
     "memory/forget-one.ts",             // messages.db: the pass of a cut-off Forget, one TRUNCATE under busy_timeout 1000: up to 1 s each time while something else reads the file. (1) At the start, before listen. (2) After listen, behind the worker's VACUUM and the scrub of its log (finishOwedForgetVacuum). (3) The owner's Try again in Settings (retryOwedForgets), with no scrub before it.

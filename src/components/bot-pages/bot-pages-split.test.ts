@@ -51,7 +51,7 @@ vi.mock("../ModelPicker", async (orig) => ({ ...(await orig<object>()), ModelPic
 const { none } = vi.hoisted(() => ({ none: () => null }));
 vi.mock("../CloudBackendPicker", async (orig) => ({ ...(await orig<object>()), CloudBackendPicker: none }));
 vi.mock("../BotModelRows", async (orig) => ({ ...(await orig<object>()), BotFollowModelRow: none, LimitBackupRow: none }));
-vi.mock("../BotProfileAvatarCard", async (orig) => ({ ...(await orig<object>()), BotProfileAvatarCard: none }));
+vi.mock("../BotProfileAvatarCard", async (orig) => ({ ...(await orig<object>()), BotProfileAvatarCard: ({ children }: { children?: unknown }) => children ?? null }));
 vi.mock("../BotRoleControl", async (orig) => ({ ...(await orig<object>()), BotRoleControl: none }));
 vi.mock("../CanTalkToControl", async (orig) => ({ ...(await orig<object>()), CanTalkToControl: none }));
 vi.mock("../BotIntakeCard", async (orig) => ({ ...(await orig<object>()), BotSetupAction: none }));
@@ -67,7 +67,7 @@ vi.mock("../BotPermissionDefault", async (orig) => ({ ...(await orig<object>()),
 vi.mock("../approval/use-level-change", () => ({ useLevelChange: () => ({ pick: () => {} }) }));
 vi.mock("../BotImageApproval", async (orig) => ({ ...(await orig<object>()), BotImageApproval: none }));
 vi.mock("../RememberedApprovals", async (orig) => ({ ...(await orig<object>()), RememberedApprovals: none }));
-vi.mock("../VoiceSettings", async (orig) => ({ ...(await orig<object>()), VoiceSettings: none }));
+vi.mock("../VoiceSettings", async (orig) => ({ ...(await orig<object>()), VoiceSettings: ({ calls }: { calls?: unknown }) => calls ?? null }));
 vi.mock("../BotAccessSettings", async (orig) => ({ ...(await orig<object>()), BotAccessSettings: none }));
 vi.mock("../MemoryLauncher", async (orig) => ({ ...(await orig<object>()), MemoryLauncher: none }));
 vi.mock("../ContinuityBlock", async (orig) => ({ ...(await orig<object>()), ContinuityBlock: none }));
@@ -100,17 +100,14 @@ const EXPECTED: string[] = [
   "bot.overview.setup",
   "section:identity",
   "bot.identity.avatar",
+  "bot.identity.personality",
   "bot.identity.name",
   "bot.identity.title",
   "bot.identity.instructions",
-  "bot.identity.personality",
   "bot.identity.archive",
   "section:overview",
   "bot.overview.role",
   "bot.overview.file-display",
-  "section:permissions",
-  "bot.permissions.can-talk",
-  "bot.permissions.peers",
   "section:access",
   "bot.access.apps",
   "bot.access.app-access",
@@ -132,8 +129,9 @@ const EXPECTED: string[] = [
   "section:email",
   "bot.email.email",
   "section:memory",
-  "bot.memory.memory",
   "bot.memory.notebook",
+  "bot.memory.memory",
+  "bot.memory.clear-revoked-marks",
   "section:shapes",
   "bot.shapes.shapes",
   "section:skills",
@@ -142,14 +140,16 @@ const EXPECTED: string[] = [
   "bot.learning.learning",
   "section:permissions",
   "bot.permissions.level",
+  "bot.permissions.can-talk",
+  "bot.permissions.peers",
   "bot.permissions.images",
   "bot.permissions.always-allowed",
   "bot.permissions.review",
   "section:voice",
   "bot.voice.voice",
+  "bot.voice.calls",
   "bot.voice.notifications",
   "bot.voice.suggest-next-steps",
-  "bot.voice.calls",
   "section:routines",
   "bot.routines.routines",
   "section:teams",
@@ -164,7 +164,9 @@ describe("B0 bot page split", () => {
   it("draws the same sections and rows in the same order as the unsplit panel", () => {
     const order = controlOrder(renderAll());
     if (process.env.B0_PRINT) console.log("B0_ORDER " + JSON.stringify(order));
-    expect(order).toEqual(EXPECTED);
+    const extras = order.filter(row => !EXPECTED.includes(row));
+    const missing = EXPECTED.filter(row => !order.includes(row));
+    expect(order, `Extra rows: ${extras.join(", ")}. Missing rows: ${missing.join(", ")}.`).toEqual(EXPECTED);
   });
 
   it("the old file only re-exports: no JSX, no hooks, no component bodies", () => {

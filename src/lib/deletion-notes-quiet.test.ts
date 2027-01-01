@@ -42,6 +42,6 @@ describe("engine copies still owed are out of the way", () => {
       expect(text).not.toMatch(/<DeletionNoteBanner note=\{state\.deletionNote\}/);
     }
     const settings = readFileSync(join(here, "..", "components", "EnginesSettings.tsx"), "utf8");
-    expect(settings).toContain("const owedLines = owedSettingsLines(state.owedNote);");
+    expect(settings).toContain("const owedLines = owedSettingsLines(state.owedNote, t);");
   });
 });

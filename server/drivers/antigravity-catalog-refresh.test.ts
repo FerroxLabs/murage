@@ -26,7 +26,8 @@ describe("Antigravity catalog refresh", () => {
       expect(instance.models.source).toBe("static");
       probe.output = "new-model\tNew model\n";
       await instance.refreshModels?.();
-      expect(instance.models.default).toBe("new-model");
+      expect(instance.models.default).toBe("provider-model");
+      expect(instance.models.options.map(row => row.id)).toContain("new-model");
       expect(instance.models.source).toBe("live");
     } finally { await instance.dispose(); }
   });
@@ -45,6 +46,22 @@ it("shares concurrent refreshes so late responses cannot roll back the catalog",
     for (const callback of callbacks) callback(null, "fresh\tFresh\n", "");
     await Promise.all([first, second]);
     expect(count).toBe(1);
-    expect(instance.models.default).toBe("fresh");
+    expect(instance.models.default).toBe("initial");
+    expect(instance.models.options.map(row => row.id)).toContain("fresh");
   } finally { probe.pending = null; await instance.dispose(); }
+});
+
+it("a partial Antigravity list in the fleet retains the original recommendation and built-in choices", async () => {
+  const { ProviderRegistry } = await import("../harness/registry.ts");
+  const registry = new ProviderRegistry([AntigravityDriver]);
+  probe.output = "original\tFirst model\n";
+  try {
+    await registry.load({ agy: { driver: "antigravityAgent" } });
+    const first = registry.get("agy")!.models.default;
+    probe.output = "additional\tAnother model\n";
+    await registry.refreshModelCatalogs(false);
+    const models = registry.get("agy")!.models;
+    expect(models.default).toBe(first);
+    expect(models.options.map(row => row.id)).toEqual(expect.arrayContaining(["original", "additional", AntigravityDriver.models.default]));
+  } finally { await registry.disposeAll(); }
 });

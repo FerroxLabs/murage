@@ -33,6 +33,8 @@ posixOnly("memory mode decides the Flux memory upload (GAPCHECK row 10)", () => 
         const url = String(input?.url ?? input);
         if (!url.startsWith("https://api.fluxrouter.ai/")) return realFetch(input, init);
         appendFileSync(log, JSON.stringify({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : "" }) + "\\n");
+        // the Flux account has memory on; a new owner choice saves only after that is confirmed
+        if (new URL(url).pathname === "/v1/memory/status") return Response.json({ status: "on", account: "a".repeat(16) });
         return new Response(JSON.stringify({ ok: true, id: "fixture" }), { status: 200, headers: { "content-type": "application/json" } });
       };
     ` });

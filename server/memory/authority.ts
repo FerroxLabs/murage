@@ -1,3 +1,4 @@
+import { withFluxThread } from "../flux-page.ts";
 import { frozenMemoryWriteOrigin } from "./own-write-context.ts";
 import { appendDecision } from '../decision-log.ts';
 import { DATA_DIR } from '../config.ts';
@@ -86,7 +87,7 @@ export function saveProjectCloseLesson(text: string, evidence: MemoryEvidenceHan
   const lessonKey = createHash('sha256').update(JSON.stringify([request.id,access.botId,key])).digest('hex');
   return saveCandidate(text,evidence,lessonKey,access,undefined,String(scope.id),validTo);
 }
-function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, claimType?: MemoryClaimType, candidateScope?: string, validTo: number | null = null) {
+function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, claimType?: MemoryClaimType, candidateScope?: string, validTo: number | null = null, repeatId?: string) {
   assertMemoryAccess(access);
   if (!text.trim() || text.length > 4096 || !evidence.length || evidence.length > 20 || !/^[\w-]{1,160}$/.test(key)) throw new Error("INVALID_MEMORY_CANDIDATE");
   return transaction(db => {
@@ -106,13 +107,35 @@ function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: stri
     if (partitionOfScope(scope)?.partition.kind === "general") throw new Error(`Only you can change what ${executionStore()?.bot(access.botId)?.name ?? "this bot"} knows for every team.`);
     const existing = db.prepare("SELECT text,state,scope_id FROM memory_records WHERE id=? AND version=1").get(id);
     const safeText = redactSecretsInText(text);
+    const canonical=(rows:unknown[][])=>JSON.stringify(rows.map(row=>JSON.stringify(row)).sort());
+    const cited=()=>canonical(evidence.map(h=>[h.sourceId,h.revision,h.startByte,h.endByte]));
+    const asked=()=>createHash("sha256").update(cited()).digest("hex");
+    const alias=memorySaveAlias(db,id);
+    if(alias){
+      if(existing || alias.asked!==asked() || !db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version=1 AND state='active' AND scope_id=? AND text=? AND (valid_to IS NULL OR valid_to>?)")
+        .get(alias.recordId,scope,safeText,Date.now()))throw rememberConflict();
+      assertNotForgotten(db,alias.recordId,1);
+      assertEvidenceCurrent(db,alias.recordId,1,access);
+      return alias.recordId;
+    }
     if (existing) {
       const saved=db.prepare("SELECT source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=1").all(id);
-      const canonical=(rows:unknown[][])=>JSON.stringify(rows.map(row=>JSON.stringify(row)).sort());
       if(existing.text!==safeText || !["candidate","active"].includes(String(existing.state)) || existing.scope_id!==scope ||
-        canonical(saved.map(h=>[h.source_id,h.source_revision,h.start_byte,h.end_byte]))!==canonical(evidence.map(h=>[h.sourceId,h.revision,h.startByte,h.endByte])))throw new Error("MEMORY_IDEMPOTENCY_CONFLICT");
-      return id;
+        canonical(saved.map(h=>[h.source_id,h.source_revision,h.start_byte,h.end_byte]))!==cited())throw new Error("MEMORY_IDEMPOTENCY_CONFLICT");
     }
+    // A repeat may cite a wider span or use a fresh key. It cannot change the saved fact or its audience.
+    if (repeatId && (!existing || id === repeatId) && ownerTurnEvidence(access) &&
+        db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version=1 AND state='active' AND scope_id=? AND text=? AND valid_to IS ? AND (valid_to IS NULL OR valid_to>?)")
+          .get(repeatId,scope,safeText,validTo,Date.now())) {
+      assertNotForgotten(db,repeatId,1);
+      assertEvidenceCurrent(db,repeatId,1,access);
+      // Keep the second key and its own evidence fingerprint, even if its quote was wider.
+      if(!existing)db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system',?,0,'granted',?)")
+        .run("memory-save:"+id,scope,REMEMBER_LEDGER,JSON.stringify({recordId:repeatId,asked:asked()}));
+      return repeatId;
+    }
+    if (id === repeatId) throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
+    if (existing) return id;
     // NOLIMITS v1 F2 (r4 O4): saved on a marked turn at any level: the outside origin is bound to the record id (data only; kept
     // in the outside store, so it never moves the learning fence)
     if (frozenMemoryWriteOrigin()?.outside ?? (turnOutsideRead(access.threadId) !== null)) markRecordOutsideDerived(db,id,String(scope));
@@ -180,12 +203,13 @@ export function assertMemoryCaptureComplete(evidence:ReadonlyArray<{sourceId:str
 /** S4 supplies a verifier-issued service claim. Callers without a live service
  * request retain the automatic-learning BASE path and cannot activate a held
  * candidate by inventing an owner turn. */
-export async function saveGroundedMemory(text:string,evidence:MemoryEvidenceHandle[],key:string,access:MemoryAccess,claimType:MemoryClaimType|undefined,extractor:TextOnlyExtractor|null,ownerInvitation?:MemoryEvidenceHandle,options:{budgetGate?:(scopeId:string)=>boolean;authority?:ServiceAuthority;validTo?:number|null}={}) {
+export async function saveGroundedMemory(text:string,evidence:MemoryEvidenceHandle[],key:string,access:MemoryAccess,claimType:MemoryClaimType|undefined,extractor:TextOnlyExtractor|null,ownerInvitation?:MemoryEvidenceHandle,options:{budgetGate?:(scopeId:string)=>boolean;authority?:ServiceAuthority;validTo?:number|null;repeatId?:string}={}) {
   if (!options.authority) return rememberedChip(await saveGroundedMemoryBase(text,evidence,key,access,claimType,extractor,ownerInvitation,options));
   if(ownerInvitation&&claimType!=="character-canon")throw Object.assign(new Error("Owner invitations can only support character canon."),{status:400});
   const cited=ownerInvitation?[...evidence,ownerInvitation]:evidence;
   assertMemoryCaptureComplete(cited,access);
-  const id=saveMemoryCandidate(text,cited,key,access,undefined,options.validTo??null);
+  const id=saveCandidate(text,cited,key,access,undefined,undefined,options.validTo??null,options.repeatId);
+  if(id===options.repeatId || id!==memoryCandidateId(access.threadId,key))return id;
   if(ownerTurnActivates(id,access))return rememberedChip(id);
   const request=openMemoryRequest(options.authority,access,id,1);
   if(request.baseBranch && request.outcome.kind==='card') {
@@ -246,7 +270,7 @@ async function saveGroundedMemoryBase(text:string,evidence:MemoryEvidenceHandle[
   }
   const needsGrounding=text!==quote||claimType==="character-canon"&&(source.speaker!=="owner"||Boolean(invitation));
   if(needsGrounding&&options.budgetGate&&!options.budgetGate(String(source.scope_id))){transaction(()=>holdMemoryCandidate(db,id,"project-budget-reached"));return id;}
-  const support=needsGrounding?await groundMemoryClaim({text,quote,claimType,speaker:String(source.speaker),outcome:String(source.outcome),ownerInvitation:invitation},extractor,new AbortController().signal,undefined,learningGate("grounding",fenceAt,{records:[{id,version:1,digest:recordDigest(db,id,1)}],sources:[{id:String(source.id),revision:Number(source.revision),digest:sourceDigest(db,String(source.id),Number(source.revision))},...(ownerInvitation?[{id:ownerInvitation.sourceId,revision:ownerInvitation.revision,digest:sourceDigest(db,ownerInvitation.sourceId,ownerInvitation.revision)}]:[])]})):undefined;
+  const support=needsGrounding?await withFluxThread(String(source.thread_id),()=>groundMemoryClaim({text,quote,claimType,speaker:String(source.speaker),outcome:String(source.outcome),ownerInvitation:invitation},extractor,new AbortController().signal,undefined,learningGate("grounding",fenceAt,{records:[{id,version:1,digest:recordDigest(db,id,1)}],sources:[{id:String(source.id),revision:Number(source.revision),digest:sourceDigest(db,String(source.id),Number(source.revision))},...(ownerInvitation?[{id:ownerInvitation.sourceId,revision:ownerInvitation.revision,digest:sourceDigest(db,ownerInvitation.sourceId,ownerInvitation.revision)}]:[])]}))):undefined;
   return transaction(()=>{
     if(learningDeletionEpoch(db)!==deletionAt)throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     assertGroundedWriteAccess(access,String(source.scope_id));assertEvidenceCurrent(db,id,1,access);
@@ -700,9 +724,15 @@ export function renameMemoryTeam(ticket: object, oldName: string, newName: strin
 
 /** The id a save with idempotency key `key` in `threadId` is stored under (saveMemoryCandidate). */
 export function memoryCandidateId(threadId:string,key:string):string{return createHash("sha256").update(JSON.stringify([threadId,key])).digest("hex");}
+/** Like a duplicate remember action, a repeat consumes its key without storing the words again. */
+export function memorySaveAlias(db:DatabaseSync,id:string):{recordId:string;asked:string}|undefined{
+  const row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=? AND subject_type='system' AND subject_id=?").get("memory-save:"+id,REMEMBER_LEDGER);
+  return row ? JSON.parse(String(row.intent)) : undefined;
+}
 /** The evidence an earlier save with the same key already rests on (none: no earlier save). A retried save re-resolves its quotes to these
  * first, so the same arguments meet the same evidence and the retry is the same save, not an idempotency conflict. */
 export function savedMemoryEvidence(db:DatabaseSync,threadId:string,key:string):MemoryEvidenceHandle[]{
-  return db.prepare("SELECT source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=1").all(memoryCandidateId(threadId,key))
+  const id=memoryCandidateId(threadId,key);
+  return db.prepare("SELECT source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=1").all(memorySaveAlias(db,id)?.recordId??id)
     .map(row=>({sourceId:String(row.source_id),revision:Number(row.source_revision),startByte:Number(row.start_byte),endByte:Number(row.end_byte)}));
 }

@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { forgetRows } from "./memory/forgotten-phrases.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
@@ -53,10 +53,11 @@ const kept = (phrase: string) => {
   } finally { db.close(); }
 };
 type Bot = { id: string; threadId: string };
-async function newBot(name: string, instanceId?: string): Promise<Bot> {
-  const made = await call("POST", "/api/bots", instanceId ? { name, modelSelection: { instanceId, model: "late-1" } } : { name });
+async function newBot(name: string, instanceId = "stampsender"): Promise<Bot> {
+  const made = await call("POST", "/api/bots", { name, modelSelection: { instanceId, model: "late-1" }, requireAvailableModel: true });
   expect(made.status, `set-up: bot ${JSON.stringify(made.body)}`).toBe(201);
-  if (instanceId) expect((await raiseLevel(call, made.body.bot.id, { noLimits: true, acknowledgeNoLimits: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
+  expect(made.body.bot.modelSelection.instanceId).toBe(instanceId);
+  if (instanceId === "stamptool") expect((await raiseLevel(call, made.body.bot.id, { noLimits: true, acknowledgeNoLimits: true, autoReview: "off", computer: "off", browser: false, composio: false })).status).toBe(200);
   return made.body.bot;
 }
 const retry = (bot: Bot, text: string, value: string) =>
@@ -81,9 +82,9 @@ const phrasesOf = (botId: string) => {
   finally { db.close(); }
 };
 
-beforeAll(async () => {
+beforeEach(async () => {
   const anchor = 'emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });';
-  const replacement = `void (async () => {
+  const replacement = `if (input.environment.FAKE_LATE_MEMORY_MCP === "1") { void (async () => {
     const env = turn.integrations?.memory?.env;
     if (!env) throw Error('fixture memory mount missing');
     const step = JSON.parse(saveFs.readFileSync(savePath.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(PLAN)}), 'utf8'));
@@ -95,7 +96,7 @@ beforeAll(async () => {
     emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text:'forget HTTP ' + response.status,threadId:turn.threadId,turnId});
     active.delete(turn.threadId);
     emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});
-  })().catch(error => { saveFs.writeFileSync(savePath.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(RESULT)}),JSON.stringify({error:String(error)})); }); return;`;
+  })().catch(error => { saveFs.writeFileSync(savePath.join(process.env.MURAGE_DATA_DIR, ${JSON.stringify(RESULT)}),JSON.stringify({error:String(error)})); }); return; } ${anchor}`;
   server = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     process.env.MURAGE_MEMCORE='1';
     const fs = await import('node:fs'); const path = await import('node:path');
@@ -114,13 +115,15 @@ beforeAll(async () => {
     const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
     const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
     // a words forget stops the asking turn first on the base: this engine proves its close
+    // A control retry finishes normally, without touching the tool bot’s Forget plan.
+    cfg.instances.stampsender = {driver:"droidAgent"};
     cfg.instances.stamptool = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1'}};
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   const secret = (await (await fetch(`${server.info.url}/api/desktop-secret`)).json() as { secret: string }).secret;
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
 }, 180_000);
-afterAll(async () => { await server?.close(); });
+afterEach(async () => { await server?.close(); });
 
 it("W14 SITES tool by id (noteIds): an automatic retry with the stamp read before the tool's Forget is refused after it, nothing stored", async () => {
   const tool = await newBot("Fixture Stamp Tool Id", "stamptool"), sender = await newBot("Fixture Stamp Tool Id Sender");
@@ -129,6 +132,7 @@ it("W14 SITES tool by id (noteIds): an automatic retry with the stamp read befor
   const before = await stamp();
   const control = await retry(sender, "control tealid-pre words", before);
   expect(control.status, `the same automatic retry before the Forget is stored ${JSON.stringify(control.body)?.slice(0, 200)}`).toBe(202);
+  await idle(sender.id);
   await toolForget(tool, "Forget that I keep teal lanterns.", { noteIds: [note.body.note.noteId] });
   await expect.poll(() => existsSync(join(server.info.dataDir, RESULT)), { timeout: 30_000, message: "set-up: the engine made the call" }).toBe(true);
   expect(JSON.parse(readFileSync(join(server.info.dataDir, RESULT), "utf8")), "set-up: the tool forget answered and took the note").toMatchObject({ status: 200, result: { notes: 1 } });
@@ -142,6 +146,7 @@ it("W14 SITES tool words: an automatic retry with the stamp read before the tool
   const before = await stamp();
   const control = await retry(sender, "control mauvewords-pre words", before);
   expect(control.status, `the same automatic retry before the Forget is stored ${JSON.stringify(control.body)?.slice(0, 200)}`).toBe(202);
+  await idle(sender.id);
   // the words forget stops the asking turn first (memory/forget-one.ts), so the call's own answer is not read: the forget's rows are
   await toolForget(tool, "Forget the mauve kestrels.", { words: ["mauve kestrels"] });
   await expect.poll(() => phrasesOf(tool.id), { timeout: 30_000, message: "set-up: the words forget ran for the asking bot" }).toBeGreaterThan(0);

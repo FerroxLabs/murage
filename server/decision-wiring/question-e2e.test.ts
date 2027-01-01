@@ -19,7 +19,7 @@ describe('R9/M33: FIFO question reply routes',()=>{
   it('both H4 entry points route through the FIFO API',()=>{
     expect(source.includes('return closeDrained(() => routeDecisionQuestion(threadId, text,')).toBe(true);
     // the typed answer also says which device its words came from, for the turn it joins, and who asked
-    expect(source).toMatch(/const reply = await answerQuestionReply\(threadId, text, press, fingerprint, mayRecoverLegacySend, claimSend, skipFreshQuestion, \(parts\) => \{[^}]*ownerWordsJoin\(threadId, device\);[^}]*\}, asker\);/);
+    expect(source).toMatch(/const reply = await answerQuestionReply\(threadId, text, press, fingerprint, mayRecoverLegacySend, claimSend, skipFreshQuestion, \(parts\) => \{[^}]*ownerWordsJoin\(threadId, device\);[^}]*\}, asker, questionHandle, stop\);/);
     expect(source.includes('pendingQuestions.set(')).toBe(false);
   });
 });

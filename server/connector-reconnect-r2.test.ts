@@ -267,3 +267,30 @@ it("R2 a refused HighLevel call puts no HighLevel line in the reconnect list", a
   expect(calls.some(c => !String(c.id).startsWith("health-"))).toBe(true);
   expect(appsNeedingReconnect(cfg)).toEqual([]);
 });
+
+it("a renewed Gmail call refused for scope leaves the next read available", async () => {
+  const { setBrokerEventSink } = await import("./composio.ts");
+  const send = (token: string) => applyManagedBrokerMessage({
+    type: "murage:managed-composio", access: null, fluxBrokerUrl: base, fluxAccess: { url: base, token }, fluxOwner: "a".repeat(16),
+  });
+  send("c".repeat(64));
+  await primeBrokerReadiness();
+  await connectedInventory(cfg, { force: true, fresh: true });
+  mcpStatus = 401;
+  failure = { code: "token_revoked", dispatched: false };
+  setBrokerEventSink(event => {
+    if (event.type !== "murage:flux-composio-token-rejected") return;
+    mcpStatus = 200;
+    failure = { result: { isError: true, content: [{ type: "text", text: JSON.stringify({ status: 403, error: "insufficient_scope" }) }] } };
+    setImmediate(() => send("d".repeat(64)));
+  });
+  try {
+    const refused = await call();
+    const incidents = appsNeedingReconnect(cfg);
+    failure = undefined;
+    const next = await call();
+    expect([calls.map(c => c.id), new TextDecoder().decode(refused.bytes), incidents, new TextDecoder().decode(next.bytes)]).toEqual([
+      [id - 1, id - 1, id], expect.stringContaining("insufficient_scope"), [], expect.stringContaining('"ok"'),
+    ]);
+  } finally { setBrokerEventSink(null); }
+});

@@ -1,4 +1,6 @@
-import { classifyFluxRefusal } from "../../shared/flux-refusal.ts";
+import { FluxCreditCheck } from "../../shared/flux-refusal-copy.ts";
+import { isFluxCheckReason } from "../../shared/flux-refusal.ts";
+import { voice402 } from "../voice/refusal-body.ts";
 import { speechFetch, type SpeechPolicy } from "./speech-policy.ts";
 // Speech through Flux Router, or an owner's own OpenAI key.
 //
@@ -20,7 +22,7 @@ import { speechFetch, type SpeechPolicy } from "./speech-policy.ts";
 import { clipFrom, type Audio, type Clip, type Voice } from "./elevenlabs.ts";
 import { RateLimitedError, retryAfterMs } from "./rate-limit.ts";
 import { fluxCallHeaders } from "../flux-memory-headers.ts";
-import { voiceRefusalCode, isBudgetReached, notPermitted, VoiceUnavailable, type VoiceEndpoint } from "../voice/voice-routes.ts";
+import { isVoiceRefused, markVoiceRefused, voiceRefusalCode, isBudgetReached, notPermitted, VoiceUnavailable, type VoiceEndpoint } from "../voice/voice-routes.ts";
 import { XAI_VOICES } from "./xai-speech.ts";
 import { authorizeFluxDispatch } from "../flux-start-gate.ts";
 import { isShutDownModel } from "../../shared/model-shutdowns.ts";
@@ -185,6 +187,48 @@ export const FLUX_VOICES: Voice[] = ([
   ["verse", "Mateo", "Expressive, friendly, American", "male"],
 ] as const).map(([id, label, description, gender]) => ({ id, label, description, gender, provider: "openai" as const }));
 
+/** One proof per destination, shared by every old name it replaces. */
+export const FLUX_VOICE_MOVES = [
+  { to: "ara", from: ["marin"], proven: false },
+  { to: "atlas", from: ["cedar"], proven: false },
+  { to: "sal", from: ["alloy"], proven: false },
+  { to: "lumen", from: ["ash"], proven: false },
+  { to: "leo", from: ["ballad", "fable"], proven: false },
+  { to: "celeste", from: ["coral"], proven: false },
+  { to: "lux", from: ["echo"], proven: false },
+  { to: "luna", from: ["nova"], proven: false },
+  { to: "zagan", from: ["onyx"], proven: false },
+  { to: "ursa", from: ["sage"], proven: false },
+  { to: "carina", from: ["shimmer"], proven: false },
+  { to: "helix", from: ["verse"], proven: false },
+];
+
+export function replacementVoice(id: string) {
+  const move = FLUX_VOICE_MOVES.find(row => row.proven && row.from.includes(id));
+  return move && XAI_VOICES.find(v => v.id === move.to);
+}
+
+export function provenDestination(id: string) {
+  return FLUX_VOICE_MOVES.find(row => row.proven && row.to === id);
+}
+
+export class FluxVoiceRefused extends Error {}
+
+export function refusedVoice(id: string, policy: SpeechPolicy) {
+  const voice = XAI_VOICES.find(v => v.id === id) ?? FLUX_VOICES.find(v => v.id === id)!;
+  const message = `Flux couldn’t use ${voice.label}, so this answer is available as text only.`;
+  policy.onFluxVoice?.(id, message);
+  return new FluxVoiceRefused(message);
+}
+
+export function fluxVoiceList() {
+  const current = XAI_VOICES.map(voice => {
+    const move = provenDestination(voice.id);
+    return move ? { ...voice, replaces: move.from } : voice;
+  });
+  return [...current, ...FLUX_VOICES.filter(v => !replacementVoice(v.id))];
+}
+
 const IDS = new Set(FLUX_VOICES.map((v) => v.id));
 
 /** A clip this short is a sentence or two (the splitter's cap is 320). */
@@ -249,6 +293,12 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
     : eleven
       ? (isFluxElevenVoice(voice) ? voice : DEFAULT_ELEVEN_VOICE)
       : isFluxVoice(voice) ? voice : "marin";
+  const fluxVoice = endpoint.via === "flux" && !eleven;
+  const replacement = fluxVoice && (grok ? provenDestination(chosen) : voice === chosen && replacementVoice(chosen));
+  if (fluxVoice) {
+    policy.onFluxVoice?.(chosen);
+    if (isVoiceRefused(endpoint, chosen)) throw refusedVoice(chosen, policy);
+  }
   // A clip of a sentence or two that takes 20 s to START is already a failed
   // conversation; only longer clips (up to the route's 500) get 60 s. The
   // limit is for the response headers only: audio that is arriving is never
@@ -303,6 +353,14 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
   // 4xx and the rest: one line each, status only (never their words). 5xx
   // were logged where they happened.
   if (!res.ok && (res.status < 500 || res.status === 501)) fail(res.status, 0);
+  if (fluxVoice && (res.status === 400 || res.status === 422 || res.status === 410 || (replacement && (res.status === 403 || res.status === 404)))) {
+    const { param, code } = await refusal(res);
+    if (res.status === 403 || res.status === 404 || res.status === 410 || param === "voice" || param === "model" || code === "invalid_voice" || code === "model_retired") {
+      markVoiceRefused(endpoint, chosen);
+      throw refusedVoice(chosen, policy);
+    }
+    if (replacement) throw new FluxVoiceRefused(`Speaking failed (${res.status})`);
+  }
   if (res.status === 404) throw new SpeechUnavailable(`${provider} voices aren't switched on for this account yet.`);
   if (res.status === 403) {
     const { message: theirs, code } = await refusal(res);
@@ -315,11 +373,9 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
   }
   if (res.status === 401) throw new Error(`${provider} rejected the saved key. Paste a fresh one in Settings.`);
   if (res.status === 402) {
-    if (policy.attempts === 1) { await res.body?.cancel().catch(() => {}); throw new SpeechBudgetReached(); }
-    // Flux: premium_locked is a plan without voices; any other 402 is the
-    // balance or a budget on the key, which a plan change would not fix.
-    const { code } = await refusal(res);
-    if (endpoint.via !== "flux" || classifyFluxRefusal(res.status, { code }) !== "budget") throw new Error(`${provider} voices need a paid plan. The key is fine; the plan does not cover it yet.`);
+    const reason = await voice402(res);
+    if (endpoint.via === "flux" && isFluxCheckReason(reason)) throw new FluxCreditCheck(reason);
+    if (policy.attempts !== 1 && (endpoint.via !== "flux" || reason !== "budget")) throw new Error(`${provider} voices need a paid plan. The key is fine; the plan does not cover it yet.`);
     throw new SpeechBudgetReached();
   }
   if (res.status === 429) throw new RateLimitedError(`${provider} is rate-limiting this account. Wait a moment and try again.`, retryAfterMs(res.headers.get("retry-after")));

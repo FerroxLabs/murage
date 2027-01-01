@@ -22,8 +22,8 @@ import { scopeRow } from "./memory/scope-id.ts";
 
 export type PartitionRef = { kind: "home" } | { kind: "team"; teamId: string } | { kind: "project"; groupId: string } | { kind: "room"; groupId: string } | { kind: "general" };
 export type Partition = PartitionRef | { kind: "isolated"; threadId: string } | { kind: "project"; groupId: string; homeMember: boolean };
-export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures", "forgetPhraseInChats", "forgetWordsInChats"] as const;
-export type ExecutionStorePort = Pick<Store, typeof EXECUTION_STORE_KEYS[number]>;
+export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "groupByThread", "groupHasThread", "taskByThread", "firstTaskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures", "forgetPhraseInChats", "forgetWordsInChats"] as const;
+export type ExecutionStorePort = Pick<Store, typeof EXECUTION_STORE_KEYS[number]> & Partial<Pick<Store, "deskTasks" | "teamTasks">>;
 let currentStore: ExecutionStorePort | undefined;
 let turnLookup: (generation: string) => { botId: string; threadId: string } | undefined = () => undefined;
 export function setExecutionTurnLookup(lookup: typeof turnLookup): void { turnLookup = lookup; }
@@ -75,7 +75,9 @@ export function threadPartition(bot: BotRecord, threadId: string): Partition { r
 function partitionFor(bot: BotRecord, threadId: string, lookup?: PartitionLookup): Partition {
   const store = currentStore;
   const task = lookup ? lookup.tasks.get(threadId) : store?.taskByThread && store.bot(bot.id)?.tasks === bot.tasks ? store.taskByThread(bot.id, threadId) : bot.tasks?.find(t => t.threadId === threadId);
-  const group = lookup ? lookup.groups.get(threadId) : store?.groups.find(g => g.threadId === threadId || g.tasks?.some(t => t.threadId === threadId));
+  const group = lookup ? lookup.groups.get(threadId) : store?.groupByThread
+    ? store.groupByThread(threadId)
+    : store?.groups.find(g => g.threadId === threadId || g.tasks?.some(t => t.threadId === threadId));
   const firstTask = lookup ? undefined : store?.taskByThread
     ? store.bots.map(member => store.taskByThread(member.id, threadId)).find(candidate => candidate !== undefined)
     : store?.bots.flatMap(member => member.tasks ?? []).find(candidate => candidate.threadId === threadId);

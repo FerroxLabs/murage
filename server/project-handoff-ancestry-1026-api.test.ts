@@ -111,13 +111,16 @@ it("W-PROJECT-ANCESTRY: siblings and a result wake share the original root's spe
   try {
     const firstThread = await handoff(root, first, "Spend from first worker");
     const secondThread = await handoff(root, second, "Try from sibling");
-    for (let i = 0; i < 14; i++) await handoff(root, first, "Root work " + i);
+    const remaining = [];
+    for (let i = 0; i < 14; i++) remaining.push(await handoff(root, first, "Root work " + i));
     finish(root);
     const worker = await turnOn(firstThread);
     const sibling = await turnOn(secondThread);
     for (let i = 0; i < 16; i++) await handoff(worker, other, "Nested work " + i);
     expect.soft(await send(sibling, other, "One over the shared root allowance")).toEqual(exhausted);
     finish(worker);
+    finish(sibling);
+    for (const thread of remaining) finish(await turnOn(thread));
     const wake = await turnOn(threadId, root.promptWallMs);
     expect(await send(wake, other, "One over the allowance after the result came back")).toEqual(exhausted);
   } finally { await api("POST", path + "/project/control/stop", {}); }

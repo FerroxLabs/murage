@@ -566,12 +566,21 @@ function executionWrittenKey(ctx: WalkContext, text: string): string {
   const key = writtenKey(ctx, absolute);
   // Never replace this text's bytes with an older session snapshot.
   if (ctx.written.has(key)) return key; // M-FIX2-current
+  let named: string | undefined;
   for (const edited of ctx.sessionEdits ?? []) {
-    if (writtenKey(ctx, edited) === key && edited !== absolute) doubt("unavailable-exec"); // M-FIX2-session
+    // A Windows engine names the file it wrote `D:\x`, this reader says `D:/x`: one file, read by the engine's own name.
+    // canonPath folds case on Windows and macOS, so the engine's name is folded the same way before it is compared.
+    const slashed = process.platform === "win32" && /^[a-z]:\\/i.test(edited) ? edited.replaceAll("\\", "/") : edited;
+    const spelled = process.platform === "win32" || process.platform === "darwin" ? slashed.toLowerCase() : slashed;
+    if (spelled === absolute) {
+      if (named !== undefined) doubt("unavailable-exec"); // two spellings, two snapshots: which one runs is not known
+      named = edited;
+    }
+    else if (writtenKey(ctx, spelled) === key) doubt("unavailable-exec"); // M-FIX2-session
   }
-  if (ctx.sessionEdits?.has(absolute)) {
+  if (named !== undefined) {
     let file: { text: string } | "unavailable" = "unavailable";
-    try { file = ctx.sessionFile?.(absolute) ?? "unavailable"; } catch { /* unreadable holds */ }
+    try { file = ctx.sessionFile?.(named) ?? "unavailable"; } catch { /* unreadable holds */ }
     // MARKS r13 (Astra L7): doubt() returns inside withoutDoubts; there a session file with no bytes still holds, by name
     if (file === "unavailable") {
       doubt("unavailable-exec"); // M-PR-5a

@@ -72,7 +72,7 @@ export function runWhatsNewAction(action: WhatsNewAction, dispatch: (action: Act
       });
       return true;
     case "gemini":
-      dispatch({ type: "toggleAppSettings", open: true, section: "models" });
+      dispatch({ type: "toggleAppSettings", open: true, section: "providers", anchor: "paste-any-keys" });
       return true;
     // 1.0.2. Settings > Bot defaults, at the switch for who answers in channels.
     // It lives under the page's Advanced, so the anchor opens that first.

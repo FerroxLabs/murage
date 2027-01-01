@@ -15,7 +15,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { verifyCuaInventory } from "./cua-linux-inventory.mjs";
-import { LICENSE_FILES } from "./cua-linux-release.mjs";
+import { verifyDriverNotices } from "./cua-modified.mjs";
+import { LICENSE_FILES, X11_FILES } from "./cua-linux-release.mjs";
 import {
   CLOUDFLARED_ASSETS,
   CLOUDFLARED_VERSION,
@@ -242,6 +243,32 @@ function verifyCuaResources(resources, label, {
   return expectedHashes;
 }
 
+function verifyX11(resources, directoryMode = 0o755) {
+  const root = path.join(resources, "cua-x11-x64");
+  requireDirectoryMode(root, directoryMode);
+  requireContained(resources, root);
+  requireExactEntries(root, Object.keys(X11_FILES));
+  for (const [name, digest] of Object.entries(X11_FILES)) {
+    const file = path.join(root, name);
+    requireRegularMode(file, 0o755);
+    if (sha256(file) !== digest) fail("Incorrect X11 driver checksum: " + name);
+    if (name === "cua-cursor-theme") continue;
+    if (directoryMode === 0o755 && validateDriverCandidate(file).status !== "found") fail("Unsafe X11 driver: " + name);
+    const version = name === "cua-driver" ? "0.87.0" : "0.73.7";
+    const env = { LANG: "C", CUA_DRIVER_RS_UPDATE_CHECK: "false", CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" };
+    const reported = execFileSync(file, ["--version"], { env, encoding: "utf8", timeout: 5000 }).trim();
+    if (reported !== "cua-driver " + version) fail("Incorrect X11 driver version: " + reported);
+  }
+  verifyDriverNotices(resources);
+  for (const name of LICENSE_FILES) {
+    const file = path.join(resources, "licenses/cua-driver-previous", name);
+    requireRegularMode(file, 0o644);
+    if (!readFileSync(file).equals(readFileSync(new URL("../third_party/cua-driver-previous/" + name, import.meta.url)))) {
+      fail("Previous CUA license mismatch: " + name);
+    }
+  }
+}
+
 function verifyCloudflaredResources(resources, label, { directoryMode = 0o755 } = {}) {
   const cloudflaredRoot = path.join(resources, "cloudflared");
   const executable = path.join(cloudflaredRoot, "cloudflared");
@@ -334,6 +361,7 @@ for (const forbidden of ["speech-helper", "cua-driver", "cua-sdk"]) {
 verifyCapabilityDb(resources);
 const unpackedCuaHashes = verifyCuaResources(resources, "linux-unpacked");
 const unpackedCloudflaredHash = verifyCloudflaredResources(resources, "linux-unpacked");
+verifyX11(resources);
 requireUpdaterTarget(resources, "linux-unpacked");
 
 const fields = execFileSync(
@@ -361,6 +389,7 @@ try {
   requirePackageType(debResources, "DEB", "deb");
   requireUpdaterTarget(debResources, "DEB");
   verifyCapabilityDb(debResources);
+  verifyX11(debResources);
   const debHashes = verifyCuaResources(debResources, "DEB");
   const debCloudflaredHash = verifyCloudflaredResources(debResources, "DEB");
   if (debCloudflaredHash !== unpackedCloudflaredHash) {
@@ -434,6 +463,7 @@ try {
   // Electron stages and re-hashes the two pinned binaries into a fresh 0700
   // directory first. The AppImage smoke below proves that packaged path,
   // while this extraction verifies inputs.
+  verifyX11(appImageResources, appImageDirectoryMode);
   const appImageHashes = verifyCuaResources(appImageResources, "AppImage", {
     directoryMode: appImageDirectoryMode,
     validateRuntimePath: false,

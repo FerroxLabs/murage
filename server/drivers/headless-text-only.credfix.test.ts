@@ -258,11 +258,15 @@ describe("F6 and F8 structure", () => {
     .filter((f) => /\.(ts|mts|cts)$/.test(f) && !/\.test\.ts$/.test(f) && !f.split(/[\\/]/).includes("node_modules"));
   it("no copy: copyFileSync and .credentials.json do not occur in headless-text-only.ts; credentialsDir nowhere in server/", () => {
     expect(source).not.toContain("copyFileSync");
-    // r3 supersedes r2's F6 here: the one mention is the macOS existence probe (B.1 step 3), never a read or a copy
+    // r3 supersedes r2's F6 here: two places only ask whether the file is there, the macOS probe (B.1 step 3) and the mark of a kept
+    // engine's sign-in; never a read or a copy
     const at = [...source.matchAll(/\.credentials\.json/g)].map((m) => m.index ?? -1);
     const probe = source.indexOf("export async function claudeKeychainItemPresent"), probeEnd = source.indexOf("\n}\n", probe);
-    expect(at).toHaveLength(1);
+    const mark = source.indexOf("export function ownerClaudeSignInMark"), markEnd = source.indexOf("\n}\n", mark);
+    expect(at).toHaveLength(2);
     expect(at[0] > probe && at[0] < probeEnd).toBe(true);
+    expect(at[1] > mark && at[1] < markEnd).toBe(true);
+    expect(source.slice(source.lastIndexOf("\n", at[1]), at[1])).toMatch(/^\n  const login = existsSync\(join\([^;]*$/);
     for (const f of productFiles) expect(readFileSync(join(server, f), "utf8"), f).not.toContain("credentialsDir");
   });
   it("the Claude Code importer (the .claude.json exception) never reads, keeps or logs a credential, and keeps only mcpServers", () => {

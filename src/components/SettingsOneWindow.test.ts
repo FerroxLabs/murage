@@ -1,33 +1,51 @@
+// @vitest-environment jsdom
 // One Settings window (SETTINGS-UX-1011 S7, UX-L3B): a bot's settings are a page of the Settings window under its Bots
 // group; BotSettingsDialog is a thin opener; drafts, the unsaved-edit check and murage:open-memory still work; the bot
 // header chips open their section with the row marked; the app search carries the anchor for its hint (L4C).
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { createElement, createRef, type MutableRefObject } from "react";
+import { fileURLToPath, URL } from "node:url";
+import { act, createElement, createRef, type MutableRefObject } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
 import { sidebarBots } from "@/lib/settings-shell-bots";
-import { settingsPanelSource } from "../../server/testing/settings-panel-source.ts";
+import type { Bot } from "@/state/store";
 
 const fixture = vi.hoisted(() => ({
-  bots: [{ id: "nova", name: "Nova" }, { id: "pepper", name: "Pepper" }] as Array<Record<string, unknown>>,
+  bots: ["Nova", "Pepper"].map((name): Bot => ({
+    id: name.toLowerCase(), name, title: "", description: "", color: "blue", threadId: `${name.toLowerCase()}-chat`,
+    modelSelection: { instanceId: "", model: "" }, messages: [], tasks: [], notifications: false, unread: false,
+  })),
   dispatch: vi.fn(),
 }));
-vi.mock("@/state/store", async (original) => ({
-  ...(await original<typeof import("@/state/store")>()),
-  useStore: () => ({ state: { config: null, bots: fixture.bots, botSettingsIntent: null }, dispatch: fixture.dispatch }),
-  api: vi.fn(async () => { throw new Error("no network in this test"); }),
-}));
+vi.mock("@/state/store", async (original) => {
+  const store = await original<typeof import("@/state/store")>();
+  return {
+    ...store,
+    useStore: () => ({ state: { ...store.initialState, bots: fixture.bots }, dispatch: fixture.dispatch }),
+    useStoreActions: () => ({ dispatch: fixture.dispatch, flushBotPatches: async () => true }),
+    api: vi.fn(async () => { throw new Error("no network in this test"); }),
+  };
+});
 vi.mock("@/lib/use-surface", async (original) => ({ ...(await original<typeof import("@/lib/use-surface")>()), useDesktopSurface: () => true }));
 vi.mock("@/lib/bot-email", async (original) => ({ ...(await original<typeof import("@/lib/bot-email")>()), useEmailStatus: () => ({ kind: "off" }) }));
-vi.mock("./SettingsPanel", () => ({ SettingsPanel: () => null }));
 vi.mock("@/lib/learning-counts", async (original) => ({ ...(await original<typeof import("@/lib/learning-counts")>()), useLearningBadge: () => 0 }));
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 const { reducer, initialState } = await import("@/state/store");
 const { BotSettingsPane, BOT_HEADER_CHIPS } = await import("./BotSettingsPane");
 type Leave = import("./BotSettingsPane").BotSettingsLeave;
+const scrollTo = HTMLElement.prototype.scrollTo;
+const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+beforeEach(() => {
+  HTMLElement.prototype.scrollTo = vi.fn();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+});
+afterEach(() => {
+  HTMLElement.prototype.scrollTo = scrollTo;
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+});
 
 describe("one Settings window", () => {
   it("the bot opener is thin: it shows the Settings window with the bot selected, not a window of its own", () => {
@@ -50,14 +68,15 @@ describe("one Settings window", () => {
     expect(sidebarBots(some, "c").rows.map((each) => each.id)).toEqual(["a", "c"]);
     expect(modal).toContain("data-settings-bot={each.id}");
     expect(modal).toContain('<Pane bot={bot} onClose={closeBot} leaveRef={botLeave} />');
-    expect(modal).toContain('dispatch({ type: "toggleSettings", open: true, botId: id })');
+    expect(modal).toContain('dispatch({ type: "toggleSettings", open: true, botId: id, ...(section ? { intent: { section } } : {}) })');
   });
 
   it("every way out of a bot's page asks that page first", () => {
     const modal = read("./SettingsModal.tsx");
-    expect(modal).toContain("if (bot) { leaveBotPage(operation); return; }");
+    expect(modal).toContain("if (bot || framed) { leaveBotPage(operation); return; }");
     expect(modal).toContain("registerBotPageLeave(() => botLeave.current)");
-    expect(modal).toContain("const closeSettings = useCallback(() => leave(bot ? closeBot");
+    expect(modal).toContain('const dismiss = useCallback(() => bot ? closeBot() : dispatch({ type: "toggleAppSettings", open: false })');
+    expect(modal).toContain("const closeSettings = useCallback(() => leave(dismiss)");
     expect(modal).toContain("if (bot) leave(() => dispatch({ type: \"toggleAppSettings\", open: true, section: id }))");
   });
 
@@ -77,31 +96,41 @@ describe("one Settings window", () => {
 
   it("the bot page renders inside the window: sections, chips and footer, and no frame or Close of its own", () => {
     const leaveRef = createRef<Leave | null>() as MutableRefObject<Leave | null>;
-    const html = renderToStaticMarkup(createElement(BotSettingsPane, { bot: fixture.bots[0] as never, onClose: () => {}, leaveRef }));
+    const pane = createElement(BotSettingsPane, { bot: fixture.bots[0], onClose: () => {}, leaveRef });
+    const html = renderToStaticMarkup(pane);
     expect(html).toContain('data-bot-settings-pane="nova"');
     expect(html).toContain('aria-label="Bot settings sections"');
     expect(html).toContain("Most changes save immediately.");
     expect(html).not.toContain("<dialog");
     expect(html).not.toContain("Close bot settings");
     for (const chip of BOT_HEADER_CHIPS) expect(html).toContain(`data-bot-header-chip="${chip.id}"`);
-    expect(html).toContain("Email (Off)");
+    expect(html).toContain("Email (Coming soon)");
     // With nothing unsaved the page lets the window go at once.
     const operation = vi.fn();
-    leaveRef.current?.(operation);
-    expect(operation).toHaveBeenCalledOnce();
+    const restore = installDOMHarness();
+    try {
+      const view = mount(pane);
+      leaveRef.current?.(operation);
+      expect(operation).toHaveBeenCalledOnce();
+      view.unmount();
+      expect(leaveRef.current).toBeNull();
+    } finally { cleanup(); restore(); }
   });
 
-  it("each header chip opens a section and a row that exist", () => {
-    const panel = settingsPanelSource();
+  it("each header chip opens its section and focuses its row", async () => {
     expect(BOT_HEADER_CHIPS.map((chip) => chip.id)).toEqual(["level", "engine", "apps", "folder", "email"]);
-    for (const chip of BOT_HEADER_CHIPS) {
-      const at = panel.indexOf(`id="${chip.anchor}"`);
-      expect(at, chip.anchor).toBeGreaterThan(-1);
-      const before = panel.slice(0, at);
-      expect(before.slice(before.lastIndexOf("<SettingsSection id=")), chip.anchor).toContain(`<SettingsSection id="${chip.section}"`);
-    }
-    const pane = read("./BotSettingsPane.tsx");
-    expect(pane).toContain("chooseSection(chip.section); setPendingAnchor(chip.anchor);");
+    const restore = installDOMHarness();
+    try {
+      const { container } = mount(createElement(BotSettingsPane, { bot: fixture.bots[0], onClose: () => {} }));
+      for (const chip of BOT_HEADER_CHIPS) {
+        const button = container.querySelector<HTMLButtonElement>(`[data-bot-header-chip="${chip.id}"]`);
+        expect(button).not.toBeNull();
+        await act(async () => { button!.click(); });
+        const row = container.querySelector(`section[data-settings-section="${chip.section}"]:not([hidden]) #${chip.anchor}`);
+        expect(row, chip.anchor).not.toBeNull();
+        expect(document.activeElement, chip.anchor).toBe(row);
+      }
+    } finally { restore(); }
   });
 
   it("drafts, the unsaved-edit check and murage:open-memory still live on the bot page", () => {
@@ -109,7 +138,7 @@ describe("one Settings window", () => {
     expect(pane).toContain('window.confirm("Discard unsaved changes and close bot settings?")');
     expect(pane).toContain('window.addEventListener("murage:open-memory", opened)');
     expect(pane).toContain("<BotSettingsDraftContext.Provider value={updateDraft}>");
-    expect(pane).toContain("if (leaveRef) leaveRef.current = navigate;");
+    expect(pane).toContain("if (!leaveRef) return;\n    leaveRef.current = navigate;");
   });
 
   it("Escape over an editor opened above the window is that editor's, and a failed load can be tried again", () => {

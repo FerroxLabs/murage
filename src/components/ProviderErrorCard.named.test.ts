@@ -36,30 +36,30 @@ type Row = { name: string; info: ProviderErrorInfo; title: string; lead: "billin
 const ROWS: Row[] = [
   // Sean's card: the Grok CLI, his own xAI sign-in, HTTP 402.
   { name: "Grok CLI payment", info: info("payment", { engine: "grokAgent" }), title: "Grok (xAI) needs payment", lead: "billing", href: "https://console.x.ai/", primary: "Open Grok (xAI) billing", account: "your own Grok (xAI) sign-in" },
-  { name: "Grok CLI sign-in refused", info: info("authentication", { engine: "grokAgent" }), title: "Grok (xAI) needs you to sign in again", lead: "settings", primary: "Models &amp; engines" },
+  { name: "Grok CLI sign-in refused", info: info("authentication", { engine: "grokAgent" }), title: "Grok (xAI) needs you to sign in again", lead: "settings", primary: "Open Settings" },
   { name: "Grok CLI request limit", info: info("rate-limit", { engine: "grokAgent" }), title: "Grok (xAI) request limit reached", lead: "fuigo", primary: "Switch Sable to Fuigo" },
   { name: "Claude payment", info: info("payment", { engine: "claudeAgent" }), title: "Claude needs payment", lead: "billing", href: "https://claude.ai/settings/billing", primary: "Open Claude billing" },
-  { name: "Claude sign-in refused", info: info("authentication", { engine: "claudeAgent" }), title: "Claude needs you to sign in again", lead: "settings", primary: "Models &amp; engines" },
+  { name: "Claude sign-in refused", info: info("authentication", { engine: "claudeAgent" }), title: "Claude needs you to sign in again", lead: "settings", primary: "Open Settings" },
   { name: "Claude model access", info: info("permission", { engine: "claudeAgent" }), title: "Claude denied access", lead: "fuigo", primary: "Switch Sable to Fuigo" },
   { name: "Codex payment (no billing page)", info: info("payment", { engine: "codex" }), title: "Codex needs payment", lead: "fuigo", primary: "Switch Sable to Fuigo" },
-  { name: "Codex sign-in refused", info: info("authentication", { engine: "codex" }), title: "Codex needs you to sign in again", lead: "settings", primary: "Models &amp; engines" },
+  { name: "Codex sign-in refused", info: info("authentication", { engine: "codex" }), title: "Codex needs you to sign in again", lead: "settings", primary: "Open Settings" },
   { name: "Gemini request limit", info: info("rate-limit", { engine: "geminiAgent" }), title: "Gemini request limit reached", lead: "fuigo", primary: "Switch Sable to Fuigo" },
   { name: "Gemini model access", info: info("permission", { engine: "geminiAgent" }), title: "Gemini denied access", lead: "fuigo", primary: "Switch Sable to Fuigo" },
   { name: "Copilot payment", info: info("payment", { engine: "copilotAgent" }), title: "Copilot needs payment", lead: "billing", href: "https://github.com/settings/copilot", primary: "Open Copilot billing" },
   { name: "OpenClaw busy", info: info("unavailable", { engine: "openclawAgent" }), title: "OpenClaw is temporarily unavailable", lead: "fuigo", primary: "Switch Sable to Fuigo" },
-  { name: "Kimi sign-in refused", info: info("authentication", { engine: "kimiAgent" }), title: "Kimi needs you to sign in again", lead: "settings", primary: "Models &amp; engines" },
-  { name: "OpenAI key refused", info: info("authentication", { engine: "openai-compat", connection: { preset: "openai" } }), title: "Your OpenAI key was refused", lead: "settings", primary: "Models &amp; engines", account: "your own OpenAI key" },
+  { name: "Kimi sign-in refused", info: info("authentication", { engine: "kimiAgent" }), title: "Kimi needs you to sign in again", lead: "settings", primary: "Open Settings" },
+  { name: "OpenAI key refused", info: info("authentication", { engine: "openai-compat", connection: { preset: "openai" } }), title: "Your OpenAI key was refused", lead: "settings", primary: "Open Settings", account: "your own OpenAI key" },
   { name: "OpenAI key payment", info: info("payment", { engine: "openai-compat", connection: { preset: "openai" } }), title: "OpenAI needs payment", lead: "billing", href: "https://platform.openai.com/settings/organization/billing", primary: "Open OpenAI billing" },
   { name: "Anthropic key out of credit", info: info("credits", { engine: "claudeAgent", connection: { preset: "anthropic" } }), title: "Anthropic needs credits", lead: "billing", href: "https://console.anthropic.com/settings/billing", primary: "Open Anthropic billing" },
   { name: "xAI key payment", info: info("payment", { engine: "grok", connection: { preset: "xai" } }), title: "xAI needs payment", lead: "billing", href: "https://console.x.ai/", primary: "Open xAI billing" },
   { name: "OpenRouter key request limit", info: info("rate-limit", { engine: "openai-compat", connection: { preset: "openrouter" } }), title: "OpenRouter request limit reached", lead: "fuigo", primary: "Switch Sable to Fuigo" },
-  { name: "ChatGPT plan sign-in refused", info: info("authentication", { engine: "codex", connection: { preset: "chatgpt", signIn: true } }), title: "ChatGPT needs you to sign in again", lead: "settings", primary: "Models &amp; engines", account: "your own ChatGPT sign-in" },
+  { name: "ChatGPT plan sign-in refused", info: info("authentication", { engine: "codex", connection: { preset: "chatgpt", signIn: true } }), title: "ChatGPT needs you to sign in again", lead: "settings", primary: "Open Settings", account: "your own ChatGPT sign-in" },
   { name: "SuperGrok plan payment", info: info("payment", { engine: "grokAgent", connection: { preset: "supergrok", signIn: true } }), title: "SuperGrok needs payment", lead: "fuigo", primary: "Switch Sable to Fuigo" },
   // Flux: worded as the Flux plan or credit, through the existing Add Flux credits action.
   { name: "Fuigo on Flux, out of credit", info: info("credits", { engine: "fuigoAgent", provider: "flux-router" }), title: "Flux Router needs credits", lead: "billing", href: "https://fluxrouter.ai/auth/sign-in?return_to=%2Fhome%2Fbilling", primary: "Add Flux credits", account: "your Flux plan" },
   { name: "Fuigo on Flux, 402", info: info("payment", { engine: "fuigoAgent", connection: { preset: "flux" } }), title: "Check your Flux plan or credit", lead: "billing", href: "https://fluxrouter.ai/auth/sign-in?return_to=%2Fhome%2Fbilling", primary: "Add Flux credits", account: "your Flux plan" },
-  { name: "Flux key refused", info: info("authentication", { engine: "openai-compat", connection: { preset: "flux" } }), title: "Flux Router did not accept the sign-in", lead: "settings", primary: "Models &amp; engines" },
-  { name: "Flux spending limit (no way to buy past it)", info: info("spend-cap", { engine: "fuigoAgent", provider: "flux-router" }), title: "Flux Router has reached its monthly spending limit", lead: "settings", primary: "Models &amp; engines" },
+  { name: "Flux key refused", info: info("authentication", { engine: "openai-compat", connection: { preset: "flux" } }), title: "Flux Router did not accept the sign-in", lead: "settings", primary: "Open Settings" },
+  { name: "Flux spending limit (no way to buy past it)", info: info("spend-cap", { engine: "fuigoAgent", provider: "flux-router" }), title: "Flux Router has reached its monthly spending limit", lead: "settings", primary: "Open Settings" },
 ];
 
 describe("every engine and AI service error names who said it and leads with one fix", () => {

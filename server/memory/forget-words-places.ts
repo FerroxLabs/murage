@@ -14,13 +14,16 @@ import { forgetInOwnerSends } from "../send-store.ts";
 import { forgetInRoomRequests } from "../room-requests.ts";
 import { forgetInDelegations } from "../pending-delegations-schema.ts";
 import { cutMatchedLines, unindexClosed, writeLineSuccessor } from "./record-write.ts";
+import { readForForget } from "./forget-match.ts";
 import { ownScope } from "./forget-words.ts";
 import { writeVersionPayload } from "./scrub-pass.ts";
 import { ANSWERS_JSON_PREFIX, answersJsonPairs } from "../../shared/questions.ts";
 
+/** A text with the words it may lose taken out; `left`: called when it holds them where they cannot be, so the item is held as it is. */
+export type ForgetLine = (text: string, left?: () => void, roomPayload?: boolean) => string;
 /** What the chat-line pass already did when a carry runs: the rewritten lines (thread id + "\n" + message id -> the rewritten said text) and
- *  the owner_sends rows the question rule kept (forgetInQuestionSends). */
-export interface WordsForgetDone { lines: ReadonlyMap<string, string>; questionSends: ReadonlySet<number>; questionChanged?: ReadonlySet<number>;
+ *  the owner_sends rows the question rule kept (forgetInQuestionSends). `doubted`: the lines (same key) that hold the words and could not lose them. */
+export interface WordsForgetDone { doubted: ReadonlySet<string>; lines: ReadonlyMap<string, string>; questionSends: ReadonlySet<number>; questionChanged?: ReadonlySet<number>;
   /** the Forget's matcher: the UTF-8 byte spans of `text` that hold the words (forget-match.ts wordSpans) */
   spansOf?: (text: string) => ReadonlyArray<readonly [number, number]>;
   /** the bot whose Forget this is (null: the owner's Forget of every bot) */
@@ -37,7 +40,7 @@ export interface WordsForgetPlace {
   /** the lane that owns the place's code */
   owner: string;
   built: boolean;
-  carry?: (db: DatabaseSync, line: (text: string) => string, threadIds: readonly string[] | null, done: WordsForgetDone) => unknown;
+  carry?: (db: DatabaseSync, line: ForgetLine, threadIds: readonly string[] | null, done: WordsForgetDone) => unknown;
 }
 
 export const WORDS_FORGET_PLACES: ReadonlyArray<WordsForgetPlace> = [
@@ -47,7 +50,7 @@ export const WORDS_FORGET_PLACES: ReadonlyArray<WordsForgetPlace> = [
   { id: "question-sends", table: "owner_sends", scope: "messages-db", live: "message-db.ts forgetInQuestionSends", owner: "q1026-forgetresend", built: true },
   // a line waiting to be sent, its prompt, and the fingerprint that names it (in owner_sends and in its receipt, send_attempts)
   { id: "owner-sends", table: "owner_sends", scope: "messages-db", live: "send-store.ts forgetInOwnerSends", owner: "cl-liveforget", built: true,
-    carry: (db, line, threadIds, done) => forgetInOwnerSends(db, line, threadIds, done.lines, done.questionSends, done.questionChanged) },
+    carry: (db, line, threadIds, done) => forgetInOwnerSends(db, line, threadIds, done.lines, done.questionSends, done.questionChanged, done.doubted) },
   // a room request's engine-bound payload (owner send, deferred room turn, ask, shared hand-off): scrubbed and held, never run (FORGET FENCE W7/W1)
   { id: "room-requests", table: "room_requests", scope: "messages-db", live: "room-requests.ts forgetInRoomRequests", owner: "MC63 (cl-fencebuild3)", built: true,
     carry: (db, line, threadIds) => forgetInRoomRequests(db, line, threadIds) },
@@ -77,30 +80,10 @@ export const WORDS_FORGET_PLACES: ReadonlyArray<WordsForgetPlace> = [
   { id: "restore-previous", table: "installation restore set-aside original", scope: "outside", live: "", owner: "cl-liveforget (stage 2)", built: false },
 ];
 
-/** The UTF-8 byte spans in a 1.0.25 JSON answer line (shared/questions.ts answersJsonPairs) that hold the Forget's matches, found as the chat
- *  pass finds them (message-db.ts forgetInLine): on each JSON string's decoded words, so a word after an escaped line break and a phrase that
- *  holds a quote or a backslash are both found (Astra r8 pass 2 High, r9 High). Each decoded unit maps back to the raw characters it was read
- *  from, so a span covers whole escapes and the line stays valid JSON when its bytes are filled. */
+/** Match only the answer pairs, keeping offsets relative to the complete legacy line. */
 function answerLineSpans(text: string, spansOf: NonNullable<WordsForgetDone["spansOf"]>): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  const rawByte = (at: number) => Buffer.byteLength(text.slice(0, at));
-  for (let i = ANSWERS_JSON_PREFIX.length; i < text.length; i++) {
-    if (text[i] !== '"') continue;
-    let value = ""; const from: number[] = [], to: number[] = []; // per decoded UTF-16 unit: the raw [from, to) it was read from
-    for (i++; text[i] !== '"'; ) {
-      const size = text[i] !== "\\" ? 1 : text[i + 1] === "u" ? 6 : 2;
-      value += size === 1 ? text[i] : JSON.parse(`"${text.slice(i, i + size)}"`) as string; from.push(i); to.push(i + size); i += size;
-    }
-    const unit: number[] = []; // byte offset of `value` -> UTF-16 offset, at every code point start and at the end
-    let byte = 0, index = 0;
-    for (const point of value) { unit[byte] = index; byte += Buffer.byteLength(point); index += point.length; }
-    unit[byte] = index;
-    for (const [startByte, endByte] of spansOf(value)) {
-      const start = unit[startByte], end = unit[endByte];
-      if (start !== undefined && end !== undefined && end > start) out.push([rawByte(from[start]!), rawByte(to[end - 1]!)]);
-    }
-  }
-  return out;
+  const prefix = Buffer.byteLength(ANSWERS_JSON_PREFIX);
+  return readForForget(text.slice(ANSWERS_JSON_PREFIX.length), spansOf, true).erase.map(([start, end]) => [start + prefix, end + prefix]);
 }
 /** WORDS_FORGET_PLACES kept-source-payload (MAIN-RULING :34511, 17:52:51Z ruling on :34494 item 3): each captured source payload
  *  (memory_source_versions) of a chat in `threadIds` (null: every chat) has every match of the Forget in each of its said cells overwritten
@@ -126,7 +109,7 @@ export function forgetInSourcePayloads(db: DatabaseSync, spansOf: NonNullable<Wo
     for (const [holder, key] of cells) {
       const value = holder[key];
       if (typeof value !== "string") continue;
-      const spans = answersJsonPairs(value) ? answerLineSpans(value, spansOf) : spansOf(value);
+      const spans = answersJsonPairs(value) ? answerLineSpans(value, spansOf) : readForForget(value, spansOf).erase;
       if (!spans.length) continue;
       // spans end on a grapheme cluster, so the bytes stay UTF-8
       const bytes = Buffer.from(value); for (const [start, end] of spans) bytes.fill(0x2a, start, end);

@@ -140,7 +140,8 @@ posixOnly("q1026-proj-sources: Sources, Files and Memory drops on the project pa
     await openPage(id);
     const memory = panel()?.querySelector('section[aria-label="Memory"] [data-drop="memory"]');
     await drop(memory, [new File(["The launch is on the 14th."], "stand-notes.txt")]);
-    await vi.waitFor(() => { if (!memory?.querySelector('[role="status"], [role="alert"]')) throw new Error("no answer yet"); }, { timeout: 30000, interval: 300 }).catch(() => {});
+    // "Loading" is a status too: the list behind the zone is still being read, which is not the drop's answer.
+    await vi.waitFor(() => { if (![...(memory?.querySelectorAll('[role="status"], [role="alert"]') ?? [])].some((note) => note.textContent !== "Loading")) throw new Error("no answer yet"); }, { timeout: 30000, interval: 300 }).catch(() => {});
     // The zone shows the route's own answer word for word (FABLE :21619 M4: any alert, e.g. a client-side failure, passed before),
     // and that answer is the route reading the file (every read answers kept + line), not refusing it (r20 self-review M1: a refusal shown as an alert passed too); what is kept and its Undo are MD-W1/W2/W7's (server/project-memory-drop-1026.boot.test.ts).
     const said = memoryAnswers.map((answer) => `${answer.line ?? ""}${answer.undo ? " · Undo" : ""}`);

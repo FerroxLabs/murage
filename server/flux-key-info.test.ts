@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { beginFluxKeyEvidence, reportFluxKeyEvidence, FLUX_KEY_INFO_URL, KEY_INFO_TTL_MS, KEY_REFUSED_RETRY_MS, checkFluxKey, fluxKeyRefused, fluxRetryDelayMs, noteFluxKeyRefused, noteFluxTurnEnd, noteFluxTurnStart, requestFluxKeyRecheck, resetFluxKeyHealthForTests } from "./flux-key-health.ts";
+import { beginFluxKeyEvidence, reportFluxKeyEvidence, FLUX_KEY_INFO_URL, KEY_INFO_TTL_MS, KEY_REFUSED_RETRY_MS, checkFluxKey, fluxLimitReading, fluxKeyRefused, fluxRetryDelayMs, noteFluxKeyRefused, noteFluxTurnEnd, noteFluxTurnStart, requestFluxKeyRecheck, resetFluxKeyHealthForTests } from "./flux-key-health.ts";
 
 const KEY = "sk-flux-" + "a".repeat(40);
 const ok = () => new Response(JSON.stringify({ info: { blocked: false, expires: "2027-01-01T00:00:00Z", max_budget: 10, spend: 1.5 } }), { status: 200 });
@@ -15,6 +15,23 @@ describe("Flux key validity through GET /key/info", () => {
     expect(fetchImpl.mock.calls[0]![0]).toBe(FLUX_KEY_INFO_URL);
     expect(FLUX_KEY_INFO_URL).toBe("https://api.fluxrouter.ai/key/info");
     expect((fetchImpl.mock.calls[0]![1]?.headers as Record<string, string>).authorization).toBe(`Bearer ${KEY}`);
+  });
+
+  it("keeps the original limit timestamp and drops the figures on a later failure", async () => {
+    const now = Date.now();
+    const at = now - KEY_INFO_TTL_MS + 30_000;
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ info: {} }));
+    const readLimits = async () => ({
+      state: "ok" as const,
+      keyBudgetUsd: 40,
+      spentUsd: 7.25,
+      asOf: new Date(now).toISOString(),
+      resetsAt: new Date(now + 3_600_000).toISOString(),
+    });
+    await checkFluxKey(KEY, { fetchImpl, now: at });
+    expect(await fluxLimitReading(KEY, readLimits)).toEqual({ state: "ok", maxBudget: 40, spend: 7.25, validUntil: at + KEY_INFO_TTL_MS });
+    await checkFluxKey(KEY, { manual: true, fetchImpl: async () => new Response(null, { status: 503 }) });
+    expect(await fluxLimitReading(KEY, readLimits)).toEqual({ state: "unknown" });
   });
 
   it("caches a valid answer until its lifetime ends", async () => {

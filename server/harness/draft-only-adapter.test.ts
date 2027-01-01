@@ -131,6 +131,8 @@ describe("no caller reaches an engine around the gate", () => {
     // 7 -> 5: the spend-admission and warm-pool refactors (1712bc2a97, 7104216e10, a814d63c1b) folded two index.ts sites away
     // 5 -> 4: bc7b00fec6 retired legacy project operations, and with them the one-shot proposeProject run on the proposal route
     "index.ts": 4,
+    // The brief checks readyBlocker before setupReply uses the tool-free Claude proposal path.
+    "setup-job.ts": 1,
     "project-card-executor.ts": 1,
     "harness/memory-adapter.ts": 1,
     "harness/instance-holds.ts": 1,

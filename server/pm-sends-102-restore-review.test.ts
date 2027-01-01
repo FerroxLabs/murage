@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { recordForgetRefs, forgetHeldSend } from "./forget-refs.ts";
 import { initializeOwnerSends, neutralizeRestoredSends, SendStore } from "./send-store.ts";
 import { initializeSendAttempts, SendAttemptStore } from "./send-attempt-state.ts";
 import { initializeOwnerLimitStorage } from "./owner-limit-continuation.ts";
@@ -19,6 +20,35 @@ function fixture() {
 }
 
 describe("review restore receipts", () => {
+  it.each(["quote", "held", "failed"] as const)("restores a %s chip with a permanent hold and a visible line", mode => {
+    const { db, sends, input } = fixture();
+    const { row } = sends.accept({ ...input, sendId: "reply", prompt: "quoted words", ...(mode === "failed" ? { fromLine: "line" } : { replyToId: "line" }) });
+    if (mode === "held") sends.holdForgottenWaiting(row.seq);
+    if (mode === "failed") sends.settle(row.seq, "failed");
+    recordForgetRefs(db, [{ kind: "message", threadId: input.threadId, id: "line" }]);
+    neutralizeRestoredSends(db);
+    const chip = sends.pending(input.threadId).find(item => item.seq === row.seq);
+    expect({ visible: chip?.status, text: chip?.text, prompt: chip?.prompt, quote: chip?.replyToId,
+      held: forgetHeldSend(db, input.threadId, "q:" + row.queueId) }).toEqual({
+      visible: "refused", text: mode === "failed" ? "" : input.text, prompt: null, quote: null, held: true });
+    expect(sends.cancel(input.ownerId, row.queueId)?.status).toBe("cancelled");
+  });
+
+  it("restores before the first sender read on a database without index state", () => {
+    const { db, sends, input } = fixture();
+    db.exec("DROP TABLE transcript_index_state");
+    expect(() => neutralizeRestoredSends(db)).not.toThrow();
+    expect(sends.pending(input.threadId)).toMatchObject([{ status: "refused", text: input.text }]);
+  });
+
+  it("keeps a held reply even without its original quote", () => {
+    const { db, sends, input, row } = fixture();
+    sends.holdForgottenWaiting(row.seq);
+    neutralizeRestoredSends(db);
+    const chip = sends.pending(input.threadId)[0]!;
+    expect([chip.text, chip.status, forgetHeldSend(db, input.threadId, "q:" + row.queueId)]).toEqual([input.text, "refused", true]);
+  });
+
   it("retains a receipt-backed room chip when a replacement request retires it", () => {
     const { db, sends, row } = fixture();
     sends.settle(row.seq, "refused", undefined, "refused");

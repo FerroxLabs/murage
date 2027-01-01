@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { toolArgumentProblem } from "../mcp-tool-schema.ts";
 import { createMcpCatalogWriter, guardHandle, type McpRequest } from "../mcp-listed.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { proxyTransportLost, collectProxyUpstream } from "../proxy-turn-release.ts";
@@ -85,7 +86,10 @@ export async function runPhoneJobsProxy(env: NodeJS.ProcessEnv = process.env): P
       else if (rpc.method === "tools/call") {
         const name = rpc.params?.name;
         // a name outside the launch's list never reaches the harness
-        if (typeof name !== "string" || !names.includes(name as PhoneToolName)) result = refusal;
+        const tool = tools.find(t => t.name === name);
+        const problem = toolArgumentProblem(rpc.params?.arguments, tool?.inputSchema);
+        if (!tool) result = refusal;
+        else if (problem) result = { isError: true, content: [{ type: "text", text: problem }] };
         else {
           const response = await post(url, turnSecret("MURAGE_CONTROL_TOKEN", env), JSON.stringify({ tool: name, args: rpc.params?.arguments ?? {} }), withdrawn.signal);
           const body = JSON.parse(response.body) as { ok?: unknown; text?: unknown };

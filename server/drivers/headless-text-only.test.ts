@@ -11,8 +11,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
+import { ClaudeDriver } from "./claude.ts";
+import { createResolveRoute } from "../memory/pip-reflect-host.ts";
 import { spawnCli } from "../procs.ts";
-import { claudeLoginNamespace, claudeTextOnlyTurn, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
+import { claudeLoginNamespace, claudeTextOnlyTurn, ownerClaudeSignInMark, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
 import {
   FUIGO_OFF_SWITCHES, FUIGO_REFLECTION_COMPAT_OFF, GROK_OFF_SWITCHES, GROK_REFLECTION_COMPAT_OFF, emptyMissHistory, managedConfigIdentity, preflightRoute, preflightTargets, recordMiss,
   type AttemptTransport, type TextOnlyTurnInput, type TransportChild, type TransportIntent,
@@ -232,6 +234,32 @@ posix("headless text-only: stub binary (group 1)", () => {
     const r = await headlessTextOnlyTurn(input(), cfg("late-first-byte", { firstByteMs: 250, cliPrefixArgs: [STUB, "--stub=late-first-byte", "--stub-delay=5000", `--stub-out=${out}`] }));
     expect(r.verdict).toMatchObject({ state: "refused", reason: "transient", counted: false });
     expect(alive(records()[0].pid)).toBe(false);
+  });
+
+  it.each(["prepared", "direct"])("keeps a saved native reflection on its login when a gateway offers the same name (%s)", async entry => {
+    const model = "claude-haiku-4-5-20251001";
+    const cli = join(base, "cli");
+    writeFileSync(cli, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.356 (Claude Code)"; exit 0; fi
+exec "${process.execPath}" "${STUB}" "--stub-out=${out}" "$@"
+`, { mode: 0o755 });
+    const instance = await ClaudeDriver.create({ instanceId: "fixture", displayName: "Fixture", enabled: true, environment: { HOME: home }, config: { cli, permissionMode: "default" } });
+    try {
+      const resolved = await createResolveRoute({
+        modelSelectionOf: () => ({ instanceId: instance.instanceId, model }),
+        turnRouting: () => ({ instance, providerRoute: undefined }),
+        binaryPath: () => cli, connectionRevision: () => null, botFolderOf: () => join(base, "bot"),
+      })({ id: "bot", continuity: true, threadIds: ["thread"], options: { reflect: true } }, "thread");
+      vi.stubGlobal("fetch", async (url: string) => String(url).includes(":8888")
+        ? Response.json({ data: [{ id: model }] }) : new Response(null, { status: 404 }));
+      const turn = entry === "prepared" ? resolved.textOnlyTurn! : instance.adapter.textOnlyTurn!;
+      const result = await turn(input({ model: resolved.model }));
+      expect(result.verdict.state).toBe("validated");
+      const [launch] = records();
+      expect(launch.argv[launch.argv.indexOf("--model") + 1]).toBe(model);
+      expect(JSON.parse(readFileSync(out, "utf8").trim().split("\n").at(-1)!).stdin).toContain("USER");
+      expect(launch.env.ANTHROPIC_BASE_URL).toBeUndefined();
+    } finally { vi.unstubAllGlobals(); await instance.dispose(); }
   });
 
   it("Claude: reduced env, stdin prompt, the login read in place (never copied), the A.1 Claude argv", async () => {
@@ -691,4 +719,18 @@ it("a terminal headless Flux result cannot become a schema retry", async () => {
   const result = await headlessTextOnlyTurn(input(), cfg("flux-terminal-upstream"));
   expect(result.fluxDecision).toEqual({reason:"keyRevoked",action:"STOP",wait:"-"});
   expect(records()).toHaveLength(1);
+});
+
+it("which account Claude is signed in to is read from the owner's own home; a settings file that cannot be read says so", () => {
+  const home = mkdtempSync(join(tmpdir(), "pip-sign-in-"));
+  try {
+    const own = { HOME: home }, marks = [ownerClaudeSignInMark(own, "linux")];
+    const next = () => { marks.push(ownerClaudeSignInMark(own, "linux")); };
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", ".credentials.json"), "stand-in"); next();
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "owner-a" } })); next();
+    writeFileSync(join(home, ".claude.json"), "{ half"); next();
+    expect(new Set(marks).size).toBe(4);
+    expect(marks.join()).not.toMatch(/stand-in|owner-a/);
+  } finally { removeTempDirSync(home); }
 });

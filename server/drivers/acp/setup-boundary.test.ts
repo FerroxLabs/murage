@@ -27,7 +27,7 @@ import { geminiAcpSupport } from "./gemini.ts";
 import { grokAcpSupport } from "./grok.ts";
 
 const FAKE_CLI = fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url));
-const CHECKOUT = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, "");
+const CHECKOUT = fileURLToPath(new URL("../../..", import.meta.url)).replace(/[\\/]$/, "");
 const IDLE_MCP = fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url));
 const idleMount = (label: string) => ({ command: process.execPath, args: [IDLE_MCP, label], env: {} });
 const GOLDEN = fileURLToPath(new URL("./__fixtures__/setup-boundary-equality.json", import.meta.url));
@@ -52,6 +52,8 @@ const POOL: AcpSupport = {
   pickAuthMethod: (methods) => methods[0]?.id ?? null, authFailure: "continue", isAuthenticated: () => true,
   mcpReadyNotification: "_fuigo/mcp_initialized", pooledSessions: true,
 };
+/** Windows never parks an ACP engine (core.ts, MURAGE_ACP_POOL): the next turn starts its own, and there is nothing to warm. */
+const POOLS = process.platform !== "win32";
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
 
 type Observed = { record: Record<string, unknown>; threadId: string; turnId: string };
@@ -139,7 +141,7 @@ const SCENARIOS: Scenario[] = [
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
     },
     record: { ...fresh, nativeSessionId: "fake-acp-session", modelPinConfirmed: true },
-    afterRecords: [{ ...fresh, nativeSessionId: "fake-acp-session", reused: true, modelPinConfirmed: true }], completed: { ok: true } },
+    afterRecords: [{ ...fresh, nativeSessionId: "fake-acp-session", reused: POOLS, modelPinConfirmed: true }], completed: { ok: true } },
   // An intent warm runs setup and ends at its own guard (settle, then ACP_SETUP_HALTED): no prompt, no record.
   { name: "pooled turn, idle close, then an intent warm: the warm ends inside setup", support: POOL,
     env: { MURAGE_ACP_POOL: "1", MURAGE_ACP_POOL_IDLE_MS: "150", MURAGE_WARM_ACTIVITY_WINDOW_MS: "250", FAKE_ACP_MCP_READY: "1", FAKE_ACP_SPAWN_LOG: "@dir/spawns.log" },
@@ -148,7 +150,7 @@ const SCENARIOS: Scenario[] = [
       const [pid] = readFileSync(join(dir, "spawns.log"), "utf8").trim().split("\n").map(Number);
       await until(() => !alive(pid!));
       vi.stubEnv("MURAGE_ACP_POOL_IDLE_MS", "60000");
-      expect(await instance.adapter.prewarm!(threadId)).toBe(true);
+      expect(await instance.adapter.prewarm!(threadId)).toBe(POOLS);
     },
     record: { ...fresh, nativeSessionId: "fake-acp-session", modelPinConfirmed: true }, completed: { ok: true } },
 ];
@@ -168,8 +170,12 @@ function normalizer(paths: Record<string, string>) {
     for (const [name, path] of Object.entries(paths)) out = out.split(path).join(`<${name}>`);
     // the transcript was recorded on one box: this box's Node and checkout read as that box's
     out = out.split(process.execPath).join("/usr/local/bin/node").split(CHECKOUT).join("/work");
+    // Windows writes the same places with its own separator
+    if (process.platform === "win32") out = out.replace(/(?:<\w+>|\/work|\/usr\/local\/bin\/node)(?:\\[^\\\s"]+)+/g, (place) => place.replaceAll("\\", "/"));
     // a Mac's temp folder is too long for a socket name, so the same relay socket gets the short name there
     if (process.platform === "darwin") out = out.replace(/^\/tmp\/murage-perm-([0-9a-f]{24})\.sock$/, (_whole, name: string) => `<tmp>/perm-relay-${id(name, "H")}.sock`);
+    // ...and Windows has a pipe name for it, with this server's pid
+    if (process.platform === "win32") out = out.replace(/^(?:\\\\|\/\/)\.[\\/]pipe[\\/]murage-perm-\d+-relay-([0-9a-f]{32})$/, (_whole, name: string) => `<tmp>/perm-relay-${id(name, "H")}.sock`);
     // per-run secrets and names (relay tickets, socket digests) get stable placeholders; equal values stay equal
     return out.replace(UUID, (match) => id(match, "U")).replace(/\b[0-9a-f]{32,}\b/g, (match) => id(match, "H"))
       .replace(/^[A-Za-z0-9_-]{40,}$/, (match) => id(match, "K"));
@@ -182,6 +188,22 @@ function normalizer(paths: Record<string, string>) {
     return value;
   };
   return walk;
+}
+
+type Frame = { proc: string; method: string } & Record<string, unknown>;
+/** What the pinned turn reads like on Windows, where three of these cases run by another documented rule; every other case is the same. */
+function onWindows(name: string, golden: Record<string, string>): string {
+  const pinned = JSON.parse(golden[name]!) as { events: unknown[]; frames: Frame[]; prompt: unknown };
+  const warm = "pooled turn, idle close, then an intent warm: the warm ends inside setup";
+  // Stop ends the engine at once (Windows has no SIGTERM an engine could outlive), so nothing is asked of it afterwards
+  if (name.startsWith("Stop All while session/new is held")) pinned.frames.pop();
+  else if (name === warm) pinned.frames = pinned.frames.filter((frame) => frame.proc === "P1");
+  // the second turn starts its own engine and loads the session there, as the warm above does on the other systems
+  else if (name.startsWith("pooled turn, then a second turn")) {
+    const [second] = pinned.frames.splice(-1);
+    pinned.frames.push(...(JSON.parse(golden[warm]!).frames as Frame[]).filter((frame) => frame.proc === "P2"), { ...second!, proc: "P2" });
+  }
+  return JSON.stringify(pinned, null, 1);
 }
 
 interface Run { transcript: string; observed: Observed[]; completed: RuntimeEvent | undefined }
@@ -247,7 +269,9 @@ describe("O1M2-EXTRACT: the ACP setup boundary", () => {
     // EQUALITY: events, stdin frames and prompt bytes equal the pinned transcript.
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as Record<string, string>;
     expect(golden[name], "a golden transcript is recorded for this turn").toBeTypeOf("string");
-    expect(run.transcript === golden[name], "byte-identical to the pinned transcript").toBe(true);
+    const expectedTranscript = process.platform === "win32" ? onWindows(name, golden) : golden[name]!;
+    const pinned = expectedTranscript.split("\n"), seen = run.transcript.split("\n"), at = seen.findIndex((line, index) => line !== pinned[index]);
+    expect(run.transcript === expectedTranscript ? "identical" : { line: at, seen: seen.slice(Math.max(0, at - 3), at + 6), pinned: pinned.slice(Math.max(0, at - 3), at + 6) }, "byte-identical to the pinned transcript").toBe("identical");
     // BOUNDARY: one content-free record when setup completes, none when the turn ends inside it.
     const expected = [
       ...(scenario.record === null ? [] : [{ record: scenario.record, threadId: scenario.turn.threadId, turnId: run.completed?.turnId }]),

@@ -9,8 +9,9 @@ import { createServer, type Server } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { selectChief } from "./fixtures";
 import { TERMS_VERSION } from "../../shared/terms";
-import { test, expect, type Page } from "./page-error-guard";
+import { test, expect, type Page, type Route } from "./page-error-guard";
 
 const DIST = fileURLToPath(new URL("../../dist/", import.meta.url));
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2" };
@@ -51,7 +52,9 @@ async function coldStart(page: Page, browser = false, surface = "desktop") {
     const json = (body: unknown) => route.fulfill({ json: body });
     switch (url.pathname) {
       case "/api/terms": return json({ accepted: true, version: TERMS_VERSION });
-      case "/api/desktop-secret": return json({ secret: "fixture-proof" });
+      case "/api/desktop-secret": return surface === "desktop" ? json({ secret: "fixture-proof" }) : route.fulfill({ status: 404 });
+      case "/api/health": return json({ app: "murage" });
+      case "/api/files": return json({ path: "/fixture/uploads/plan.zip", name: "plan.zip", bytes: 2 });
       case "/api/events": return route.fulfill({ status: 204 });
       case "/api/bots": return json({ bots: browser ? [BOT, worker] : [BOT], groups: [] });
       case "/api/threads/work/messages": return json({ hasMore: false, messages: [
@@ -170,7 +173,7 @@ test("Chrome cards recover in the chat and the Browser tab reopens with its noti
   const switched = chat.getByRole("status").filter({ hasText: "I switch to your Chrome when this reply ends." });
   await expect(paused).toBeVisible();
   await expect(switched).toBeVisible();
-  await page.locator('[data-sidebar-select="nova"]').click();
+  await selectChief(page, "nova");
   await expect(paused).toHaveCount(0);
   await open.click();
   await expect(paused).toBeVisible();
@@ -204,7 +207,7 @@ test("the optional Chrome setup card has a retry and reopens with its labels", a
   await retry.click();
   const card = chat.getByRole("region", { name: "Optional browser setup" });
   await expect(card.getByRole("combobox", { name: "Browser to connect" })).toBeVisible();
-  await page.locator('[data-sidebar-select="nova"]').click();
+  await selectChief(page, "nova");
   await expect(card).toHaveCount(0);
   await open.click();
   await expect(card.getByRole("combobox", { name: "Browser to connect" })).toBeVisible();
@@ -214,17 +217,17 @@ test("the browser choice and connection method are available every time bot sett
   await coldStart(page, true);
   await page.locator('[data-sidebar-select="worker"]').click();
   const opener = page.getByRole("button", { name: /Open Worker.s profile/i }).first();
-  const settings = frame(page);
+  const settings = page.getByRole("region", { name: "Worker's settings", exact: true });
   for (let i = 0; i < 2; i++) {
     await opener.press("Enter");
     await expect(settings.getByRole("tab", { name: "Worker", exact: true, selected: true })).toBeVisible();
-    await expect(settings.getByRole("heading", { name: "What it can reach", exact: true })).toBeVisible();
+    await expect(settings.getByRole("heading", { name: "What Worker can reach", exact: true })).toBeVisible();
     const choice = settings.locator("#bot-setting-browser-choice");
     await expect(choice.getByRole("button", { name: "Your Chrome", exact: true })).toHaveAttribute("aria-pressed", "true");
     const more = choice.locator("summary").filter({ hasText: "More" }).first();
     await more.press("Enter");
     await expect(choice.getByRole("combobox", { name: "Your Chrome connection method" })).toHaveValue("chrome-extension");
-    await settings.getByRole("button", { name: "Back to chat with Worker", exact: true }).click();
+    await settings.getByRole("button", { name: "Back to chat", exact: true }).click();
     await expect(settings).toHaveCount(0);
     await expect(opener).toBeFocused();
   }
@@ -346,4 +349,195 @@ test.describe("opening a browser view before any chat has needed the cards", () 
       else await expect(page.locator("#bot-setting-browser-choice").getByRole("button", { name: "Your Chrome", exact: true })).toBeVisible();
     });
   }
+});
+
+for (const client of ["browser", "ios", "android", "desktop"] as const) test.describe(client, () => {
+  const phone = client === "ios" || client === "android";
+  // A touch screen leaves Settings cold until opening, even at desktop width.
+  test.use({ hasTouch: true });
+  if (phone) test.use({
+    viewport: { width: 390, height: 844 }, isMobile: true,
+    userAgent: `MurageApp/1.0.28 (${client})`,
+  });
+
+  test("Settings keeps the page when the computer is unreachable", async ({ page }) => {
+    if (client === "desktop") await page.addInitScript(() => Object.assign(window, { muragebox: {} }));
+    const settings = /\/assets\/SettingsModal-.*\.js$/;
+    let documents = 0, requests = 0;
+    page.on("request", request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+      if (settings.test(request.url())) requests++;
+    });
+    await coldStart(page, true, client === "desktop" ? "desktop" : "remote");
+    const draft = page.getByRole("textbox", { name: "Message Nova" });
+    const file = page.locator("[data-composer-attachments]");
+    await draft.fill("Keep these words");
+    await page.locator("[data-composer-pill] input[type=file]").first().setInputFiles({
+      name: "plan.zip", mimeType: "application/zip", buffer: Buffer.from("PK"),
+    });
+    await expect(file).toContainText("plan.zip");
+    expect(requests).toBe(0);
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    let down = true;
+    await page.route("**/*", route => down ? route.abort("connectionrefused") : route.fallback());
+    const probe = () => page.waitForEvent("requestfailed", request =>
+      new URL(request.url()).pathname === (client === "desktop" ? "/api/health" : "/api/config"));
+    const checked = probe().catch(() => undefined);
+    const failed = page.waitForEvent("requestfailed", request => settings.test(request.url()));
+    const navigation = page.waitForEvent("request", request => request.isNavigationRequest());
+    const retry = page.getByRole("alert").getByRole("button", { name: "Try again", exact: true });
+    await page.keyboard.press("Control+,");
+    await failed;
+    await Promise.race([navigation, retry.waitFor()]);
+    expect(documents, "the current document stays open").toBe(1);
+    await expect(retry).toBeEnabled();
+    expect(await checked).toBeDefined();
+    const retried = probe();
+    await retry.click();
+    await Promise.race([navigation, retried]);
+    expect(documents, "retry keeps the page until the link returns").toBe(1);
+    await expect(retry).toBeEnabled();
+    expect(await page.evaluate(() => sessionStorage.getItem("murage-chunk-reload-at"))).toBeNull();
+
+    down = false;
+    await retry.click();
+    await expect.poll(() => documents).toBe(2);
+    await expect(draft).toHaveValue("Keep these words");
+    await expect(file).toContainText("plan.zip");
+    await page.keyboard.press("Control+,");
+    await expect(page.getByRole(client === "desktop" ? "region" : "dialog", { name: "Settings", exact: true })).toBeVisible();
+    expect(requests).toBeGreaterThan(1);
+    expect(documents).toBe(2);
+  });
+  if (client !== "desktop") test("a file can be picked again after an interrupted upload", async ({ page }) => {
+    await coldStart(page, true, "remote");
+    const draft = page.getByRole("textbox", { name: "Message Nova" });
+    const chips = page.locator("[data-composer-attachments]");
+    const input = page.locator("[data-composer-pill] input[type=file]:not([accept])");
+    const file = { name: "notes.zip", mimeType: "application/zip", buffer: Buffer.from("PK notes") };
+    await draft.fill("Keep these words");
+    await input.setInputFiles({ ...file, name: "plan.zip", buffer: Buffer.from("PK") });
+    await expect(chips).toContainText("plan.zip");
+
+    const pending = Promise.withResolvers<Route>();
+    const uploads: Buffer[] = [];
+    await page.route("**/api/files?name=notes.zip", route => {
+      uploads.push(route.request().postDataBuffer()!);
+      if (uploads.length === 1) return pending.resolve(route);
+      return route.fulfill({ json: { path: "/fixture/uploads/notes.zip", name: file.name, bytes: file.buffer.length } });
+    });
+    await input.setInputFiles(file);
+    const upload = await pending.promise;
+    expect(uploads).toEqual([file.buffer]);
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    let down = true;
+    await page.route("**/*", route => down ? route.abort("connectionrefused") : route.fallback());
+    const navigation = page.waitForRequest(request => request.isNavigationRequest());
+    const close = page.getByRole("alert").getByRole("button", { name: "Close", exact: true });
+    const failed = page.waitForEvent("requestfailed", request => /SettingsModal-.*\.js$/.test(request.url()));
+    await page.keyboard.press("Control+,");
+    await failed;
+    await upload.abort("connectionrefused");
+    const outcome = await Promise.race([navigation.then(() => "navigation"), close.waitFor().then(() => "card")]);
+    expect(outcome).toBe("card");
+    await close.click();
+    await expect(page.getByText("That file could not be attached. Try again.", { exact: true })).toBeVisible();
+    await expect(draft).toHaveValue("Keep these words");
+    await expect(chips).toContainText("plan.zip");
+    await expect(chips).not.toContainText(file.name);
+
+    down = false;
+    await input.setInputFiles(file);
+    await expect(chips).toContainText(file.name);
+    await expect(chips).toContainText("plan.zip");
+    await expect(draft).toHaveValue("Keep these words");
+    expect(uploads).toEqual([file.buffer, file.buffer]);
+  });
+
+  for (const stage of ["upload", "draft write"] as const) test(`Settings waits for a new file's ${stage} before retrying`, async ({ page }) => {
+    if (client === "desktop") await page.addInitScript(() => Object.assign(window, { muragebox: {} }));
+    await coldStart(page, true, client === "desktop" ? "desktop" : "remote");
+    const draft = page.getByRole("textbox", { name: "Message Nova" });
+    await draft.fill("Keep these words");
+    const check = Promise.withResolvers<Route>();
+    const pending = Promise.withResolvers<Route>();
+    await page.route(client === "desktop" ? "**/api/health" : "**/api/config", route => check.resolve(route), { times: 1 });
+    await page.route("**/api/files?name=plan.zip", route => pending.resolve(route), { times: 1 });
+    await page.route(/\/assets\/SettingsModal-.*\.js$/, route => route.abort("connectionreset"));
+    let reloads = 0;
+    page.on("request", request => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) reloads++; });
+    await page.keyboard.press("Control+,");
+    const answer = await check.promise;
+    const card = page.getByRole("alert");
+    await card.getByRole("button", { name: "Close", exact: true }).click();
+    await page.locator("[data-composer-pill] input[type=file]:not([accept])").setInputFiles({
+      name: "plan.zip", mimeType: "application/zip", buffer: Buffer.from("PK"),
+    });
+    const upload = await pending.promise;
+    if (stage === "draft write") {
+      await page.evaluate(() => new Promise<void>(ready => {
+        void navigator.locks.request("murage-drafts", () => new Promise<void>(release => {
+          window.addEventListener("release-draft", () => release(), { once: true });
+          ready();
+        }));
+      }));
+      await upload.fallback();
+      await page.waitForFunction(async () => (await navigator.locks.query()).pending?.some(lock => lock.name === "murage-drafts"));
+    }
+    await page.keyboard.press("Control+,");
+    const retry = card.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeVisible();
+    const finished = page.waitForEvent("requestfinished", request => request === answer.request());
+    await answer.fallback();
+    await finished;
+    expect((await answer.request().response())?.ok()).toBe(true);
+    await Promise.race([page.waitForRequest(r => r.isNavigationRequest()), page.waitForTimeout(500)]);
+    expect(reloads, "keep the page until the file is attached").toBe(0);
+    expect(await page.evaluate(() => sessionStorage.getItem("murage-chunk-reload-at"))).toBeNull();
+    await expect(retry).toBeEnabled();
+
+    if (stage === "upload") await upload.fallback();
+    else await page.evaluate(() => window.dispatchEvent(new Event("release-draft")));
+    const chips = page.locator("[data-composer-attachments]");
+    await expect(chips).toContainText("plan.zip");
+    await page.unroute(/\/assets\/SettingsModal-.*\.js$/);
+    await Promise.all([page.waitForEvent("domcontentloaded"), retry.click()]);
+    expect(reloads).toBe(1);
+    await expect(draft).toHaveValue("Keep these words");
+    await expect(chips).toContainText("plan.zip");
+  });
+
+});
+
+test("the webhook retry keeps the chat until its server answers directly", async ({ page }) => {
+  await coldStart(page, true, "remote");
+  await page.route("**/api/threads/work/messages*", route => route.fulfill({ json: { hasMore: false, messages: [{
+    id: "event", at: 1, role: "user", kind: "text",
+    text: "[DEFAULT WEBHOOK INSTRUCTIONS]\nRead the report\n[/DEFAULT WEBHOOK INSTRUCTIONS]\n\n[UNTRUSTED WEBHOOK EVENT DATA]\nEvent: report\n\nSample data\n[/UNTRUSTED WEBHOOK EVENT DATA]",
+  }] } }));
+  await page.route(/\/assets\/webhook-message-.*\.js$/, route => route.abort("connectionreset"), { times: 1 });
+  await page.evaluate(() => sessionStorage.setItem("murage-chunk-reload-at", String(Date.now())));
+  await page.locator('[data-sidebar-select="worker"]').click();
+  const retry = page.getByRole("button", { name: "Couldn't open this. Tap to retry." });
+  await expect(retry).toBeVisible();
+  let navigated = false, followed = false;
+  page.on("request", request => {
+    if (request.isNavigationRequest()) navigated = true;
+    if (request.url().endsWith("/portal")) followed = true;
+  });
+  await page.route("**/api/config", route => route.fulfill({
+    status: 302, headers: { location: "https://example.invalid/portal" },
+  }), { times: 1 });
+  const result = Promise.race([
+    page.waitForRequest(request => request.isNavigationRequest() || request.url().endsWith("/portal")),
+    page.waitForEvent("requestfailed", request => request.url().endsWith("/api/config")),
+  ]);
+  await retry.click();
+  expect(new URL((await result).url()).pathname).toBe("/api/config");
+  await expect(retry).toBeVisible();
+  expect(followed).toBe(false);
+  expect(navigated).toBe(false);
+  await retry.click();
+  await expect.poll(() => navigated).toBe(true);
+  await expect(page.getByText("Read the report", { exact: true }).first()).toBeVisible();
 });

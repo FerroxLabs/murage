@@ -1,0 +1,255 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "desktop-words-reader",
+    "account": "gpt-6.3-astra read-only, independent desktop interface and help review"
+  },
+  "author": "usage-page-builder",
+  "date": "2026-12-31",
+  "base": "e99594e983509f7e0a563b53973e7693b2e3f307",
+  "scope": "Reviewed Usage and cost text under revised identifiers",
+  "strings": {
+    "en:settings.usagePage.direct": {
+      "text": "Your own API keys",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "en:settings.usagePage.directBilled": {
+      "text": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "en:settings.usagePage.directEmpty": {
+      "text": "No bot answers with an API key of yours.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "en:settings.usagePage.sourceDirect": {
+      "text": "Your provider reports charges and limits in your account.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "en:settings.usagePage.directProvider": {
+      "text": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "de:settings.usagePage.direct": {
+      "text": "Deine eigenen API-Schlüssel",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "de:settings.usagePage.directBilled": {
+      "text": "{names} rechnet die Nutzung deines Schlüssels direkt ab. Beträge und Limits findest du in deinem Anbieterkonto.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "de:settings.usagePage.directEmpty": {
+      "text": "Kein Bot antwortet mit einem deiner API-Schlüssel.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "de:settings.usagePage.sourceDirect": {
+      "text": "Dein Anbieter zeigt Beträge und Limits in deinem Konto.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "de:settings.usagePage.directProvider": {
+      "text": "Dein Anbieter rechnet die Nutzung deines Schlüssels direkt ab und zeigt Beträge und Limits in deinem Konto.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "es:settings.usagePage.direct": {
+      "text": "Tus propias claves de API",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "es:settings.usagePage.directBilled": {
+      "text": "{names} te cobra directamente por el uso de tu clave. Consulta los cargos y límites en tu cuenta con el proveedor.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "es:settings.usagePage.directEmpty": {
+      "text": "Ningún bot responde con una clave de API tuya.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "es:settings.usagePage.sourceDirect": {
+      "text": "Tu proveedor muestra los cargos y límites en tu cuenta.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "es:settings.usagePage.directProvider": {
+      "text": "Tu proveedor te cobra directamente por el uso de la clave y muestra los cargos y límites en tu cuenta.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "fr:settings.usagePage.direct": {
+      "text": "Tes propres clés API",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "fr:settings.usagePage.directBilled": {
+      "text": "{names} te facture directement l’utilisation de ta clé. Tu peux consulter les frais et les limites dans ton compte chez ce fournisseur.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "fr:settings.usagePage.directEmpty": {
+      "text": "Aucun bot ne répond avec une de tes clés API.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "fr:settings.usagePage.sourceDirect": {
+      "text": "Ton fournisseur indique les frais et les limites dans ton compte.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "fr:settings.usagePage.directProvider": {
+      "text": "Ton fournisseur facture directement l’utilisation de ta clé et indique les frais et les limites dans ton compte.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "hi:settings.usagePage.direct": {
+      "text": "आपकी अपनी API कुंजियाँ",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "hi:settings.usagePage.directBilled": {
+      "text": "{names} आपकी कुंजी के उपयोग का शुल्क सीधे लेता है। शुल्क और सीमाएँ उस प्रदाता के साथ आपके खाते में दिखाई देती हैं।",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "hi:settings.usagePage.directEmpty": {
+      "text": "कोई बॉट आपकी API कुंजी से जवाब नहीं देता।",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "hi:settings.usagePage.sourceDirect": {
+      "text": "आपका प्रदाता आपके खाते में शुल्क और सीमाएँ दिखाता है।",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "hi:settings.usagePage.directProvider": {
+      "text": "आपका प्रदाता कुंजी के उपयोग का शुल्क सीधे लेता है। शुल्क और सीमाएँ उस प्रदाता के साथ आपके खाते में दिखाई देती हैं।",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "ja:settings.usagePage.direct": {
+      "text": "自分の API キー",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "ja:settings.usagePage.directBilled": {
+      "text": "キーの利用分は {names} から直接請求されます。料金と上限はプロバイダーのアカウントで確認できます。",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "ja:settings.usagePage.directEmpty": {
+      "text": "自分の API キーで返信するボットはありません。",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "ja:settings.usagePage.sourceDirect": {
+      "text": "料金と上限はプロバイダーのアカウントに表示されます。",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "ja:settings.usagePage.directProvider": {
+      "text": "キーの利用分はプロバイダーから直接請求されます。料金と上限はそのアカウントに表示されます。",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "pt-br:settings.usagePage.direct": {
+      "text": "Suas próprias chaves de API",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "pt-br:settings.usagePage.directBilled": {
+      "text": "{names} cobra diretamente pelo uso da sua chave. Confira cobranças e limites na sua conta com o provedor.",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "pt-br:settings.usagePage.directEmpty": {
+      "text": "Nenhum bot responde usando uma chave de API sua.",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "pt-br:settings.usagePage.sourceDirect": {
+      "text": "Seu provedor mostra cobranças e limites na sua conta.",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "pt-br:settings.usagePage.directProvider": {
+      "text": "Seu provedor cobra diretamente pelo uso da chave e mostra cobranças e limites na sua conta.",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "zh:settings.usagePage.direct": {
+      "text": "你自己的 API 密钥",
+      "en": "Your own API keys",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "zh:settings.usagePage.directBilled": {
+      "text": "{names} 会直接对你的密钥用量收费。费用和限额可在你自己的服务账户中查看。",
+      "en": "{names} bills your key usage directly. The charges and limits are in your provider account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "zh:settings.usagePage.directEmpty": {
+      "text": "没有机器人使用你的 API 密钥回复。",
+      "en": "No bot answers with an API key of yours.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "zh:settings.usagePage.sourceDirect": {
+      "text": "费用和限额由服务提供商在你的账户中显示。",
+      "en": "Your provider reports charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    },
+    "zh:settings.usagePage.directProvider": {
+      "text": "密钥用量由服务提供商直接收费，费用和限额会显示在你自己的服务账户中。",
+      "en": "Your provider bills key usage directly and shows charges and limits in your account.",
+      "verdict": "pass",
+      "note": "The reviewed rendered text and English source are unchanged."
+    }
+  },
+  "files": {}
+}

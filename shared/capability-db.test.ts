@@ -18,6 +18,7 @@ import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { SECTION_PAGES } from "../src/lib/settings-pages";
 import { settingsPageLabel, settingsSectionLabel } from "../src/lib/settings-sections";
 import { SETTINGS_CARDS, cardLabel } from "../src/lib/settings-card-registry";
+import "../src/lib/settings-copy";
 import en from "../src/locales/en.json";
 import { commandCodeSupport } from "../server/drivers/acp/command-code.ts";
 import { kiroSupport } from "../server/drivers/acp/kiro.ts";
@@ -111,10 +112,10 @@ describe("capability database", () => {
         label: cardLabel(card),
       });
     }
-    expect(navigation.paths.get("Settings → Computer & browser → Built-in browser")).toEqual({
-      owner: "card:companion/browser", page: "computer", desktopOnly: true,
+    expect(navigation.paths.get("Settings → Browser → Built-in browser")).toEqual({
+      owner: "card:companion/browser", page: "browser", desktopOnly: true,
     });
-    expect(navigation.paths.has("Settings → Phone and other devices → Built-in browser")).toBe(false);
+    expect(navigation.paths.has("Settings → Your phone → Built-in browser")).toBe(false);
   });
 
   // RC0 (1.0.23) failed `--check` with "settings page overview has no settings.page.overview label": v10 keeps the words of
@@ -217,7 +218,7 @@ describe("capability database", () => {
     expect(models.answer).toContain("Claude Sonnet 5.5");
     expect(models.answer).toContain("Claude Fable 5.2 (whether your Claude Code version accepts it is separate)");
     expect(models.answer).toContain("GPT-6.1 Sol");
-    expect(models.limits).toContain("Fuigo 1.0.54");
+    expect(models.limits).toContain("Fuigo 1.0.57");
     expect(models.platforms).toEqual(["mac", "windows", "linux", "cloud"]);
     expect(models.engines).toEqual(["claude", "codex"]);
     const modelSource = parse(readFileSync(join(SOURCE, "engines.yaml"), "utf8")).entries
@@ -282,7 +283,7 @@ describe("capability database", () => {
 
   it("accepts a moved card's current page with its stable anchor", () => {
     const result = checkFixture((files) => {
-      entry(files, "apps.own-browser").settings_path = "Settings → Computer & browser";
+      entry(files, "apps.own-browser").settings_path = "Settings → Browser";
     });
     expect(result.out).toContain("capability db up to date");
     expect(result.ok).toBe(true);
@@ -290,10 +291,10 @@ describe("capability database", () => {
 
   it("rejects a moved card's former page even though the page and stable anchor still exist", () => {
     const result = checkFixture((files) => {
-      entry(files, "apps.own-browser").settings_path = "Settings → Phone and other devices";
+      entry(files, "apps.own-browser").settings_path = "Settings → Computer";
     });
     expect(result.ok).toBe(false);
-    expect(result.out).toContain("is on page companion, but the card anchor is on computer");
+    expect(result.out).toContain("is on page computer, but the card anchor is on browser");
   });
 
   it("keeps a moved desktop card unavailable to phone platforms", () => {
@@ -377,7 +378,7 @@ describe("export and diff", () => {
     expect(JSON.stringify(exported)).not.toContain("\"internal\"");
     for (const record of exported.entries) expect(record.applies).toMatch(/^Applies to /);
     expect(exported.valid_paths).toEqual(expect.arrayContaining([
-      "Settings → How every bot behaves → Advanced → Time limit for bot activity in channels", "Settings → Memory → Learn about me", "Team map", "Routines", "Connected apps", "Tools",
+      "Settings → Rules for every bot → Advanced → Time limit for bot activity in channels", "Settings → Memory → Learn about me", "Team map", "Routines", "Connected apps", "Tools",
     ]));
     const diff = run(["--diff", join(scratch, "no-previous.json"), "--current", file]);
     expect(diff.ok).toBe(true);

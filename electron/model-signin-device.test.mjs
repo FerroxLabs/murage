@@ -117,6 +117,15 @@ describe("sign in with a code: ChatGPT", () => {
     expect(await offline.signIn.startDevice("chatgpt")).toEqual({ ok: false, error: "offline" });
   });
 
+  it("renews an expired device code automatically and accepts only the new one", async () => {
+    const h = harness({ routes: chatgptRoutes({
+      "deviceauth/usercode": [{ device_auth_id: "first", user_code: "FIRST", interval: 5 }, { device_auth_id: "next", user_code: "NEXT", interval: 5 }],
+      "deviceauth/token": [...Array(179).fill({ status: 403, body: {} }), { authorization_code: "approved", code_verifier: "verifier" }],
+    }) });
+    expect(await h.signIn.startDevice("chatgpt")).toMatchObject({ ok: true });
+    expect(JSON.parse(h.calls.filter(call => call.url.includes("deviceauth/token")).at(-1).body).user_code).toBe("NEXT");
+  });
+
   it("gives up after the code's fifteen minutes", async () => {
     const h = harness({ routes: chatgptRoutes({ "deviceauth/token": [{ status: 403, body: {} }] }) });
     expect(await h.signIn.startDevice("chatgpt")).toEqual({ ok: false, error: "timeout" });
@@ -135,6 +144,21 @@ describe("sign in with a code: Grok", () => {
     "oauth2/device/code": [{ device_code: "dc-1", user_code: "WXYZ-9999", verification_uri: "https://accounts.x.ai/device", verification_uri_complete: "https://accounts.x.ai/device?user_code=WXYZ-9999", expires_in: 600, interval: 5 }],
     "oauth2/token": [{ status: 400, body: { error: "authorization_pending" } }, { status: 400, body: { error: "slow_down" } }, { access_token: "xat-1", refresh_token: "xrt-1", expires_in: 21600 }],
     ...extra,
+  });
+
+  it("renews Grok's short code, shows the replacement and respects cancellation", async () => {
+    const routes = xaiRoutes();
+    const first = routes["oauth2/device/code"][0];
+    routes["oauth2/device/code"] = [{ ...first, expires_in: 4 }, { ...first, user_code: "NEXT", device_code: "next", verification_uri_complete: undefined }];
+    let shown;
+    const h = harness({ routes, onFetch: url => {
+      if (!url.endsWith("oauth2/token")) return;
+      shown = h.signIn.status().find(row => row.provider === "supergrok")?.device;
+      h.signIn.cancel("supergrok");
+    } });
+    expect(await h.signIn.startDevice("supergrok")).toEqual({ ok: false, error: "cancelled" });
+    expect(shown).toMatchObject({ userCode: "NEXT", renewed: true });
+    expect(h.published).toEqual([]);
   });
 
   it("follows RFC 8628: pending, slow down, then tokens", async () => {

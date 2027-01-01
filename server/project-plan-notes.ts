@@ -39,7 +39,7 @@ export function leadPlanRefusalLines(groupId: string, botId: string): string {
   return [
     "Cards from your last plan that were not made (make no new card for them):",
     ...list.map(entry => `- ${JSON.stringify(entry.key)}: ${entry.reason}`),
-    `To give an existing card to a member, use ${murageTool("project_card_manage")} with action "reassign", its card_id and assignee_bot_id.`,
+    `To hand work to a member in a thread, use ${murageTool("delegate_bot")}.`,
   ].join("\n");
 }
 

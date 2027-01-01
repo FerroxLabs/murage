@@ -69,6 +69,10 @@ export function useEmailStatus(refresh = false): EmailStatusState {
 /** Is a bot settings section offered? `email` while the status says on, or checking (no definitive answer yet is never off). */
 export function emailSectionOffered(status: EmailStatusState): boolean { return status.kind === "on" || status.kind === "checking"; }
 
+export function emailComingSoon(status: EmailStatusState): boolean {
+  return status.kind === "off" || status.kind === "flux-line" || (status.kind === "on" && Boolean(status.view.unavailable));
+}
+
 export const OWNER_ROUTE: Record<EmailOwnerAction, string> = {
   setup: "setup", retry: "retry", pause: "pause", resume: "resume", remove: "remove", keep: "keep", reconnect: "reconnect", policy: "policy", daily_cap: "daily-cap",
   trust_add: "trusted-add", trust_remove: "trusted-remove", block_add: "blocked-add", block_remove: "blocked-remove",

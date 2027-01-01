@@ -431,6 +431,8 @@ export function readyImportedThreads(tx: DatabaseSync): number {
 export interface OpenTurn extends TurnLineage {
   parents: LineageRef[]; ownKey: string; keys: Set<string>; resolved?: { count: number; value: Resolved }; sessions?: SessionKey[]; providers?: Set<string>;
   reader?: LineageReader; over: boolean; revision: number; sealed: boolean;
+  /** How often something the turn was shown was taken back out of it (dropRetainedParents). Adding sources moves only `revision`. */
+  withdrawals: number;
   budget?: ReleaseBudget;
   preparedWindow?: import("./lineage-types.ts").PreparedWindow;
   onLedgerRefused?: (verdict: LineageVerdict) => void;
@@ -469,6 +471,7 @@ export function dropRetainedParents(open: OpenTurn, kept: readonly LineageRef[],
   open.parents = [...kept];
   open.keys = new Set(kept.map(lineageRefKey));
   open.revision++;
+  open.withdrawals++;
   open.resolved = undefined;
   rememberWithdrawnText(open, withdrawn);
 }
@@ -675,7 +678,7 @@ const memberOf = (turnId: string): string => turnId.split("\u0000", 1)[0]!;
  * or below it), denyGeneration = deny-read.ts denyGeneration. The turn is registered for its thread until closeTurnLineage. */
 export function openTurnLineage(db: DatabaseSync, turn: { threadId: string; turnId: string }): TurnLineage {
   const next = currentLsn(db);
-  const open: OpenTurn = { threadId: turn.threadId, turnId: turn.turnId, turnLsn: Math.max(0, next - 1), parents: [], ownKey: randomUUID(), keys: new Set(), denyGeneration: denyGeneration(db), over: false, revision: 0, sealed: false };
+  const open: OpenTurn = { threadId: turn.threadId, turnId: turn.turnId, turnLsn: Math.max(0, next - 1), parents: [], ownKey: randomUUID(), keys: new Set(), denyGeneration: denyGeneration(db), over: false, revision: 0, withdrawals: 0, sealed: false };
   turnDatabases.set(open, db);
   let byTurn = openTurns.get(turn.threadId);
   if (!byTurn) openTurns.set(turn.threadId, byTurn = new Map());
@@ -735,6 +738,13 @@ export function openTurnsBegan(threadId: string, memberBotId?: string): number |
 /** The lineage turn a provider turn was bound to (bindProviderTurn), or undefined. */
 export function turnOfProvider(threadId: string, providerTurnId: string | undefined): TurnLineage | undefined {
   return providerTurnId ? providerTurns.get(threadId)?.get(providerTurnId) : undefined;
+}
+
+/** What a line Murage writes for a turn rests on, handed with the write (store.ts appendMessage) for a text line: its row names no turn, since
+ * a turn's text rows are read as the bot's own reply (the closing answer, the images, a hand-off's result). */
+export function turnSources(threadId: string, providerTurnId: string | undefined): { parents?: readonly LineageRef[]; began?: number } {
+  const turn = turnOfProvider(threadId, providerTurnId);
+  return { parents: turn?.parents, began: turn?.turnLsn };
 }
 
 /** Every turn a provider turn id was bound to, in any conversation. A line Murage mirrors into another conversation (a room copy of a bot's

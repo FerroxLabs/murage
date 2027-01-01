@@ -179,12 +179,12 @@ describe("startup files by resolved identity", () => {
     expect(code).not.toMatch(/shell-rc|cmd-autorun|SENSITIVE_PATHS|SENSITIVE_TEXT|STARTUP_ROWS|RegExp/);
     // no startup-file pattern: the only regex literals (a slash opening an
     // expression after `(`, `,`, `=`, `:` or `[`) are 1.0.8's input checks on
-    // the environment probe (its nonce, an env name, a bot id) and its two
-    // Windows folder spellings (a Git Bash /c/ drive, trailing separators),
+    // the environment probe (its nonce, an env name, a bot id) and its
+    // Windows folder spellings (Git Bash and native drives, trailing separators),
     // and 1.0.28's check that a size setting is a whole number,
     // none of which names a startup file; any other regex literal fails here
     const literals = [...code.matchAll(/[(,=:[!&|?{]\s*(\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[dgimsuy]*)/g)].map((m) => m[1]);
-    const allowed = ["/^[a-f0-9]{32}$/", "/[=\\0]/", "/^[\\w-]+$/", "/^\\/([a-zA-Z])\\//", "/[\\\\/]+$/", "/^\\+?\\d+$/"];
+    const allowed = ["/^[a-f0-9]{32}$/", "/[=\\0]/", "/^[\\w-]+$/", "/^\\/([a-zA-Z])\\//", "/[\\\\/]+$/", "/^\\+?\\d+$/", "/^[a-z]:\\\\/i"];
     expect(literals.filter((re) => !allowed.includes(re!))).toEqual([]);
     const note = code.slice(code.indexOf("export function noteStartupFileEvent"));
     expect(note).toContain("askTouchesStartup(");

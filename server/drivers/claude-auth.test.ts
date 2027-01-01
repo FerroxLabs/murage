@@ -129,9 +129,9 @@ describe("claudeAuthFailure", () => {
     expect(claudeAuthFailure({ error: "api_error" }, "oauth_org_not_allowed")).toBe(true);
     expect(claudeAuthFailure({}, off)).toBe(false);
   });
-  it("words the org-disabled line plainly, the way forward first", () => {
+  it("points the owner with a disabled Claude login to their Claude accounts", () => {
     expect(CLAUDE_ORG_LOGIN_LINE).toMatch(/^To carry on with Claude, sign in with another account/);
-    expect(CLAUDE_ORG_LOGIN_LINE).not.toMatch(/\u2014|\b(safe|safely|safety|unsafe)\b|quota|subscription/i);
+    expect(CLAUDE_ORG_LOGIN_LINE).toContain("Settings, then AI subscriptions, Claude accounts");
   });
   it("does not relabel non-auth provider errors as sign-in failures", () => {
     expect(claudeAuthFailure({ error: "api_error", is_api_error_message: true }, "API Error (529): overloaded")).toBe(false);

@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { VITEST_INCLUDE } from "./test-file-scope.ts";
 
-const repository = gitFixture();
+const repository = gitFixture(undefined, { contents: false });
 const ROOT = repository.root;
 afterAll(() => repository.dispose());
 
@@ -64,7 +64,7 @@ const ALLOWLIST: Record<string, string> = {
   "scripts/smoothness/real-smooth.sh": "dedicated engine-user rig, refuses root: clears only its canonical lane's data copy and output children after keeper preservation and matching lane ownership; final cleanup removes that copy and prompt dumps only after logs are kept, never the signed-in engine home",
   "server/drivers/muse-code.ts": "refreshModels removes only its const murage-muse-models- mkdtemp folder; finally rechecks the temp parent and basename prefix; production never imports the test-only wipe helper",
   "server/testing/fake-muse-cli.ts": "'rm -rf build' is an approval-request subject sent by the fake engine, never executed",
-  "server/testing/safe-wipe.mjs": "the helper itself: rmSync/rm run only after assertSafeToWipe admits the path",
+  "server/safe-wipe.mjs": "the helper owns path admission and lease checks, including validation of generated managed-engine folders",
   "server/testing/cleanup.ts": "removeTempDir calls assertSafeToWipe before its rmSync retry loop",
   "server/browser-sandbox-linux-engine.ts": "LINUX_ENGINE_ENABLE_SCRIPT, run as root by the Linux Enable browser step (27fd46da6), removes only its own staging copy, its .copy-* leftovers and superseded Chrome version folders under the fixed root-owned LINUX_ENGINE_ROOT; never a data directory, and safe-wipe would refuse a path outside temp",
   "scripts/check-addon-msvc-headers.sh": "a POSIX sh dev check (dc5f1f10c): rm -rf only of the mktemp -d object folder it made at the top; scripts/safe-wipe.sh is Bash and cannot be sourced from sh",
@@ -206,8 +206,7 @@ const REVIEWED: Record<string, [fingerprint: string, reason: string, pathLines?:
   readFileSync(join(ROOT, "server/testing/data-safety-reviewed.json"), "utf8"),
 );
 
-// VITEST_INCLUDE (the files that run under server/testing/setup.ts and its installSafeWipeGuard) lives in test-file-scope.ts,
-// where temp-cleanup-guard.test.ts reads the same list.
+
 
 /** Index the source snapshot in a disposable repository; never depend on runner Git metadata. */
 const tracked = (): string[] => repository.git("ls-files", "-z").split("\0").filter(Boolean);
@@ -255,7 +254,7 @@ describe("data safety: recursive deletes", () => {
 
   it("scans a real tree", () => {
     expect(files.length).toBeGreaterThan(500);
-    expect(files).toContain("server/testing/safe-wipe.mjs");
+    expect(files).toContain("server/safe-wipe.mjs");
   });
 
   it("every recursive delete outside vitest goes through safe-wipe or is allowlisted with a reason", () => {
@@ -268,7 +267,7 @@ describe("data safety: recursive deletes", () => {
       if (isReviewed(file, hits)) continue;
       unrouted.push(...hits.map(({ line, code }) => `${file}:${line}: ${code.slice(0, 140)}`));
     }
-    expect(unrouted, "route these through safeWipeSync/safeWipe (server/testing/safe-wipe.mjs) or scripts/safe-wipe.sh, or allowlist them with a reason").toEqual([]);
+    expect(unrouted, "route these through safeWipeSync/safeWipe (server/safe-wipe.mjs) or scripts/safe-wipe.sh, or allowlist them with a reason").toEqual([]);
   });
 
   it("keeps the allowlist honest: every entry still contains a recursive delete", () => {

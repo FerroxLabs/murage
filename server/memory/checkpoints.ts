@@ -13,7 +13,10 @@ export function threadCheckpointId(scopeId: string, threadId: string) {
  * statement or an independently completed tool result survives the settlement. */
 export function unsettledIntention(db: DatabaseSync, source: Record<string, unknown>) {
   if (!source.turn_id || source.speaker === "owner" || (source.speaker === "tool" && source.outcome === "completed")) return false;
-  const settlement = db.prepare("SELECT outcome FROM memory_sources WHERE thread_id=? AND turn_id=? AND kind='turn' AND state='active' LIMIT 1").get(String(source.thread_id), String(source.turn_id));
+  const threadId = String(source.thread_id), turnId = String(source.turn_id);
+  // settlement.ts writes a turn's outcome under this one id: no index covers turn_id, so the search below reads every source of the chat
+  const settlement = db.prepare("SELECT outcome FROM memory_sources WHERE id=? AND thread_id=? AND turn_id=? AND kind='turn' AND state='active'").get(`turn:${threadId}:${turnId}`, threadId, turnId)
+    ?? db.prepare("SELECT outcome FROM memory_sources WHERE thread_id=? AND turn_id=? AND kind='turn' AND state='active' LIMIT 1").get(threadId, turnId);
   return Boolean(settlement && settlement.outcome !== "completed");
 }
 

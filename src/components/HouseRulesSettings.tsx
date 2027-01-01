@@ -6,12 +6,16 @@
 // The text goes first in every bot's instructions while it is on. The
 // built-in protections are not part of it and cannot be turned off here;
 // the "Always on" note says what they are.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 
 import { RichMarkdownEditor } from "./editor/RichMarkdownEditor";
 import { richEditable } from "./skills/SkillEditor";
 import { BOX_SAVE_ROW } from "./ui/BoxShell";
+import { Button } from "./ui/Button";
+import { Switch } from "./SettingsPrimitives";
+import { SetRow } from "./settings/SettingRows";
 import { api } from "@/state/store";
 import { settingsDrafts } from "@/lib/settings-drafts";
 
@@ -53,26 +57,13 @@ export const alwaysOnRules = (): readonly string[] => [
 
 const BUTTON = "min-h-9 rounded-lg px-3 py-1.5 text-[12.5px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50";
 
-function Switch({ on, disabled, label, onChange, settingControl }: { on: boolean; disabled?: boolean; label: string; onChange(next: boolean): void; settingControl?: string }) {
-  return (
-    <button
-      data-setting-control={settingControl}
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!on)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-hairline/50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50 ${on ? "bg-accent" : "bg-control"}`}
-    >
-      <span aria-hidden="true" className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${on ? "translate-x-[22px]" : "translate-x-[3px]"}`} />
-    </button>
-  );
-}
-
 const DRAFT_KEY = "house-rules";
 
-export function HouseRulesSettings() {
+export function HouseRulesSettings({ rows = false, anchor }: { rows?: boolean; anchor?: string | null } = {}) {
+  const targeted = anchor === "house-rules-heading";
+  const [open, setOpen] = useState(!rows || targeted);
+  const region = useId();
+  useLayoutEffect(() => { if (targeted) setOpen(true); }, [targeted]);
   const [loaded, setLoaded] = useState<HouseRules | null>(null);
   const [loadError, setLoadError] = useState("");
   const [draft, setDraft] = useState("");
@@ -146,24 +137,12 @@ export function HouseRulesSettings() {
     setNotice("The default house rules are back.");
   });
 
-  return (
-    <section aria-labelledby="house-rules-title" className="space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h3 id="house-rules-title" className="text-[15px] font-medium text-ink">House rules</h3>
-          <p className="mt-1 text-[12.5px] text-ink-secondary">Every bot follows these. Write them once, in your own words.</p>
-        </div>
-        {loaded && (
-          <label className="flex shrink-0 items-center gap-2 text-[12.5px] text-ink">
-            <span>{loaded.enabled ? "On" : "Off"}</span>
-            <Switch settingControl="house-rules-heading" on={loaded.enabled} disabled={busy} label="Use house rules" onChange={(next) => void toggle(next)} />
-          </label>
-        )}
-      </div>
-
-      {loadError && <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[12.5px] text-danger">{loadError}</div>}
-      {!loaded && !loadError && <p className="text-[12.5px] text-ink-secondary">Loading…</p>}
-
+  const toggleLabel = rows ? sw("settings.lookc.rules.use") : "Use house rules";
+  const switchRules = loaded && <Switch className={rows ? "settings-switch" : undefined} data-setting-control="house-rules-heading" checked={loaded.enabled}
+    disabled={busy} aria-label={toggleLabel} onClick={() => void toggle(!loaded.enabled)} />;
+  const heading = rows ? sw("settings.section.houseRules") : "House rules";
+  const explanation = rows ? sw("settings.lookc.rules.houseNote") : "Every bot follows these. Write them once, in your own words.";
+  const editor = <>
       {loaded && (
         <>
           {!loaded.enabled && (
@@ -213,6 +192,30 @@ export function HouseRulesSettings() {
           </div>
         </>
       )}
-    </section>
-  );
+  </>;
+  const loadLine = loadError ? <p role="alert" className="px-4 py-2 text-[13px] text-danger">{loadError}</p>
+    : !loaded && <p role="status" className="px-4 py-2 text-[13px] text-ink-secondary">{sw("pill.loading")}</p>;
+  if (rows) return <>
+    <SetRow title={heading} text={explanation} actions={<Button aria-expanded={open} aria-controls={region} onClick={() => setOpen(!open)}>
+      {open ? sw("settings.view.fewer") : sw("settings.lookc.rules.edit")}
+    </Button>}>
+      <div id={region} hidden={!open} className="space-y-4">{editor}</div>
+    </SetRow>
+    <div className="border-t border-hairline/40">
+      <SetRow title={toggleLabel} actions={switchRules} />
+      {loadLine}
+      {!open && (error || notice) && <p role={error ? "alert" : "status"} className="px-4 pb-3 text-[13px] text-ink-secondary">{error || notice}</p>}
+    </div>
+  </>;
+  return <section aria-labelledby="house-rules-title" className="space-y-4">
+    <div className="flex items-start justify-between gap-4">
+      <div><h3 id="house-rules-title" className="text-[15px] font-medium text-ink">{heading}</h3>
+        <p className="mt-1 text-[12.5px] text-ink-secondary">{explanation}</p></div>
+      {loaded && <div className="flex shrink-0 items-center gap-2 text-[12.5px] text-ink">
+        <span>{loaded.enabled ? "On" : "Off"}</span>{switchRules}
+      </div>}
+    </div>
+    {loadLine}
+    {editor}
+  </section>;
 }

@@ -1,9 +1,12 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash } from "node:crypto";
-import { createReadStream, statSync, constants, type BigIntStats } from "node:fs";
+import { createReadStream, lstatSync, constants, type BigIntStats } from "node:fs";
 import { open } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { settleLoop } from "../anchor-settle.ts";
+import type { WinAnchor } from "../claude-code-import.ts";
 
 export interface ClaudeS2Qualification {
   readonly platform: NodeJS.Platform;
@@ -50,7 +53,7 @@ function nativeIdentity(stat: BigIntStats): string {
 }
 function fileIdentity(file: string): string | null {
   if (!isAbsolute(file)) return null;
-  try { const stat = statSync(file, { bigint: true }); return stat.isFile() ? nativeIdentity(stat) : null; }
+  try { const stat = lstatSync(file, { bigint: true }); return stat.isFile() ? nativeIdentity(stat) : null; }
   catch { return null; }
 }
 interface DigestEntry {
@@ -66,22 +69,52 @@ export function invalidateClaudeS2NativeBuild(file: string): void {
 }
 const MAX_NATIVE_DIGESTS = 64;
 
+function nativeMagic(magic: Buffer): boolean {
+  const hex = magic.toString("hex");
+  return magic.length === 4 && (hex === "7f454c46" || hex.startsWith("4d5a")
+    || ["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"].includes(hex));
+}
+
+// Windows has no O_NOFOLLOW. The anchored reader refuses reparse points and holds the file against writes and rename.
+async function windowsNativeBuild(file: string, identity: string): Promise<string | null> {
+  const { requireWindowsAddon } = await import("../engine-exclusion.ts");
+  const anchor = requireWindowsAddon() as WinAnchor;
+  const session = anchor.anchorBegin(dirname(file), 10_000);
+  const hash = createHash("sha256");
+  try {
+    const entry = anchor.anchorOpen(session, basename(file), "file");
+    if (entry.kind !== "file" || fileIdentity(file) !== identity || !nativeMagic(anchor.anchorRead(entry.handle, 0, 4))) return null;
+    for (let offset = 0; offset < entry.size;) {
+      const chunk = anchor.anchorRead(entry.handle, offset, Math.min(1024 * 1024, entry.size - offset));
+      if (!chunk.length) return null;
+      hash.update(chunk);
+      offset += chunk.length;
+      await setImmediate();
+    }
+  } finally {
+    if (!await settleLoop(() => anchor.anchorEnd(session))) throw new Error("Native file close unconfirmed");
+  }
+  return fileIdentity(file) === identity ? hash.digest("hex") : null;
+}
+
 /** Only self-contained native artifacts can be qualified by this digest.
  * A shell/npm launcher can change its target without changing its own bytes;
  * it remains S1. Never execute a CLI to fingerprint it or read its config. */
 export async function claudeS2NativeBuild(file: string): Promise<string | null> {
   if (!isAbsolute(file)) return null;
   try {
-    const handle = await open(file, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
+    const initial = fileIdentity(file);
+    if (!initial) return null;
+    if (process.platform === "win32") return await windowsNativeBuild(file, initial);
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const before = await handle.stat({ bigint: true });
       if (!before.isFile()) return null;
       const identity = nativeIdentity(before);
+      if (identity !== initial) return null;
       const magic = Buffer.alloc(4);
       if ((await handle.read(magic, 0, 4, 0)).bytesRead !== 4) return null;
-      const hex = magic.toString("hex");
-      if (hex !== "7f454c46" && !hex.startsWith("4d5a")
-        && !["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"].includes(hex)) return null;
+      if (!nativeMagic(magic)) return null;
       const hash = createHash("sha256");
       // Same descriptor for magic, bytes and final stat: a replacement or an
       // in-place rewrite while hashing can never publish a usable digest.

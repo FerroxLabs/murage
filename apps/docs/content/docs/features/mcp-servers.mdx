@@ -4,11 +4,13 @@ description: Give your bots more tools by pasting a link, a command or the setti
 icon: Plug
 ---
 
-A connected tool lets your bots use another app, such as running a workflow in ComfyUI or searching your notes. Many services call this an MCP server. You add one in **Connected apps → Connected tools**. Each tool still follows your normal approval settings, and a new one stays off until you turn it on.
+A connected tool lets your bots use another app, such as running a workflow in ComfyUI or searching your notes. Many services call this an MCP server. You add one in **Settings → MCP servers**. Each tool still follows your normal approval settings, and a new one stays off until you turn it on.
+
+The summary counts an enabled server as working after a successful check on this page. For a server that needs attention, use **Check again** to see what happened.
 
 ## Add a server
 
-Press Add server and paste one of three things into the box, then press Continue.
+Press Add a server and paste one of three things into the box, then press Continue.
 
 - **A link.** Most services give you one, for example https://cloud.comfy.org/mcp. Murage connects to it and works out what it needs.
 - **Settings text.** Paste the block of settings from the service's own instructions. Murage reads it and shows any secret it needs as a labelled field.
@@ -72,13 +74,13 @@ Antigravity reads its tools from one file shared by everything on this computer:
 
 ## Use Murage from Claude Code, Codex and other apps
 
-Murage includes its own MCP server, so Claude Code, Codex or any other MCP app on this computer can talk to one of your bots. First make script access for that bot: open **Settings → Computer & browser → Advanced → Script access**. Switch on "Let scripts use a bot", pick the bot, and choose whether it may also send. Murage shows the token once, so copy it then. On a headless install, the same card is under Settings → General in your browser.
+Murage includes its own MCP server, so Claude Code, Codex or any other MCP app on this computer can talk to one of your bots. First make script access for that bot: open **Settings → Computer → Advanced → Script access**. Switch on "Let scripts use a bot", pick the bot, and choose whether it may also send. Murage shows the token once, so copy it then. On a headless install, the same card is under Settings → General in your browser.
 
 In the other app, add Murage's MCP server as a command server. The command is the Murage app itself with the bundled script as its argument:
 
-- macOS: /Applications/Murage.app/Contents/MacOS/Murage with /Applications/Murage.app/Contents/Resources/server/mcp-server.js
-- Windows: Murage.exe in %LOCALAPPDATA%\Programs\Murage with resources\server\mcp-server.js next to it
-- Ubuntu: /opt/Murage/murage with /opt/Murage/resources/server/mcp-server.js
+- macOS: Use the Murage executable in `/Applications/Murage.app/Contents/MacOS`. The app bundle’s Resources folder contains a server folder with `mcp-server.js`.
+- Windows: Use `Murage.exe` in `%LOCALAPPDATA%\Programs\Murage`. Open the resources folder beside it, then the server folder for `mcp-server.js`.
+- Ubuntu: Use `/opt/Murage/murage`. Open the resources folder next to the executable, then the server folder for `mcp-server.js`.
 
 Give it three environment values: ELECTRON_RUN_AS_NODE set to 1, MURAGE_TOKEN set to the token, and MURAGE_PORT set to 8799, Murage's usual port (18799 or 28799 if another program already held it).
 

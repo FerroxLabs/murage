@@ -24,6 +24,9 @@ function fixture() {
     fs.writeFileSync(path.join(cuaRoot, executable), "fixture", { mode: 0o664 });
     fs.chmodSync(path.join(cuaRoot, executable), 0o664);
   }
+  const x11 = path.join(resources, "cua-x11-x64");
+  fs.cpSync(cuaRoot, x11, { recursive: true });
+  fs.writeFileSync(path.join(x11, "cua-driver-previous"), "fixture", { mode: 0o664 });
   const chromiumSandbox = path.join(appRoot, "chrome-sandbox");
   fs.writeFileSync(chromiumSandbox, "fixture", { mode: 0o664 });
   fs.chmodSync(chromiumSandbox, 0o664);
@@ -162,7 +165,11 @@ describe.skipIf(process.platform !== "linux")("Linux DEB upgrade hook", () => {
     for (let pass = 0; pass < 2; pass += 1) {
       const result = runHook(appRoot);
       expect(result.status, result.stderr).toBe(0);
-      for (const directory of [appRoot, resources, cuaRoot]) {
+      const x11 = path.join(resources, "cua-x11-x64");
+      for (const name of ["cua-driver", "cua-driver-previous", "cua-cursor-theme"]) {
+        expect(fs.lstatSync(path.join(x11, name)).mode & 0o777).toBe(0o755);
+      }
+      for (const directory of [appRoot, resources, cuaRoot, x11]) {
         expect(fs.lstatSync(directory).mode & 0o777).toBe(0o755);
       }
       for (const executable of ["cua-driver", "cua-cursor-theme"]) {

@@ -11,7 +11,7 @@ const at = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m).getTime(
 const NOW = at(4, 12);
 const run = (over: Partial<RoutineRun>): RoutineRun => ({
   id: "x", routineId: "r1", routineName: "Morning brief", target: "bot", botId: "nova", runOn: "ember",
-  scheduledFor: at(4, 8), status: "completed", manual: false, startedAt: at(4, 8), finishedAt: at(4, 8, 2), createdAt: at(4, 8), ...over,
+  scheduledFor: at(4, 8), status: "completed", manual: false, startedAt: at(4, 8), finishedAt: at(4, 8, 2), createdAt: at(4, 8), payer: { kind: "flux", name: "Flux", charge: over.cost ?? undefined }, ...over,
 } as RoutineRun);
 let n = 0;
 const on = (d: number, cost: number | null, over: Partial<RoutineRun> = {}) => run({ id: `r${n++}`, scheduledFor: at(d, 8), finishedAt: at(d, 9), cost, ...over });
@@ -43,7 +43,7 @@ describe("the spend card (D3)", () => {
     expect(three.state === "ok" && three.usual).toBeCloseTo(0.3);
   });
 
-  it("today with some null costs says partial; today with only null costs says todayNone, never $0", () => {
+  it("today with some null costs says partial; today with only null costs counts runs, never $0", () => {
     const mixed = spendCard([on(3, 0.2), on(4, 0.4), on(4, null), on(4, null)], NOW);
     expect(mixed.state).toBe("ok");
     if (mixed.state !== "ok") return;
@@ -52,21 +52,22 @@ describe("the spend card (D3)", () => {
     const nullOnly = spendCard([on(3, 0.2), on(4, null)], NOW);
     expect(nullOnly.state).toBe("ok");
     if (nullOnly.state !== "ok") return;
-    expect(nullOnly.today).toMatchObject({ kind: "unreported", total: 0 });
-    expect(spendLines(nullOnly).today).toEqual({ key: "ux.l2a.today.runCost.todayNone" });
-    expect(spendLines(nullOnly).partial).toBeNull();
-    // no run today is a real $0
+    expect(nullOnly.today).toMatchObject({ total: 1, unreportedRuns: 1 });
+    expect(nullOnly.paid).toBe(false);
+    expect(spendLines(nullOnly).today).toEqual({ key: "ux.l2a.today.runCost.runsToday", params: { n: 1 } });
+    expect(spendLines(nullOnly).partial).toEqual({ key: "ux.l2a.today.runCost.partial", params: { n: 1 } });
+    // no run today is zero runs
     const quiet = spendCard([on(3, 0.2)], NOW);
-    expect(quiet.state === "ok" && spendLines(quiet).today).toEqual({ key: "ux.l2a.today.runCost.today", params: { cost: "$0" } });
+    expect(quiet.state === "ok" && spendLines(quiet).today).toEqual({ key: "ux.l2a.today.runCost.runsToday", params: { n: 0 } });
   });
 
-  it("no finite cost in 8 days gives none; only terminal runs count", () => {
+  it("no terminal run in 8 days gives none; missing amounts count only as runs", () => {
     expect(spendCard([], NOW)).toEqual({ state: "none" });
-    expect(spendCard([on(4, null), on(2, null)], NOW)).toEqual({ state: "none" });
+    expect(spendCard([on(4, null), on(2, null)], NOW)).toMatchObject({ state: "ok", paid: false, today: { total: 1, unreportedRuns: 1 } });
     expect(spendCard([on(4, 3, { status: "running" }), on(4, 3, { status: "queued" })], NOW)).toEqual({ state: "none" });
     // 8 days back is outside the window
     expect(spendCard([on(-4, 1)], NOW)).toEqual({ state: "none" });
-    expect(spendCard([on(4, 0.1, { status: "failed" }), on(4, 0.2, { status: "missed" }), on(4, 0.3, { status: "cancelled" })], NOW)).toMatchObject({ state: "ok", today: { total: expect.closeTo(0.6) } });
+    expect(spendCard([on(4, 0.1, { status: "failed" }), on(4, 0.2, { status: "missed" }), on(4, 0.3, { status: "cancelled" })], NOW)).toMatchObject({ state: "ok", today: { runs: 2, total: expect.closeTo(0.4) } });
   });
 
   it("under the cap every day is covered; at the cap days start after the oldest TERMINAL run, an old active run kept", () => {
@@ -163,13 +164,14 @@ describe("Done today detail (D2)", () => {
   const row = { botName: "Nova", time: "09:00" };
   it("joins bot, time, took, cost and runs on, dropping unknown parts; a null cost says no cost reported", () => {
     expect(doneMeta(run({ startedAt: at(4, 9), finishedAt: at(4, 9, 2) + 5_000, cost: 0.12, threadId: "own" }), row, bots, instances)).toEqual([
-      { raw: "Nova" }, { raw: "09:00" }, { key: "ux.l2a.today.done.took", params: { dur: "2m 05s" } }, { raw: "$0.12" }, { key: "ux.l2a.today.done.engine", params: { engine: "Claude" } },
+      { raw: "Nova" }, { raw: "09:00" }, { key: "ux.l2a.today.done.took", params: { dur: "2m 05s" } }, { key: "ux.l2a.today.runCost.doneFlux", params: { cost: "$0.12" } }, { key: "ux.l2a.today.done.engine", params: { engine: "Fuigo" } },
     ]);
-    expect(doneMeta(run({ startedAt: undefined, cost: null, botId: "gone" }), { botName: "", time: "" }, bots, instances)).toEqual([{ key: "ux.l2a.today.done.noCost" }]);
+    expect(doneMeta(run({ startedAt: undefined, cost: null, botId: "gone" }), { botName: "", time: "" }, bots, instances)).toEqual([{ key: "modelPicker.fluxCredit", params: { cost: "" } }, { key: "ux.l2a.today.done.noCost" }]);
     expect(doneMeta(run({ cost: undefined }), row, bots, instances).some((part) => "key" in part && part.key === "ux.l2a.today.done.noCost")).toBe(true);
   });
-  it("engine: the run task's model, else the bot's (task missing or following the bot), named as it is now", () => {
-    expect(runEngine({ botId: "nova", executionThreadId: "own", threadId: "x" }, bots, instances)).toBe("Claude");
+  it("engine: the current bot or cloud runner, independent of the run chat", () => {
+    expect(runEngine({ botId: "nova", executionThreadId: "own", threadId: "x" }, bots, instances)).toBe("Fuigo");
+    expect(runEngine({ botId: "nova", runOn: "cloud" }, bots, [...instances, { instanceId: "box", driverKind: "boxAgent", displayName: "Box" }])).toBe("Box");
     expect(runEngine({ botId: "nova", threadId: "follows" }, bots, instances)).toBe("Fuigo");
     expect(runEngine({ botId: "nova", threadId: "missing" }, bots, instances)).toBe("Fuigo");
     // the engine changed after the run: the label is the bot's engine now

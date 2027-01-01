@@ -9,6 +9,8 @@ import { delimiter, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  resolveCliSpawn,
+  windowsCommandFile,
   augmentedPath,
   bundledFuigoPath,
   cmdShimTargets,
@@ -43,6 +45,71 @@ describe("augmentedPath", () => {
   afterEach(() => {
     delete process.env.MURAGE_EXTRA_PATH;
     resetPathCacheForTests();
+  });
+
+  it.each([
+    ["omp", ".omp/bin"], ["agy", "Programs/Antigravity/bin"], ["agy-native", "agy/bin"], ["scoop-tool", "scoop/shims"], ["custom-tool", "custom-scoop/shims"],
+  ])("Windows refresh finds a newly installed %s", (name, folder) => {
+    const home = mkdtempSync(join(tmpdir(), "engine-dirs-"));
+    const dir = join(home, folder);
+    try {
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      vi.stubEnv("LOCALAPPDATA", home);
+      vi.stubEnv("SCOOP", join(home, "custom-scoop"));
+      vi.stubEnv("PATHEXT", ".exe;.cmd");
+      vi.stubEnv("PATH", "");
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      resetPathCacheForTests();
+      expect(windowsCommandFile(name)).toBeNull();
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, name + ".exe");
+      writeFileSync(file, "");
+      resetPathCache();
+      expect(windowsCommandFile(name)).toBe(file);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      removeTempDirSync(home);
+    }
+  });
+
+  it("Windows Scoop launcher resolves only an installed app under its own apps folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "engine-shims-"));
+    const dir = join(root, "shims");
+    const app = join(root, "apps", "example", "current");
+    const shim = join(dir, "example.cmd");
+    try {
+      vi.stubEnv("SCOOP", root);
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      mkdirSync(dir);
+      mkdirSync(app, { recursive: true });
+      const wrapper = join(app, "example.cmd");
+      writeFileSync(wrapper, '"%~dp0example.exe" %*');
+      const outside = join(root, "other.cmd");
+      writeFileSync(outside, '"%~dp0other.exe" %*');
+      const forward = (path: string) => writeFileSync(shim, '@rem ' + path + '\r\n@"' + path + '"  %*');
+      const target = join(app, "example.exe");
+      writeFileSync(target, "");
+      writeFileSync(join(root, "other.exe"), "");
+      forward(outside);
+      expect(resolveCliSpawn(shim, [])).toEqual({ command: shim, args: [] });
+      const escape = join(root, "apps", "outside", "current");
+      mkdirSync(join(root, "apps", "outside"));
+      symlinkSync(root, escape, "junction");
+      forward(join(escape, "other.cmd"));
+      expect(resolveCliSpawn(shim, [])).toEqual({ command: shim, args: [] });
+      forward(wrapper);
+      expect(resolveCliSpawn(shim, ["--version"])).toEqual({ command: target, args: ["--version"] });
+      writeFileSync(shim, '@echo off\r\n"%~dp0..\\other.exe" %*\r\n');
+      expect(resolveCliSpawn(shim, [])).toEqual({ command: shim, args: [] });
+      writeFileSync(shim, '@echo off\r\n"%~dp0..\\apps\\example\\current\\example.exe" %*\r\n');
+      expect(resolveCliSpawn(shim, ["--version"])).toEqual({ command: target, args: ["--version"] });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      removeTempDirSync(root);
+    }
   });
 
   it("keeps the existing PATH entries first", () => {

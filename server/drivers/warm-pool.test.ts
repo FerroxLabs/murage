@@ -8,15 +8,23 @@ import { awaitCliTreeStopped, killCliTree, spawnCli } from "../procs.ts";
 import { createPrewarmGate, createTurnMemory, createWarmPool as createWarmPoolReal, DEFAULT_WARM_MAX_AGE_MS, pastWarmMaxAge, spawnInputsOf, TAKEOVER_BOUND_MS, treeRss, warmMaxAgeMs, type WarmEngine, type WarmMember } from "./warm-pool.ts";
 
 const MB = 1024 * 1024, GB = 1024 * MB;
-/** These rigs predate MAIN-RULING warm-active-only (one kept engine per active bot): each engine kind runs on its own bot, so
- * "one engine per active bot" is the one spare per kind these cases were written for, and a bare noteUserActivity() is an owner
- * turn on each of those bots. Per-bot behaviour (asleep bots, 3 per kind across bots, LRU bot) is warm-active-bot-1022.test.ts. */
+/** In these rigs an engine that settles without `background` or `hold` answered the owner in its chat, and a bare noteUserActivity()
+ * is a new owner turn in every chat so far. Chats, bots and numbers of engines are warm-active-bot-1022.test.ts. */
 const createWarmPool: typeof createWarmPoolReal = (o) => {
-  const p = createWarmPoolReal(o);
+  const p = createWarmPoolReal(o), chats = new Map<string, string>();
+  const note = (bot: string, thread: string) => { chats.set(thread, bot); p.noteUserActivity(bot, thread); };
   return {
     ...p,
-    noteUserActivity: (bot?: string, thread?: string) => { if (bot !== undefined) p.noteUserActivity(bot, thread); else for (const k of ["claude", "codex", "acp"]) p.noteUserActivity(`bot-${k}`); },
-    markIdle: (key: object, info: WarmMember) => p.markIdle(key, { bot: `bot-${info.engine}`, ...info }),
+    noteUserActivity: (bot?: string, thread?: string) => {
+      if (bot !== undefined) return p.noteUserActivity(bot, thread);
+      for (const k of ["claude", "codex", "acp"]) p.noteUserActivity(`bot-${k}`);
+      for (const [t, b] of chats) p.noteUserActivity(b, t);
+    },
+    markIdle: (key: object, info: WarmMember) => {
+      const bot = info.bot ?? `bot-${info.engine}`;
+      if (!info.background && !info.hold) note(bot, info.threadId);
+      return p.markIdle(key, { ...info, bot });
+    },
   };
 };
 const WINDOW = 15 * 60_000;
@@ -49,11 +57,11 @@ describe("activity-scaled warm pool", () => {
     const HOUR = 60 * 60_000;
     r.clock.t = 24 * HOUR; r.pool.noteUserActivity();
     const [k1, m1] = r.member(1, "claude");
-    await r.pool.markIdle(k1, { ...m1, spawnedAt: r.clock.t - 4 * HOUR });
+    await r.pool.markIdle(k1, { ...m1, spawnedAt: r.clock.t - 5 * HOUR + 60_000 });
     const [k2, m2] = r.member(2, "codex");
     await r.pool.markIdle(k2, { ...m2, spawnedAt: r.clock.t - 1 * HOUR });
     expect(r.closed).toEqual([]);
-    r.clock.t += HOUR; r.pool.noteUserActivity(); await r.pool.tick();
+    r.clock.t += 2 * 60_000; await r.pool.tick();
     expect(r.closed).toEqual(["1:max-age"]);
     expect(r.logs.some((l) => l.includes("engine=claude thread=t1 reason=max-age"))).toBe(true);
     expect(r.pool.idleCount()).toBe(1);
@@ -84,13 +92,11 @@ describe("activity-scaled warm pool", () => {
     }
   });
 
-  it("keeps one idle spare per engine kind while active: the most recently used thread", async () => {
+  it("keeps the engine of every chat in use, whatever its kind and number", async () => {
     const r = rig({ sizesMB: { 1: 100, 2: 100, 3: 100, 4: 100, 5: 100 }, budgetMB: 8000 });
-    await r.settle(1).p; await r.settle(2).p; await r.settle(3).p;
-    expect(r.closed).toEqual(["1:spare limit", "2:spare limit"]);
-    await r.settle(4, "codex").p; await r.settle(5, "acp").p;
-    expect(r.pool.idleCount()).toBe(3); // one per kind
-    expect(r.closed).toHaveLength(2);
+    await r.settle(1).p; await r.settle(2).p; await r.settle(3).p; await r.settle(4).p; await r.settle(5, "codex").p;
+    expect(r.closed).toEqual([]);
+    expect(r.pool.idleCount()).toBe(5);
   });
 
   it("goes back to zero idle engines once the activity window passes", async () => {
@@ -145,18 +151,19 @@ describe("activity-scaled warm pool", () => {
     const r = rig({ sizesMB: { 1: 100, 2: 100 }, budgetMB: 8000 });
     await r.settle(1).p; // t1 spare
     r.pool.warmIntent("t1");
-    await r.settle(2).p; // the held t1 counts toward the one spare and is the one kept
-    expect(r.closed).toEqual(["2:spare limit"]);
+    await r.settle(2).p;
+    expect(r.closed).toEqual([]);
     r.clock.t += WINDOW + 1_000; await r.pool.tick(); // no send followed
-    expect(r.closed.sort()).toEqual(["1:activity window", "2:spare limit"]);
+    expect(r.closed.sort()).toEqual(["1:activity window", "2:activity window"]);
   });
 
   it("a send after intent ends the hold; the thread then follows normal rules", async () => {
     const r = rig({ sizesMB: { 1: 100, 2: 100 }, budgetMB: 8000 });
     await r.settle(1).p;
+    r.clock.t += WINDOW - 1_000;
     r.pool.warmIntent("t1"); r.pool.sent("t1");
-    await r.settle(2).p;
-    expect(r.closed).toEqual(["1:spare limit"]);
+    r.clock.t += 2_000; await r.pool.tick();
+    expect(r.closed).toEqual(["1:activity window"]);
   });
 
   it("the reserve evicts one idle engine before a spawn that would exceed the budget", async () => {
@@ -177,7 +184,7 @@ describe("activity-scaled warm pool", () => {
   it("low free memory evicts the LRU idle engine with reason low memory", async () => {
     const r = rig({ sizesMB: { 1: 100, 2: 100 }, budgetMB: 8000, freeMB: 4000 });
     await r.settle(1, "claude").p; await r.settle(2, "codex").p;
-    r.free.mb = 1000;
+    r.free.mb = 1450;
     await r.settle(3, "acp").p;
     expect(r.closed).toEqual(["1:low memory"]);
   });
@@ -219,43 +226,14 @@ describe("activity-scaled warm pool", () => {
     expect(sums.has(99)).toBe(false);
   });
 
-  // MAIN 2026-11-23 (binding, warm1022-presence-r6): "speculative parks must never evict owner engines via the same-bot path or memory-pressure checks" (answers QUESTION warm1022-presence-samebot with option A): an unclaimed hold never replaces the engine that settled an owner turn; it gives way.
-  it("a prewarmed engine (hold) never takes the one spare from an owner engine: the unclaimed prewarm gives way", async () => {
-    const r = rig({ sizesMB: { 1: 100, 2: 100 }, budgetMB: 8000 });
-    await r.settle(1).p; // a normal spare: the one this kind is allowed
-    const [k, m] = r.member(2); // a second engine of the same kind, started on intent
-    await r.pool.markIdle(k, { ...m, hold: true });
-    expect(r.pool.idleCount()).toBe(1); // the hold counts toward the one spare, and the owner engine keeps it
-    expect(r.closed).toEqual(["2:spare limit"]);
-    r.clock.t += WINDOW + 1;
-    await r.pool.tick();
-    // the owner engine leaves at its own window end (the `prewarm unused` lapse is D2 in warm-presence-1022.test.ts)
-    expect(r.closed).toEqual(["2:spare limit", "1:activity window"]);
-  });
-
-  // MAIN 2026-11-23 (binding, warm1022-presence-r6): "speculative parks must never evict owner engines via the same-bot path or memory-pressure checks" (answers QUESTION warm1022-presence-samebot with option A): an unclaimed hold no longer replaces an owner engine's spare (t2 settled an owner turn); it gives way, other kinds untouched.
-  it("a new unclaimed intent hold never replaces an owner engine's idle spare, of its kind or another", async () => {
-    const r = rig({ sizesMB: { 1: 100, 2: 100, 3: 100 }, budgetMB: 8000 });
+  it("an unclaimed prewarm never replaces an engine that answered, and only an earlier prewarm of its kind gives way", async () => {
+    const r = rig({ sizesMB: { 1: 100, 2: 100, 3: 100, 4: 100 }, budgetMB: 8000 });
     await r.settle(1, "claude").p; await r.settle(3, "codex").p;
-    const [k, m] = r.member(2, "claude");
-    await r.pool.markIdle(k, m);
-    expect(r.closed).toEqual(["1:spare limit"]);
-    r.pool.warmIntent("t2");
-    expect(r.closed).toEqual(["1:spare limit"]);
-    const [k4, m4] = r.member(4, "claude");
-    await r.pool.markIdle(k4, { ...m4, hold: true });
-    expect(r.closed).toEqual(["1:spare limit", "4:spare limit"]);
-    expect(r.pool.idleCount()).toBe(2); // t2 claude + t3 codex
-  });
-
-  it("warmIntent on a thread whose engine is idle closes another thread's idle spare of that kind", async () => {
-    const r = rig({ sizesMB: { 1: 100, 2: 100 }, budgetMB: 8000 });
-    await r.settle(1, "claude").p;
-    r.pool.warmIntent("t2"); // nothing idle for t2 yet: nothing to move
-    expect(r.closed).toEqual([]);
-    await r.settle(2, "claude").p;
-    expect(r.closed).toEqual(["1:spare limit"]); // held t2 wins over the older t1
-    expect(r.pool.idleCount()).toBe(1);
+    for (const pid of [2, 4]) { const [k, m] = r.member(pid, "claude"); await r.pool.markIdle(k, { ...m, hold: true }); }
+    expect(r.closed).toEqual(["2:intent-moved"]);
+    r.pool.warmIntent("t1"); // back to the chat that answered
+    expect(r.closed).toEqual(["2:intent-moved", "4:intent-moved"]);
+    expect(r.pool.idleCount()).toBe(2);
   });
 
   it("never evicts an engine that is busy with a turn, and drops it from the idle set", async () => {
@@ -296,13 +274,16 @@ describe("activity-scaled warm pool", () => {
     r.pool.release(k);
     await r.pool.markIdle(k, m);
     expect(r.closed).toEqual([]);
-    // the borrowed return earns no priority: the engine the owner used later is the spare that stays
+    // the borrowed return earns no priority: under pressure the chat the owner used later keeps its engine
+    r.clock.t += 1_000;
     const [k2, m2] = r.member(2);
     r.pool.release(k);
     await r.pool.markIdle(k2, m2);
-    expect(r.closed).toEqual([]); // 1 is busy with the background turn, 2 is the one idle spare
+    r.clock.t += 1_000;
     await r.pool.markIdle(k, { ...m, background: true });
-    expect(r.closed).toEqual(["1:spare limit"]);
+    expect(r.closed).toEqual([]);
+    r.free.mb = 1_450; await r.pool.tick();
+    expect(r.closed).toEqual(["1:low memory"]);
     expect(r.pool.idleCount()).toBe(1);
   });
 
@@ -310,15 +291,17 @@ describe("activity-scaled warm pool", () => {
     const r = rig({ sizesMB: { 1: 100, 2: 100 }, budgetMB: 8000 });
     const [k, m] = r.member(1);
     await r.pool.markIdle(k, m);
+    await r.settle(2).p;
+    r.clock.t += 1_000;
     r.pool.warmIntent("t1"); // the owner is typing here
-    const [k2, m2] = r.member(2);
     r.pool.release(k);
-    await r.pool.markIdle(k2, m2); // another thread's owner turn settled meanwhile
+    r.clock.t += 1_000;
     await r.pool.markIdle(k, { ...m, background: true });
-    expect(r.closed).toEqual(["2:spare limit"]); // the held thread's engine is the spare kept, as before the background turn
-    r.clock.t += WINDOW + 1;
+    r.free.mb = 1_450; await r.pool.tick();
+    expect(r.closed).toEqual(["2:low memory"]); // the held chat's engine is the one kept, as before the background turn
+    r.free.mb = 64_000; r.clock.t += WINDOW - 1_000 + 1;
     await r.pool.tick();
-    expect(r.closed).toEqual(["2:spare limit", "1:activity window"]); // the background turn bought no extra time
+    expect(r.closed).toEqual(["2:low memory", "1:activity window"]); // the background turn bought no extra time
   });
 
   it("a background turn on a fresh engine, or on a prewarm no send followed, is still released at once", async () => {
@@ -628,11 +611,11 @@ describe("early re-measure of a just-spawned engine", () => {
     const r = lateRig({ budgetMB: 1200, visibleAfterMs: 0 });
     await r.spawn(1, "claude").p; // measured
     await r.advance(1_000);
-    r.free.mb = 1_000; // below the 1500 MB floor
+    r.free.mb = 1_400; // below the 1500 MB floor
     r.hidden.add(2);
     await r.spawn(2, "codex").p; // fresh, still invisible to the hook
     expect(r.closed).toEqual(["1:low memory"]); // not deferred by the measuring engine
-    expect(r.timers.filter((t) => !t.cancelled)).toHaveLength(3); // the young engine keeps its early re-measures
+    expect(r.timers.filter((t) => !t.cancelled).map((t) => t.at - r.start)).toEqual(expect.arrayContaining([3_000, 6_000, 11_001])); // the young engine keeps its early re-measures
   });
 
   it("early checks are bounded to 3 per engine, scheduled once, and do nothing once the engine left the pool", async () => {
@@ -657,6 +640,21 @@ describe("early re-measure of a just-spawned engine", () => {
     expect(r.closed).toEqual([]);
     await r.pool.beforeSpawn(); // 600 + 800 reserve > 1200
     expect(r.closed).toEqual(["1:pool reserve"]);
+  });
+
+  it("low memory: the closing looks again by itself once the kills have landed, and stops above the floor", async () => {
+    const r = lateRig({ budgetMB: 8000, visibleAfterMs: 0 });
+    for (const pid of [1, 2, 3]) { await r.spawn(pid, "claude").p; await r.advance(1_000); }
+    await r.advance(20_000);
+    r.free.mb = 1_400; // 100 MB short, an engine is 145 MB
+    await r.pool.tick();
+    expect(r.closed).toEqual(["1:low memory"]);
+    r.free.mb = 1_450; // it gave back less than that
+    await r.advance(6_000);
+    expect(r.closed).toEqual(["1:low memory", "2:low memory"]);
+    r.free.mb = 1_600;
+    await r.advance(20_000);
+    expect(r.closed).toEqual(["1:low memory", "2:low memory"]);
   });
 
   it("beforeSpawn runs the free-memory backstop, even with a young invisible engine", async () => {

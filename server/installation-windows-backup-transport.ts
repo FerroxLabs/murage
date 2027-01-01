@@ -32,6 +32,7 @@ export interface WindowsBackupContext {
   sourceBytes: number;
   stageIdentity: WindowsBackupIdentity;
   signal: AbortSignal;
+  progress?: () => void;
 }
 export interface WindowsBackupRequest<T> {
   operation: "decrypt" | "private-stage";
@@ -42,6 +43,8 @@ export interface WindowsBackupRequest<T> {
   timeoutMs?: number;
   closeTimeoutMs?: number;
   signal?: AbortSignal;
+  onBytes?: (bytes: number) => void;
+  onHash?: (bytes: number) => void;
   /** Complete all stage writers before returning; validation runs while guards are held.
    * Decrypt must hash its ciphertext during this callback for the final native receipt. */
   validate(context: WindowsBackupContext): Promise<{ value: T; ciphertextSha256?: string }>;
@@ -83,6 +86,14 @@ export async function runWindowsBackupTransport<T>(request: WindowsBackupRequest
     didClose = true; exitCode = code; closed.resolve(code);
     if (protocol.state !== "released" || code !== 0) fail();
   };
+  let bytes = 0, lastProgress = 0;
+  const progress = () => {
+    if (failure || !inValidate || !plaintext) return;
+    timer.refresh();
+    if (performance.now() - lastProgress < timeoutMs / 3) return;
+    lastProgress = performance.now();
+    child!.stdin.write(protocol.command("PROGRESS"));
+  };
   const onData = (chunk: Buffer) => {
     if (failure) return;
     try {
@@ -90,6 +101,7 @@ export async function runWindowsBackupTransport<T>(request: WindowsBackupRequest
       protocol.plaintext(chunk.length);
       let offset = 0;
       while (offset < chunk.length) { const written = writeSync(fd, chunk, offset, chunk.length - offset); if (written <= 0) throw error("AGE_PROCESS_FAILED"); offset += written; }
+      timer.refresh(); request.onBytes?.(bytes += chunk.length);
       if (protocol.plaintextComplete) outputReady.resolve();
     } catch (cause) { fail(isNoSpaceError(cause) ? "BACKUP_DISK_FULL" : undefined); }
   };
@@ -102,8 +114,9 @@ export async function runWindowsBackupTransport<T>(request: WindowsBackupRequest
           if (stageVolume === "0" || /^0+$/.test(stageId) || Number(size) > request.maxBytes ||
               (request.operation === "decrypt" ? Number(size) < 1 || volumeSerial === "0" || /^0+$/.test(fileId) : size !== "0" || volumeSerial !== "0" || !/^0+$/.test(fileId))) throw error("AGE_PROCESS_FAILED");
           prepared.resolve({ directory, plaintext, sourceIdentity: { volumeSerial, fileId }, sourceBytes: Number(size),
-            stageIdentity: { volumeSerial: stageVolume, fileId: stageId }, signal: validationAbort.signal });
+            stageIdentity: { volumeSerial: stageVolume, fileId: stageId }, signal: validationAbort.signal, progress });
         } else if (message.event === "CHILD_CLOSED" && protocol.plaintextComplete) outputReady.resolve();
+        else if (message.event === "HASH") { timer.refresh(); request.onHash?.(Number(message.fields[0])); }
         else if (message.event === "RELEASED") released.resolve(message.fields[0]);
       }
     } catch { fail(); }
@@ -137,12 +150,13 @@ export async function runWindowsBackupTransport<T>(request: WindowsBackupRequest
       await step(outputReady.promise);
       fsyncSync(fd); closeSync(fd); fd = undefined;
     }
-    toolStep = "validate"; inValidate = true;
+    toolStep = "validate"; inValidate = true; lastProgress = performance.now();
     const validated = await step(Promise.resolve().then(() => request.validate(context)));
     inValidate = false;
     if (request.operation === "decrypt" && !/^[a-f0-9]{64}$/.test(validated.ciphertextSha256 ?? "")) throw error("ARCHIVE_HASH_REQUIRED");
     if (failure) throw failure;
     toolStep = "release";
+    if (plaintext) timer.refresh();
     const release = protocol.command("RELEASE");
     child.stdin.end(release); // Native requires actual EOF immediately after RELEASE.
     const digest = await step(released.promise);

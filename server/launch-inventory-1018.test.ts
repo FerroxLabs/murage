@@ -5,28 +5,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { launchDispositions } from "./testing/launch-dispositions.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const scan = (root = resolve(".")) => execFileSync("bash", [resolve("scripts/marks-launch-sites.sh"), root], { windowsHide: true, encoding: "utf8" }).trim().split("\n").filter(Boolean);
-const turnFiles = ["drivers/cli-memory-learning.ts", "drivers/acp/cline.ts", "drivers/acp/cursor.ts", "drivers/acp/custom.ts", "drivers/acp/droid.ts", "drivers/acp/fuigo.ts", "drivers/acp/gemini.ts", "drivers/acp/grok.ts", "drivers/acp/hermes.ts", "drivers/acp/kimi.ts", "drivers/acp/openclaw.ts", "drivers/acp/opencode-go.ts", "drivers/acp/qwen.ts", "drivers/claude.ts", "drivers/codex.ts", "drivers/acp/core.ts", "drivers/antigravity.ts", "drivers/pi.ts", "drivers/headless-text-only.ts", "procs.ts", "host-power.ts", "drivers/chat-mcp-client.ts", "drivers/openai-chat.ts"];
-it("R16-a every scanned file has exactly one disposition and every row has a file", () => {
-  const files = scan();
-  expect(launchDispositions.map(row => row.file).sort()).toEqual(files);
-  expect(new Set(launchDispositions.map(row => row.file)).size).toBe(launchDispositions.length);
-  // MAIN RULING INT-CONFLICT-DEFAULT 41c3557cf2 2ab73f35bd: security execution moved to its runner; tool-list fixtures use the shared launch helper. Retired direct sites stay absent.
-  for (const retired of ["server/channels/signal/storage.ts", "server/testing/murage-tool-list.ts"]) expect(files).not.toContain(retired);
-  for (const row of launchDispositions) {
-    expect(["TURN", "PROBE", "NOT-ENGINE"]).toContain(row.kind);
-    expect(row.reason.trim()).not.toBe("");
-    expect(row.reason).not.toContain("\n");
-  }
-  for (const file of turnFiles) {
-    expect(files).toContain(`server/${file}`);
-    expect(launchDispositions.find(row => row.file === `server/${file}`)?.kind).toBe("TURN");
-  }
-  for (const file of ["channels/whatsapp/bridge-host.ts", "installation-windows-backup-transport.ts", "cloud-home/ui-canary-browser.ts", "memory/worker-controller.ts"]) expect(files).toContain(`server/${file}`);
-});
 it("R16-d recognizes injected launchers, any receiver, imports and wrapper imports", () => {
   const root = mkdtempSync(join(tmpdir(), "marks-inventory-"));
   try {

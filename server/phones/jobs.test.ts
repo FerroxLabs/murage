@@ -10,7 +10,7 @@ import { Store } from '../store.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // 1.0.9 phone tools S12: the job state machine (design 4.4). One `it` per row of the table, a fake clock, and the interruption cases (Astra AS8).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PhoneJobs, REQUEST_DEADLINE_MS, type BotOutcome } from "./jobs.ts";
 import type { PhoneAuthority } from "./authority.ts";
 import { PHONE_ACTIONS, RESULT_MAX_BYTES, offerSchema, targetedAnswerSchema } from "../../shared/phone-jobs-contract.ts";
@@ -124,14 +124,18 @@ describe("Not now in one phone turn", () => {
     expect(await settled(j.request(input).outcome)).toBe("pending");
   });
 
-  it("a declined result survives job pruning and a change of phone", async () => {
+  it("a declined result stays with its phone after job pruning", async () => {
     const j = jobs(), input = req();
     const job = j.request(input);
     const taken = lease(j, job.operationId, (await first(j)).offerId);
     expect(j.result("d1", job.operationId, { leaseToken: token(taken), ok: false, code: "declined" })).toBe(200);
     rig.advance(11 * 60000);
-    expect(await settled(j.request({ ...input, deviceId: "d2" }).outcome)).toMatchObject({ kind: "declined" });
+    expect(await settled(j.request(input).outcome)).toMatchObject({ kind: "declined" });
     expect(j.detail("d1", job.operationId)).toBeNull();
+    const other = j.request({ ...input, deviceId: "d2" });
+    expect(await settled(other.outcome)).toBe("pending");
+    expect((await first(j, "d2")).operationId).toBe(other.operationId);
+    expect(await settled(j.request(input).outcome)).toMatchObject({ kind: "declined" });
   });
 });
 
@@ -868,8 +872,8 @@ describe("PHONERUN-1028: a request nobody has to press for still reaches the pho
 });
 
 describe("one question per phone request", () => {
-  function timer(j: PhoneJobs, origin: PhoneAuthority["origin"] = "desktop") {
-    const job = j.request(req({ authority: authority({ origin }), capability: "alarms", action: "alarms.timer", args: { seconds: 60 }, say: "start a timer", phoneName: "Phone" }));
+  function timer(j: PhoneJobs, a = authority()) {
+    const job = j.request(req({ authority: a, capability: "alarms", action: "alarms.timer", args: { seconds: 60 }, say: "start a timer", phoneName: "Phone" }));
     const record = readApproval(j.pendingApprovals().find(i => i.ref === job.operationId)!.approvalId)!;
     const display = () => sanitizeBotDisplayMessage(rig.store.messageById(record.threadId, record.chatMessageId), { authorship: "bot" });
     return { ...job, display, ref: record.ref };
@@ -882,7 +886,7 @@ describe("one question per phone request", () => {
     const j = jobs();
     rig.world.runs = runsWithoutCard({ platform, appVersion });
     rig.world.marked = marked;
-    const waiting = first(j), job = timer(j, origin), card = await waiting;
+    const waiting = first(j), job = timer(j, authority({ origin })), card = await waiting;
     expect(card).not.toHaveProperty("permission");
     expect(job.display().card).toMatchObject({ options: ["Cancel"], held: PHONE_COPY.notOnScreen });
     expect((await first(j)).offerId).toBe(card.offerId);
@@ -963,7 +967,8 @@ describe("one question per phone request", () => {
     expect(rig.store.messagesFor(record.threadId).at(-1)?.text).toMatch(/did not run/);
   });
   it.each(["before lease", "after lease", "after result"])("recovers a crash %s without offering the job again", async when => {
-    const j = jobs(), job = timer(j), offer = await first(j);
+    const j = jobs(), chat = rig.store.createBot({}, { seedMessages: false });
+    const job = timer(j, authority({ threadId: chat.threadId, botId: chat.id })), offer = await first(j);
     if (when !== "before lease") {
       const held = lease(j, job.operationId, offer.offerId);
       expect(held.active).toBe(true);
@@ -973,16 +978,32 @@ describe("one question per phone request", () => {
     await recover();
     expect(lease(next, job.operationId, offer.offerId)).toEqual({ active: false });
     expect(next.chatExpired(readApproval(job.ref.approvalId)!)).toBe(when === "before lease");
-    expect(job.display().card).toMatchObject(when === "after result" ? { answered: "Allowed" }
-      : { answered: "unavailable", held: when === "before lease" ? PHONE_COPY.restarted : PHONE_COPY.mayHaveRun });
+    expect(job.display().card).toMatchObject(when === "before lease"
+      ? { answered: "unavailable", held: PHONE_COPY.restarted } : { answered: "Allowed", dismissed: true });
+    const notices = rig.store.messagesFor(chat.threadId).filter(m => m.kind === "text" && m.text === PHONE_COPY.mayHaveRun);
+    expect(notices).toHaveLength(when === "after lease" ? 1 : 0);
+  });
+  it("a start that cannot see the chat yet keeps the line for the next one", async () => {
+    const j = jobs(), chat = rig.store.createBot({}, { seedMessages: false });
+    const job = timer(j, authority({ threadId: chat.threadId, botId: chat.id })), offer = await first(j);
+    expect(lease(j, job.operationId, offer.offerId).active).toBe(true);
+    const notices = () => rig.store.messagesFor(chat.threadId).filter(m => m.text === PHONE_COPY.mayHaveRun).length;
+    const missing = vi.spyOn(rig.store, "botByThread").mockReturnValue(undefined as never);
+    rig.boot();
+    await recover();
+    missing.mockRestore();
+    expect(notices()).toBe(0);
+    await recover();
+    expect(notices()).toBe(1);
   });
   it("keeps No limits silent without a card and reports an interrupted lease once", async () => {
     rig = makeRig(true);
-    const j = rig.j, job = j.request(req({ authority: authority({ threadId: "silent" }) })), offer = await first(j);
+    const { id: botId, threadId } = rig.store.createBot({}, { seedMessages: false });
+    const j = rig.j, job = j.request(req({ authority: authority({ botId, threadId }) })), offer = await first(j);
     expect(j.pendingApprovals()).toEqual([]);
     expect(offer.permission).toBe("run");
     expect(lease(j, job.operationId, offer.offerId).active).toBe(true);
-    const lines = () => rig.store.messagesFor("silent").map(m => m.text);
+    const lines = () => rig.store.messagesFor(threadId).map(m => m.text);
     expect(lines()).toEqual([]);
     rig.boot();
     await recover();

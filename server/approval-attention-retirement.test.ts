@@ -58,11 +58,12 @@ function world(opts: { resumeThrows?: number; failFirstStep?: boolean } = {}) {
   });
   const noop = () => {};
   const ports: Record<string, unknown> = {
+    appClosing: false, endHostTurn: () => {}, retireWaitingReply: () => {},
     approvalAttention: attention, internalTurnOwners, internalCapabilities,
     scrubKeptNotebook: noop, // These releases have no kept notebook passes.
     heldDirectRuns: new Map(), directRunInputs: new Map<string, readonly string[]>(), endDirectTurnTracking,
     recallWaits: new Map(), refusedLeases: new Set(), botOutsideWrites: { release: noop }, botTurnOrigins: new Map(), taskAllowanceSuggestions: new Map(),
-    releaseDecisionProvenance: async () => {}, cancelRequests: async () => {}, decisionProvenance: new Map(),
+    releaseDecisionProvenance: async () => {}, cancelRequests: async () => {}, decisionProvenance: new Map(), ownerContinuationProvenance: new Map(),
     callSpeech: { invalidate: noop, invalidateAll: () => { if (opts.failFirstStep) throw new Error("speech shutdown failed"); } },
     replyState: { invalidateGeneration: noop, invalidate: noop, invalidateBot: noop, closeAll: noop },
     internalResponseBindings: new Map(), revokeGatewayTurnCredentials: noop, phoneDispatchFacts: new Map(),
@@ -76,7 +77,7 @@ function world(opts: { resumeThrows?: number; failFirstStep?: boolean } = {}) {
     ownerStartedRuns: new Map(), highlevelProvenRuns: new Set(), highlevelDesktopRuns: new Set(), highlevelOwnerStartedAt: new Map(), sharedThreadFreed: noop, sharedBotFreed: noop,
     console: { error: noop, debug: noop, warn: noop, info: noop },
   };
-  const names = ["retireInternalTurn", "retireAttention", "revokeInternalGeneration", "revokeInternalThread", "revokeInternalBot", "revokeAllInternalTurns"];
+  const names = ["endHostTurn", "retireInternalTurn", "retireAttention", "revokeInternalGeneration", "revokeInternalThread", "revokeInternalBot", "revokeAllInternalTurns"];
   const declarations = ast.statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name?.text ?? "")).map(n => n.getText(ast)).join("\n");
   const callbacks = evaluate(`${declarations}; return { retireInternalTurn, revokeInternalGeneration, revokeInternalThread, revokeInternalBot, revokeAllInternalTurns };`, ports) as {
     retireInternalTurn(threadId: string, generation: string): void;
@@ -309,8 +310,8 @@ describe("terminal callers on the setup, Stop, timeout and shutdown routes (E)",
     let confirm!: (result: { closeConfirmed: boolean }) => void;
     const held = new Promise<{ closeConfirmed: boolean }>(resolve => { confirm = resolve; });
     const interrupts: string[] = [];
-    const interrupt = evaluateLoose(`${coordinator}; ${declaration("cancelDirectTurnDispatch")}; ${declaration("interruptDirectThread")}; return interruptDirectThread;`, {
-      ...w.ports, directRuns: w.runs, stopCloseConfirmed: stopCloseConfirmedReal, turnRequestByGeneration: new Map(), directTurnDispatchClaims: new Map(),
+    const interrupt = evaluateLoose(`${coordinator}; ${declaration("cancelDirectTurnDispatch")}; ${declaration("rememberStopInterrupt")}; ${declaration("interruptDirectThread")}; return interruptDirectThread;`, {
+      ...w.ports, stopInterrupts: new Map(), directRuns: w.runs, stopCloseConfirmed: stopCloseConfirmedReal, turnRequestByGeneration: new Map(), directTurnDispatchClaims: new Map(),
       workAdmission: { liveTurns: () => [] }, botForDirectThread: () => ({ modelSelection: { instanceId: "engine" } }),
       registry: { get: () => ({ adapter: { interruptTurn: (threadId: string) => { interrupts.push(threadId); return held; } } }) },
       releaseBrowserCapabilityForThread: async () => {}, screenPollers: new Map(), watchdog: w.dog,
@@ -346,7 +347,7 @@ describe("terminal callers on the setup, Stop, timeout and shutdown routes (E)",
     w.open(w.T, "g1");
     const unrelated = w.open(`${w.T}-unrelated`, "gz", { bot: "bot-z" });
     const onStall = evaluateLoose(`${coordinator}; return (${propertyOf(optionsOf("TurnWatchdog"), "onStall")});`, {
-      ...w.ports, directRuns: w.runs, roomStallCompletions: { stall: () => false }, setTimeout: () => ({ unref() {} }),
+      ...w.ports, directRuns: w.runs, releaseBrowserCapabilityForThread: async () => {}, roomStallCompletions: { stall: () => false }, setTimeout: () => ({ unref() {} }),
     }) as (turn: { threadId: string; botId: string }) => void;
     // The injected trigger is the watchdog's stall callback itself; no owner wait is actually timed out.
     onStall({ threadId: w.T, botId: "bot-a" });

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { relayClaudeBash } from './claude-bash-hook.ts';
 
+// The check reads the paths of the computer it runs on, so the platform and the home folder it is handed are this computer's own.
+const home = process.platform === 'win32' ? 'C:\\Users\\Public' : '/home/tester';
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'overreach6-hook-'));
@@ -16,7 +18,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const decide = async (command: string, written: string[]) => {
   const out: any = await relayClaudeBash(join(dir, 'absent.sock'), { command, cwd: dir }, new AbortController().signal,
-    () => ({ platform: 'linux', home: '/home/tester', env: { HOME: '/home/tester' }, cwd: dir, project: dir, sessionEdits: new Set(written.map(name => join(dir, name))) }));
+    () => ({ platform: process.platform, home, env: { HOME: home }, cwd: dir, project: dir, sessionEdits: new Set(written.map(name => join(dir, name))) }));
   return out.hookSpecificOutput.permissionDecision;
 };
 it.each([

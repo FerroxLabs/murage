@@ -1,5 +1,5 @@
 {
-  "@source": "1876fba36f6f3582913cf636c617e04bafd7904a",
+  "@source": "0937769841056414939ce182deb004b02eb48bbf",
   "label.cloudPairing": "Añadir un dispositivo nuevo a tu hogar en Cloud",
   "label.cloudDevicesAccount": "Cambiar los dispositivos o la cuenta de tu hogar en Cloud",
   "label.modelSigninStart": "Comenzar el proceso de inicio de sesión de un modelo en tu hogar en Cloud",
@@ -37,6 +37,7 @@
   "label.cloudComputerControl": "Controlar el ordenador en la nube de un bot",
   "label.botHostComputer": "Controlar el ordenador anfitrión de un bot",
   "label.botBrowser": "Cambiar el acceso de un bot al navegador",
+  "label.browserSetup": "Conectar mi navegador",
   "label.browserClients": "Activar o desactivar el acceso de apps externas a tu navegador, añadir una app externa (esto añade un bot) o quitar una",
   "label.linuxSandbox": "Activar el navegador del bot en este ordenador Linux",
   "label.projectBudgetChange": "Cambiar el presupuesto de un proyecto",

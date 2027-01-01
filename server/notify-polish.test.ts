@@ -25,7 +25,7 @@ it("the durable return port announces one delivered reply and schedules one pare
   const code = ts.transpileModule(`const port = {${source.slice(start, end)}};`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
   const tasks = new Set<string>(), notify = vi.fn(), wakeAsker = vi.fn();
   const deps = {
-    askerWakes: { deliver: (id: string) => { if (tasks.has(id)) return false; tasks.add(id); return true; }, durable: () => true },
+    askerWakes: { eventFor: () => undefined, deliver: (id: string) => { if (tasks.has(id)) return false; tasks.add(id); return true; }, durable: () => true },
     queueMicrotask: (fn: () => void) => fn(), wakeAsker, notify,
     isWorkspaceOwner: () => true, threadHumanPrincipal: () => ({}),
     store: { botByThread: () => asker, bot: () => peer, messageById: () => ({ text: "Reply saved" }) },
@@ -55,7 +55,7 @@ it("a direct delegation announces its delivered reply once, while room and ordin
     const deps = {
       routineRun: undefined, replacementOwnsThread: false, commandRefusal: undefined, event: { threadId: "worker-thread" }, turnStopped: () => false,
       reply: "Reply saved", routineReportThread: undefined, turnStartedAtMs: new Map(), notify,
-      buildNotification: () => ({ kind: "done" }), bot: peer, randomUUID: () => "delivery-1", engineLabelOf: () => "Fixture", filesTouchedSince: () => 0, askDevice: undefined,
+      buildNotification: () => ({ kind: "done" }), bot: peer, randomUUID: () => "delivery-1", engineLabelOf: () => "Fixture", filesTouchedSince: () => 0, askDevice: undefined, sender: undefined,
       delegationWatch: new Map(delegated ? [["worker-thread", { sourceThreadId: "source-thread", taskId: "task-1" }]] : []),
       store: { botByThread: () => directSource ? asker : undefined },
       askerWakes: { intends: (taskId: string) => pending && taskId === "task-1" },

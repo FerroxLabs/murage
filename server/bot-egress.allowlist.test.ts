@@ -75,7 +75,8 @@ describe("a dispatch failure reaches a transcript a bot reads only as a code", (
     const ask = index.slice(index.indexOf("function askBotAndWait("), index.indexOf("async function engineHealthPrimaryProbe("));
     // C08 (q1026-delegfail): every failed start (the catch, a dispatch error, a ticket that could not be written) goes through couldNotStart, which
     // writes the asked bot's chat and hands the same details back (booted witness: c08-could-not-start-details-api.test.ts C08-ask)
-    expect(ask).toMatch(/const couldNotStart = [\s\S]{0,200}?const folder = folderFailure\(startCode, target, threadId\);\s+try \{ recordRefusedStart\(store, threadId, reason, diagnosticId, folder\.startFailure\);[\s\S]{0,300}?finish\(askOutcome\("error"/);
+    const refusal = ask.slice(ask.indexOf("const couldNotStart ="), ask.indexOf("const unsub ="));
+    expect(refusal).toMatch(/const folder = folderFailure\(startCode, target, threadId\);\s+try \{ recordRefusedStart\(store, threadId, reason, diagnosticId, folder\.startFailure\);[^\n]+\n\s+finish\(askOutcome\("error", "", \{ \.\.\.folder, startCode, details: refusalDetails\(reason, diagnosticId\) \}\)\);/);
     expect(ask).toMatch(/\.catch\(\(err\) => \{[\s\S]{0,300}?couldNotStart\(startFailureCodeFrom\(err\)/);
   });
   it("a shared run's dispatch failure is kept as a status and the engine's words only as the owner's diagnostic (R8-02)", () => {

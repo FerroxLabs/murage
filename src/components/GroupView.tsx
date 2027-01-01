@@ -1,9 +1,11 @@
+import { ReplyActions, replyHover } from "./ReplyActions";
 import { useFrameDraft } from "@/lib/settings-drafts";
 import { cardAnswerLines } from "@/lib/card-answer-line";
 import { imeComposing } from "@/lib/composer-enter";
-import { OwnWriteCard } from "./LazyChatCards";
+import { ArtifactCards, FileBatchLink, OwnWriteCard } from "./LazyChatCards";
 import { engineAccountLabel } from "../../shared/engine-account";
 import { EngineLimitRow } from "./EngineLimitRow";
+import { unavailableToolsNote } from "./UnavailableToolsNote";
 import { engineLimitNotice } from "../../shared/web-read-routing";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
@@ -83,7 +85,7 @@ import { instructionsPreview } from "@/lib/channel-instructions";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { jumpScrollBehavior, jumpToLatestVisible, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
-import { ActivityChip, ErrorBanner, ErrorRow, showErrorSetup, MessageActionSheet, type MessageAction } from "./ChatView";
+import { ActivityChip, ErrorBanner, ErrorRow, StepTooLargeCard, showErrorSetup, MessageActionSheet, type MessageAction } from "./ChatView";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { Composer } from "./Composer";
 import { StopTurn } from "./StopTurn";
@@ -111,7 +113,7 @@ import { ProjectHeader, ProjectSidePanel, ProjectStarters, projectStarters, type
 const ProjectSettings = retryableLazy(() => import("./ProjectSettingsDialog"));
 import { ConfirmDelete } from "./ConfirmDelete";
 import { CHANNEL_PROJECT_GOAL_MAX } from "../../shared/project";
-import { groupTranscript, itemKeyHolding, liveStepsId, transcriptItemKey } from "@/lib/activity-runs";
+import { groupTranscript, itemKeyHolding, liveStepsId, staleWrite, transcriptItemKey } from "@/lib/activity-runs";
 import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
@@ -137,7 +139,7 @@ import { ImagesNotSentRow } from "./ImagesNotSentRow";
 import { browserUnavailableReason } from "../../shared/browser-unavailable";
 import { readBrowserNote } from "../../shared/browser-note";
 import { BrowserNoteRow } from "./BrowserNoteRow";
-import { isPendingApprovalMessage } from "@/lib/pending-approval";
+import { isPendingApprovalMessage, openQuestions } from "@/lib/pending-approval";
 import { liveBrowserCards } from "@/lib/browser-card";
 import { imagesLeftOutCount } from "../../shared/images-left-out";
 import { plainEngineError, withoutProviderSentence } from "../../shared/plain-engine-error";
@@ -146,6 +148,7 @@ import { ImagesLeftOutRow } from "./ImagesLeftOutRow";
 import { imagesNotSent } from "../../shared/turn-image-note";
 import { FolderTrustNote } from "./FolderTrustNote";
 import { useFocusMessage } from "@/lib/focus-message";
+import { needsFirstPage } from "@/lib/scrollback";
 import { shortPath } from "@/lib/short-path";
 import { BOTTOM_FOLLOW_THRESHOLD, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
 import { useComposerDockPad } from "@/lib/composer-dock";
@@ -229,6 +232,7 @@ export function RoomErrorRow({ message, member, roomThreadId, latestTurnId }: {
       diagnostic={tool.diagnostic}
       turnId={message.turnId}
       incident={{ threadId: roomThreadId, messageId: message.id }}
+      onChooseModel={() => dispatch({ type: "toggleSettings", open: true, botId: member.id, intent: { section: "model" } })}
       onOpenProviderSettings={() => dispatch({ type: "toggleAppSettings", open: true, section: member.modelSelection.connectionId ? "models" : "engines" })}
       onOpenAppSettings={(section, anchor) => dispatch({ type: "toggleAppSettings", open: true, section, anchor })}
     />
@@ -242,7 +246,7 @@ function RoomToolChip({ message, botName }: { message: Message; botName?: string
   if (!tool) return null;
   // A raw provider response reads as one plain sentence naming the bot
   // (G11); the provider's own words stay on hover.
-  const plain = tool.name.startsWith("error:") ? (toolBudgetLabel(tool.name.slice(6).trim()) ?? (botName ? plainEngineError(tool.name.slice(6).trim(), botName, { details: false }) : undefined)) : undefined;
+  const plain = tool.name.startsWith("error:") ? (toolBudgetLabel(tool.name.slice(6).trim()) ?? (botName ? plainEngineError(tool.name.slice(6).trim(), botName, { details: false, pictureError: t("runtimeError.picture", { botName }) }) : undefined)) : undefined;
   if (plain) return (
     <div className="flex justify-start">
       <div data-testid="tool-chip" title={tool.name.slice(6).trim()} className={cn(CHIP, "text-danger")}>
@@ -384,6 +388,10 @@ export const Transcript = memo(function Transcript({
     const member = m.from?.botId ? memberOf(m.from.botId) : undefined;
     return member && state.config?.tts?.configured && canReadAloud(m) && !isErrorActivity(m) ? member : undefined;
   };
+  const latestReply = transcript.findLast(m => m.role === "bot" && m.kind === "text" && (m.text || m.attachments?.length));
+  const togglePin = (m: Message) => dispatch({
+    type: "patchGroup", groupId: group.id, patch: { pinnedMessageId: group.pinnedMessageId === m.id ? "" : m.id },
+  });
   const roomActions = (m: Message): MessageAction[] => {
     const pinned = group.pinnedMessageId === m.id;
     const reader = speaks(m);
@@ -405,12 +413,7 @@ export const Transcript = memo(function Transcript({
         id: "pin",
         label: pinned ? "Unpin message" : "Pin message",
         icon: pinned ? <PinOff size={18} /> : <Pin size={18} />,
-        onSelect: () =>
-          dispatch({
-            type: "patchGroup",
-            groupId: group.id,
-            patch: { pinnedMessageId: pinned ? "" : m.id },
-          }),
+        onSelect: () => togglePin(m),
       },
     ];
   };
@@ -428,6 +431,8 @@ export const Transcript = memo(function Transcript({
         const newDay = !prev || new Date(prev.at).toDateString() !== new Date(first.at).toDateString();
         if (item.kind === "steps") {
           const live = item.id === liveSteps;
+          const review = live && !noComposer && item.turnId
+            ? transcript.find(message => message.turnId === item.turnId && message.from?.botId === from?.from?.botId && heldAtComposer(message)) : undefined;
           const turnOpens = from ? startsBotTurn(prev, from) || newDay : false;
           const stepsReplyTo = from && turnOpens ? shownReplyTo(from.id, prev) : undefined;
           if (item.messages.length) shownPrev = item.messages.at(-1);
@@ -447,7 +452,7 @@ export const Transcript = memo(function Transcript({
                   onJump={stepsReplyTo ? () => jumpTo(stepsReplyTo) : undefined}
                 />
               )}
-              <LazyStepsLine item={item} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
+              <LazyStepsLine item={item} reviewId={review?.card?.requestId} reviewMessageId={review?.id} threadId={group.threadId} botName={from?.from?.name ?? group.name} live={live} waiting={live && (speakerHeld || speakerBusy?.activity === "waiting-on-you")} since={live ? speakerBusy?.turnStartedAt : undefined} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -463,6 +468,7 @@ export const Transcript = memo(function Transcript({
         // room several bots can fail in a row, and "error: ..." alone does not
         // say whose turn stopped.
         const errorRow = isErrorActivity(m);
+        const missing = m.kind === "activity" && unavailableToolsNote(m.tool);
         const routineOwner = m.kind === "routine.run" ? memberOf(m.from?.botId) : undefined;
         const routineExecutionThreadId = m.routineRun?.executionThreadId;
         const routineTarget = routineOwner && hasRoutineExecutionTask(routineOwner.tasks, routineExecutionThreadId, isTruncated(routineOwner) || findTask(routineOwner, routineExecutionThreadId) !== undefined)
@@ -476,13 +482,13 @@ export const Transcript = memo(function Transcript({
           // Allow the broker rejects
           m.kind === "activity" && m.startFailure?.code === "working_folder_missing" ? (
             <MissingFolderCard failure={m.startFailure} room={group} details={m.tool?.errorDetails} />
-          ) : m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
+          ) : missing ? missing : m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
             <EngineLimitRow text={engineLimitNotice(m.tool?.name)!.text} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : m.kind === "activity" && m.murage?.held ? (
             // SE03 (ASTRA f33c75a6f4): a room's held items get the same row as a 1:1 chat: Retry, or for an ended run Dismiss + Run again
             <HeldQueueRow text={m.tool?.name ?? ""} count={m.murage.held.count} items={m.murage.held.items} bots={state.bots} onRetry={async (id, botId, restoreGen) => { await api(`/api/bots/${botId}/held-continuations/${id}/retry`, { method: "POST", body: JSON.stringify({ threadId: group.threadId, ...(restoreGen ? { restoreGen } : {}) }) }); }} onDismiss={async (id, botId) => { await api(`/api/bots/${botId}/held-continuations/${id}/dismiss`, { method: "POST", body: JSON.stringify({ threadId: group.threadId }) }); }} onRunAgain={routineId => dispatch({ type: "runRoutine", routineId })} onJump={messageId => dispatch({ type: "focusMessage", threadId: group.threadId, messageId })} />
-          ) : m.kind === "activity" && m.tool?.notRun ? (
-            <ActivityChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
+          ) : m.kind === "activity" && (m.tool?.notRun || staleWrite(m.tool)) ? (
+            <ActivityChip hideTool={!showToolCalls} message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : actor === "murage" || (errorRow && (group.channelProject || m.murage || !memberFor(m))) ? (
             <MurageMessageRow message={m} group={group} members={members} project={project} onSettings={onSettings}
               hasCrossing={hasOtherCrossing(m)} disabledReason={group.channelProject ? projectWriteReason(project) : state.config?.features?.roomsQueue === true ? null : "Request controls are not available yet"} />
@@ -504,7 +510,7 @@ export const Transcript = memo(function Transcript({
             // a member's question: same card as a 1:1 chat, answered by
             // the room's thread; a late answer goes out as a room message
             <div className="flex justify-start">
-              <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} answerText={answers.words.get(m.id)} lost={answers.lost.has(m.id)} />
+              <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} answerAt={answers.times.get(m.id)} running={!!group.busyBotId} answerText={answers.words.get(m.id)} lost={answers.lost.has(m.id)} />
             </div>
           ) : m.kind === "options" && m.card?.emailTrustOffer ? (
             // the trust offer first: its card also carries an emailSend link to its approval record
@@ -572,6 +578,9 @@ export const Transcript = memo(function Transcript({
               <ImagesLeftOutRow botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} count={imagesLeftOutCount(m.tool.name)!} />
             ) : imagesNotSent(m.tool.name) ? (
               <ImagesNotSentRow counts={imagesNotSent(m.tool.name)!} />
+            ) : m.tool.stepTooLarge ? (
+              <StepTooLargeCard threadId={group.threadId} tool={m.tool}
+                messages={channelReadOnlyReason(group) ? undefined : group.messages} />
             ) : m.tool.name.startsWith("error:") && memberFor(m) ? (
               <RoomErrorRow
                 latestTurnId={group.messages.at(-1)?.turnId}
@@ -583,8 +592,8 @@ export const Transcript = memo(function Transcript({
               /* A failed step is a tool call: with Tool calls off it stays hidden, as in a 1:1 chat; a failed turn still shows. */
               <RoomToolChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name} />
             ) : null
-          ) : m.kind === "text" && (m.text || m.attachments?.length) ? (
-            <div className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
+          ) : m.kind === "text" && (m.text || m.attachments?.length || m.artifactWorkspaceBatch) ? (
+            <div {...replyHover} className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
               <div className={cn("flex w-full items-end gap-1.5", user ? "justify-end" : "justify-start")}>
                 {/* HOVER-ONLY RAIL — `opacity-0` until a pointer hovers the
                     row, and a phone reports `hover: none`, so on a phone these
@@ -654,7 +663,7 @@ export const Transcript = memo(function Transcript({
                   {user ? (
                     <>
                       {attachments && attachments.images.length > 0 && (
-                        <AttachedImageGallery paths={attachments.images} />
+                        <AttachedImageGallery paths={attachments.images} names={attachments.imageNames} />
                       )}
                       {attachments && attachments.files.length > 0 && (
                         <AttachedFileChips
@@ -672,7 +681,7 @@ export const Transcript = memo(function Transcript({
                           className={m.text ? "justify-start" : "mb-0 justify-start"}
                         />
                       ) : null}
-                      {m.text ? (
+                      {m.artifactWorkspaceBatch ? <FileBatchLink scope={{ botId: m.artifactWorkspaceBatch, threadId: group.threadId }} summary={m.text} /> : m.text ? (
                         // F5-T3: a member's file link is offered to the media
                         // resolver under that member's own room-task scope,
                         // so a take it rendered into the room's workspace gets
@@ -680,7 +689,7 @@ export const Transcript = memo(function Transcript({
                         // plain Save a copy link.
                         <ChatMarkdown text={m.text} scope={m.from?.botId ? { botId: m.from.botId, threadId: group.threadId } : undefined} />
                       ) : null}
-                      {m.kind === "text" && <ServedModelNote served={m.servedModel} />}
+                      {m.kind === "text" && <ServedModelNote served={m.servedModel} omissions={m} />}
                       {m.postedFrom && (
                         <div className="mt-1 text-[11px] text-ink-secondary/70">{venuePostNote(m.postedFrom, state.bots)}</div>
                       )}
@@ -691,31 +700,19 @@ export const Transcript = memo(function Transcript({
                     </>
                   )}
                 </div>
-                {/* the other side of the same hover-only rail */}
-                <div className="max-md:hidden md:contents">
-                {!user && (
-                  <>
-                    {m.text && speaks(m) && (
-                      <SpeakButton threadId={group.threadId} text={m.text} botId={m.from?.botId} messageId={m.id} voiceId={speaks(m)?.voice} />
-                    )}
-                    {markOwner(m) && <OutcomeRailButtons bot={markOwner(m)!} botId={markOwner(m)!.id} messageId={m.id} message={m} />}
-                    <button
-                      type="button"
-                      onClick={() => onReply(m)}
-                      aria-label="Reply to message"
-                      title="Reply"
-                      className="rounded-md p-1.5 text-ink-secondary opacity-0 transition-opacity hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                    >
-                      <MessageSquareReply size={14} />
-                    </button>
-                    <PinToggle group={group} message={m} />
-                  </>
-                )}
-                </div>
-                <span className="self-end pb-1 text-[11px] tabular-nums text-ink-secondary/70 opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden">
+                {user && <span className="self-end pb-1 text-[11px] tabular-nums text-ink-secondary/70 opacity-0 transition-opacity group-hover:opacity-100 max-md:hidden">
                   {formatTime(m.at)}
-                </span>
+                </span>}
               </div>
+              {!user && (
+                <ReplyActions at={m.at} text={m.text} latest={m.id === latestReply?.id} reply={() => onReply(m)}
+                  pinned={group.pinnedMessageId === m.id} pin={() => togglePin(m)}>
+                  {m.text && speaks(m) && (
+                    <SpeakButton threadId={group.threadId} text={m.text} botId={m.from?.botId} messageId={m.id} voiceId={speaks(m)?.voice} />
+                  )}
+                  {markOwner(m) && <OutcomeRailButtons bot={markOwner(m)!} botId={markOwner(m)!.id} messageId={m.id} message={m} />}
+                </ReplyActions>
+              )}
               {user && m.memoryNote === "export-paste" && <ExportPasteNote message={m} room />}
               {!user && markOwner(m) && <MessageOutcome messageId={m.id} />}
               {!user && markOwner(m) && <MessageChip messageId={m.id} botName={markOwner(m)!.name} />}
@@ -752,6 +749,7 @@ export const Transcript = memo(function Transcript({
             {actor === "routine" && <span className="text-[12px] text-ink-secondary">Routine</span>}
             {actor === "person" && <span className="text-[12px] text-ink-secondary">Person</span>}
             {row}
+            {m.role === "bot" && m.kind === "text" && m.artifactIds?.length && !m.artifactWorkspaceBatch ? <ArtifactCards ids={m.artifactIds} /> : null}
           </div>
         );
       });
@@ -1409,7 +1407,7 @@ export function GroupView({ group }: { group: Group }) {
   // Conversation order from parent links, not arrival order: hosted-tool
   // text saved in front of its row arrives after it (room-transcript.ts).
   // Everything below (window, focus, follow, replies) reads this order.
-  const roomMessages = useMemo(() => roomTranscript(olderOpenCards(group, group.messages)), [group.messages, group.openCards, group.openCardsLeaf]);
+  const roomMessages = useMemo(() => roomTranscript(olderOpenCards(group, group.unstoredLine ? [...group.messages, group.unstoredLine] : group.messages)), [group.messages, group.unstoredLine, group.openCards, group.openCardsLeaf]);
   const stream = useStreaming();
   const roomHelpers = group.busyBotId
     ? pickSubtasks(stream.helpers.live[group.threadId], findTask(group, group.threadId)?.subtasks)
@@ -1575,7 +1573,12 @@ export function GroupView({ group }: { group: Group }) {
   );
   // A team-goal routine waiting on the person: its card, not "Thinking".
   const waitingRun = channelWaitingRun(state.routineRuns, group);
-  const openQuestion = speaker?.activity === "waiting-on-you" ? roomMessages.findLast((message) => message.kind === "options" && !message.card?.answered && !message.card?.dismissed && isQuestionCard(message.card))?.id : undefined;
+  // The one after the question the reader was brought to last, also when that one is answered by now; else the oldest, so none is skipped.
+  const asked = speaker?.activity === "waiting-on-you" ? roomMessages.filter((message) => isQuestionCard(message.card)).sort((a, b) => a.at - b.at) : [];
+  const waitingQuestions = openQuestions(asked).filter((message) => !message.card?.expired);
+  const shownAt = asked.findIndex((message) => message.id === state.focusMessage?.messageId);
+  const shown = shownAt < 0 ? undefined : asked[shownAt];
+  const openQuestion = (shown && openQuestions(asked.slice(shownAt + 1)).find((message) => !message.card?.expired) || waitingQuestions.find((message) => message === shown) || waitingQuestions[0])?.id;
   // One clock: a member whose turn has a steps line is said to work (or to wait) there.
   const stepsLineLive = liveStepsId(roomMessages, turnLiveState, Boolean(group.busyBotId)) !== undefined;
   const presenceVisible = (waiting && !stepsLineLive && !(waitingRun && waitingRun.botId === speaker?.id)) || popping !== null;
@@ -1664,6 +1667,32 @@ export function GroupView({ group }: { group: Group }) {
     setTranscriptWindow({ key: transcriptKey, ...asLiveTail(range, roomMessages.length) });
   }, [heldFocus, roomMessages, group.threadId, setBottomFollow, state.focusMessage, transcriptKey, chooseProjectTab]);
   useFocusMessage(group.threadId, roomMessages.length > 0, heldFocus);
+  // A room that waits for its owner opens at its oldest open question, once for each time it is opened (a click on the room that is
+  // already open counts). A jump to a message of this room that was asked for with the opening goes first.
+  const opening = `${transcriptKey}:${state.conversationPicks ?? 0}`;
+  const opened = useRef<{ opening: string; before: number; done: boolean } | null>(null);
+  useEffect(() => {
+    if (opened.current?.opening !== opening) opened.current = { opening, before: Infinity, done: false };
+    const landing = opened.current, focus = state.focusMessage;
+    if (focus && !focus.consumed && !focus.landing && (focus.threadId === group.threadId || findTask(group, focus.threadId))) landing.done = true;
+    if (landing.done || group.firstPageEvents || needsFirstPage(group)) return;
+    // Cards older than the held rows can still be on their way: until they are here, an older question than the one found is gone to.
+    landing.done = !group.openCardsPending;
+    const question = openQuestions(roomMessages).filter((message) => !message.card?.expired && message.at < landing.before).sort((a, b) => a.at - b.at)[0];
+    landing.before = Math.min(landing.before, question?.at ?? roomMessages[0]?.at ?? 0);
+    if (question) dispatch({ type: "focusMessage", threadId: group.threadId, messageId: question.id, landing: true });
+  }, [opening, group, roomMessages, state.focusMessage, dispatch]);
+  // The first thing the reader does themselves ends it for good, also while lines are still loading.
+  const landing = Boolean(state.focusMessage?.landing);
+  useEffect(() => {
+    const stay = () => {
+      if (opened.current) opened.current.done = true;
+      if (landing) dispatch({ type: "focusMessageGivenUp" });
+    };
+    const ways = ["wheel", "touchmove", "pointerdown", "keydown", "input", "click"];
+    for (const way of ways) window.addEventListener(way, stay, { capture: true, passive: true });
+    return () => { for (const way of ways) window.removeEventListener(way, stay, { capture: true }); };
+  }, [landing, dispatch]);
   // A followed live tail stays within MAX_MOUNTED_ROWS (transcript-window.ts).
   useEffect(() => {
     setTranscriptWindow((w) => {
@@ -1790,7 +1819,7 @@ export function GroupView({ group }: { group: Group }) {
         group.busyBotId === b.id && "ring-2 ring-accent/50 ring-offset-1 ring-offset-app",
       )}
     >
-      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={20} animated={false} />
+      <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={24} animated={false} />
       {group.busyBotId === b.id && (
         <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full border border-app bg-accent" />
       )}
@@ -1818,7 +1847,12 @@ export function GroupView({ group }: { group: Group }) {
       )}
       {desktop === true && lifecycleDialog === "close" && <LazyOverlay name="close-project" kind="dialog" covers="while-loading" opener={menuTriggerRef.current} onRetry={CloseProject.retry} onDismiss={dismissLifecycleDialog}>{loadedLayer => (<CloseProject.Component layerLifecycle={loadedLayer} returnFocusRef={menuTriggerRef} groupId={group.id} goalState={project?.goal?.state} onClose={loadedLayer.dismiss} />)}</LazyOverlay>}
       {/* Keep the confirmation in the same focus stack when it opens inside Project settings. */}
-      {desktop === true && lifecycleDialog === "end" && <LazyOverlay name="end-project" kind="dialog" covers="while-loading" opener={endTriggerRef.current} onRetry={EndProject.retry} onDismiss={dismissLifecycleDialog}>{loadedLayer => (<EndProject.Component layerLifecycle={loadedLayer} native={settingsTab === null} groupId={group.id} onClose={loadedLayer.dismiss} />)}</LazyOverlay>}
+      {desktop === true && lifecycleDialog === "end" && (
+        <LazyOverlay name="end-project" kind="dialog" covers="while-loading" opener={endTriggerRef.current} onRetry={EndProject.retry} onDismiss={dismissLifecycleDialog}>
+          {loadedLayer => <EndProject.Component layerLifecycle={loadedLayer} native={settingsTab === null} groupId={group.id}
+            hasBoard={!!project && state.config?.features?.projectsBoard !== false && project.settings.parts.board !== false} onClose={loadedLayer.dismiss} />}
+        </LazyOverlay>
+      )}
       {confirmDelete && (
         <ConfirmDelete
           name={group.name}
@@ -1859,7 +1893,7 @@ export function GroupView({ group }: { group: Group }) {
           <Plus size={14} aria-hidden />
         </button>}
         {!setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen(open => !open)} />}
-        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label="Find in conversation" aria-pressed={findOpen} title={`Find in conversation (${modShortcut("F")})`} />
+        <ToolButton icon={Search} onClick={() => setFindOpen(open => !open)} aria-label={t("chatHeader.find")} aria-pressed={findOpen} title={`${t("chatHeader.find")} (${modShortcut("F")})`} />
         <GroupCallButton group={group} members={members} />
         {!group.dm && <>
           {!group.channelProject && <ToolButton icon={PanelRight} ref={detailsTriggerRef} onClick={() => setDetailsSection(detailsSection ? null : "about")}
@@ -2187,7 +2221,7 @@ export function GroupView({ group }: { group: Group }) {
         )}
       </div>
 
-      {openQuestion && <JumpToQuestion messageId={openQuestion} messages={roomMessages} scrollRef={scrollRef} bottom={composerDock.height} onJump={() => dispatch({ type: "focusMessage", threadId: group.threadId, messageId: openQuestion })} />}
+      {openQuestion && <JumpToQuestion messageId={openQuestion} next={!!shown && shown.id !== openQuestion} messages={roomMessages} scrollRef={scrollRef} bottom={composerDock.height} onJump={() => dispatch({ type: "focusMessage", threadId: group.threadId, messageId: openQuestion, landing: true })} />}
       {!openQuestion && jumpToLatestVisible(follow, scrollable, atLiveTail) && (
         <JumpToLatestButton
           bottom={composerDock.height}

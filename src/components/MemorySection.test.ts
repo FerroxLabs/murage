@@ -354,3 +354,9 @@ it("A4: a still-paused Raise result renders the month title without another rais
 it("LEARNING-CONSENT settings renders the approved disclosure beside memory learning", () => {
   expect(html()).toContain("Memory learning uses Flux to pick out what to remember from your chats when you have a Flux key.");
 });
+
+it("shared wait explains the automatic retry on the existing learning line", () => {
+  const p = props();
+  p.status.learning = { ...learning, ...{ waiting: true } };
+  expect(html(p)).toContain("Learning is waiting because the connection failed. It will try again automatically.");
+});

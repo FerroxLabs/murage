@@ -24,12 +24,13 @@ export function isNoPublishedVersions(error) {
 }
 
 /** Tracks one streak of failed checks. `onStale(sinceIso)` fires once per streak, after
- * the threshold; `onRecovered()` fires when a check works again after it fired. */
-export function createCheckHealth({ now = Date.now, thresholdMs = STALE_CHECK_AFTER_MS, onStale = () => {}, onRecovered = () => {} } = {}) {
+ * the threshold; `onRecovered()` fires when a check works again after it fired. `onChecked(ok)` hears every check. */
+export function createCheckHealth({ now = Date.now, thresholdMs = STALE_CHECK_AFTER_MS, onStale = () => {}, onRecovered = () => {}, onChecked = () => {} } = {}) {
   let firstFailureAt = null;
   let raised = false;
   return {
     failed() {
+      onChecked(false);
       const at = now();
       if (firstFailureAt === null) firstFailureAt = at;
       if (!raised && at - firstFailureAt >= thresholdMs) {
@@ -38,6 +39,7 @@ export function createCheckHealth({ now = Date.now, thresholdMs = STALE_CHECK_AF
       }
     },
     succeeded() {
+      onChecked(true);
       const wasRaised = raised;
       firstFailureAt = null;
       raised = false;

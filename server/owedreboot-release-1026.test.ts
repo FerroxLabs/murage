@@ -61,7 +61,7 @@ const diagnose = (label: string, threadId: string) => {
 };
 /** This computer's boot id, the one the server reads (Linux). Read only there: the file must still load, and skip, on macOS and Windows. */
 const BOOT = process.platform === "linux" ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() : "";
-/** An engine an earlier run wrote down, in the process list the server under test reads (testing/engine-exclusion-stub.cjs): no such real pid. */
+/** An engine an earlier run wrote down, injected into the server's process list. There is no such real pid. */
 const LEFT_ENGINE = JSON.stringify([{ pid: 2 ** 30, ppid: 1, mine: true, uid: process.getuid?.() ?? null, start: 1, comm: "claude", exe: "/usr/bin/claude", argv: ["claude", "-p"] }]);
 const OTHER_BOOT = "00000000-0000-4000-8000-000000000098";
 const storedBoot = () => { try { return JSON.parse(readFileSync(file("last-boot.json"), "utf8")).boot as string; } catch { return "none"; } };
@@ -94,7 +94,9 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
       const fs=await import('node:fs'), path=await import('node:path');
       const dir=process.env.MURAGE_DATA_DIR; ${delayRecovery}
       process.env.FAKE_CLAUDE_DUMP_HISTORY=path.join(dir,'${TURNS}');
-      process.env.MURAGE_TEST_EXTRA_PROCESSES=${JSON.stringify(LEFT_ENGINE)};
+      const {exclOps}=await import(${JSON.stringify(pathToFileURL(join(dir, "engine-fs.ts")).href)});
+      const processes=exclOps.processes;
+      exclOps.processes=()=>[...processes(),...${LEFT_ENGINE}];
       // r6: started as the desktop app starts it, under the lease its parent holds (the capability the app hands its server child)
       if(fs.existsSync(path.join(dir,'${DELEGATE}')))process.env.MURAGE_INTERNAL_DATA_DIR_LEASE=fs.readFileSync(path.join(dir,'${DELEGATE}'),'utf8');
       { // Swap the crashed lease once, after the read that an old start uses as proof.
@@ -153,7 +155,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
     await expect.poll(() => existsSync(file(KILLED)) && (dying.exitCode !== null || dying.signalCode !== null), { timeout: 30_000, message: "setup: the server died between the answer and the confirmed close" }).toBe(true);
     expect(dying.signalCode, "setup: a real kill -9").toBe("SIGKILL");
     expect(owedReleases(bot.threadId), "setup: the crash left this thread's release owed").toBeGreaterThan(0);
-    expect(sendStatus(WAITING(row)), "setup: the waiting message is still queued after the crash").toBe("queued");
+    expect(sendStatus(WAITING(row)), "setup: the crash kept the waiting words, held for Send again when the owner pressed Stop").toBe(stop ? "refused" : "queued");
     return { bot };
   };
 
@@ -189,6 +191,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
   }, 240_000);
 
   it("(r3) no stored boot id yet (the first 1.0.26 start): held and the current id stored; freed at the next start after a restart", async () => {
+    await restart(); // The previous row's synthetic engine must not hold this row's setup.
     const { bot } = await crashAfterAnswer("r3");
     lastStartOnOtherBoot(); // the computer restarted since the crash (its lease record names the old boot) ...
     rmSync(file("last-boot.json"), { force: true }); // ... and this is the first 1.0.26 start: no note yet
@@ -216,7 +219,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
     await restart();
     await sleep(5_000);
     expect([turnsWith(ANSWERED("r4")), sendStatus(ANSWERED("r4")), await stopLines()], "the stopped turn ran again or its Stop changed").toEqual([1, stoppedStatus, stops]);
-    expect(turnsWith(WAITING("r4")), "what waited behind the Stop ran beside it").toBe(0);
+    expect([turnsWith(WAITING("r4")), sendStatus(WAITING("r4"))], "what waited behind Stop stays available without running").toEqual([0, "refused"]);
   }, 240_000);
 
   it("(r5) going back to 1.0.25 and forward on one boot: 1.0.25 crashed on this boot (its lease record names it) and never updated the note, which still names the boot 1.0.26 last ran on: held; freed exactly once at the next restart of the computer", async () => {

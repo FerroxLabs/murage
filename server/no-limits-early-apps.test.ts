@@ -13,5 +13,5 @@ it.each(['request-denied','grant-revoked'] as const)('EARLY-APP saved %s runs at
  expect(restrictedConnectorTools(bot,1,true)).toBeNull();expect(connectedAppsListScope(bot,0,true)).not.toHaveProperty('initialTools');
  expect(()=>assertConnectedAppCall(bot,call)).toThrow();expect(JSON.stringify(bot.connectedAppAccess)).toBe(before);
  // MAIN RULING INT-CONFLICT-DEFAULT 8bfe905cabf: retain the disabled-app refusal using the newer reviewed plain copy.
- bot.composio=false;expect(()=>assertConnectedAppCall(bot,call,{noLimits:true})).toThrow('Connected apps are off for this bot; enable them in Settings → Connections → Connected apps.');
+ bot.composio=false;expect(()=>assertConnectedAppCall(bot,call,{noLimits:true})).toThrow('Connected apps are off for this bot; enable them in Settings → Connected apps.');
 });

@@ -81,7 +81,7 @@ describe("composer approval-level menu", () => {
 describe("an engine that runs on its own tools and approvals", () => {
   it("says so once, as what it is, and leaves the Antigravity note alone", () => {
     const markup = render(true, undefined, "OpenClaw");
-    expect(markup).toContain("OpenClaw uses its own tools. At Ask, it only reads and answers. At other levels, your OpenClaw settings still apply. At No limits, Murage asks only about a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
+    expect(markup).toContain("OpenClaw uses its own tools and works only with No limits. Your OpenClaw settings still apply. At No limits, Murage asks only about a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.");
     // U45: the old note said the levels change nothing, which is wrong at Ask.
     expect(markup).not.toContain("these levels do not change what it does");
     expect(markup).not.toContain("cannot ask first");

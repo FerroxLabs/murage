@@ -15,6 +15,7 @@ export const isBudgetRefusalLine = (text: string | undefined): boolean =>
   text === BUDGET_REFUSAL_LINE || text === "I stopped this turn because it grew past a safety limit. Nothing was removed from memory.";
 /** cause22 r2: the one response header (value "retained-budget" only) by which a 409 tells a spawned proxy its turn was a budget stop. */
 export const REFUSAL_KIND_HEADER = "x-murage-refusal";
-export function refusalLineFor(verdict: { state?: unknown; reason?: unknown } | null | undefined): string {
+export function refusalLineFor(verdict: { state?: unknown; reason?: unknown; toolsUnavailable?: true } | null | undefined): string {
+  if (verdict?.state === "checking" && verdict.toolsUnavailable) return "I stopped this turn because required tools are unavailable.";
   return verdict?.state === "checking" && verdict.reason === "retained-budget" ? BUDGET_REFUSAL_LINE : LEDGER_REFUSAL_LINE;
 }

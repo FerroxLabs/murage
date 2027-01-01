@@ -226,7 +226,8 @@ it.each([
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", autoApprove: false, autoReview: "off" })).status).toBe(200);
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "work" })).status).toBe(202);
     await expect.poll(() => frames().filter(frame => frame.method === "session/prompt").length, { timeout: 30_000 }).toBe(1);
-    const response = await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "also check the blue folder" });
+    const followUp = { threadId: bot.threadId, sendId: "fixture-steer-followup", text: "also check the blue folder" };
+    const response = await api("POST", `/api/bots/${bot.id}/messages`, followUp);
     expect(response.status).toBe(202);
     if (outcome === "RPC refusal") expect(response.body.queued).toBe(true);
     if (outcome.startsWith("late")) {
@@ -240,14 +241,40 @@ it.each([
     const pending = (await api("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
     if (outcome.includes("refusal")) expect(pending).toEqual([expect.objectContaining({ text: "also check the blue folder", state: "queued" })]);
     else expect(pending).toEqual([]);
-    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+    expect(await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).toEqual({ status: 200, body: { ok: true } });
+    const waiting = async () => (await api("GET", "/api/bots")).body.pendingSends?.[bot.threadId] ?? [];
+    let originalId: string | undefined;
+    if (outcome.includes("refusal")) {
+      const held = await waiting();
+      expect(held).toMatchObject([{ sendId: followUp.sendId, text: followUp.text, state: "refused", stopGen: expect.any(String) }]);
+      expect(frames().filter(frame => frame.method === "session/prompt")).toHaveLength(2);
+      const before = await api("GET", `/api/threads/${bot.threadId}/messages`);
+      originalId = before.body.messages.find((row: any) => row.text === followUp.text)?.id;
+      expect(originalId).toBeTruthy();
+      const actionId = "fixture-again", stopGen = held[0].stopGen;
+      const base = `/api/bots/${bot.id}`;
+      const { threadId, sendId } = followUp;
+      const receipt = (await api("GET", `${base}/turn-state?threadId=${threadId}&sendId=${sendId}`)).body;
+      const action = { contract: 1, kind: "resend", actionId, replacementSendId: `r-${actionId}`, threadId, sendId, stopGen,
+        attemptId: receipt.attemptId, receiptRevision: receipt.receiptRevision, bindingEpoch: receipt.bindingEpoch, confirmDuplicate: false };
+      expect((await api("POST", `${base}/send-actions`, { ...action, stopGen: "older" })).status).toBe(409);
+      expect(await waiting()).toEqual(held);
+      const again = () => outcome === "RPC refusal"
+        ? api("POST", `${base}/send-actions`, action)
+        : api("POST", `${base}/messages`, { ...followUp, stopGen, resend: true, actionId });
+      expect(await again()).toMatchObject({ status: 202 });
+      expect((await again()).status).toBeLessThan(300);
+    }
     const expectedPrompts = outcome.includes("refusal") ? 3 : 2;
     await expect.poll(() => frames().filter(frame => frame.method === "session/prompt").length, { timeout: 30_000 }).toBe(expectedPrompts);
     const count = frames().filter(frame => frame.method === "session/prompt").length;
     const messages = await api("GET", `/api/threads/${bot.threadId}/messages`);
     expect(messages.body.messages.filter((row: any) => row.role === "user" && row.text === "also check the blue folder")).toHaveLength(1);
+    if (originalId) expect(messages.body.messages).toContainEqual(expect.objectContaining({ id: originalId, text: followUp.text }));
     expect(JSON.stringify(messages.body)).not.toContain("⏩ Steer queued");
     await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((row: any) => row.id === bot.id)?.busy, { timeout: 15_000 }).toBe(false);
+    if (outcome.includes("refusal")) expect(await waiting()).toEqual([]);
+    expect(frames().filter(frame => frame.method === "session/prompt")).toHaveLength(expectedPrompts);
     console.log("Isolated ACP workflow evidence", JSON.stringify({
       action: "send, steer, Stop", fixtureLog: fixture.info.logPath,
       methods: frames().map(frame => frame.method), prompts: count, busy: false,

@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { LearningEvent } from "@/lib/memory-learning";
 import type { Lesson } from "@/lib/learning-screen";
-import { KEEP_WINDOW_MS } from "@/lib/learning-screen";
+import { KEEP_WINDOW_MS, screenText as s } from "@/lib/learning-screen";
 import { LearningView, emptyLearningData, type LearningData, type LearningHandlers } from "./LearningSettings";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -86,7 +86,12 @@ describe("What it learned", () => {
     expect(inside).not.toContain("Lesson l1");
     expect(text(render(data(NOW - 1)))).not.toContain("Keep");
   });
-  it("says what to do when nothing is learned yet", () => { expect(text(render(loaded()))).toContain("What it learned (0)"); });
+  it("says what to do when nothing is learned yet without displaying a zero count", () => {
+    const words = text(render(loaded()));
+    expect(words).toContain("What it learned");
+    expect(words).toContain(s("learned.empty"));
+    expect(words).not.toContain("What it learned (0)");
+  });
   it("lists unsure feedback with Yes and No, and nothing when there is none", () => {
     const html = render(loaded({ feedback: [{ id: "f1", text: "hmm ok", threadId: "t", createdAt: NOW, revision: 1 }] }));
     expect(text(html)).toContain('"hmm ok" Was that feedback?');

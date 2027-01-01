@@ -858,6 +858,7 @@ beforeAll(async () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    own.stdout!.resume(); // read, or on Windows the server waits at its next log line once the pipe is full
     own.stderr!.on("data", (c) => { if (child === own) stderr += c; });
     return (child = own);
   };

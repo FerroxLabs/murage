@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { RichMarkdownEditor } from "../editor/RichMarkdownEditor";
 import { BOX_SAVE_ROW } from "../ui/BoxShell";
 import { analyzeMarkdownFidelity } from "@/lib/markdown-fidelity";
-import { duplicateSkill, refusalOf, saveSkill, setSkillForBot, skillBody, type SkillDetail } from "@/lib/skills-api";
+import { duplicateSkill, refusalOf, saveSkill, setSkillForBot, skillBody, withSkillBody, type SavedSkill, type SkillDetail } from "@/lib/skills-api";
 
 /** Whether the instructions open in the rich editor. Unlike a workspace
  *  file, a skill is saved through its fields rather than byte for byte, so
@@ -42,11 +42,13 @@ export interface SkillEditorProps {
   onDirtyChange?(dirty: boolean): void;
   onBusyChange?(busy: boolean): void;
   onCancel(): void;
-  onSaved(result: { skill: SkillDetail; needsLook: string[]; failed?: string[]; stillOnOriginal?: string[] }): void;
+  /** `skill.text` holds the instructions just saved, so the owner's next edit starts from them without waiting for a read. */
+  onSaved(result: { skill: SavedSkill & Pick<SkillDetail, "text">; needsLook: string[]; failed?: string[]; stillOnOriginal?: string[] }): void;
 }
 
 export function SkillEditor({ skill, note, library, saveLabel = "Save", copyOnSave, onDirtyChange, onBusyChange, onCancel, onSaved }: SkillEditorProps) {
-  const initialBody = useMemo(() => skillBody(skill.text), [skill.text]);
+  // The text this edit started from. A later read of the skill must not replace what the owner is typing.
+  const [initialBody] = useState(() => skillBody(skill.text));
   const rich = useMemo(() => richEditable(initialBody), [initialBody]);
   const [name, setName] = useState(skill.name);
   const [description, setDescription] = useState(skill.description);
@@ -55,12 +57,13 @@ export function SkillEditor({ skill, note, library, saveLabel = "Save", copyOnSa
   const inFlight = useRef(false);
   const [plain, setPlain] = useState(initialBody);
   const [richBody, setRichBody] = useState(initialBody);
-  useFrameDraft(name !== skill.name || description !== skill.description || (rich ? richBody : plain) !== initialBody);
+  const dirty = name !== skill.name || description !== skill.description || (rich ? richBody : plain) !== initialBody;
+  useFrameDraft(dirty);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    onDirtyChange?.(name !== skill.name || description !== skill.description || (rich ? richBody : plain) !== initialBody);
-  }, [name, description, rich, richBody, plain, initialBody, skill.name, skill.description, onDirtyChange]);
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
 
   const save = async () => {
@@ -71,7 +74,8 @@ export function SkillEditor({ skill, note, library, saveLabel = "Save", copyOnSa
     setError("");
     try {
       if (copyOnSave && saveRef.current === skill.ref) saveRef.current = (await duplicateSkill(skill.ref)).skill.ref;
-      const saved = await saveSkill(saveRef.current, { displayName: name.trim(), description: description.trim(), body: rich ? body.current : plain });
+      const savedBody = rich ? body.current : plain;
+      const saved = await saveSkill(saveRef.current, { displayName: name.trim(), description: description.trim(), body: savedBody });
       const failed = [...(saved.failed ?? [])];
       const stillOnOriginal: string[] = [];
       // A new collection ref has no users yet. Move only the bots that used
@@ -91,7 +95,7 @@ export function SkillEditor({ skill, note, library, saveLabel = "Save", copyOnSa
           }
         }
       }
-      onSaved({ skill: saved.skill, needsLook: saved.needsLook ?? [], failed: [...new Set(failed)], stillOnOriginal });
+      onSaved({ skill: { ...saved.skill, text: withSkillBody(skill.text, savedBody) }, needsLook: saved.needsLook ?? [], failed: [...new Set(failed)], stillOnOriginal });
     } catch (cause) {
       setError(refusalOf(cause).message || "That couldn't be saved.");
     } finally {
@@ -122,7 +126,7 @@ export function SkillEditor({ skill, note, library, saveLabel = "Save", copyOnSa
           <div className={LABEL} id="skill-editor-instructions">What it tells the bot</div>
           <div className="mt-1">
             {rich ? (
-              <RichMarkdownEditor value={initialBody} readOnly={library && busy} ariaLabel="Instructions" className="max-h-[480px]" onChange={(markdown) => { body.current = markdown; if (onDirtyChange) setRichBody(markdown); }} />
+              <RichMarkdownEditor value={initialBody} readOnly={library && busy} ariaLabel="Instructions" className="max-h-[480px]" onChange={(markdown) => { body.current = markdown; setRichBody(markdown); }} />
             ) : (
               <>
                 <p className="mb-1 text-[11.5px] text-ink-secondary">This skill uses formatting the editor can't show, so it opens as plain text.</p>

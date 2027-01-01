@@ -9,6 +9,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "presentApproval :: send(persisted, e, {behavior:next.kind==='run'?'allow':'deny',...(next.kind==='refuse'?{message:next.message}:{})})",
     "presentApproval :: next.kind==='run'?'allow':'deny'",
     "presentApproval :: send(row, e, JSON.parse(row.answer))",
+    "routineConfirmation :: answer.behavior === 'allow'",
     "patchTerminal :: label==='Allowed'?'allow':label==='Denied'?'deny':label==='Cancelled'||label==='Expired'?'unavailable':label",
     "patchTerminal :: label==='allow'",
     "patchTerminal :: answer.behavior!=='allow'",
@@ -71,6 +72,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "guardEngineRelease :: behavior:'allow'",
   ],
   "../index.ts": [
+    "answerRegisteredApproval :: answer.behavior === "allow"",
     "answerRegisteredApproval :: receipt.answer.behavior==='allow'",
     "answerRegisteredApproval :: answer.behavior === 'allow'",
     "answerRegisteredApproval :: legacyLabel === 'allow'",
@@ -110,6 +112,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "runNow :: this.respondNow(item, {behavior:'allow'}, {answerId:item.ref}, automaticSettlement('no-limits'))",
     "runNow :: behavior:'allow'",
     "forgetHeld :: answer.behavior==='allow'",
+    "failedDelivery :: entry.answer?.behavior === 'allow'",
     "respondNow :: accept(item, answer)",
     "finishSwitch :: answer.behavior === 'allow'",
     "finishSwitch :: answer.behavior==='allow'",
@@ -247,7 +250,8 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "ok :: send(req, { jsonrpc: "2.0", id, result })",
     "rpcErr :: send(req, { jsonrpc: "2.0", id, error: { code, message } })",
     "apiLong :: send(url, { method: "POST", signal, headers: { "content-type": "application/json", authorization: \`Bearer \${token()}\`, "content-length": Buffer.byteLength(body) } }, <callback>)",
-    "handle :: callTool(name, (params.arguments ?? {}) as Json)",
+    "callTool :: callTool("ask_bot", { bot_id, message }, undefined)",
+    "handle :: callTool(name, args, problem)",
   ],
   "answer-delivery.ts": [
     "deliver :: send()",
@@ -280,6 +284,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
   ],
   "browser-proxy.ts": [
     "rpcError :: send({ jsonrpc: "2.0", id, error: { code, message } })",
+    "handle :: send(browserResult(id, textResult(problem, true)))",
     "handle>call :: callTool(name, params?.arguments ?? {})",
     "handle :: send(reply)",
     "handle :: send(browserResult(id, textResult(error.message, true)))",
@@ -295,6 +300,9 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "relayClaudeBash :: answer.behavior === 'allow'",
     "relayClaudeBash :: answer.behavior === 'allow' ? 'allow' : 'deny'",
     "relayClaudeBash :: answer.behavior === 'allow'",
+  ],
+  "claude-catalog.ts": [
+    "claudeCatalog :: child.stdin.write(JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" }, }) + "\\n")",
   ],
   "claude-s2-pending.ts": [
     "beginClaudeS2Pending>flush :: write(input.text, input.beforeWrite)",
@@ -354,9 +362,14 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "#refuseOutOfScope :: socket.write(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message: "This tool call belongs to an earlier turn and was not run." } }) + "\\n")",
     "build :: cred?.write(fileSecrets)",
     "build :: socket.write(frame)",
+    "connect>publish :: socket.write("\\n")",
+    "connect :: socket.write("unavailable\\n")",
+    "connect :: socket.write(challenge.nonce + "\\n")",
+    "connect :: socket.write(prior.reply)",
   ],
   "cli-mount-shim.ts": [
-    "<module> :: socket.write(JSON.stringify({ ticket, server, pid: process.pid }) + "\\n")",
+    "open :: connection.write(JSON.stringify({ ticket, server, pid: process.pid, ack: true }) + "\\n")",
+    "open>admit :: connection.write(String(proof.pid) + "\\n")",
   ],
   "cli-stdin.ts": [
     "forward :: write()",
@@ -390,11 +403,13 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "create>sendTurnBody>launchBody>openHookAsk>finish :: 'allow' as const",
     "create>sendTurnBody>launchBody>openHookAsk>finish :: deliverNative(slot, mode, JSON.stringify(response), <callback>, <callback>, <callback>, <callback>, undefined, <callback>)",
     "create>sendTurnBody>launchBody>openHookAsk>finish :: resolveAnswer({ ...response, onTransport: (accepted, error) => error === undefined ? resolve(accepted) : reject(error) })",
-    "create>sendTurnBody>launchBody>openHookAsk>finish :: behavior==='allow'",
+    "create>sendTurnBody>launchBody>openHookAsk>finish :: behavior === "allow"",
+    "create>sendTurnBody>launchBody>openHookAsk>finish :: state: "approved"",
     "create>sendTurnBody>launchBody>openHookAsk>finish :: behavior!=='allow'",
     "create>sendTurnBody>launchBody>onPreTool :: route.route === "allow"",
     "create>sendTurnBody>launchBody>onPreTool :: "allow" as const",
     "create>sendTurnBody>launchBody>onPreTool :: answer.decision === "allow"",
+    "create>sendTurnBody>launchBody>handleServerRequestBody :: call.state === "approved"",
     "create>sendTurnBody>launchBody>handleServerRequestBody :: issuedHere.decision === "allow"",
     "create>sendTurnBody>launchBody>handleServerRequestBody :: send({jsonrpc:"2.0",id:msg.id,result:isMcpElicitation?{action:"decline"}:{decision:legacy?"denied":"decline"}})",
     "create>sendTurnBody>launchBody>handleServerRequestBody :: send({jsonrpc:'2.0',id:msg.id,result:isMcpElicitation?{action:'decline'}:{decision:legacy?'denied':'decline'}})",
@@ -426,6 +441,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "create>sendTurnBody>launchBody>handleServerRequestBody>finish :: deliverNative(slot, mode, JSON.stringify(frame), <callback>, <callback>, <callback>, <callback>, undefined, <callback>)",
     "create>sendTurnBody>launchBody>handleServerRequestBody>finish :: send(frame)",
     "create>sendTurnBody>launchBody>handleServerRequestBody>finish :: behavior!=='allow'",
+    "create>sendTurnBody>launchBody>handleNotification :: call?.state === "approved"",
     "create>sendTurnBody>launchBody>nativeRequestCanceller :: child.stdin.write(wire, <callback>)",
     "create>sendTurnBody>launchBody :: send(frame)",
     "create>sendTurnBody>launchBody :: send({ jsonrpc: "2.0", method: "initialized", params: {} })",
@@ -471,6 +487,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "runHostComputerProxy :: process.stderr.write(\`host-computer proxy output failed: \${error instanceof Error ? error.message : String(error)}\\n\`)",
   ],
   "http-text-only.ts": [
+    "httpTextOnlyTurn :: write()",
     "httpTextOnlyTurn :: gate.send(<callback>)",
   ],
   "memory-proxy.ts": [

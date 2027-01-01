@@ -80,7 +80,7 @@ test('T-stop-wiring T-startup-dispatch: main uses the real helpers before armed 
  assert.ok(dispatch<main.indexOf('if(backupDispatch.route==="offline")'));
  assert.ok(dispatch<main.indexOf('migrateLegacyDataDirectory({',dispatch));
  assert.match(main,/backupDispatch.route==="recovery"/);assert.match(main,/explicitBackupReturn\(backupScheduleHost,returnToWorkspaceAfterBackup\)/);
- assert.match(main,/function cleanupDesktopForExit\(reason="user-stop",token\) \{\s*if\(reason==="user-stop"&&!token\?\.stopNoted\)backupScheduleHost\?\.noteStop\?\.\(\)/);
+ assert.match(main,/function cleanupDesktopForExit\(reason="user-stop",token\) \{\s*if\(reason==="user-stop"&&!token\?\.stopNoted\)backupScheduleHost\?\.noteStop\?\.\(\{quit:true\}\)/);
  assert.match(main,/shutdownStarted:\(\)=>desktopShutdownStarted/);assert.match(main,/cleanupDesktopForExit\("internal",token\)/);
  assert.match(main,/token\.cancelQueued=/);
 });

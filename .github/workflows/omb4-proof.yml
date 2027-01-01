@@ -54,7 +54,14 @@ jobs:
           set -euo pipefail
           mkdir -p proof/logs proof/bin proof/fixtures
           # Public ci/try commits are scrubbed rewrites, so prove the candidate by its third_party/browser tree hash.
-          test "$(git rev-parse HEAD:third_party/browser)" = 752696d865ae85bc11adf342ef6b92517533858f
+          # Each desktop release carries a different vendor tree alongside the same four proof patches.
+          version=$(git show HEAD:server/browser-engine-release.ts | sed -n 's/^export const AGENT_BROWSER_VERSION = "\([^"]*\)";$/\1/p')
+          case "$version" in
+            0.45.0) expected=be62476871e4ee8c738919749d8dc33542b9ed3a ;;
+            0.45.1) expected=8832e1a8373453b29186d6fdb5fe2c6007ddbf7d ;;
+            *) echo "No reviewed browser tree for $version" >&2; exit 1 ;;
+          esac
+          test "$(git rev-parse HEAD:third_party/browser)" = "$expected"
           git rev-parse HEAD > proof/logs/workflow-source.txt
           git rev-parse HEAD:third_party/browser > proof/logs/candidate-tree.txt
           cat > proof/prepare.py <<'PY'
@@ -83,7 +90,7 @@ jobs:
               ('agent-browser-windows-stdio.patch', '27a268a90de47603a473daefb5679ef9ddde3fad9152d52b04e563b3e192c9a9'),
               ('patches/murage-control-token.fix1.patch', 'e3ee2f219962306361d31e42fc3da3e83bc4a98e4b25fecd9445ae3cb2d015f7'),  # gitleaks:allow (sha256 of a patch file, not a secret)
               ('patches/murage-windows-no-console.patch', '39455501865c2794c3ceb41cfba6bfde452cbdbb758ac6b370b84004733d65c0'),
-              ('patches/murage-window-ownership.patch', 'a961bed7d6d3534d04074a133f06ddb9a95afda8d84043a3cdaf1d24863fe426')]
+              ('patches/murage-window-ownership.patch', 'a652f7340cc37d33c8867c07fa7c5b62b3b23a15d393ba594592bd97c39cfe34')]
           # The ownership patch is based on the complete omb.3 stack on every OS.
           with (out / 'logs/source-sha256.txt').open('w') as receipt:
               receipt.write(digest(data) + ' upstream.tar.gz\n')
@@ -117,7 +124,10 @@ jobs:
               edit('src/main.rs', 'fn main() {', 'fn main() {\n'
                    '    #[cfg(feature = "ownership-test-fixtures")]\n'
                    '    if std::env::args().nth(1).as_deref() == Some("--ownership-native-wait") {\n'
-                   '        println!("NATIVE_READY");\n'
+                   # Written memory makes the kernel's teardown of this process measurable: a member that
+                   # leaves its job before it has exited is then seen, not missed by a few microseconds.
+                   '        let written = std::hint::black_box(vec![1u8; 512 << 20]);\n'
+                   '        println!("NATIVE_READY {}", written.len());\n'
                    '        loop { std::thread::sleep(std::time::Duration::from_secs(1)); }\n'
                    '    }\n')
               for name, module in [
@@ -211,6 +221,31 @@ jobs:
                       .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"])
                       .spawn().unwrap()
               }
+              fn waiter() -> Child {
+                  let mut waiter = Command::new(std::env::var_os("OMB4_CLI").unwrap())
+                      .arg("--ownership-native-wait")
+                      .stdout(std::process::Stdio::piped()).spawn().unwrap();
+                  let mut ready = String::new();
+                  use std::io::BufRead;
+                  std::io::BufReader::new(waiter.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+                  assert_eq!(ready.trim(), "NATIVE_READY 536870912");
+                  waiter
+              }
+              #[test]
+              fn ownership_native_windows_daemon_stop_waits_for_member_exit() {
+                  prepare("native-stop").unwrap(); // this process owns the job, so every child joins it
+                  let mut children = Children(vec![waiter(), waiter()]);
+                  // The held process is small and ends first: waiting for it alone proves nothing about the others.
+                  let mut held = HeldChild::new(sentinel(), true);
+                  let mut result = stop(&mut held);
+                  for _ in 0..2 {
+                      if result.closed() { break; }
+                      assert!(!only_daemon_remains(), "an unfinished member is not exhaustion");
+                      result = stop(&mut held);
+                  }
+                  assert!(result.closed(), "{result:?}");
+                  for child in &mut children.0 { assert!(child.try_wait().unwrap().is_some(), "closed before a member exited"); }
+              }
               #[test]
               fn ownership_native_windows_job_members_and_external_fallback() {
                   let id = uuid::Uuid::new_v4().simple().to_string()[..16].to_owned();
@@ -225,13 +260,7 @@ jobs:
                       &limits as *const _ as *const _, std::mem::size_of_val(&limits) as u32) }, 0);
                   let mut children = Children(vec![sentinel()]); // unrelated, never assigned
                   let cli = std::env::var_os("OMB4_CLI").unwrap();
-                  let mut daemon = Command::new(&cli).arg("--ownership-native-wait")
-                      .stdout(std::process::Stdio::piped()).spawn().unwrap();
-                  let mut ready = String::new();
-                  use std::io::BufRead;
-                  std::io::BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-                  assert_eq!(ready.trim(), "NATIVE_READY");
-                  children.0.push(daemon);
+                  children.0.push(waiter());
                   children.0.push(sentinel());
                   children.0.push(sentinel());
                   for child in &children.0[1..] {
@@ -475,7 +504,19 @@ jobs:
                   required += ['ownership_N1_close_all_saves_dirty_state_before_force', 'ownership_N1_dashboard_stop_saves_dirty_state_before_force',
                       'ownership_N1_launch_group_stop_saves_dirty_state_before_force', 'ownership_N1_close_owned_saves_dirty_state_before_force']
               else:
+                  if platform.system() == 'Windows':
+                      required += ['ownership_native_windows_job_members_and_external_fallback',
+                          'ownership_native_windows_daemon_stop_waits_for_member_exit']
                   receipts['open'].append('Current shared close CLI protocol fixtures are Linux-only; native job-handle proof is separate')
+              if platform.system() == 'Linux':
+                  # The first browser start on a fresh runner reads the whole browser from a cold disk.
+                  # Start it once here, so that no witness measures the runner's disk instead of ownership.
+                  chromium = '/usr/bin/chromium'
+                  run([chromium, '--headless=new', '--no-sandbox', '--disable-gpu',
+                       '--user-data-dir=' + str(fixtures / 'warm-up'), '--dump-dom', 'about:blank'], 'chromium-warm-up', timeout=120)
+                  # E16 starts its daemon as uid 65534, which must be able to reach the engine and the fixtures.
+                  for path in [fixtures, *exe.parents]:
+                      if not path.stat().st_mode & 0o001: path.chmod(path.stat().st_mode | 0o001)
               names = [n.rsplit('::', 1)[-1] for _, ns in listings.values() for n in ns]
               assert set(required) <= set(names), sorted(set(required) - set(names))
               for target, (selector, names) in listings.items():
@@ -496,6 +537,11 @@ jobs:
                       env.update(HOME=str(isolated), USERPROFILE=str(isolated), TMPDIR=str(isolated),
                                  TMP=str(isolated), TEMP=str(isolated), XDG_DATA_HOME=str(isolated / 'data'),
                                  XDG_CONFIG_HOME=str(isolated / 'config'))
+                      if platform.system() == 'Linux':
+                          env['OMB4_TEST_CHROME'] = chromium
+                          if short == 'ownership_browser_e16_save_refusal_preserves_browser' and os.geteuid() != 0:
+                              # Only this test binary needs root (chown and setuid to 65534); cargo stays unprivileged.
+                              env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER'] = 'sudo -E'
                       try:
                           command = common + selector + [name, '--', '--exact', '--nocapture', '--test-threads=1']
                           if platform.system() == 'Linux' and (short.startswith('ownership_m_e') or short in [
@@ -515,7 +561,8 @@ jobs:
               with tarfile.open(root / 'fixtures.tar.gz', 'w:gz') as archive:
                   archive.add(fixtures, arcname='fixtures')
           PY
-          cat > proof/fuse.py <<'PY'
+          # Not named fuse.py: that would shadow the pip module `fuse`, which the script imports.
+          cat > proof/stall-fs.py <<'PY'
           # The forced flush request (not an ordinary read) must remain in D state
           # with SIGKILL pending. The Rust witness rejects other observations.
           import errno, os, pathlib, stat, sys, time
@@ -549,9 +596,8 @@ jobs:
           # ns_last_pid is per PID namespace. NEVER write kernel.pid_max.
           cat /proc/sys/kernel/pid_max
           cat /proc/sys/kernel/ns_last_pid
-          cargo test --locked --bin agent-browser \
-            native::ownership::behavior_tests::ownership_native_pid_reuse_refuses_sentinel \
-            -- --exact --nocapture --test-threads=1
+          "$OMB4_TEST_BINARY" native::ownership::behavior_tests::ownership_native_pid_reuse_refuses_sentinel \
+            --exact --nocapture --test-threads=1
           SH
           cat > proof/stress.sh <<'SH'
           #!/usr/bin/env bash
@@ -559,6 +605,16 @@ jobs:
           cd "$(dirname "$0")/.."
           export OMB4_OUTER_PID_NS
           OMB4_OUTER_PID_NS=$(readlink /proc/self/ns/pid)
+          # Run the test binary that run.py just proved. Cargo cannot lock the runner's target directory
+          # from inside the user namespace, and a rebuild must not spend the witness's own time limit.
+          export OMB4_TEST_BINARY
+          OMB4_TEST_BINARY=$(cd proof/engine/cli && cargo test --locked --features ownership-test-fixtures \
+            --bin agent-browser --no-run --message-format=json | python3 -c '
+          import json, sys
+          rows = [json.loads(line) for line in sys.stdin if line.startswith("{")]
+          found = [row["executable"] for row in rows if row.get("executable") and row["profile"]["test"]]
+          assert len(found) == 1, found
+          print(found[0])')
           # CAP_CHECKPOINT_RESTORE/CAP_SYS_ADMIN is confined to the child user namespace.
           # New proc mount follows the child PID namespace, not the hosted runner's.
           timeout 90s strace -ff -ttt -yy -o proof/logs/reuse.strace \
@@ -569,7 +625,7 @@ jobs:
           grep -q '1 passed; 0 failed; 0 ignored' proof/logs/pid-reuse.log
           export OMB4_FUSE_ROOT="$PWD/proof/fuse-fixture"
           mkdir -p "$OMB4_FUSE_ROOT/mount"
-          "${OMB4_FUSE_PYTHON:-/usr/bin/python3}" proof/fuse.py "$OMB4_FUSE_ROOT" > proof/logs/fuse-server.log 2>&1 &
+          "${OMB4_FUSE_PYTHON:-/usr/bin/python3}" proof/stall-fs.py "$OMB4_FUSE_ROOT" > proof/logs/fuse-server.log 2>&1 &
           fuse_pid=$!
           cleanup() {
             touch "$OMB4_FUSE_ROOT/release"
@@ -584,9 +640,8 @@ jobs:
           mountpoint -q "$OMB4_FUSE_ROOT/mount"
           cd proof/engine/cli
           timeout 90s strace -ff -ttt -yy -o ../../logs/fuse.strace \
-            cargo test --locked --bin agent-browser \
-            native::ownership::behavior_tests::ownership_native_fuse_d_state_retains_pin_and_retries \
-            -- --exact --nocapture --test-threads=1 2>&1 | tee ../../logs/fuse-d-state.log
+            "$OMB4_TEST_BINARY" native::ownership::behavior_tests::ownership_native_fuse_d_state_retains_pin_and_retries \
+            --exact --nocapture --test-threads=1 2>&1 | tee ../../logs/fuse-d-state.log
           grep -q 'FUSE attempt=1' ../../logs/fuse-d-state.log
           grep -q '1 passed; 0 failed; 0 ignored' ../../logs/fuse-d-state.log
           SH
@@ -645,6 +700,8 @@ jobs:
           # sudo preserves the pinned toolchain and runs only on this disposable
           # hosted runner. Namespace.sh checks that it is not in the outer PID ns.
           sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" "CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}" \
+            "CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}" "CARGO_PROFILE_TEST_DEBUG=${CARGO_PROFILE_TEST_DEBUG:-0}" \
             "OMB4_FUSE_PYTHON=${OMB4_FUSE_PYTHON:?Native prerequisites must select the fusepy interpreter}" \
             bash proof/stress.sh
 
@@ -659,6 +716,7 @@ jobs:
           docker image inspect "$ALPINE_IMAGE" > proof/logs/alpine-image.json
           docker run --rm --init --cap-add SYS_PTRACE --cap-add SYS_ADMIN --device /dev/fuse \
             --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined \
             -e LANE -e CARGO_BUILD_JOBS -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG \
             -e CARGO_PROFILE_TEST_DEBUG -e RUST_BACKTRACE \
             -v "$PWD:/work" -w /work "$ALPINE_IMAGE" sh -ec '

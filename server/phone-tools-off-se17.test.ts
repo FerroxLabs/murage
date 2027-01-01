@@ -55,7 +55,7 @@ it("SE17 A: phone tools turned off mid-turn: the bot is told the real switch", a
   expect(token, "the held turn was handed the phone-jobs capability").toBeTruthy();
   expect((await api("PATCH", "/api/config", { features: { phoneTools: false } })).status).toBe(200);
   const answer = await deviceCall();
-  expect(answer.body).toEqual({ ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Phone and other devices → Preview → Phone tools (preview)." });
+  expect(answer.body).toEqual({ ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Your phone → More → New phone features → Phone tools (preview)." });
 }, 60_000);
 
 it("SE17 B: a bot was shared mid-turn: the private chat's phone call still works, with the card (PHONESHARED-1028)", async () => {

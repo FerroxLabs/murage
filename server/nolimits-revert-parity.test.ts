@@ -127,12 +127,16 @@ describe("a positional holding a variable the text never sets reads as empty, as
     ["find -exec sh -c with an unset folder", "find . -exec sh -c 'rm -rf \"$1\"/*' sh \"$BUILD_DIR\" \\;"],
     ["the working folder passed", "sh -c 'rm -rf \"$1\"/*' sh \"$PWD\""],
     ["a body that shifts its positionals", "sh -c 'shift; rm -rf \"$1\"/*' sh /tmp/a"],
+    ["a home folder read as empty before", "read -r HOME </dev/null; sh -c 'rm -rf \"$1\"/*' sh \"$HOME/usr\""],
+    ["a home folder printed as empty before", "printf -v HOME ''; sh -c 'rm -rf \"$1\"/*' sh \"$HOME/usr\""],
+    ["a home folder emptied outside a nested shell", "read -r HOME </dev/null; export HOME; bash -c \"sh -c 'rm -rf \\\"\\$1\\\"/*' sh \\\"\\$HOME/usr\\\"\""],
     ["a body that trims its positional", "sh -c 'rm -rf \"${1%/*}\"/*' sh /tmp"],
   ])("%s keeps its card", (_name, cmd) => expect(verdict(cmd)).toMatchObject({ approve: null, source: "always-ask" }));
   it.each([
     ["a folder under an unset variable", "bash -c 'rm -rf \"$1\"/*' _ \"$TMPDIR/build\""],
     ["a folder the text sets", "D=/tmp/x; sh -c 'rm -rf \"$1\"/*' sh \"$D\""],
     ["a folder under the home folder", "sh -c 'rm -rf \"$1\"/*' sh \"$HOME/x\""],
+    ["a folder under the home folder with a system folder's name", "sh -c 'rm -rf \"$1\"/*' sh \"$HOME/etc\""],
   ])("%s runs", (_name, cmd) => expect(verdict(cmd)).toEqual({ approve: "auto-approved Bash (no limits)", source: "no-limits" }));
   it("the home folder passed still names the home folder", () => expect(verdict("sh -c 'rm -rf \"$1\"/*' sh \"$HOME\"")).toMatchObject({ approve: null, rule: "delete-home" }));
 });

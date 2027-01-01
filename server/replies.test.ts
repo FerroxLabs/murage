@@ -34,6 +34,13 @@ describe("flat replies", () => {
 });
 
 describe("images a turn left out", () => {
+  it("names a reply's line without its words only when that line was just read above it", () => {
+    const line = { id: "a", role: "user", kind: "text", text: "Which gate?", at: 1 } as Message, reply = { id: "b", role: "bot", kind: "text", text: "The green one.", at: 2, replyToId: "a" } as Message;
+    const all = new Map([["a", line]]);
+    expect(transcriptText(reply, all, "User", "a")).toBe("[replying to User]\nThe green one.");
+    expect(transcriptText(reply, all, "User", "newer")).toBe("[replying to User: “Which gate?”]\nThe green one.");
+  });
+
   it("stay out of every later replay of the message", () => {
     const message = { id: "u1", at: 1, role: "user", kind: "text", text: 'Look\n\n<attached-image path="/d/attachments/a.png" />\n<attached-image path="/d/attachments/b.png" />', imagesNotSent: ["/d/attachments/b.png"] } as Message;
     expect(transcriptText(message, new Map())).toBe('Look\n\n<attached-image path="/d/attachments/a.png" />\n');

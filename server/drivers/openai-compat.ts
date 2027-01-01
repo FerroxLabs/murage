@@ -1,3 +1,4 @@
+import { mergeModelCatalog } from "../model-catalog-refresh.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor } from "../../shared/flux-route.ts";
 import { inspectFluxResponse } from "./flux-busyloop-readers.ts";
 // Transcript-replay driver for OpenRouter, Groq, Together, llama.cpp, and
@@ -7,7 +8,7 @@ import { endpointProvider } from "./endpoint-provider.ts";
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
 import { requestMemoryExtraction, requestMemoryInference, requestMemoryGrounding } from "../memory/extract.ts";
-import { classifyLocalHostname } from "../../shared/local-models.ts";
+import { classifyLocalHostname, localPickerModel } from "../../shared/local-models.ts";
 import { fluxKeyPolicyError } from "../cloud-home/flux-key-policy.ts";
 import { fluxUsageHeaders, isFluxHost } from "../flux-usage-tags.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "./local-inject.ts";
@@ -78,7 +79,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
   },
   models: DEFAULT_MODELS,
   // No installer and no terminal sign-in: this engine only needs a key, which
-  // is pasted in App Settings → Models. The setup card falls back to the guide
+  // is pasted in Settings → API keys. The setup card falls back to the guide
   // link rather than asking anyone to edit a file by hand.
   install: {
     docsUrl: "https://openrouter.ai/keys",
@@ -139,12 +140,12 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     const withLocal = (base: ModelCatalog): ModelCatalog => {
       if (!apiKey) return { default: localOptions[0]?.id ?? "", options: localOptions };
       const ids = new Set(base.options.map((option) => option.id));
-      const extra = localOptions.filter((option) => !ids.has(option.id));
+      const extra = localOptions.filter((option) => !ids.has(option.id) && decodeInjectId(option.id));
       if (!extra.length) return base;
       return { default: base.default, options: [...base.options, ...extra] };
     };
     const localEnv = { ...process.env, ...input.environment };
-    // The catalog refresh is daily; a server added in Settings → Models should
+    // Scheduled checks run every six hours; a server added in Settings → Models should
     // show up the next time the picker asks, so reads re-probe at most every 30s.
     let localProbedAt = 0;
     const refreshLocal = async () => {
@@ -158,7 +159,10 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     const localEndpoint = (model: string) => {
       const inject = decodeInjectId(model);
       const host = inject ? localHost(inject.host) : undefined;
-      if (!inject || !host) return null;
+      if (!inject || !host) {
+        if (localPickerModel(model)) throw new Error("This local model server is unavailable. Choose another model.");
+        return null;
+      }
       // Ollama, LM Studio and llama.cpp accept any bearer; a server added with a key gets its own.
       return { baseUrl: host.baseUrl.replace(/\/+$/, ""), apiKey: hostApiKey(host, localEnv) || LOOPBACK_PLACEHOLDER_KEY, model: inject.model, label: host.label };
     };
@@ -169,6 +173,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     };
 
     let textOnlyCatalog = new Set<string>();
+    let listed = false;
     const fetchModels = async () => {
       await refreshLocal();
       if (!apiKey) return;
@@ -200,7 +205,10 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         if (config.model && !options.some((model) => model.id === config.model)) {
           options.unshift({ id: config.model, label: config.model, custom: true });
         }
-        catalog = { default: config.model ?? options[0].id, options };
+        const next = { default: config.model ?? options[0].id, options };
+        catalog = listed ? mergeModelCatalog(catalog, next) : next;
+        listed = true;
+        for (const id of textOnlyCatalog) if (!seen.has(id)) toolless.add(id);
         textOnlyCatalog = toolless;
       } catch {
         // Catalog refresh is opportunistic; keep the seeded options.
@@ -231,8 +239,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       }),
       httpErrorLabel: "upstream",
       jsonSchemaResponse: true,
-      missingKeyError: fluxPolicyError ?? (credentialMismatch ? "The saved key does not match this endpoint's provider. Connect its provider in Models." : "This engine has no API key yet. Add one in App Settings → Models."),
-      unavailableReason: fluxPolicyError ?? (credentialMismatch ? "The saved key does not match this endpoint's provider. Connect its provider in Models." : "No API key yet. Add one in App Settings → Models."),
+      missingKeyError: fluxPolicyError ?? (credentialMismatch ? "The saved key does not match this endpoint's provider. Connect its provider in Settings, API keys." : "This engine has no API key yet. Add one in Settings → API keys."),
+      unavailableReason: fluxPolicyError ?? (credentialMismatch ? "The saved key does not match this endpoint's provider. Connect its provider in Settings, API keys." : "No API key yet. Add one in Settings → API keys."),
       // No provider idle cut of its own (0.1.61): the thread's silence watch,
       // on the owner's setting, decides when a quiet turn stops.
       reasoning: true,
@@ -250,6 +258,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     });
     let usable=false;
     try{const url=new URL(config.url);usable=Boolean(apiKey&&input.enabled&&["http:","https:"].includes(url.protocol)&&!url.username&&!url.password);}catch{/* invalid configured endpoint */}
+    if(isFluxHost(config.url))runtime.learningPauseConnection="@murage/flux";
     if(usable)runtime.extractMemory=(text,maximumOutputTokens,signal,dispatch)=>{
       const extractionConfig={url:config.url,apiKey,model:catalog.default,...(config.provider&&isOpenRouterUrl(config.url)?{provider:{order:[config.provider],allow_fallbacks:false as const}}:{})};
       return dispatch?.purpose?requestMemoryInference(extractionConfig,text,maximumOutputTokens,signal,dispatch)

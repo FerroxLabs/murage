@@ -1,4 +1,4 @@
-import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
+import { fluxRouteFor, registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // Boundary adapters for refusal-contract-A2.1. Read before display sanitization.
 import { classify, decide, dict, extract, fluxErrorCode, fluxKeyCode, fluxKeyLine, hasPlanLockedField, planLockedRelayText, signalsFromUpstream, type Decision, type Endpoint } from '../../shared/flux-busyloop.ts';
 import { fluxBusyBody, fluxRefusalCode, refusalHttpStatus } from '../flux-refusal.ts';
@@ -26,8 +26,8 @@ export async function inspectFluxResponse(response: Response, routed: boolean, s
   return { decision, rawBody, bytes };
 }
 /** Key checks share Chat's blocked answer. Only a 500 needs its body read. */
-export async function blockedFluxKey(response: Response): Promise<boolean> {
-  if (response.status === 500) return (await inspectFluxResponse(response, true)).decision?.reason === 'keyBlocked';
+export async function blockedFluxKey(response: Response, url: string | URL): Promise<boolean> {
+  if (response.status === 500) return (await inspectFluxResponse(response, fluxRouteFor(url).routed)).decision?.reason === 'keyBlocked';
   return fluxErrorCode(response.status, undefined, response.headers.get('x-flux-error')) === 'key_blocked';
 }
 export function chatRefusal(status: number, headers: Headers, rawBody: string, now = Date.now()): Decision {
@@ -260,7 +260,7 @@ export function cliRefusal(source: unknown, now = Date.now()): { decision: Decis
       const match = /(?:API Error:|HTTP(?: error:| status)?|unexpected status)\s*(\d{3})\b/i.exec(value);
       if (!textStatus && match) textStatus = Number(match[1]);
       const start = value.indexOf('{');
-      if (start >= 0) { try { const body = registerBusyloopPayloadSite("read", JSON.parse(value.slice(start))); bodies.push(body); visit(body, depth + 1); } catch { /* plain error text */ } }
+      if (start >= 0) { try { const body = registerBusyloopPayloadSite("read", JSON.parse(value.slice(start).replace(/}, url: https?:\/\/\S+$/, "}"))); bodies.push(body); visit(body, depth + 1); } catch { /* plain error text */ } }
       return;
     }
     const object = dict(value);
@@ -274,6 +274,12 @@ export function cliRefusal(source: unknown, now = Date.now()): { decision: Decis
     }
     if (object.error && typeof object.error === 'object') bodies.push(object);
     if ('state' in object || 'code' in object || 'provider_specific_fields' in object) bodies.push({error:object});
+    const disconnected = dict(dict(object.codexErrorInfo).responseStreamDisconnected);
+    if (disconnected.httpStatusCode === 402 && typeof object.additionalDetails === 'string') {
+      status ||= 402;
+      visit(object.additionalDetails, depth + 1);
+      bodies.unshift({ error: { message: object.additionalDetails } });
+    }
     if (value instanceof Error) visit(value.message, depth + 1);
     for (const key of ['body', 'data', 'error', 'message', 'codexErrorInfo', 'httpConnectionFailed']) {
       if (key === 'body' && object[key] && typeof object[key] === 'object') bodies.push(object[key]);

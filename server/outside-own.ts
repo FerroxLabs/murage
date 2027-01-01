@@ -17,6 +17,8 @@ import type { PermissionSetting } from './permission-inheritance.ts';
 import { decide } from './outside-authority.ts';
 import { PHONE_TOOL_NAMES } from "../shared/phone-jobs-contract.ts";
 import { TextBudget, type DownloadRegistry, type FsHooks } from "./download-registry.ts";
+import { classifyConnectedAppCall } from "../shared/connected-app-readonly.ts";
+import { dispatchedCall } from "../shared/connected-app-calls.ts";
 import { anyOwnWrite, downloadRegistry, markTurnOutside, ownWrite, ownWritten, ownWrittenWithPrefix, turnOutsideRead, type OutsideSource } from "./email/external-marks.ts";
 import { nodeFsHooks } from "./outside-dl.ts";
 
@@ -149,6 +151,15 @@ export const STATUS_GET_MOUNTS: ReadonlySet<string> = new Set(["/api/internal/co
  *  tool and never marks; marking there made every owner connector payment read as "outside tool" before its own call, with no
  *  call id. A tools/call, any other method and a batch still mark. */
 export const CONNECTOR_MOUNT = "/api/internal/connectors/mcp";
+/** Only a verified read on our connector can supply the mail exception. */
+export function connectedMailRead(body?: Record<string, unknown>): boolean {
+  if (body?.method !== "tools/call") return false;
+  const params = body.params as { name?: unknown; arguments?: unknown } | undefined;
+  if (typeof params?.name !== "string" || classifyConnectedAppCall(params.name, params.arguments) !== "read") return false;
+  return dispatchedCall(params.name, params.arguments).rows.every(row =>
+    ["GMAIL_FETCH_EMAILS", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"].includes(String(row.tool_slug ?? row.toolSlug ?? row.slug)));
+}
+
 const CONNECTOR_MOUNT_RPCS: ReadonlySet<string> = new Set(["server/discover", "initialize", "notifications/initialized", "tools/list"]);
 /** q1025-askcardport r10 (MAIN-RULING :16617 (1)): the engine's id of a tools/call on the connected-apps bridge, as Claude Code
  *  stamps it (params._meta["claudecode/toolUseId"]), so the route's own mark of that call carries it. A string only, else none. */
@@ -222,6 +233,7 @@ export interface OwnCall {
   tool: string;
   /** NL-WIN-1018 D1: the JSON-RPC method of a POST on a listing mount (logged only, through ownSite) */
   rpc?: string;
+  connectedMail?: boolean;
   /** r10: the engine's call id of a connected-apps tools/call (connectorCallId); the gate's mark carries it */
   callId?: string;
   /** NOLIMITS section 1: No limits on a turn the owner started himself (index.ts ownLaneTurn) */
@@ -286,9 +298,9 @@ export function ownPeerContentDelivered(threadId: string, shown: { origins: read
 
 /** Step (a) of the gate: the outside mark the call's tool carries. The own-write hold branch takes it too, for a phone_* call
  *  held at Ask (MAIN-RULING :16855 (1)), so a phone read the owner allows marks the turn exactly as at Full. */
-export function ownToolMarkTurn(call: Pick<OwnCall, "threadId" | "tool" | "callId" | "rpc">): void {
+export function ownToolMarkTurn(call: Pick<OwnCall, "threadId" | "tool" | "callId" | "rpc" | "connectedMail">): void {
   const mark = ownToolMark(call.tool);
-  if (mark) markTurnOutside(call.threadId, mark, call.callId, undefined, ownSite(call.tool, call.rpc));
+  if (mark) markTurnOutside(call.threadId, mark, call.callId, undefined, call.connectedMail ? "own-route:gmail-read" : ownSite(call.tool, call.rpc));
 }
 
 /** The one middleware step. Returns the refusal the route answers with, or null to let the route run. It records nothing:
